@@ -224,6 +224,8 @@ If any condition is ambiguous, the ledger remains intact and the ownership block
 
 JEV is a System One model: it evaluates prepared state and typed questions into structured decisions instead of generating free-form text. Regular live strategies can use it before submitting entry orders. Quick Trade uses deterministic validation and explicit user confirmation without the AI decision filter. Strategy filter results are reduced to an auditable `PASS` or `REJECT`; exits, stop loss, take profit, and emergency risk reduction bypass the filter. If JEV is unavailable, QuantDinger falls back to the configured LLM. If neither provider is available, the order proceeds and the unavailable provider is recorded so AI failure does not disable trading.
 
+To use [Nace Drex](https://console.nace.ai/docs/drex) instead, set `AI_DECISION_PROVIDER` to `drex` and add `NACE_API_KEY` (model `NACE_DEFAULT_DECISION_MODEL`, default `drex-max-finance`). Drex serves the same System One contract and runs the same checks, `JEV_TIMEOUT_SECONDS`, `JEV_MIN_CONFIDENCE`, and fallbacks; `JEV_ENABLED` applies to JEV only. The decision timeline records it as provider `drex`.
+
 ## Equity regular-session execution
 
 Live equity strategies evaluate trading callbacks, position protection, and portfolio risk exits only during the exchange's regular session. Existing exchange calendars handle DST, holidays, early closes, and lunch breaks; crypto spot and derivatives retain their continuous-market behavior. Heartbeats, position marking, and accepted-order reconciliation continue outside the session.
