@@ -208,3 +208,52 @@ For non-Binance REST coordination and official venue references, see [Exchange R
 4. Before cancelling or reducing, confirm the action cannot cross protected manual inventory.
 5. Stop the strategy or use emergency stop if risk continues to grow.
 6. Do not restart until the root cause and ledger are reconciled.
+
+
+## Attached protection capabilities and uncertain submissions
+
+Manual Quick Trade validates protection before placing the entry:
+
+| Path | Fixed TP/SL | Percentage trailing |
+| --- | --- | --- |
+| Binance / OKX / Bitget swaps | Native | Native; Binance accepts ratios 0.001–0.1 |
+| Bybit / Gate / HTX swaps | Native | Rejected by manual Quick Trade |
+| Crypto spot | Rejected | Rejected |
+| Alpaca US stocks | Native bracket/OTO | Rejected |
+| IBKR US / HK stocks | Attached bracket children | Rejected |
+| Tiger / Webull / Forthright manual orders | Rejected until implemented | Rejected |
+| Agent paper orders | Rejected until simulated protection is implemented | Rejected |
+
+Ratios use decimals (`0.02` = 2%, `0.05` = 5%). Activation without a trailing
+ratio, negative/non-finite values, and conflicting aliases are invalid.
+Web, Agent and MCP calls share these checks. Stock strategy protection remains
+runtime-owned by default; this table concerns manual entry APIs.
+
+Strategy percentage trailing on Bybit stays runtime-owned: its native
+`trailingStop` is an absolute price distance for the account position, not a
+percentage of the running extreme for a strategy allocation. Gate and HTX
+also return explicit runtime ownership for percentage trailing. Such markers
+must never be shown as native attachment. Binance ratios outside its native
+range also stay runtime-owned rather than being silently clamped.
+
+Quick Trade persists the entry and `dispatching` before sending protective
+legs. The reconciler serializes account/instrument mutations, reloads the row,
+and claims each new cumulative-fill boundary before submission. Partial fills
+use distinct stable protection IDs. A fully filled order with pending
+protection remains eligible even after fee/history reconciliation finishes.
+Each acknowledged leg is retained if a later leg fails.
+
+A timeout/crash after the dispatch boundary leaves an uncertain exchange write.
+It is **not automatically replayed**: the row becomes `failed` with a review
+message, including any known acknowledgements. Check exchange orders and the
+remaining position before repairing missing protection. Do not repeat the entry.
+There is no local Quick Trade stop monitor as a fallback. Strategies retain their
+existing runtime protection. Runtime protection still depends on a running
+executor, usable prices and the market's execution session.
+
+No database migration is required; the journal is stored in existing
+`qd_quick_trades.raw_result._quick_trade` metadata. Existing `failed` protection
+rows require exchange reconciliation by the operator rather than blind retries.
+
+References: [Bybit trading-stop](https://bybit-exchange.github.io/docs/v5/position/trading-stop),
+[Binance algo orders](https://developers.binance.com/docs/derivatives/usds-margined-futures/trade/rest-api/New-Algo-Order).

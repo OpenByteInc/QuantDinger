@@ -135,6 +135,11 @@ class QuickTradeOrderRequestSchema(Schema):
     )
     tp_price = fields.Float(load_default=0, validate=validate.Range(min=0))
     sl_price = fields.Float(load_default=0, validate=validate.Range(min=0))
+    trailing_stop_pct = fields.Float(
+        load_default=0, validate=validate.Range(min=0, max=1, max_inclusive=False),
+        metadata={"exclusiveMaximum": True, "description": "Decimal trailing ratio: 0.02 means 2%."},
+    )
+    trailing_activation_pct = fields.Float(load_default=0, validate=validate.Range(min=0))
     source = fields.String(load_default="manual", validate=validate.Length(max=64))
     margin_mode = fields.String(load_default="", validate=validate.Length(max=16))
     marginMode = fields.String(load_default="", validate=validate.Length(max=16))
@@ -146,6 +151,16 @@ class QuickTradeOrderRequestSchema(Schema):
     @pre_load
     def normalize_values(self, data, **kwargs):
         normalized = dict(data or {})
+        from app.services.quick_trade.protection_policy import ALIASES, protection_values
+        try:
+            values = protection_values(normalized)
+        except ValueError as exc:
+            raise ValidationError(str(exc)) from exc
+        for key in ("trailing_stop_pct", "trailing_activation_pct"):
+            for alias in ALIASES[key]:
+                if alias in normalized:
+                    normalized[key] = values[key]
+                    normalized.pop(alias)
         for key in ("side", "order_type", "market_type", "margin_mode", "marginMode", "product_type", "api_family"):
             if key in normalized:
                 normalized[key] = str(normalized[key] or "").strip().lower()

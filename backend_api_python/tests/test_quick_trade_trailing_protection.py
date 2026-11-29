@@ -58,6 +58,7 @@ def test_attach_quick_trade_protection_supports_trailing_stop_alone(monkeypatch)
 
 def test_place_order_parses_and_attaches_trailing_stop(monkeypatch):
     """Verify that place_order parses trailing_stop_pct and forwards it to attach_quick_trade_protection."""
+    monkeypatch.setattr("app.services.quick_trade.protection_journal.save_protection_metadata", lambda *a: None)
     captured_kwargs = {}
 
     def mock_attach(client, **kwargs):

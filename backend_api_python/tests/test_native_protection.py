@@ -477,7 +477,7 @@ def test_bybit_conditional_orders_are_reduce_only():
     assert {body["triggerDirection"] for body in calls} == {1, 2}
 
 
-def test_bybit_snaps_trigger_and_trailing_prices_to_tick():
+def test_bybit_preserves_fixed_stop_and_keeps_percentage_trailing_runtime_owned():
     from app.services.live_trading.bybit import BybitClient
 
     client = BybitClient.__new__(BybitClient)
@@ -491,7 +491,7 @@ def test_bybit_snaps_trigger_and_trailing_prices_to_tick():
         or {"retCode": 0}
     )
 
-    place_native_protection_orders(
+    responses = place_native_protection_orders(
         client,
         _request(
             pos_side="short",
@@ -504,8 +504,8 @@ def test_bybit_snaps_trigger_and_trailing_prices_to_tick():
     )
 
     assert calls[0]["triggerPrice"] == "77951.1"
-    assert calls[1]["trailingStop"] == "3802.4"
-    assert calls[1]["activePrice"] == "72247.4"
+    assert len(calls) == 1
+    assert responses[-1] == {"managed_by": "strategy_runtime", "type": "trailing_stop"}
 
 
 def test_bybit_rejects_native_protection_quantity_below_exchange_minimum():

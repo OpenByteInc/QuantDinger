@@ -234,6 +234,8 @@ def test_quick_order_forwards_native_protection(monkeypatch, fresh_module):
         0.01,
         tp_price=70000,
         sl_price=60000,
+        trailing_stop_pct=0.02,
+        trailing_activation_pct=0.05,
         idempotency_key="order-7",
         confirm_order=True,
     )
@@ -241,6 +243,8 @@ def test_quick_order_forwards_native_protection(monkeypatch, fresh_module):
     assert out == {"status": "filled"}
     assert captured["json"]["tp_price"] == 70000.0
     assert captured["json"]["sl_price"] == 60000.0
+    assert captured["json"]["trailing_stop_pct"] == 0.02
+    assert captured["json"]["trailing_activation_pct"] == 0.05
 
 
 def test_stop_strategy_requires_confirmation(fresh_module):

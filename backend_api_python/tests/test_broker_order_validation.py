@@ -19,7 +19,7 @@ BROKERS = ["alpaca", "ibkr", "tiger", "webull", "forthright"]
 @pytest.fixture
 def broker_route(monkeypatch):
     result = SimpleNamespace(success=True, message="mock", order_id="mock", filled=0, avg_price=0, status="submitted", raw={})
-    client = SimpleNamespace(place_market_order=Mock(return_value=result), place_limit_order=Mock(return_value=result))
+    client = SimpleNamespace(place_market_order=Mock(return_value=result), place_limit_order=Mock(return_value=result), place_bracket_order=Mock(return_value=result))
     monkeypatch.setattr(alpaca, "_require_connected_client", lambda: (client, None))
     monkeypatch.setattr(ibkr, "_require_connected_client", lambda: (client, None))
     monkeypatch.setattr(openapi_brokers, "_connected_client", lambda broker: (client, None))
@@ -79,7 +79,7 @@ def test_alpaca_rejects_overflow_or_underflow_in_limit_conversion(broker_route, 
     client.place_limit_order.assert_not_called()
 
 
-@pytest.mark.parametrize("broker,fail_at", [("alpaca", 6), ("ibkr", 1), ("ibkr", 2)])
+@pytest.mark.parametrize("broker,fail_at", [("alpaca", 5), ("ibkr", 1), ("ibkr", 2)])
 def test_validation_response_does_not_expose_exception_details(broker_route, monkeypatch, broker, fail_at):
     send, client = broker_route
     calls = 0
@@ -186,3 +186,33 @@ def test_optional_zero_is_allowed_but_required_zero_is_rejected():
     assert order_number("0.125") == .125
     with pytest.raises(BrokerOrderValidationError):
         order_number(0)
+
+
+@pytest.mark.parametrize("broker", ["tiger", "webull", "forthright"])
+@pytest.mark.parametrize("field", ["take_profit_price", "stopLossPrice", "trailing_stop_pct"])
+def test_unsupported_broker_protection_rejected_before_entry(broker_route, broker, field):
+    send, client = broker_route
+    body, status = send(broker, **{field: 0.02 if field == "trailing_stop_pct" else 90})
+    assert status == 400
+    assert body["error"] == "quickTrade.protection.unsupported"
+    client.place_market_order.assert_not_called()
+
+
+@pytest.mark.parametrize("market", ["USStock", "HKStock"])
+def test_ibkr_attaches_fixed_protection_to_parent(broker_route, market):
+    send, client = broker_route
+    body, status = send("ibkr", marketType=market, take_profit_price=110, stop_loss_price=90)
+    assert status == 200
+    assert body["data"]["protection_status"] == "attached"
+    assert client.place_bracket_order.call_args.kwargs["take_profit_price"] == 110
+    assert client.place_bracket_order.call_args.kwargs["stop_loss_price"] == 90
+    client.place_market_order.assert_not_called()
+
+
+@pytest.mark.parametrize("broker", ["alpaca", "ibkr"])
+def test_stock_trailing_rejected_instead_of_silently_ignored(broker_route, broker):
+    send, client = broker_route
+    body, status = send(broker, trailing_stop_pct=0.02)
+    assert status == 400
+    client.place_market_order.assert_not_called()
+    client.place_bracket_order.assert_not_called()

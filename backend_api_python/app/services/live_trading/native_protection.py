@@ -227,7 +227,10 @@ def _place_binance(client: Any, request: NativeProtectionRequest) -> List[Dict[s
             ],
         ))
     if request.trailing_stop_pct > 0:
-        callback = min(10.0, max(0.1, request.trailing_stop_pct * 100.0))
+        callback = request.trailing_stop_pct * 100.0
+        if not 0.1 <= callback <= 10.0:
+            responses.append({"managed_by": "strategy_runtime", "type": "trailing_stop"})
+            return responses
         body = dict(base, type="TRAILING_STOP_MARKET", callbackRate=str(callback))
         activation = _activation_price(request)
         if activation > 0:
@@ -583,35 +586,9 @@ def _place_bybit(client: Any, request: NativeProtectionRequest) -> List[Dict[str
             ],
         ))
     if request.trailing_stop_pct > 0:
-        trailing_stop, price_precision = client._normalize_price(
-            symbol=request.symbol,
-            price=request.entry_price * request.trailing_stop_pct,
-        )
-        activation_price, _ = client._normalize_price(
-            symbol=request.symbol,
-            price=_activation_price(request) or request.entry_price,
-        )
-        if trailing_stop <= 0 or activation_price <= 0:
-            raise LiveTradingError("bybit_native_protection_price_below_minimum")
-        body = {
-            "category": "linear",
-            "symbol": to_bybit_symbol(request.symbol),
-            "positionIdx": base["positionIdx"],
-            "tpslMode": "Full",
-            "trailingStop": client._dec_str(trailing_stop, strict_precision=price_precision),
-            "activePrice": client._dec_str(activation_price, strict_precision=price_precision),
-        }
-        raw = client._signed_request("POST", "/v5/position/trading-stop", json_body=body)
-        data = _response_data(raw)
-        responses.append(_annotate_protection_response(
-            raw,
-            role="trailing_stop",
-            identifiers=[
-                ("exchange_order_id", data.get("orderId")),
-                ("parent_order_id", data.get("orderId")),
-                ("client_order_id", data.get("orderLinkId")),
-            ],
-        ))
+        # Bybit accepts a fixed price distance for the whole position, not a
+        # percentage of the running extreme for this entry's quantity.
+        responses.append({"managed_by": "strategy_runtime", "type": "trailing_stop"})
     return responses
 
 

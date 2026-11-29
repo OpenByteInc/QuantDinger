@@ -58,6 +58,8 @@ def _public_error(exc: BaseException, fallback: str) -> str:
         "unsupportedMarket", "contractRequired", "referencePriceRequired", "contractMetadataRequired", "protectionUnsupported", "canonicalSymbolRequired",
     )}:
         return value
+    if value in {"quickTrade.protection.unsupported", "quickTrade.protection.invalidParameters"}:
+        return value
     return _PUBLIC_ERROR_KEYS.get(value, fallback)
 
 
@@ -604,10 +606,8 @@ def place_order(broker: str):
             order_number(data.get("quantity"), allow_zero=True)
             or order_number(data.get("size"), allow_zero=True)
         )
-        if broker == "forthright" and any(data.get(key) for key in (
-            "take_profit_price", "stop_loss_price", "takeProfitPrice", "stopLossPrice",
-        )):
-            raise ValueError("brokerAccounts.forthright.protectionUnsupported")
+        from app.services.quick_trade.protection_policy import validate_manual_protection
+        validate_manual_protection(data, exchange_id=broker, market_type=str(data.get("marketType") or "USStock"))
         price = order_number(data.get("price"), allow_zero=True) or order_number(data.get("limitPrice"), allow_zero=True)
         price = order_number(price, allow_zero=order_type != "limit")
         extra = {}
