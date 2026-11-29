@@ -126,14 +126,18 @@ def test_protection_claim_commits_before_external_submission(monkeypatch):
     assert not protection_journal.claim_protection_submission(1, {}, {})
 
 
-@pytest.mark.parametrize("status", ["failed", "dispatching", "pending_fill", "attached"])
+@pytest.mark.parametrize("status", ["failed", "dispatching", "pending_fill", "attached", "rejected_unfilled"])
 def test_worker_never_replays_an_uncertain_protection_write(monkeypatch, status):
     from app.services import pending_order_worker as module
     worker = module.PendingOrderWorker.__new__(module.PendingOrderWorker)
     client = object()
     monkeypatch.setattr("app.services.quick_trade.credentials.build_exchange_config", lambda *a, **k: {"exchange_id": "binance"})
     monkeypatch.setattr("app.services.quick_trade.credentials.create_exchange_client", lambda *a, **k: client)
-    monkeypatch.setattr(orders, "enrich_fill", lambda *a, **k: {"filled": 1, "avg_price": 100, "status": "filled"})
+    rejected = status == "rejected_unfilled"
+    monkeypatch.setattr(orders, "enrich_fill", lambda *a, **k: {
+        "filled": 0 if rejected else 1, "avg_price": 0 if rejected else 100,
+        "status": "rejected" if rejected else "filled",
+    })
     attach = Mock(return_value=[{"algoId": "protected"}])
     monkeypatch.setattr(orders, "attach_quick_trade_protection", attach)
     monkeypatch.setattr(module, "quick_trade_status_quantity", lambda *a, **k: (1, False))
@@ -150,14 +154,21 @@ def test_worker_never_replays_an_uncertain_protection_write(monkeypatch, status)
     monkeypatch.setattr(module, "get_db_connection", connection)
     monkeypatch.setattr(protection_journal, "get_db_connection", connection)
     worker._sync_one_quick_trade_order(dict(
-        id=1, user_id=1, credential_id=1, status="submitted", symbol="BTC/USDT", side="buy",
-        filled_amount=1, avg_fill_price=100, raw_result={"_quick_trade": {
-            "trailing_stop_pct": 0.02, "trailing_activation_pct": 0.05, "protection_status": status,
+        id=1, user_id=1, credential_id=1, status="failed" if rejected else "submitted", symbol="BTC/USDT", side="buy",
+        filled_amount=0 if rejected else 1, avg_fill_price=0 if rejected else 100, raw_result={"_quick_trade": {
+            "trailing_stop_pct": 0.02, "trailing_activation_pct": 0.05,
+            "protection_status": "pending_fill" if rejected else status,
             "protected_filled_qty": 0.4 if status == "attached" else 0,
         }},
     ))
     metadata = json.loads(cursor.execute.call_args.args[1][-2])
-    if status in {"failed", "dispatching"}:
+    if rejected:
+        attach.assert_not_called()
+        assert metadata["protection_status"] == "not_requested"
+        sql = cursor.execute.call_args.args[0]
+        assert "'failed'" in sql[sql.index("WHERE id"):]
+        assert cursor.execute.call_args.args[1][0] == "failed"
+    elif status in {"failed", "dispatching"}:
         attach.assert_not_called()
         assert metadata["protection_status"] == "failed"
     else:

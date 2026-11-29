@@ -385,7 +385,7 @@ class PendingOrderWorker(
             cur.execute(
                 """
                 UPDATE qd_quick_trades
-                SET status = CASE WHEN status IN ('filled', 'cancelled') THEN status ELSE %s END,
+                SET status = CASE WHEN status IN ('filled', 'cancelled', 'failed') THEN status ELSE %s END,
                     filled_amount = GREATEST(COALESCE(filled_amount, 0), %s),
                     avg_fill_price = CASE WHEN COALESCE(filled_amount, 0) <= %s THEN %s ELSE avg_fill_price END,
                     commission = %s,
@@ -395,7 +395,7 @@ class PendingOrderWorker(
                     raw_result = jsonb_set(COALESCE(raw_result, '{}'::jsonb), '{_quick_trade}',
                         COALESCE(raw_result->'_quick_trade', '{}'::jsonb) || %s::jsonb)
                 WHERE id = %s
-                  AND status IN ('submitted', 'partially_filled', 'filled', 'cancelled')
+                  AND status IN ('submitted', 'partially_filled', 'filled', 'cancelled', 'failed')
                 """,
                 (
                     status,
