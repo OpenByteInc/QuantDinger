@@ -333,7 +333,8 @@ def place_order():
                     "avgPrice": result.avg_price,
                     "status": result.status,
                     "raw": result.raw,
-                    "protection_status": "attached" if protection_requested else "not_requested"
+                    "protection_status": result.raw.get("protection_status", "dispatching") if protection_requested else "not_requested",
+                    "protection_error": result.raw.get("protection_error", "quickTrade.protection.reviewRequired") if protection_requested else ""
                 }
             })
         else:

@@ -184,6 +184,8 @@ JEV 是一种 System One 模型：它针对整理好的状态与类型化问题�
 
 提交后的超时或进程退出可能使交易所结果不确定。系统不会盲目重发，而会标记为 `failed` 并要求核对交易所委托、持仓和已知保护单。请先修复缺失保护，不要重复开仓。闪电交易没有本地止损监测作为兜底；策略原有的进程保护仍依赖执行器运行、可用行情和允许执行的交易时段。
 
+IBKR 会分别报告父单和保护子单的确认状态。子单被拒绝或提交结果尚未确认时，桌面交易面板会提示核查券商委托，不会因为父单成功就显示保护已挂好，也不会因此重发开仓单。股票券商订单通过对应券商委托视图核查，不使用加密货币闪电交易的保护提交记录。
+
 本次不需要数据库迁移，提交记录使用现有 `qd_quick_trades.raw_result._quick_trade` 元数据。历史保护失败记录同样需要人工核对交易所状态。
 
 接口参考：[Bybit trading-stop](https://bybit-exchange.github.io/docs/v5/position/trading-stop)、[Binance algo orders](https://developers.binance.com/docs/derivatives/usds-margined-futures/trade/rest-api/New-Algo-Order)。

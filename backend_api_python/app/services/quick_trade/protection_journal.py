@@ -7,7 +7,9 @@ from app.utils.db import get_db_connection
 
 def save_protection_metadata(trade_id, metadata):
     from app.services.live_trading.partner_attribution import redact_partner_attribution
-    metadata = redact_partner_attribution(metadata)
+    metadata = redact_partner_attribution({key: metadata[key] for key in (
+        "native_protection", "native_protection_error", "protection_status", "protected_filled_qty",
+    ) if key in metadata})
     if not trade_id:
         raise ValueError("quickTrade.protection.reviewRequired")
     with get_db_connection() as db:
@@ -15,7 +17,7 @@ def save_protection_metadata(trade_id, metadata):
         cur.execute(
             """UPDATE qd_quick_trades
                SET raw_result = jsonb_set(COALESCE(raw_result, '{}'::jsonb),
-                   '{_quick_trade}', %s::jsonb), error_msg = %s
+                   '{_quick_trade}', COALESCE(raw_result->'_quick_trade', '{}'::jsonb) || %s::jsonb), error_msg = %s
                WHERE id = %s""",
             (json.dumps(metadata), str(metadata.get("native_protection_error") or ""), int(trade_id)),
         )

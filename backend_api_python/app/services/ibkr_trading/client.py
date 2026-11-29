@@ -411,7 +411,7 @@ class IBKRClient:
         market_type: str = "USStock",
         client_order_id: str = "",
     ) -> OrderResult:
-        """Submit a parent order and attached take-profit/stop-loss orders atomically."""
+        """Submit a bracket and report child acknowledgements separately from entry."""
         try:
             quantity = order_number(quantity)
             limit_price = order_number(limit_price, allow_zero=True)
@@ -466,12 +466,26 @@ class IBKRClient:
             children[-1].transmit = True
 
             trade = self._ib.placeOrder(contract, parent)
-            for child in children:
-                self._ib.placeOrder(contract, child)
-                self._ib.sleep(0.05)
-            self._ib.sleep(2)
+            child_trades = []
+            submission_uncertain = False
+            try:
+                for child in children:
+                    child_trades.append(self._ib.placeOrder(contract, child))
+                    self._ib.sleep(0.05)
+                self._ib.sleep(2)
+            except Exception:
+                submission_uncertain = True
+                logger.warning("IBKR bracket child submission requires reconciliation", exc_info=True)
             result = self._trade_result(trade, message_prefix="Bracket order")
             result.raw["childOrderIds"] = [int(getattr(child, "orderId", 0) or 0) for child in children]
+            child_statuses = [str(getattr(getattr(item, "orderStatus", None), "status", "") or "Unknown") for item in child_trades]
+            result.raw["childOrderStatuses"] = child_statuses
+            confirmed = not submission_uncertain and len(child_statuses) == len(children) and all(
+                status.lower() in {"presubmitted", "submitted", "filled"} for status in child_statuses
+            )
+            rejected = any(status.lower() in {"cancelled", "apicancelled", "inactive"} for status in child_statuses)
+            result.raw["protection_status"] = "attached" if confirmed else "failed" if rejected else "dispatching"
+            result.raw["protection_error"] = "" if confirmed else "quickTrade.protection.reviewRequired"
             result.raw["takeProfitPrice"] = take_profit_price
             result.raw["stopLossPrice"] = stop_loss_price
             return result

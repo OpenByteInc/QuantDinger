@@ -126,6 +126,25 @@ def test_protection_claim_commits_before_external_submission(monkeypatch):
     assert not protection_journal.claim_protection_submission(1, {}, {})
 
 
+def test_protection_save_does_not_overwrite_concurrent_fee_or_cancel_metadata(monkeypatch):
+    cursor = Mock()
+    db = Mock()
+    db.cursor.return_value = cursor
+
+    @contextmanager
+    def connection():
+        yield db
+
+    monkeypatch.setattr(protection_journal, "get_db_connection", connection)
+    protection_journal.save_protection_metadata(1, {
+        "protection_status": "attached", "protected_filled_qty": 1,
+        "fee_status": "pending", "exchange_status": "partially_filled",
+    })
+    sql, params = cursor.execute.call_args.args
+    assert "COALESCE(raw_result->'_quick_trade', '{}'::jsonb) ||" in sql
+    assert json.loads(params[0]) == {"protection_status": "attached", "protected_filled_qty": 1}
+
+
 @pytest.mark.parametrize("status", ["failed", "dispatching", "pending_fill", "attached", "rejected_unfilled"])
 def test_worker_never_replays_an_uncertain_protection_write(monkeypatch, status):
     from app.services import pending_order_worker as module

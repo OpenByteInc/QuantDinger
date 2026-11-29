@@ -201,12 +201,53 @@ def test_unsupported_broker_protection_rejected_before_entry(broker_route, broke
 @pytest.mark.parametrize("market", ["USStock", "HKStock"])
 def test_ibkr_attaches_fixed_protection_to_parent(broker_route, market):
     send, client = broker_route
+    client.place_bracket_order.return_value.raw = {"protection_status": "attached", "protection_error": ""}
     body, status = send("ibkr", marketType=market, take_profit_price=110, stop_loss_price=90)
     assert status == 200
     assert body["data"]["protection_status"] == "attached"
     assert client.place_bracket_order.call_args.kwargs["take_profit_price"] == 110
     assert client.place_bracket_order.call_args.kwargs["stop_loss_price"] == 90
     client.place_market_order.assert_not_called()
+
+
+@pytest.mark.parametrize("protection_status", ["failed", "dispatching"])
+def test_ibkr_does_not_report_entry_success_as_confirmed_protection(broker_route, protection_status):
+    send, client = broker_route
+    client.place_bracket_order.return_value.raw = {"protection_status": protection_status}
+    body, status = send("ibkr", stop_loss_price=90)
+    assert status == 200
+    assert body["success"] is True
+    assert body["data"]["protection_status"] == protection_status
+    assert body["data"]["protection_error"] == "quickTrade.protection.reviewRequired"
+
+
+@pytest.mark.parametrize("child_status,expected", [
+    ("PreSubmitted", "attached"), ("Submitted", "attached"),
+    ("Inactive", "failed"), ("PendingSubmit", "dispatching"),
+    ("timeout", "dispatching"),
+])
+def test_ibkr_bracket_checks_children_without_resubmitting_parent(monkeypatch, child_status, expected):
+    from app.services.ibkr_trading import client as module
+    parent = SimpleNamespace(orderId=1)
+    parent_trade = SimpleNamespace(order=parent)
+    child_trade = SimpleNamespace(orderStatus=SimpleNamespace(status=child_status))
+    client = IBKRClient.__new__(IBKRClient)
+    client._account = "test"
+    client._ensure_connected = Mock()
+    client._create_contract = Mock(return_value=object())
+    client._qualify_contract = Mock(return_value=True)
+    client._trade_result = Mock(return_value=module.OrderResult(success=True, order_id=1))
+    client._ib = Mock()
+    client._ib.client.getReqId.return_value = 1
+    client._ib.placeOrder.side_effect = [parent_trade, TimeoutError() if child_status == "timeout" else child_trade]
+    monkeypatch.setattr(module, "ib_insync", SimpleNamespace(
+        MarketOrder=Mock(return_value=parent), StopOrder=Mock(return_value=SimpleNamespace(orderId=2)),
+    ))
+    result = client.place_bracket_order("AAPL", "buy", 1, stop_loss_price=90)
+    assert result.success is True
+    assert result.order_id == 1
+    assert result.raw["protection_status"] == expected
+    assert client._ib.placeOrder.call_count == 2
 
 
 @pytest.mark.parametrize("broker", ["alpaca", "ibkr"])

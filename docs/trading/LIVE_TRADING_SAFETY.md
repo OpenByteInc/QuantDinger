@@ -251,6 +251,12 @@ There is no local Quick Trade stop monitor as a fallback. Strategies retain thei
 existing runtime protection. Runtime protection still depends on a running
 executor, usable prices and the market's execution session.
 
+IBKR reports bracket child acknowledgements separately from parent acceptance.
+An inactive/rejected child or an unconfirmed submission requires broker-side
+review; parent success alone never confirms attached protection. The desktop
+ticket displays this warning without repeating the entry. Stock broker orders
+use their broker order views, not the crypto Quick Trade protection journal.
+
 No database migration is required; the journal is stored in existing
 `qd_quick_trades.raw_result._quick_trade` metadata. Existing `failed` protection
 rows require exchange reconciliation by the operator rather than blind retries.
