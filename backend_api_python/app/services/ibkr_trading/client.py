@@ -407,6 +407,7 @@ class IBKRClient:
         *,
         take_profit_price: float = 0.0,
         stop_loss_price: float = 0.0,
+        trailing_stop_pct: float = 0.0,
         limit_price: float = 0.0,
         market_type: str = "USStock",
         client_order_id: str = "",
@@ -417,6 +418,13 @@ class IBKRClient:
             limit_price = order_number(limit_price, allow_zero=True)
             take_profit_price = order_number(take_profit_price, allow_zero=True)
             stop_loss_price = order_number(stop_loss_price, allow_zero=True)
+            from app.services.quick_trade.protection_policy import validate_manual_protection
+            protection = validate_manual_protection({
+                "tp_price": take_profit_price, "sl_price": stop_loss_price,
+                "trailing_stop_pct": trailing_stop_pct,
+                "order_type": "limit" if limit_price else "market",
+            }, exchange_id="ibkr", market_type=market_type)
+            trailing_stop_pct = protection["trailing_stop_pct"]
             self._ensure_connected()
             _ensure_ib_insync()
             contract = self._create_contract(symbol, market_type)
@@ -425,7 +433,7 @@ class IBKRClient:
 
             take_profit_price = float(take_profit_price or 0.0)
             stop_loss_price = float(stop_loss_price or 0.0)
-            if take_profit_price <= 0 and stop_loss_price <= 0:
+            if take_profit_price <= 0 and stop_loss_price <= 0 and trailing_stop_pct <= 0:
                 return OrderResult(success=False, message="Bracket order requires a protection price")
 
             action = "BUY" if side.lower() == "buy" else "SELL"
@@ -463,6 +471,12 @@ class IBKRClient:
                     transmit=False,
                 )
                 children.append(child)
+            if trailing_stop_pct > 0:
+                children.append(ib_insync.Order(
+                    action=exit_action, totalQuantity=quantity, orderType="TRAIL",
+                    trailingPercent=float(trailing_stop_pct) * 100,
+                    account=self._account, parentId=parent.orderId, tif="GTC", transmit=False,
+                ))
             children[-1].transmit = True
 
             trade = self._ib.placeOrder(contract, parent)
@@ -488,6 +502,7 @@ class IBKRClient:
             result.raw["protection_error"] = "" if confirmed else "quickTrade.protection.reviewRequired"
             result.raw["takeProfitPrice"] = take_profit_price
             result.raw["stopLossPrice"] = stop_loss_price
+            result.raw["trailingStopPct"] = trailing_stop_pct
             return result
         except Exception as e:
             logger.error(f"Bracket order failed: {e}")

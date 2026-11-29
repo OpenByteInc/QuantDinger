@@ -92,13 +92,40 @@ def test_schema_protection_validation_does_not_expose_internal_exception(schema_
     assert "quickTrade.protection.invalidParameters" in response.get_data(as_text=True)
 
 
-@pytest.mark.parametrize("exchange", ["binance", "okx", "bitget"])
+@pytest.mark.parametrize("exchange", ["binance", "okx", "bitget", "gate", "htx"])
 def test_manual_percentage_trailing_supported(exchange):
     assert validate_manual_protection({"trailing_stop_pct": 0.02}, exchange_id=exchange, market_type="swap")["trailing_stop_pct"] == 0.02
 
 
+@pytest.mark.parametrize("exchange", ["binance", "okx", "bitget", "gate", "htx"])
+@pytest.mark.parametrize("activation", [1, 1.5])
+def test_impossible_short_activation_rejected_before_entry(monkeypatch, exchange, activation):
+    from flask import g
+    from app.routes import quick_trade
+    monkeypatch.setattr(quick_trade, "_build_product_aware_config", lambda *a, **k: ({"exchange_id": exchange}, {}))
+    create = Mock()
+    monkeypatch.setattr(quick_trade, "create_exchange_client", create)
+    with Flask(__name__).test_request_context():
+        g.user_id = 1
+        response, status = inspect.unwrap(quick_trade.place_order)(dict(
+            credential_id=1, symbol="BTC/USDT", side="sell", amount=100, market_type="swap",
+            trailing_stop_pct=0.02, trailing_activation_pct=activation,
+        ))
+    assert status == 400
+    assert response.json["msg"] == "quickTrade.protection.invalidParameters"
+    create.assert_not_called()
+
+
+def test_large_long_activation_remains_valid():
+    values = validate_manual_protection(
+        dict(side="buy", trailing_stop_pct=0.02, trailing_activation_pct=1.5),
+        exchange_id="gate", market_type="swap",
+    )
+    assert values["trailing_activation_pct"] == 1.5
+
+
 @pytest.mark.parametrize("exchange,market", [
-    ("bybit", "swap"), ("gate", "swap"), ("htx", "swap"), ("binance", "spot"),
+    ("bybit", "swap"), ("binance", "spot"),
     ("alpaca", "USStock"), ("ibkr", "HKStock"), ("tiger", "HKStock"),
     ("webull", "USStock"), ("forthright", "HKStock"),
 ])

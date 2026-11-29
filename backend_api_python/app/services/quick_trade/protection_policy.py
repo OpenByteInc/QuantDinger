@@ -46,18 +46,29 @@ def validate_manual_protection(body, *, exchange_id, market_type):
         return values
     broker = str(exchange_id).lower()
     trailing = values["trailing_stop_pct"]
-    if broker in {"alpaca", "ibkr"}:
+    if str(body.get("side") or "").strip().lower() == "sell" and values["trailing_activation_pct"] >= 1:
+        raise ValueError("quickTrade.protection.invalidParameters")
+    order_type = str(body.get("orderType") or body.get("order_type") or "market").lower()
+    if broker in {"alpaca", "ibkr", "tiger", "webull"}:
         supported = str(market_type).lower() in (
-            {"usstock"} if broker == "alpaca" else {"usstock", "hkstock"}
-        ) and not trailing
+            {"usstock"} if broker in {"alpaca", "webull"} else {"usstock", "hkstock"}
+        )
+        if broker == "tiger":
+            supported = supported and order_type == "limit"
+        if trailing:
+            supported = supported and broker in {"ibkr", "tiger"} and order_type == "limit"
+            if values["trailing_activation_pct"] or values["sl_price"]:
+                raise ValueError("quickTrade.protection.invalidParameters")
     else:
         supported = market_type == "swap" and broker in {
             "binance", "okx", "bitget", "bybit", "gate", "gateio", "htx", "huobi",
         }
         if trailing:
-            supported = supported and broker in {"binance", "okx", "bitget"}
+            supported = supported and broker in {"binance", "okx", "bitget", "gate", "gateio", "htx", "huobi"}
     if not supported:
         raise ValueError("quickTrade.protection.unsupported")
     if trailing and broker == "binance" and not 0.001 <= trailing <= 0.1:
+        raise ValueError("quickTrade.protection.invalidParameters")
+    if trailing and broker in {"htx", "huobi"} and trailing < 0.001:
         raise ValueError("quickTrade.protection.invalidParameters")
     return values

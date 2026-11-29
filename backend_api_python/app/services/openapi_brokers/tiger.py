@@ -36,7 +36,7 @@ class TigerClient:
         try:
             from tigeropen.common.consts import Currency, Market, SecurityType
             from tigeropen.common.util.contract_utils import stock_contract
-            from tigeropen.common.util.order_utils import limit_order, market_order
+            from tigeropen.common.util.order_utils import limit_order, market_order, limit_order_with_legs, order_leg
             from tigeropen.tiger_open_config import TigerOpenClientConfig
             from tigeropen.trade.trade_client import TradeClient
             return {
@@ -46,6 +46,8 @@ class TigerClient:
                 "stock_contract": stock_contract,
                 "limit_order": limit_order,
                 "market_order": market_order,
+                "limit_order_with_legs": limit_order_with_legs,
+                "order_leg": order_leg,
                 "TigerOpenClientConfig": TigerOpenClientConfig,
                 "TradeClient": TradeClient,
             }
@@ -279,9 +281,13 @@ class TigerClient:
         return value.removesuffix(".US").removeprefix("US."), "USD"
 
     def _place_order(self, *, symbol: str, side: str, quantity: float, order_type: str, price: float = 0.0,
-                     market_type: str = "USStock", client_order_id: str = "", **_: Any) -> BrokerOrderResult:
+                     market_type: str = "USStock", client_order_id: str = "", **kwargs: Any) -> BrokerOrderResult:
         quantity = order_number(quantity)
         price = order_number(price, allow_zero=order_type != "limit")
+        from app.services.quick_trade.protection_policy import validate_manual_protection
+        protection = validate_manual_protection(
+            {**kwargs, "order_type": order_type}, exchange_id="tiger", market_type=market_type,
+        )
         ticker, currency = self._instrument(symbol, market_type)
         if currency == "HKD":
             from app.services.market.hk_board_lots import validate_board_lot
@@ -291,7 +297,21 @@ class TigerClient:
         action = str(side or "").strip().upper()
         if action not in ("BUY", "SELL"):
             raise ValueError("brokerAccounts.invalidOrder")
-        if order_type == "limit":
+        if any(protection.values()):
+            legs = []
+            if protection["tp_price"]:
+                legs.append(sdk["order_leg"]("PROFIT", protection["tp_price"], outside_rth=False))
+            if protection["sl_price"]:
+                legs.append(sdk["order_leg"]("LOSS", protection["sl_price"], outside_rth=False))
+            if protection["trailing_stop_pct"]:
+                pct = protection["trailing_stop_pct"]
+                legs.append(sdk["order_leg"]("LOSS", trailing_percent=pct * 100, outside_rth=False))
+            order = sdk["limit_order_with_legs"](
+                self.account_id, contract, action, quantity, limit_price=float(price),
+                order_legs=legs, time_in_force="DAY",
+            )
+            order.outside_rth = False
+        elif order_type == "limit":
             order = sdk["limit_order"](self.account_id, contract, action, quantity, float(price), time_in_force="DAY")
         else:
             order = sdk["market_order"](self.account_id, contract, action, quantity, time_in_force="DAY")
@@ -300,6 +320,20 @@ class TigerClient:
         raw = self._normalize_order(order)
         raw["id"] = str(order_id or getattr(order, "id", None) or "")
         raw["order_id"] = raw["id"]
+        if any(protection.values()):
+            # Parent acknowledgement is not proof that every child is active.
+            raw.update(protection_status="dispatching", protection_error="quickTrade.protection.reviewRequired")
+            try:
+                children = self._ensure_client().get_open_orders(account=self.account_id, parent_id=int(raw["id"]))
+                children = list(children or [])
+                raw["protection_orders"] = [self._normalize_order(child) for child in children]
+                if len(children) == len(legs) and all(getattr(child, "status", None) for child in children) and all(
+                    child["id"] and child["status"] in {"submitted", "new", "held", "filled", "partially_filled"}
+                    for child in raw["protection_orders"]
+                ):
+                    raw.update(protection_status="attached", protection_error="")
+            except Exception:
+                pass
         return BrokerOrderResult(
             True,
             order_id=raw["id"],

@@ -147,7 +147,11 @@ def place_native_protection_orders(
     """Place reduce-only native protection and return exchange responses."""
     side = str(request.pos_side or "").strip().lower()
     qty = float(request.quantity or 0.0)
-    if side not in ("long", "short") or qty <= 0:
+    numbers = (qty, request.entry_price, request.stop_loss_price, request.take_profit_price,
+               request.trailing_stop_pct, request.trailing_activation_pct)
+    if side not in ("long", "short") or qty <= 0 or any(not math.isfinite(v) or v < 0 for v in numbers):
+        raise LiveTradingError("invalid_native_protection_request")
+    if request.trailing_stop_pct >= 1 or (side == "short" and request.trailing_activation_pct >= 1):
         raise LiveTradingError("invalid_native_protection_request")
     if request.stop_loss_price <= 0 and request.take_profit_price <= 0 and request.trailing_stop_pct <= 0:
         return []
@@ -672,7 +676,30 @@ def _place_gate(client: Any, request: NativeProtectionRequest) -> List[Dict[str,
             ],
         ))
     if request.trailing_stop_pct > 0:
-        responses.append({"managed_by": "strategy_runtime", "type": "trailing_stop"})
+        activation = _activation_price(request)
+        if activation:
+            activation, _ = client._normalize_price(contract=contract, price=activation)
+            if activation <= 0:
+                raise LiveTradingError("gate_native_protection_price_below_minimum")
+        body = {
+            "contract": contract, "amount": str(size), "price_type": 1,
+            "activation_price": str(activation), "is_gte": request.pos_side == "long",
+            "price_offset": f"{Decimal(str(request.trailing_stop_pct)) * 100:f}%",
+            "reduce_only": True,
+        }
+        if safe_text:
+            body["text"] = f"t-{safe_text}-tr"
+        raw = client._signed_request(
+            "POST", "/api/v4/futures/usdt/autoorder/v1/trail/create", json_body=body,
+        )
+        data = _response_data(raw)
+        if str(raw.get("code", 0)) != "0" or not data.get("id"):
+            raise LiveTradingError("gate_trailing_protection_not_acknowledged")
+        responses.append(_annotate_protection_response(
+            raw, role="trailing_stop", identifiers=[
+                ("parent_order_id", data["id"]), ("client_order_id", body.get("text")),
+            ],
+        ))
     return responses
 
 
@@ -730,7 +757,34 @@ def _place_htx(client: Any, request: NativeProtectionRequest) -> List[Dict[str, 
             ],
         ))
     if request.trailing_stop_pct > 0:
-        responses.append({"managed_by": "strategy_runtime", "type": "trailing_stop"})
+        if request.trailing_stop_pct < 0.001:
+            responses.append({"managed_by": "strategy_runtime", "type": "trailing_stop"})
+            return responses
+        activation = _activation_price(request) or request.entry_price
+        activation, _ = client._normalize_price(symbol=request.symbol, price=activation)
+        if activation <= 0:
+            raise LiveTradingError("htx_native_protection_price_below_minimum")
+        tracking = {
+            "contract_code": body["contract_code"], "direction": body["direction"],
+            "volume": volume, "reduce_only": 1,
+            "callback_rate": request.trailing_stop_pct, "active_price": float(activation),
+            "order_price_type": "optimal_20",
+        }
+        hedge = client.detect_swap_hedge_mode(symbol=request.symbol)
+        if hedge is None:
+            raise LiveTradingError("htx_position_mode_unknown")
+        tracking["offset"] = "close" if hedge else "both"
+        path = "/linear-swap-api/v1/" + (
+            "swap_track_order" if request.margin_mode == "isolated" else "swap_cross_track_order"
+        )
+        raw = client._swap_private_request_raw("POST", path, json_body=tracking)
+        data = _response_data(raw)
+        order_id = data.get("order_id_str") or data.get("order_id")
+        if raw.get("status") != "ok" or not order_id:
+            raise LiveTradingError("htx_trailing_protection_not_acknowledged")
+        responses.append(_annotate_protection_response(
+            raw, role="trailing_stop", identifiers=[("parent_order_id", order_id)],
+        ))
     return responses
 
 

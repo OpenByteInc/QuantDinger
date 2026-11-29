@@ -480,6 +480,8 @@ def place_order():
 
         market_type = data.get('marketType', 'USStock')
         order_type = (data.get('orderType') or 'market').lower()
+        if order_type not in {"market", "limit"}:
+            return jsonify({"success": False, "error": "brokerAccounts.unsupportedOrderType"}), 400
 
         try:
             from app.services.quick_trade.protection_policy import protection_error_code, validate_manual_protection
@@ -520,11 +522,8 @@ def place_order():
                 "data": {
                     "orderId": result.order_id, "filled": result.filled,
                     "avgPrice": result.avg_price, "status": result.status, "raw": result.raw,
-                    "protection_status": (
-                        "attached"
-                        if protection_requested and str(market_type).strip().lower() == "usstock"
-                        else "unsupported_market" if protection_requested else "not_requested"
-                    ),
+                    "protection_status": result.raw.get("protection_status", "dispatching") if protection_requested else "not_requested",
+                    "protection_error": result.raw.get("protection_error", "quickTrade.protection.reviewRequired") if protection_requested else "",
                 },
             })
         return jsonify({"success": False, "error": result.message, "data": result.raw}), 400

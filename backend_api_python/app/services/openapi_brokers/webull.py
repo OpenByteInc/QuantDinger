@@ -243,9 +243,15 @@ class WebullClient(_HttpClient):
         }
 
     def _place_order(self, *, symbol: str, side: str, quantity: float, order_type: str, price: float = 0.0,
-                     market_type: str = "USStock", client_order_id: str = "", **_: Any) -> BrokerOrderResult:
+                     market_type: str = "USStock", client_order_id: str = "", **kwargs: Any) -> BrokerOrderResult:
         quantity = order_number(quantity)
         price = order_number(price, allow_zero=order_type.upper() != "LIMIT")
+        from app.services.quick_trade.protection_policy import validate_manual_protection
+        protection = validate_manual_protection(
+            {**kwargs, "order_type": order_type}, exchange_id="webull", market_type=market_type,
+        )
+        if any(protection.values()) and not float(quantity).is_integer():
+            raise ValueError("quickTrade.protection.invalidParameters")
         if str(market_type).strip().lower() not in ("usstock", "stock", "equity", "spot"):
             raise BrokerApiError("brokerAccounts.webull.usStocksOnly")
         ticker = str(symbol or "").strip().upper()
@@ -267,16 +273,48 @@ class WebullClient(_HttpClient):
         }
         if order_type.upper() == "LIMIT":
             order["limit_price"] = str(price)
-        payload = self._request("POST", "/trading/orders/place", body={"account_id": self.account_id, "new_orders": [order]})
+        body = {"account_id": self.account_id, "new_orders": [order]}
+        if any(protection.values()):
+            order["combo_type"] = "MASTER"
+            body["client_combo_order_id"] = uuid.uuid4().hex
+            for role, key in (("STOP_PROFIT", "tp_price"), ("STOP_LOSS", "sl_price")):
+                if protection[key] <= 0:
+                    continue
+                leg = {**order, "client_order_id": uuid.uuid4().hex, "combo_type": role,
+                       "side": "SELL" if order["side"] == "BUY" else "BUY",
+                       "order_type": "LIMIT" if role == "STOP_PROFIT" else "STOP_LOSS"}
+                leg.pop("limit_price", None)
+                leg["limit_price" if role == "STOP_PROFIT" else "stop_price"] = str(protection[key])
+                body["new_orders"].append(leg)
+        payload = self._request("POST", "/trading/orders/place", body=body)
         raw = payload if isinstance(payload, dict) else {"data": payload}
         rows = _data_list(raw, "orders", "order_list")
-        result = rows[0] if rows else raw
+        result = next((row for row in rows if str(row.get("client_order_id") or row.get("clientOrderId") or "") == order["client_order_id"]), None)
+        if result is None:
+            result = (rows[0] if rows else raw) if not any(protection.values()) else {}
         client_id = str(result.get("client_order_id") or result.get("clientOrderId") or order["client_order_id"])
         raw = {
             **raw,
             "client_order_id": client_id,
             "broker_order_id": result.get("order_id") or result.get("orderId"),
         }
+        if any(protection.values()):
+            raw.update(
+                client_combo_order_id=body["client_combo_order_id"],
+                protection_client_order_ids=[leg["client_order_id"] for leg in body["new_orders"][1:]],
+                protection_status="dispatching", protection_error="quickTrade.protection.reviewRequired",
+            )
+            expected = set(raw["protection_client_order_ids"])
+            children = {str(row.get("client_order_id") or row.get("clientOrderId") or ""): row for row in rows}
+            verified = [children[key] for key in expected if key in children]
+            raw["protection_orders"] = [self._normalize_order(row) for row in verified]
+            if len(verified) == len(expected) and all(
+                (row.get("order_id") or row.get("orderId"))
+                and (row.get("status") or row.get("order_status"))
+                and _canonical_order_status(row.get("status") or row.get("order_status")) in {"submitted", "new", "accepted", "held", "partially_filled", "filled"}
+                for row in verified
+            ):
+                raw.update(protection_status="attached", protection_error="")
         return BrokerOrderResult(
             True,
             order_id=client_id,

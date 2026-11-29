@@ -313,6 +313,7 @@ def place_order():
                 symbol=symbol, side=side, quantity=float(quantity), market_type=market_type,
                 limit_price=price if order_type == "limit" else 0,
                 take_profit_price=protection["tp_price"], stop_loss_price=protection["sl_price"],
+                trailing_stop_pct=protection["trailing_stop_pct"],
             )
         elif order_type == "limit":
             result = client.place_limit_order(

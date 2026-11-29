@@ -188,8 +188,10 @@ def test_optional_zero_is_allowed_but_required_zero_is_rejected():
         order_number(0)
 
 
-@pytest.mark.parametrize("broker", ["tiger", "webull", "forthright"])
-@pytest.mark.parametrize("field", ["take_profit_price", "stopLossPrice", "trailing_stop_pct"])
+@pytest.mark.parametrize("broker,field", [(broker, field)
+    for broker in ["tiger", "webull", "forthright"]
+    for field in ["take_profit_price", "stopLossPrice", "trailing_stop_pct"]
+    if broker != "webull" or field == "trailing_stop_pct"])
 def test_unsupported_broker_protection_rejected_before_entry(broker_route, broker, field):
     send, client = broker_route
     body, status = send(broker, **{field: 0.02 if field == "trailing_stop_pct" else 90})
@@ -270,3 +272,45 @@ def test_stock_trailing_rejected_instead_of_silently_ignored(broker_route, broke
     assert status == 400
     client.place_market_order.assert_not_called()
     client.place_bracket_order.assert_not_called()
+
+
+@pytest.mark.parametrize("broker", ["alpaca", "tiger", "webull"])
+def test_stock_parent_receipt_alone_never_confirms_protection(broker_route, broker):
+    send, client = broker_route
+    body, status = send(broker, orderType="limit", price=100, stop_loss_price=90)
+    assert status == 200 and body["success"]
+    assert body["data"]["protection_status"] == "dispatching"
+    assert body["data"]["protection_error"] == "quickTrade.protection.reviewRequired"
+    client.place_limit_order.assert_called_once()
+
+
+def test_alpaca_rejects_unknown_order_type_instead_of_placing_market_order(broker_route):
+    send, client = broker_route
+    assert send("alpaca", orderType="trailing_stop")[1] == 400
+    client.place_market_order.assert_not_called()
+
+
+@pytest.mark.parametrize("side,exit_side", [("buy", "SELL"), ("sell", "BUY")])
+def test_ibkr_attached_trailing_keeps_percent_and_transmit_contract(monkeypatch, side, exit_side):
+    from app.services.ibkr_trading import client as module
+    client = IBKRClient.__new__(IBKRClient)
+    client._account = "test"
+    client._ensure_connected = Mock()
+    client._create_contract = Mock(return_value=object())
+    client._qualify_contract = Mock(return_value=True)
+    client._trade_result = Mock(return_value=module.OrderResult(success=True, order_id=1))
+    client._ib = Mock()
+    client._ib.client.getReqId.return_value = 1
+    parent = SimpleNamespace(orderId=1)
+    child = SimpleNamespace(orderId=2)
+    sdk = SimpleNamespace(LimitOrder=Mock(return_value=parent), Order=Mock(return_value=child))
+    monkeypatch.setattr(module, "ib_insync", sdk)
+    client._ib.placeOrder.side_effect = [SimpleNamespace(order=parent), SimpleNamespace(orderStatus=SimpleNamespace(status="Submitted"))]
+    result = client.place_bracket_order("AAPL", side, 2, limit_price=100, trailing_stop_pct="0.02")
+    assert result.success and result.raw["protection_status"] == "attached"
+    assert sdk.Order.call_args.kwargs["action"] == exit_side
+    assert sdk.Order.call_args.kwargs["trailingPercent"] == 2
+    assert sdk.Order.call_args.kwargs["totalQuantity"] == 2
+    assert parent.transmit is False
+    assert child.transmit is True
+    assert client._ib.placeOrder.call_count == 2

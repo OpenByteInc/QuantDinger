@@ -217,24 +217,25 @@ Manual Quick Trade validates protection before placing the entry:
 | Path | Fixed TP/SL | Percentage trailing |
 | --- | --- | --- |
 | Binance / OKX / Bitget swaps | Native | Native; Binance accepts ratios 0.001–0.1 |
-| Bybit / Gate / HTX swaps | Native | Rejected by manual Quick Trade |
+| Gate / HTX swaps | Native | Native; HTX minimum ratio 0.001 |
+| Bybit swaps | Native | Percentage attachment rejected; native distance uses a different contract |
 | Crypto spot | Rejected | Rejected |
 | Alpaca US stocks | Native bracket/OTO | Rejected |
-| IBKR US / HK stocks | Attached bracket children | Rejected |
-| Tiger / Webull / Forthright manual orders | Rejected until implemented | Rejected |
+| IBKR US / HK stocks | Attached bracket children | Native trailing child on limit entries only |
+| Tiger US / HK stocks | Native legs on limit entries only | Native trailing leg on limit entries only |
+| Webull US stocks | Native combo; whole shares only | Attached trailing not integrated |
+| Forthright manual orders | Unchanged; not integrated | Unchanged; not integrated |
 | Agent paper orders | Rejected until simulated protection is implemented | Rejected |
 
-Ratios use decimals (`0.02` = 2%, `0.05` = 5%). Activation without a trailing
+API ratios use decimals (`0.02` = 2%, `0.05` = 5%). Desktop and mobile inputs use percentages (`2` = 2%) and convert once. Activation without a trailing
 ratio, negative/non-finite values, and conflicting aliases are invalid.
+Short-entry activation ratios of 1 or more are rejected before entry because they would produce a nonpositive activation price.
 Web, Agent and MCP calls share these checks. Stock strategy protection remains
 runtime-owned by default; this table concerns manual entry APIs.
 
 Strategy percentage trailing on Bybit stays runtime-owned: its native
 `trailingStop` is an absolute price distance for the account position, not a
-percentage of the running extreme for a strategy allocation. Gate and HTX
-also return explicit runtime ownership for percentage trailing. Such markers
-must never be shown as native attachment. Binance ratios outside its native
-range also stay runtime-owned rather than being silently clamped.
+percentage of the running extreme for a strategy allocation. HTX ratios below 0.001 and Binance ratios outside its native range stay runtime-owned rather than being silently clamped. Such markers must never be shown as native attachment. Gate and HTX native trailing uses filled contract quantities; unknown HTX position mode prevents submission. With no activation gain configured, Gate starts immediately and HTX uses the entry price as its activation threshold. Native order execution, price source and lifetime follow the venue rules; HTX uses `optimal_20`, which does not guarantee a complete fill.
 
 Quick Trade persists the entry and `dispatching` before sending protective
 legs. The reconciler serializes account/instrument mutations, reloads the row,
@@ -251,15 +252,15 @@ There is no local Quick Trade stop monitor as a fallback. Strategies retain thei
 existing runtime protection. Runtime protection still depends on a running
 executor, usable prices and the market's execution session.
 
-IBKR reports bracket child acknowledgements separately from parent acceptance.
-An inactive/rejected child or an unconfirmed submission requires broker-side
-review; parent success alone never confirms attached protection. The desktop
-ticket displays this warning without repeating the entry. Stock broker orders
-use their broker order views, not the crypto Quick Trade protection journal.
+Alpaca, IBKR, Tiger and Webull distinguish confirmed protection children from parent acceptance. Alpaca requests nested children; failure of that read preserves the accepted entry. Tiger checks child orders once. Webull verifies child identities and statuses when returned in the combo response; a parent-only response remains unconfirmed. Unknown/rejected child status requires broker-side review. Both tickets display that warning without repeating the entry. Stock broker orders use their broker order views, not the crypto Quick Trade protection journal.
+
+Stock percentage trailing cannot be combined with a fixed stop or an activation-gain parameter; a fixed take-profit is allowed. Desktop/mobile stock close tickets do not attach new opening protection. Tiger/Webull child orders use DAY validity and regular trading sessions; IBKR children use GTC. Expiration must not be mistaken for permanent coverage. Existing native order query/cancel screens are not a universal manager for every new conditional-order family: use the venue's order view to verify, modify or cancel orders not listed locally. Standalone Alpaca/Webull trailing orders, Bybit distance-based position trailing and crypto spot OCO are separate integrations, not implemented by these attached-entry controls. Forthright native strategy orders are explicitly deferred.
 
 No database migration is required; the journal is stored in existing
 `qd_quick_trades.raw_result._quick_trade` metadata. Existing `failed` protection
 rows require exchange reconciliation by the operator rather than blind retries.
 
-References: [Bybit trading-stop](https://bybit-exchange.github.io/docs/v5/position/trading-stop),
+Deploy the backend and trading workers together with both clients. Offline adapter/receipt tests do not certify a live account, regional availability or venue execution.
+
+References: [Gate futures](https://www.gate.com/docs/developers/apiv4/en/futures/), [HTX USDT swaps](https://huobiapi.github.io/docs/usdt_swap/v1/en/), [Tiger orders](https://docs-en.itigerup.com/docs/place-order), [Webull stock orders](https://developer.webull.com/apis/docs/trade-api/stock/), [Alpaca orders](https://docs.alpaca.markets/us/docs/orders-at-alpaca), [IBKR trailing stops](https://www.interactivebrokers.com/docs/tws-api/order-types/trailing-stop), [Bybit trading-stop](https://bybit-exchange.github.io/docs/v5/position/trading-stop),
 [Binance algo orders](https://developers.binance.com/docs/derivatives/usds-margined-futures/trade/rest-api/New-Algo-Order).

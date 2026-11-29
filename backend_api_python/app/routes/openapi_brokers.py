@@ -607,10 +607,10 @@ def place_order(broker: str):
             or order_number(data.get("size"), allow_zero=True)
         )
         from app.services.quick_trade.protection_policy import validate_manual_protection
-        validate_manual_protection(data, exchange_id=broker, market_type=str(data.get("marketType") or "USStock"))
+        protection = validate_manual_protection(data, exchange_id=broker, market_type=str(data.get("marketType") or "USStock"))
         price = order_number(data.get("price"), allow_zero=True) or order_number(data.get("limitPrice"), allow_zero=True)
         price = order_number(price, allow_zero=order_type != "limit")
-        extra = {}
+        extra = dict(protection) if any(protection.values()) else {}
         if broker == "forthright":
             extra["reference_price"] = (
                 order_number(data.get("referencePrice"), allow_zero=True)
@@ -635,6 +635,8 @@ def place_order(broker: str):
             "avgPrice": result.avg_price,
             "status": result.status,
             "raw": result.raw,
+            "protection_status": result.raw.get("protection_status", "dispatching") if any(protection.values()) else "not_requested",
+            "protection_error": result.raw.get("protection_error", "quickTrade.protection.reviewRequired") if any(protection.values()) else "",
         }})
     except ValueError as exc:
         return jsonify({"success": False, "error": _public_error(
