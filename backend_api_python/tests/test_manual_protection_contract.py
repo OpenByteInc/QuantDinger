@@ -58,6 +58,40 @@ def test_invalid_combination_rejected(body):
         protection_values(body)
 
 
+@pytest.mark.parametrize("boundary", ["protection_values", "validate_manual_protection"])
+@pytest.mark.parametrize("message,expected", [
+    ("internal-only traceback /srv/private/config", "quickTrade.protection.invalidParameters"),
+    ("quickTrade.protection.unsupported", "quickTrade.protection.unsupported"),
+    ("quickTrade.protection.invalidParameters", "quickTrade.protection.invalidParameters"),
+])
+def test_quick_trade_protection_errors_return_only_public_codes(monkeypatch, boundary, message, expected):
+    from flask import g
+    from app.routes import quick_trade
+    from app.services.quick_trade import protection_policy
+    monkeypatch.setattr(protection_policy, boundary, Mock(side_effect=ValueError(message)))
+    monkeypatch.setattr(quick_trade, "_build_product_aware_config", lambda *a, **k: ({"exchange_id": "binance"}, {}))
+    create = Mock()
+    monkeypatch.setattr(quick_trade, "create_exchange_client", create)
+    with Flask(__name__).test_request_context():
+        g.user_id = 1
+        response, status = inspect.unwrap(quick_trade.place_order)(dict(
+            credential_id=1, symbol="BTC/USDT", side="buy", amount=100, market_type="swap",
+        ))
+    assert status == 400
+    assert response.json == {"code": 0, "msg": expected}
+    create.assert_not_called()
+
+
+def test_schema_protection_validation_does_not_expose_internal_exception(schema_http, monkeypatch):
+    monkeypatch.setattr("app.services.quick_trade.protection_policy.protection_values", Mock(
+        side_effect=ValueError("internal-only traceback /srv/private/config"),
+    ))
+    response = schema_http.post("/order", json=dict(credential_id=1, symbol="BTC/USDT", side="buy", amount=100))
+    assert response.status_code == 422
+    assert "internal-only" not in response.get_data(as_text=True)
+    assert "quickTrade.protection.invalidParameters" in response.get_data(as_text=True)
+
+
 @pytest.mark.parametrize("exchange", ["binance", "okx", "bitget"])
 def test_manual_percentage_trailing_supported(exchange):
     assert validate_manual_protection({"trailing_stop_pct": 0.02}, exchange_id=exchange, market_type="swap")["trailing_stop_pct"] == 0.02

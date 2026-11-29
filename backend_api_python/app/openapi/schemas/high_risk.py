@@ -151,11 +151,11 @@ class QuickTradeOrderRequestSchema(Schema):
     @pre_load
     def normalize_values(self, data, **kwargs):
         normalized = dict(data or {})
-        from app.services.quick_trade.protection_policy import ALIASES, protection_values
+        from app.services.quick_trade.protection_policy import ALIASES, protection_error_code, protection_values
         try:
             values = protection_values(normalized)
         except ValueError as exc:
-            raise ValidationError(str(exc)) from exc
+            raise ValidationError(protection_error_code(exc)) from exc
         for key in ("trailing_stop_pct", "trailing_activation_pct"):
             for alias in ALIASES[key]:
                 if alias in normalized:

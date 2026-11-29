@@ -299,12 +299,12 @@ def place_order():
         market_type = data.get('marketType', 'USStock')
         order_type = data.get('orderType', 'market').lower()
 
-        from app.services.quick_trade.protection_policy import validate_manual_protection
+        from app.services.quick_trade.protection_policy import protection_error_code, validate_manual_protection
         try:
             protection = validate_manual_protection(data, exchange_id="ibkr", market_type=market_type)
             price = order_number(data.get("price"), allow_zero=order_type != "limit")
         except ValueError as exc:
-            return jsonify({"success": False, "error": str(exc) if str(exc) in {"quickTrade.protection.unsupported", "quickTrade.protection.invalidParameters"} else "brokerAccounts.invalidOrder"}), 400
+            return jsonify({"success": False, "error": protection_error_code(exc, "brokerAccounts.invalidOrder")}), 400
         if order_type not in {"market", "limit"}:
             return jsonify({"success": False, "error": "brokerAccounts.unsupportedOrderType"}), 400
         protection_requested = any(protection.values())

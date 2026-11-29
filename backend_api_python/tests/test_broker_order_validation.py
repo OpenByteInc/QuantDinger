@@ -251,6 +251,19 @@ def test_ibkr_bracket_checks_children_without_resubmitting_parent(monkeypatch, c
 
 
 @pytest.mark.parametrize("broker", ["alpaca", "ibkr"])
+def test_broker_protection_validation_does_not_expose_internal_exception(broker_route, monkeypatch, broker):
+    send, client = broker_route
+    monkeypatch.setattr("app.services.quick_trade.protection_policy.validate_manual_protection", Mock(
+        side_effect=ValueError("internal-only traceback /srv/private/config"),
+    ))
+    body, status = send(broker, stop_loss_price=90)
+    assert status == 400
+    assert body == {"success": False, "error": "brokerAccounts.invalidOrder"}
+    client.place_market_order.assert_not_called()
+    client.place_bracket_order.assert_not_called()
+
+
+@pytest.mark.parametrize("broker", ["alpaca", "ibkr"])
 def test_stock_trailing_rejected_instead_of_silently_ignored(broker_route, broker):
     send, client = broker_route
     body, status = send(broker, trailing_stop_pct=0.02)

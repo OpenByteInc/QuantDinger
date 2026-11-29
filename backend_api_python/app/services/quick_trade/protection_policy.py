@@ -11,6 +11,15 @@ ALIASES = {
 }
 
 
+def protection_error_code(error, fallback="quickTrade.protection.invalidParameters"):
+    """Return public constants, never exception text, at request boundaries."""
+    if str(error) == "quickTrade.protection.unsupported":
+        return "quickTrade.protection.unsupported"
+    if str(error) == "quickTrade.protection.invalidParameters":
+        return "quickTrade.protection.invalidParameters"
+    return fallback
+
+
 def protection_values(body):
     values = {}
     for key, aliases in ALIASES.items():

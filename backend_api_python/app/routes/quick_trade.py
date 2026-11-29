@@ -254,11 +254,11 @@ def place_order(body):
         market_type = str(body.get("market_type") or "").strip().lower()
         tp_price = float(body.get("tp_price") or 0)
         sl_price = float(body.get("sl_price") or 0)
-        from app.services.quick_trade.protection_policy import protection_values, validate_manual_protection
+        from app.services.quick_trade.protection_policy import protection_error_code, protection_values, validate_manual_protection
         try:
             protection = protection_values(body)
         except ValueError as exc:
-            return jsonify({"code": 0, "msg": str(exc)}), 400
+            return jsonify({"code": 0, "msg": protection_error_code(exc)}), 400
         trailing_stop_pct = protection["trailing_stop_pct"]
         trailing_activation_pct = protection["trailing_activation_pct"]
         source = str(body.get("source") or "manual").strip()
@@ -319,7 +319,7 @@ def place_order(body):
         try:
             validate_manual_protection(body, exchange_id=exchange_id, market_type=market_type)
         except ValueError as exc:
-            return jsonify({"code": 0, "msg": str(exc)}), 400
+            return jsonify({"code": 0, "msg": protection_error_code(exc)}), 400
         client = create_exchange_client(exchange_config, market_type=market_type)
 
         strategy_conflict = _recent_strategy_conflict(

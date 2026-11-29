@@ -482,12 +482,12 @@ def place_order():
         order_type = (data.get('orderType') or 'market').lower()
 
         try:
-            from app.services.quick_trade.protection_policy import validate_manual_protection
+            from app.services.quick_trade.protection_policy import protection_error_code, validate_manual_protection
             protection = validate_manual_protection(data, exchange_id="alpaca", market_type=market_type)
             take_profit_price = protection["tp_price"]
             stop_loss_price = protection["sl_price"]
         except ValueError as exc:
-            return jsonify({"success": False, "error": str(exc) if str(exc) in {"quickTrade.protection.unsupported", "quickTrade.protection.invalidParameters"} else "brokerAccounts.invalidOrder"}), 400
+            return jsonify({"success": False, "error": protection_error_code(exc, "brokerAccounts.invalidOrder")}), 400
         protection_requested = take_profit_price > 0 or stop_loss_price > 0
 
         if order_type == 'limit':

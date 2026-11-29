@@ -456,13 +456,13 @@ def place_order():
         except (TypeError, ValueError):
             return error(400, "limit_price is required for limit orders")
 
-    from app.services.quick_trade.protection_policy import protection_values
+    from app.services.quick_trade.protection_policy import protection_error_code, protection_values
     try:
         protection = protection_values(body)
         if paper_only() and any(protection.values()):
             return error(400, "quickTrade.protection.unsupported", http=400)
     except ValueError as exc:
-        return error(400, str(exc), http=400)
+        return error(400, protection_error_code(exc), http=400)
     body = dict(body)
     body["qty"] = qty_f
     body["order_type"] = order_type
