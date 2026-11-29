@@ -214,6 +214,12 @@ class PendingOrderWorker(
                     FROM qd_quick_trades
                     WHERE (
                             status IN ('submitted', 'partially_filled')
+                            OR raw_result->'_quick_trade'->>'protection_status' IN ('pending_fill', 'dispatching')
+                            OR (
+                                raw_result->'_quick_trade'->>'protection_status' = 'attached'
+                                AND COALESCE(filled_amount, 0) > COALESCE(
+                                    (raw_result->'_quick_trade'->>'protected_filled_qty')::numeric, 0)
+                            )
                             OR (
                                 status = 'filled'
                                 AND COALESCE(filled_amount, 0) > 0
@@ -240,7 +246,19 @@ class PendingOrderWorker(
         for raw_row in rows:
             row = dict(raw_row)
             try:
-                self._sync_one_quick_trade_order(row)
+                from app.services.live_trading.execution_lock import trade_execution_key, trade_execution_lock
+                key = trade_execution_key(
+                    user_id=int(row.get("user_id") or 0), credential_id=int(row.get("credential_id") or 0),
+                    market_type=str(row.get("market_type") or "swap"), symbol=str(row.get("symbol") or ""),
+                )
+                with trade_execution_lock(key, timeout_sec=0):
+                    with get_db_connection() as db:
+                        cur = db.cursor()
+                        cur.execute("SELECT * FROM qd_quick_trades WHERE id = %s", (row["id"],))
+                        fresh = cur.fetchone()
+                        cur.close()
+                    if fresh:
+                        self._sync_one_quick_trade_order(dict(fresh))
             except Exception as exc:
                 logger.warning(
                     "Quick Trade reconciliation failed trade_id=%s: %s",
@@ -288,44 +306,23 @@ class PendingOrderWorker(
             max_wait_sec=0.25,
         )
         observed_filled = max(0.0, float(enrich.get("filled") or 0.0))
-        cumulative_avg = max(0.0, float(enrich.get("avg_price") or 0.0))
+        cumulative_avg = max(0.0, float(enrich.get("avg_price") or row.get("avg_fill_price") or 0.0))
         previous_filled = max(0.0, float(row.get("filled_amount") or 0.0))
         cumulative_filled = max(previous_filled, observed_filled)
         if observed_filled + ALPACA_FILL_DELTA_EPSILON < previous_filled:
             cumulative_avg = float(row.get("avg_fill_price") or 0.0)
-        protected_filled = max(0.0, float(metadata.get("protected_filled_qty") or 0.0))
-        delta_to_protect = cumulative_filled - protected_filled
-        protection_error = ""
-        metadata_changed = False
-        if delta_to_protect > ALPACA_FILL_DELTA_EPSILON and cumulative_avg > 0:
-            try:
-                protection_result = attach_quick_trade_protection(
-                    client,
-                    symbol=str(row.get("symbol") or ""),
-                    side=str(row.get("side") or ""),
-                    filled_qty=delta_to_protect,
-                    avg_price=cumulative_avg,
-                    tp_price=float(row.get("tp_price") or 0.0),
-                    sl_price=float(row.get("sl_price") or 0.0),
-                    market_type=market_type,
-                    exchange_config=exchange_config,
-                    leverage=float(row.get("leverage") or 1.0),
-                    margin_mode=margin_mode,
-                    client_order_id=f"qdsync{trade_id}",
-                )
-                if protection_result:
-                    prior = metadata.get("native_protection")
-                    metadata["native_protection"] = (
-                        list(prior) if isinstance(prior, list) else []
-                    ) + protection_result
-                    metadata["protected_filled_qty"] = cumulative_filled
-                    metadata["native_protection_error"] = ""
-                    metadata["protection_status"] = "attached"
-                    metadata_changed = True
-            except Exception as exc:
-                protection_error = str(exc)
-                metadata["native_protection_error"] = protection_error
-                metadata["protection_status"] = "failed"
+        from app.services.quick_trade.protection_submission import reconcile_filled_protection
+        outcome = reconcile_filled_protection(
+            row, metadata, client, cumulative_filled=cumulative_filled, cumulative_avg=cumulative_avg,
+            epsilon=ALPACA_FILL_DELTA_EPSILON, exchange_config=exchange_config,
+            market_type=market_type, margin_mode=margin_mode,
+            client_order_id=self._protection_client_order_id(trade_id, cumulative_filled),
+            submit=attach_quick_trade_protection,
+        )
+        if outcome is None:
+            return
+        metadata_changed, protection_error = outcome
+        blocked = metadata.get("protection_status") in {"failed", "dispatching"}
 
         status_qty, quantity_changed = quick_trade_status_quantity(
             client, row=row, metadata=metadata, market_type=market_type,
@@ -337,9 +334,11 @@ class PendingOrderWorker(
             filled_qty=cumulative_filled,
             exchange_status=str(enrich.get("status") or ""),
         )
+        if status in {"cancelled", "failed"} and cumulative_filled <= 0 and not blocked:
+            metadata["protection_status"] = "not_requested"
+            metadata_changed = True
         metadata["exchange_status"] = str(enrich.get("status") or "")
         metadata["last_reconciled_at"] = int(time.time())
-        stored_raw["_quick_trade"] = metadata
         avg_to_store = cumulative_avg or float(row.get("avg_fill_price") or 0.0)
         fee_to_store = max(float(row.get("commission") or 0.0), float(enrich.get("fee") or 0.0))
         fee_ccy = str(enrich.get("fee_ccy") or row.get("commission_ccy") or "").strip().upper()
@@ -360,7 +359,6 @@ class PendingOrderWorker(
             fee_quote = fee_update.get("commission_quote")
             metadata["fee_status"] = fee_update["fee_status"]
             metadata["fees_by_ccy"] = fee_update["fees_by_ccy"]
-            stored_raw["_quick_trade"] = metadata
         else:
             from app.services.live_trading.fee_quote import fee_to_quote
             fee_quote = fee_to_quote(
@@ -387,26 +385,28 @@ class PendingOrderWorker(
             cur.execute(
                 """
                 UPDATE qd_quick_trades
-                SET status = %s,
-                    filled_amount = %s,
-                    avg_fill_price = %s,
+                SET status = CASE WHEN status IN ('filled', 'cancelled', 'failed') THEN status ELSE %s END,
+                    filled_amount = GREATEST(COALESCE(filled_amount, 0), %s),
+                    avg_fill_price = CASE WHEN COALESCE(filled_amount, 0) <= %s THEN %s ELSE avg_fill_price END,
                     commission = %s,
                     commission_ccy = %s,
                     commission_quote = %s,
                     error_msg = %s,
-                    raw_result = %s
+                    raw_result = jsonb_set(COALESCE(raw_result, '{}'::jsonb), '{_quick_trade}',
+                        COALESCE(raw_result->'_quick_trade', '{}'::jsonb) || %s::jsonb)
                 WHERE id = %s
-                  AND status IN ('submitted', 'partially_filled', 'filled')
+                  AND status IN ('submitted', 'partially_filled', 'filled', 'cancelled', 'failed')
                 """,
                 (
                     status,
+                    cumulative_filled,
                     cumulative_filled,
                     avg_to_store,
                     fee_to_store,
                     fee_ccy,
                     fee_quote,
                     error_msg,
-                    json.dumps(stored_raw, ensure_ascii=False),
+                    json.dumps(metadata, ensure_ascii=False),
                     trade_id,
                 ),
             )

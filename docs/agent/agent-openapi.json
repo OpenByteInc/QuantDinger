@@ -168,7 +168,9 @@
           "leverage": { "type": "integer", "default": 1 },
           "margin_mode": { "type": "string", "enum": ["cross","isolated"], "nullable": true },
           "tp_price": { "type": "number", "nullable": true, "description": "Optional take-profit price for live orders" },
-          "sl_price": { "type": "number", "nullable": true, "description": "Optional stop-loss price for live orders" }
+          "sl_price": { "type": "number", "minimum": 0, "nullable": true, "description": "Optional stop-loss price for supported live swap orders" },
+          "trailing_stop_pct": { "type": "number", "minimum": 0, "maximum": 1, "exclusiveMaximum": true, "description": "Live swap trailing ratio, e.g. 0.02 for 2%. Supported by Binance (0.001 to 0.1), OKX and Bitget. Zero disables trailing. Unsupported venues and paper orders reject protection before entry." },
+          "trailing_activation_pct": { "type": "number", "minimum": 0, "description": "Favorable price move from entry before trailing activates, e.g. 0.05 for 5%. Requires trailing_stop_pct > 0." }
         }
       },
       "StrategySourceWriteRequest": {

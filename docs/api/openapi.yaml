@@ -564,6 +564,17 @@ components:
           type: number
           default: 0.0
           minimum: 0.0
+        trailing_stop_pct:
+          type: number
+          default: 0.0
+          minimum: 0.0
+          maximum: 1.0
+          exclusiveMaximum: true
+          description: 'Decimal trailing ratio: 0.02 means 2%.'
+        trailing_activation_pct:
+          type: number
+          default: 0.0
+          minimum: 0.0
         source:
           type: string
           default: manual

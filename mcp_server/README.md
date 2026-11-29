@@ -56,7 +56,7 @@ Never place an agent token in prompts, logs, screenshots, source control, or MCP
 | `list_portfolio_positions`, `list_paper_orders` | R | Portfolio and paper-order reads |
 | `emergency_stop_trading`, `cancel_open_paper_orders` | T | Emergency cancellation and T-token revocation |
 
-Every mutating W/B/N/T tool requires a caller-generated `idempotency_key`; retries of the same request must reuse it. `stop_strategy` requires `confirm_stop=true`. `place_quick_order` requires `confirm_order=true`; a live-capable token also requires `confirm_live_trading=true`. Optional `tp_price` and `sl_price` protection are forwarded to the shared Quick Trade execution path. Server-side trading flags, allowlists, and per-order/per-day notional caps still apply.
+Every mutating W/B/N/T tool requires a caller-generated `idempotency_key`; retries of the same request must reuse it. `stop_strategy` requires `confirm_stop=true`. `place_quick_order` requires `confirm_order=true`; a live-capable token also requires `confirm_live_trading=true`. Optional `tp_price`, `sl_price`, `trailing_stop_pct`, and `trailing_activation_pct` are forwarded to the shared Quick Trade execution path. Trailing fields are decimal ratios (`0.02` = 2%). Unsupported venue/market combinations and protection on paper orders are rejected before entry. `pending_fill` means protection is not active yet; `failed` requires checking exchange orders before any further action, not repeating the entry. Server-side trading flags, allowlists, and per-order/per-day notional caps still apply.
 
 ## Strategy API V2 workflow
 

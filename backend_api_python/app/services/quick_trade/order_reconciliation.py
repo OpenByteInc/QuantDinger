@@ -142,17 +142,19 @@ def reconcile_quick_trade_orders(
                 cur.execute(
                     """
                     UPDATE qd_quick_trades
-                    SET status = %s,
-                        filled_amount = %s,
-                        avg_fill_price = %s,
-                        raw_result = %s
+                    SET status = CASE WHEN status IN ('filled', 'cancelled') THEN status ELSE %s END,
+                        filled_amount = GREATEST(COALESCE(filled_amount, 0), %s),
+                        avg_fill_price = CASE WHEN COALESCE(filled_amount, 0) <= %s THEN %s ELSE avg_fill_price END,
+                        raw_result = jsonb_set(COALESCE(raw_result, '{}'::jsonb), '{_quick_trade}',
+                            COALESCE(raw_result->'_quick_trade', '{}'::jsonb) || %s::jsonb)
                     WHERE id = %s AND user_id = %s AND credential_id = %s
                     """,
                     (
                         update["status"],
                         update["filled_amount"],
+                        update["filled_amount"],
                         update["avg_fill_price"],
-                        json.dumps(stored_raw, ensure_ascii=False),
+                        json.dumps({"exchange_status": update["exchange_status"]}),
                         row.get("id"),
                         user_id,
                         credential_id,

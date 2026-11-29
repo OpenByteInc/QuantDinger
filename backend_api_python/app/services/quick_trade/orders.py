@@ -9,6 +9,14 @@ from app.utils.logger import get_logger
 logger = get_logger(__name__)
 
 
+class ProtectionSubmissionError(Exception):
+    """Preserve acknowledged legs when another submission has an uncertain outcome."""
+
+    def __init__(self, responses):
+        super().__init__("quickTrade.protection.reviewRequired")
+        self.responses = list(responses)
+
+
 def normalize_order_status(status: str, order: Any = None) -> str:
     """Use native terminal evidence before comparing pre-rounding quantities."""
     status = str(status or "").strip().lower()
@@ -208,6 +216,8 @@ def quick_trade_protection_status(
     normalized_error = str(error or "").strip()
     if normalized_error:
         return "failed", normalized_error
+    if any(item.get("managed_by") == "strategy_runtime" for item in responses):
+        return "failed", "quickTrade.protection.unsupported"
     if responses:
         return "attached", ""
     if not requested:
@@ -233,13 +243,23 @@ def attach_quick_trade_protection(
     leverage: float,
     margin_mode: str,
     client_order_id: str,
+    trailing_stop_pct: float = 0.0,
+    trailing_activation_pct: float = 0.0,
 ) -> list[Dict[str, Any]]:
     """Attach native protection to the filled part of a Quick Trade entry."""
     if str(market_type or "").strip().lower() != "swap":
         return []
     if float(filled_qty or 0.0) <= 0 or float(avg_price or 0.0) <= 0:
         return []
-    if float(tp_price or 0.0) <= 0 and float(sl_price or 0.0) <= 0:
+    from app.services.quick_trade.protection_policy import protection_values
+    values = protection_values({
+        "tp_price": tp_price, "sl_price": sl_price,
+        "trailing_stop_pct": trailing_stop_pct,
+        "trailing_activation_pct": trailing_activation_pct,
+    })
+    trailing_stop_pct = values["trailing_stop_pct"]
+    trailing_activation_pct = values["trailing_activation_pct"]
+    if float(tp_price or 0.0) <= 0 and float(sl_price or 0.0) <= 0 and trailing_stop_pct <= 0:
         return []
     from app.services.live_trading.native_protection import (
         NativeProtectionRequest,
@@ -254,13 +274,33 @@ def attach_quick_trade_protection(
         entry_price=float(avg_price),
         stop_loss_price=float(sl_price or 0.0),
         take_profit_price=float(tp_price or 0.0),
+        trailing_stop_pct=trailing_stop_pct,
+        trailing_activation_pct=trailing_activation_pct,
         margin_mode="isolated" if str(margin_mode).lower() in ("isolated", "iso") else "cross",
         leverage=float(leverage or 1.0),
         product_type=str(cfg.get("product_type") or cfg.get("productType") or "USDT-FUTURES"),
         margin_coin=str(cfg.get("margin_coin") or cfg.get("marginCoin") or "USDT"),
         client_order_id=str(client_order_id or ""),
     )
-    return place_native_protection_orders(client, request)
+    from dataclasses import replace
+    responses = []
+    for field, value in (
+        ("stop_loss_price", request.stop_loss_price),
+        ("take_profit_price", request.take_profit_price),
+        ("trailing_stop_pct", request.trailing_stop_pct),
+    ):
+        if value <= 0:
+            continue
+        leg = replace(request, stop_loss_price=0, take_profit_price=0, trailing_stop_pct=0)
+        leg = replace(leg, **{field: value})
+        try:
+            receipt = place_native_protection_orders(client, leg)
+            if not receipt or any(item.get("managed_by") == "strategy_runtime" for item in receipt):
+                raise ValueError("native_protection_not_acknowledged")
+            responses.extend(receipt)
+        except Exception as exc:
+            raise ProtectionSubmissionError(responses) from exc
+    return responses
 
 
 def limit_order_kwargs(client, symbol, amount, price, side, market_type, client_order_id):

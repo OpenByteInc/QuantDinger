@@ -239,14 +239,15 @@ def reconcile_quick_trade_fees(
                                 SET commission = %s,
                                     commission_ccy = %s,
                                     commission_quote = %s,
-                                    raw_result = %s
+                                    raw_result = jsonb_set(COALESCE(raw_result, '{}'::jsonb), '{_quick_trade}',
+                                        COALESCE(raw_result->'_quick_trade', '{}'::jsonb) || %s::jsonb)
                                 WHERE id = %s AND user_id = %s AND credential_id = %s
                                 """,
                                 (
                                     update["commission"],
                                     update["commission_ccy"],
                                     update["commission_quote"],
-                                    json.dumps(stored_raw, ensure_ascii=False),
+                                    json.dumps({"fee_status": update["fee_status"], "fees_by_ccy": update["fees_by_ccy"]}),
                                     row.get("id"),
                                     user_id,
                                     credential_id,

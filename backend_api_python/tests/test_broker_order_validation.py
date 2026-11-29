@@ -19,7 +19,7 @@ BROKERS = ["alpaca", "ibkr", "tiger", "webull", "forthright"]
 @pytest.fixture
 def broker_route(monkeypatch):
     result = SimpleNamespace(success=True, message="mock", order_id="mock", filled=0, avg_price=0, status="submitted", raw={})
-    client = SimpleNamespace(place_market_order=Mock(return_value=result), place_limit_order=Mock(return_value=result))
+    client = SimpleNamespace(place_market_order=Mock(return_value=result), place_limit_order=Mock(return_value=result), place_bracket_order=Mock(return_value=result))
     monkeypatch.setattr(alpaca, "_require_connected_client", lambda: (client, None))
     monkeypatch.setattr(ibkr, "_require_connected_client", lambda: (client, None))
     monkeypatch.setattr(openapi_brokers, "_connected_client", lambda broker: (client, None))
@@ -79,7 +79,7 @@ def test_alpaca_rejects_overflow_or_underflow_in_limit_conversion(broker_route, 
     client.place_limit_order.assert_not_called()
 
 
-@pytest.mark.parametrize("broker,fail_at", [("alpaca", 6), ("ibkr", 1), ("ibkr", 2)])
+@pytest.mark.parametrize("broker,fail_at", [("alpaca", 5), ("ibkr", 1), ("ibkr", 2)])
 def test_validation_response_does_not_expose_exception_details(broker_route, monkeypatch, broker, fail_at):
     send, client = broker_route
     calls = 0
@@ -186,3 +186,131 @@ def test_optional_zero_is_allowed_but_required_zero_is_rejected():
     assert order_number("0.125") == .125
     with pytest.raises(BrokerOrderValidationError):
         order_number(0)
+
+
+@pytest.mark.parametrize("broker,field", [(broker, field)
+    for broker in ["tiger", "webull", "forthright"]
+    for field in ["take_profit_price", "stopLossPrice", "trailing_stop_pct"]
+    if broker != "webull" or field == "trailing_stop_pct"])
+def test_unsupported_broker_protection_rejected_before_entry(broker_route, broker, field):
+    send, client = broker_route
+    body, status = send(broker, **{field: 0.02 if field == "trailing_stop_pct" else 90})
+    assert status == 400
+    assert body["error"] == "quickTrade.protection.unsupported"
+    client.place_market_order.assert_not_called()
+
+
+@pytest.mark.parametrize("market", ["USStock", "HKStock"])
+def test_ibkr_attaches_fixed_protection_to_parent(broker_route, market):
+    send, client = broker_route
+    client.place_bracket_order.return_value.raw = {"protection_status": "attached", "protection_error": ""}
+    body, status = send("ibkr", marketType=market, take_profit_price=110, stop_loss_price=90)
+    assert status == 200
+    assert body["data"]["protection_status"] == "attached"
+    assert client.place_bracket_order.call_args.kwargs["take_profit_price"] == 110
+    assert client.place_bracket_order.call_args.kwargs["stop_loss_price"] == 90
+    client.place_market_order.assert_not_called()
+
+
+@pytest.mark.parametrize("protection_status", ["failed", "dispatching"])
+def test_ibkr_does_not_report_entry_success_as_confirmed_protection(broker_route, protection_status):
+    send, client = broker_route
+    client.place_bracket_order.return_value.raw = {"protection_status": protection_status}
+    body, status = send("ibkr", stop_loss_price=90)
+    assert status == 200
+    assert body["success"] is True
+    assert body["data"]["protection_status"] == protection_status
+    assert body["data"]["protection_error"] == "quickTrade.protection.reviewRequired"
+
+
+@pytest.mark.parametrize("child_status,expected", [
+    ("PreSubmitted", "attached"), ("Submitted", "attached"),
+    ("Inactive", "failed"), ("PendingSubmit", "dispatching"),
+    ("timeout", "dispatching"),
+])
+def test_ibkr_bracket_checks_children_without_resubmitting_parent(monkeypatch, child_status, expected):
+    from app.services.ibkr_trading import client as module
+    parent = SimpleNamespace(orderId=1)
+    parent_trade = SimpleNamespace(order=parent)
+    child_trade = SimpleNamespace(orderStatus=SimpleNamespace(status=child_status))
+    client = IBKRClient.__new__(IBKRClient)
+    client._account = "test"
+    client._ensure_connected = Mock()
+    client._create_contract = Mock(return_value=object())
+    client._qualify_contract = Mock(return_value=True)
+    client._trade_result = Mock(return_value=module.OrderResult(success=True, order_id=1))
+    client._ib = Mock()
+    client._ib.client.getReqId.return_value = 1
+    client._ib.placeOrder.side_effect = [parent_trade, TimeoutError() if child_status == "timeout" else child_trade]
+    monkeypatch.setattr(module, "ib_insync", SimpleNamespace(
+        MarketOrder=Mock(return_value=parent), StopOrder=Mock(return_value=SimpleNamespace(orderId=2)),
+    ))
+    result = client.place_bracket_order("AAPL", "buy", 1, stop_loss_price=90)
+    assert result.success is True
+    assert result.order_id == 1
+    assert result.raw["protection_status"] == expected
+    assert client._ib.placeOrder.call_count == 2
+
+
+@pytest.mark.parametrize("broker", ["alpaca", "ibkr"])
+def test_broker_protection_validation_does_not_expose_internal_exception(broker_route, monkeypatch, broker):
+    send, client = broker_route
+    monkeypatch.setattr("app.services.quick_trade.protection_policy.validate_manual_protection", Mock(
+        side_effect=ValueError("internal-only traceback /srv/private/config"),
+    ))
+    body, status = send(broker, stop_loss_price=90)
+    assert status == 400
+    assert body == {"success": False, "error": "brokerAccounts.invalidOrder"}
+    client.place_market_order.assert_not_called()
+    client.place_bracket_order.assert_not_called()
+
+
+@pytest.mark.parametrize("broker", ["alpaca", "ibkr"])
+def test_stock_trailing_rejected_instead_of_silently_ignored(broker_route, broker):
+    send, client = broker_route
+    body, status = send(broker, trailing_stop_pct=0.02)
+    assert status == 400
+    client.place_market_order.assert_not_called()
+    client.place_bracket_order.assert_not_called()
+
+
+@pytest.mark.parametrize("broker", ["alpaca", "tiger", "webull"])
+def test_stock_parent_receipt_alone_never_confirms_protection(broker_route, broker):
+    send, client = broker_route
+    body, status = send(broker, orderType="limit", price=100, stop_loss_price=90)
+    assert status == 200 and body["success"]
+    assert body["data"]["protection_status"] == "dispatching"
+    assert body["data"]["protection_error"] == "quickTrade.protection.reviewRequired"
+    client.place_limit_order.assert_called_once()
+
+
+def test_alpaca_rejects_unknown_order_type_instead_of_placing_market_order(broker_route):
+    send, client = broker_route
+    assert send("alpaca", orderType="trailing_stop")[1] == 400
+    client.place_market_order.assert_not_called()
+
+
+@pytest.mark.parametrize("side,exit_side", [("buy", "SELL"), ("sell", "BUY")])
+def test_ibkr_attached_trailing_keeps_percent_and_transmit_contract(monkeypatch, side, exit_side):
+    from app.services.ibkr_trading import client as module
+    client = IBKRClient.__new__(IBKRClient)
+    client._account = "test"
+    client._ensure_connected = Mock()
+    client._create_contract = Mock(return_value=object())
+    client._qualify_contract = Mock(return_value=True)
+    client._trade_result = Mock(return_value=module.OrderResult(success=True, order_id=1))
+    client._ib = Mock()
+    client._ib.client.getReqId.return_value = 1
+    parent = SimpleNamespace(orderId=1)
+    child = SimpleNamespace(orderId=2)
+    sdk = SimpleNamespace(LimitOrder=Mock(return_value=parent), Order=Mock(return_value=child))
+    monkeypatch.setattr(module, "ib_insync", sdk)
+    client._ib.placeOrder.side_effect = [SimpleNamespace(order=parent), SimpleNamespace(orderStatus=SimpleNamespace(status="Submitted"))]
+    result = client.place_bracket_order("AAPL", side, 2, limit_price=100, trailing_stop_pct="0.02")
+    assert result.success and result.raw["protection_status"] == "attached"
+    assert sdk.Order.call_args.kwargs["action"] == exit_side
+    assert sdk.Order.call_args.kwargs["trailingPercent"] == 2
+    assert sdk.Order.call_args.kwargs["totalQuantity"] == 2
+    assert parent.transmit is False
+    assert child.transmit is True
+    assert client._ib.placeOrder.call_count == 2

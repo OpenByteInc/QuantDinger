@@ -480,12 +480,16 @@ def place_order():
 
         market_type = data.get('marketType', 'USStock')
         order_type = (data.get('orderType') or 'market').lower()
+        if order_type not in {"market", "limit"}:
+            return jsonify({"success": False, "error": "brokerAccounts.unsupportedOrderType"}), 400
 
         try:
-            take_profit_price = order_number(data.get('take_profit_price'), allow_zero=True)
-            stop_loss_price = order_number(data.get('stop_loss_price'), allow_zero=True)
-        except (TypeError, ValueError):
-            return jsonify({"success": False, "error": "brokerAccounts.invalidOrder"}), 400
+            from app.services.quick_trade.protection_policy import protection_error_code, validate_manual_protection
+            protection = validate_manual_protection(data, exchange_id="alpaca", market_type=market_type)
+            take_profit_price = protection["tp_price"]
+            stop_loss_price = protection["sl_price"]
+        except ValueError as exc:
+            return jsonify({"success": False, "error": protection_error_code(exc, "brokerAccounts.invalidOrder")}), 400
         protection_requested = take_profit_price > 0 or stop_loss_price > 0
 
         if order_type == 'limit':
@@ -518,11 +522,8 @@ def place_order():
                 "data": {
                     "orderId": result.order_id, "filled": result.filled,
                     "avgPrice": result.avg_price, "status": result.status, "raw": result.raw,
-                    "protection_status": (
-                        "attached"
-                        if protection_requested and str(market_type).strip().lower() == "usstock"
-                        else "unsupported_market" if protection_requested else "not_requested"
-                    ),
+                    "protection_status": result.raw.get("protection_status", "dispatching") if protection_requested else "not_requested",
+                    "protection_error": result.raw.get("protection_error", "quickTrade.protection.reviewRequired") if protection_requested else "",
                 },
             })
         return jsonify({"success": False, "error": result.message, "data": result.raw}), 400

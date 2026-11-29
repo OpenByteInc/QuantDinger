@@ -299,28 +299,29 @@ def place_order():
         market_type = data.get('marketType', 'USStock')
         order_type = data.get('orderType', 'market').lower()
 
-        # Place order
-        if order_type == 'limit':
-            try:
-                price = order_number(data.get('price'))
-            except BrokerOrderValidationError:
-                return jsonify({"success": False, "error": "brokerAccounts.invalidOrder"}), 400
-            if not price or float(price) <= 0:
-                return jsonify({"success": False, "error": "Limit order requires price"}), 400
-
+        from app.services.quick_trade.protection_policy import protection_error_code, validate_manual_protection
+        try:
+            protection = validate_manual_protection(data, exchange_id="ibkr", market_type=market_type)
+            price = order_number(data.get("price"), allow_zero=order_type != "limit")
+        except ValueError as exc:
+            return jsonify({"success": False, "error": protection_error_code(exc, "brokerAccounts.invalidOrder")}), 400
+        if order_type not in {"market", "limit"}:
+            return jsonify({"success": False, "error": "brokerAccounts.unsupportedOrderType"}), 400
+        protection_requested = any(protection.values())
+        if protection_requested:
+            result = client.place_bracket_order(
+                symbol=symbol, side=side, quantity=float(quantity), market_type=market_type,
+                limit_price=price if order_type == "limit" else 0,
+                take_profit_price=protection["tp_price"], stop_loss_price=protection["sl_price"],
+                trailing_stop_pct=protection["trailing_stop_pct"],
+            )
+        elif order_type == "limit":
             result = client.place_limit_order(
-                symbol=symbol,
-                side=side,
-                quantity=float(quantity),
-                price=float(price),
-                market_type=market_type
+                symbol=symbol, side=side, quantity=float(quantity), price=price, market_type=market_type,
             )
         else:
             result = client.place_market_order(
-                symbol=symbol,
-                side=side,
-                quantity=float(quantity),
-                market_type=market_type
+                symbol=symbol, side=side, quantity=float(quantity), market_type=market_type,
             )
 
         if result.success:
@@ -332,7 +333,9 @@ def place_order():
                     "filled": result.filled,
                     "avgPrice": result.avg_price,
                     "status": result.status,
-                    "raw": result.raw
+                    "raw": result.raw,
+                    "protection_status": result.raw.get("protection_status", "dispatching") if protection_requested else "not_requested",
+                    "protection_error": result.raw.get("protection_error", "quickTrade.protection.reviewRequired") if protection_requested else ""
                 }
             })
         else:

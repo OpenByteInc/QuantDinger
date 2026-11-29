@@ -162,3 +162,37 @@ JEV 是一种 System One 模型：它针对整理好的状态与类型化问题�
 4. 撤单或减仓前确认不会越过受保护的手工仓位。
 5. 风险继续扩大时停止策略或执行紧急停止。
 6. 根因和账本核对完成前不要重新启动。
+## 手工下单的附带保护与提交结果不确定的处理
+
+闪电交易会在提交开仓单之前检查保护参数和当前接入能力：
+
+| 下单入口 | 固定止盈止损 | 百分比移动止损 |
+| --- | --- | --- |
+| Binance / OKX / Bitget 合约 | 交易所原生保护 | 原生保护；Binance 比例范围为 0.001–0.1 |
+| Gate / HTX 合约 | 交易所原生保护 | 原生保护；HTX 最小比例为 0.001 |
+| Bybit 合约 | 交易所原生保护 | 拒绝百分比附带保护，原生价格距离是另一种语义 |
+| 加密货币现货 | 拒绝此参数 | 拒绝此参数 |
+| Alpaca 美股 | 原生 bracket / OTO | 拒绝此参数 |
+| IBKR 美股 / 港股 | 附带 bracket 子单 | 限价开仓可附带原生移动止损 |
+| Tiger 美股 / 港股 | 限价开仓可附带原生保护 | 限价开仓可附带原生移动止损 |
+| Webull 美股 | 原生组合单，仅整股 | 尚未接入附带移动止损 |
+| Forthright 手工下单 | 保持现状，暂不接入 | 保持现状，暂不接入 |
+| Agent 模拟下单 | 尚未实现模拟保护，拒绝此参数 | 拒绝此参数 |
+
+API 比例使用小数，例如 `0.02` 表示 2%；桌面端和手机端输入百分数，例如填 `2` 表示 2%，客户端只转换一次。负数、非有限值、冲突的参数别名，以及只有激活比例而没有移动止损比例，均会被拒绝。做空激活比例达到或超过 1 会产生零或负的激活价，因此在开仓前拒绝。Web、Agent 和 MCP 使用同一规则。
+
+此表仅说明手工下单 API。策略的股票保护仍默认由运行进程负责。Bybit 的原生 `trailingStop` 是整个账户持仓的固定价格距离，不等于单个策略分配数量的最高价回撤百分比，因此策略百分比移动止损继续由运行进程负责；HTX 小于 0.001 或超出 Binance 原生范围的比例仍标记为进程管理，不会冒充原生保护成功。Gate、HTX 新增原生移动止损使用已成交的合约数量；HTX 持仓模式未知时不提交。未设置盈利激活比例时，Gate 立即开始追踪，HTX 使用入场价作为激活门槛。执行价格来源、有效期和成交规则以交易所为准；HTX 使用 `optimal_20`，不保证全部成交。
+
+闪电交易先保存开仓结果及 `dispatching` 状态，再提交保护单。后台对同一账户和标的串行处理，重新读取记录，并在每次新增累计成交量的保护提交前保存提交边界。部分成交使用不同且稳定的保护单标识；历史记录和手续费同步不会覆盖保护状态。某条保护腿失败时，已收到确认的保护腿仍会保留。
+
+提交后的超时或进程退出可能使交易所结果不确定。系统不会盲目重发，而会标记为 `failed` 并要求核对交易所委托、持仓和已知保护单。请先修复缺失保护，不要重复开仓。闪电交易没有本地止损监测作为兜底；策略原有的进程保护仍依赖执行器运行、可用行情和允许执行的交易时段。
+
+Alpaca、IBKR、Tiger、Webull 分别报告父单和保护子单的确认状态。Alpaca 查询嵌套子单，查询失败仍保留已受理的开仓结果；Tiger 查询一次子单；Webull 按组合响应中的子单标识和状态确认，仅返回父单时保持未确认。两端都会提示核查券商委托，不会把父单成功当作保护已挂好，也不会因此重发开仓单。股票券商订单通过券商委托视图核查，不使用加密货币闪电交易的保护提交记录。
+
+股票附带移动止损不能同时设置固定止损或盈利激活比例，可以搭配固定止盈。两端股票平仓卖出不会附带新的开仓保护。Tiger、Webull 保护腿使用 DAY 有效期和正常交易时段，IBKR 子单使用 GTC，不能把到期订单当作永久保护。现有查询、撤单面板尚未统一覆盖所有新增条件单类型；本地未列出的订单须在交易所或券商端核实、修改或撤销。Alpaca/Webull 独立移动止损、Bybit 按价格距离设置的账户持仓追踪、现货 OCO 均属于独立接入，本次附带开仓入口未实现这些功能。方德原生策略单按要求暂缓。
+
+本次不需要数据库迁移，提交记录使用现有 `qd_quick_trades.raw_result._quick_trade` 元数据。历史保护失败记录同样需要人工核对交易所状态。
+
+部署时同步更新后端、交易 Worker 和两个客户端。离线适配及回执测试不等同于实盘账户、地区权限和交易所成交验证。
+
+接口参考：[Gate futures](https://www.gate.com/docs/developers/apiv4/en/futures/)、[HTX USDT swaps](https://huobiapi.github.io/docs/usdt_swap/v1/en/)、[Tiger orders](https://docs-en.itigerup.com/docs/place-order)、[Webull stock orders](https://developer.webull.com/apis/docs/trade-api/stock/)、[Alpaca orders](https://docs.alpaca.markets/us/docs/orders-at-alpaca)、[IBKR trailing stops](https://www.interactivebrokers.com/docs/tws-api/order-types/trailing-stop)、[Bybit trading-stop](https://bybit-exchange.github.io/docs/v5/position/trading-stop)、[Binance algo orders](https://developers.binance.com/docs/derivatives/usds-margined-futures/trade/rest-api/New-Algo-Order)。

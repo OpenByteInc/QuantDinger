@@ -396,6 +396,8 @@ def place_quick_order(
     margin_mode: str | None = None,
     tp_price: float | None = None,
     sl_price: float | None = None,
+    trailing_stop_pct: float | None = None,
+    trailing_activation_pct: float | None = None,
     idempotency_key: str = "",
     confirm_order: bool = False,
     confirm_live_trading: bool = False,
@@ -445,6 +447,10 @@ def place_quick_order(
         payload["tp_price"] = float(tp_price)
     if sl_price is not None:
         payload["sl_price"] = float(sl_price)
+    if trailing_stop_pct is not None:
+        payload["trailing_stop_pct"] = float(trailing_stop_pct)
+    if trailing_activation_pct is not None:
+        payload["trailing_activation_pct"] = float(trailing_activation_pct)
     headers = _idempotency_headers(idempotency_key)
     return _post("/api/agent/v1/quick-trade/orders", json=payload, headers=headers)
 
