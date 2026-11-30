@@ -16,7 +16,7 @@ import threading
 import time
 
 from app.data_sources.base import BaseDataSource
-from app.data_sources.tencent import normalize_hk_code, fetch_quote, parse_quote_to_ticker, fetch_kline, tencent_kline_rows_to_dicts
+from app.data_sources.tencent import normalize_hk_code, fetch_quote, fetch_quotes, parse_quote_to_ticker, fetch_kline, tencent_kline_rows_to_dicts
 from app.data_sources.asia_stock_kline import (
     normalize_chart_timeframe,
     fetch_twelvedata_klines,
@@ -35,12 +35,47 @@ class HKStockDataSource(BaseDataSource):
     name = "HKStock/multi-source"
     _tencent_backoff_lock = threading.Lock()
     _tencent_blocked_until = 0.0
+    _quote_lock = threading.Lock()
+    _quote_cache: Dict[str, tuple[float, Dict[str, Any]]] = {}
+
+    def get_tickers(self, symbols: List[str]) -> Dict[str, Dict[str, Any]]:
+        """Reuse short-lived batches without changing provider observation times."""
+        codes = {symbol: normalize_hk_code(symbol) for symbol in symbols if symbol}
+        with self._quote_lock:
+            now = time.monotonic()
+            for code, (expires, _) in list(self._quote_cache.items()):
+                if expires <= now:
+                    del self._quote_cache[code]
+            quotes = {code: dict(value[1]) for code, value in self._quote_cache.items()}
+            missing = list(dict.fromkeys(code for code in codes.values() if code not in quotes))
+            for offset in range(0, len(missing), 100):
+                batch = missing[offset:offset + 100]
+                try:
+                    raw = fetch_quotes(batch)
+                except Exception as exc:
+                    logger.warning("HK quote batch failed (%s); retrying on next cycle", type(exc).__name__)
+                    break
+                for code in batch:
+                    if not raw.get(code):
+                        continue
+                    ticker = self._quote_from_parts(code, raw[code])
+                    quotes[code] = ticker
+                    if ticker.get("last", 0) > 0 and ticker.get("quote_time", 0) > 0:
+                        self._quote_cache[code] = (time.monotonic() + 15.0, dict(ticker))
+            return {
+                symbol: dict(quotes.get(code) or {"last": 0, "symbol": code})
+                for symbol, code in codes.items()
+            }
 
     def get_ticker(self, symbol: str) -> Dict[str, Any]:
         code = normalize_hk_code(symbol)
         parts = fetch_quote(code)
         if not parts:
             return {"last": 0, "symbol": code}
+        return self._quote_from_parts(code, parts)
+
+    @staticmethod
+    def _quote_from_parts(code: str, parts: List[str]) -> Dict[str, Any]:
         t = parse_quote_to_ticker(parts)
         return {
             "last": t.get("last", 0),
