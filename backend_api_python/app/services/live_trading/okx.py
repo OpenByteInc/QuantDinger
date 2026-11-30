@@ -715,10 +715,8 @@ class OkxClient(BaseRestClient):
           - mgnMode: cross / isolated
           - posSide: net / long / short (required depending on posMode)
 
-        On OKX error 59669 (algo orders blocking leverage change), automatically
-        cancels all outstanding algo orders and retries up to 3 times with
-        increasing backoff. After each cancellation, verifies that no algo orders
-        remain before retrying.
+        On OKX error 59669, preserve existing algo orders by default. Automatic
+        cancellation and bounded retries require the explicit cancellation opt-in.
         """
         iid = str(inst_id or "").strip()
         if not iid:
@@ -745,11 +743,6 @@ class OkxClient(BaseRestClient):
 
         cache_key = f"{iid}:{mm}:{ps}:{lv}"
         now = time.time()
-        cached = self._lev_cache.get(cache_key)
-        if cached:
-            ts, ok = cached
-            if ok and (now - float(ts or 0.0)) <= float(self._lev_cache_ttl_sec or 60.0):
-                return True
 
         current_lev = self._read_configured_leverage(inst_id=iid, mgn_mode=mm, pos_side=ps)
         if current_lev == lv:
@@ -777,6 +770,15 @@ class OkxClient(BaseRestClient):
             except LiveTradingError as e:
                 error_text = str(e)
                 if "59669" in error_text or "Cancel cross-margin trailing" in error_text:
+                    if not cancel_all_algo_orders_enabled():
+                        if self._read_configured_leverage(
+                            inst_id=iid, mgn_mode=mm, pos_side=ps
+                        ) == lv:
+                            return True
+                        raise LiveTradingError(
+                            f"OKX error 59669: existing algo orders block leverage change on {iid}. "
+                            "Protective orders were preserved; review the account leverage and orders."
+                        ) from e
                     if attempt >= MAX_RETRIES:
                         if self._read_configured_leverage(
                             inst_id=iid, mgn_mode=mm, pos_side=ps

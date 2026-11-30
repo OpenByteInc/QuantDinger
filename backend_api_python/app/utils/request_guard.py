@@ -62,6 +62,7 @@ def guarded_cached(
     namespace: str = "default",
     max_concurrent: int | None = None,
     cache_if: Callable[[Any], bool] | None = None,
+    allow_stale: bool = True,
 ) -> Any:
     """Return a cached value or compute it with per-key singleflight.
 
@@ -80,7 +81,7 @@ def guarded_cached(
     if cached is not None:
         return cached
 
-    stale = _cache.get(stale_key)
+    stale = _cache.get(stale_key) if allow_stale else None
     work_key = f"{namespace}:{key}"
 
     created = False

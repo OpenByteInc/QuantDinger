@@ -430,14 +430,16 @@ def test_gate_response_uses_is_reduce_only_and_string_order_id(monkeypatch):
 
 
 @pytest.mark.parametrize("order_type", ["market", "limit"])
-def test_close_uses_fresh_full_size_reduce_only_and_bounded_enrichment(monkeypatch, order_type):
+@pytest.mark.parametrize("ui_size", [0, .1])
+@pytest.mark.parametrize("venue", ["binance", "okx", "bitget", "bybit", "gate", "htx"])
+def test_close_uses_fresh_full_size_reduce_only_and_bounded_enrichment(monkeypatch, order_type, ui_size, venue):
     from app.services.live_trading import execution
     from app.services.pending_orders import live_order_phases
     from app.services.live_trading import fee_quote
     calls = {}
-    monkeypatch.setattr(quick_trade, "_build_product_aware_config", lambda *a, **k: ({"exchange_id": "gate"}, {}))
+    monkeypatch.setattr(quick_trade, "_build_product_aware_config", lambda *a, **k: ({"exchange_id": venue, "margin_mode": "cross"}, {}))
     monkeypatch.setattr(quick_trade, "create_exchange_client", lambda *a, **k: object())
-    monkeypatch.setattr(quick_trade, "_fetch_exchange_positions_raw", lambda *a, **k: [{"symbol": "BTC/USDT", "size": .0061, "side": "buy", "entry_price": 100}])
+    monkeypatch.setattr(quick_trade, "_fetch_exchange_positions_raw", lambda *a, **k: [{"symbol": "BTC/USDT", "size": .0061, "side": "buy", "entry_price": 100, "marginMode": "isolated"}])
     def submit(**kwargs):
         calls.update(kwargs)
         return SimpleNamespace(exchange_order_id="new-order", filled=0, avg_price=0, raw={})
@@ -453,9 +455,10 @@ def test_close_uses_fresh_full_size_reduce_only_and_bounded_enrichment(monkeypat
     app = Flask(__name__)
     with app.test_request_context():
         g.user_id = 101
-        response = inspect.unwrap(quick_trade.close_position)({"credential_id": 9, "symbol": "BTC/USDT", "order_type": order_type, "price": 110})
+        response = inspect.unwrap(quick_trade.close_position)({"credential_id": 9, "symbol": "BTC/USDT", "order_type": order_type, "price": 110, "size": ui_size, "position_side": "long"})
         assert response.json["code"] == 1
     assert calls["amount"] == .0061
+    assert calls["exchange_config"]["margin_mode"] == "isolated"
     assert stored["order_type"] == order_type
     assert stored["status"] == "submitted"
     if order_type == "limit":
@@ -466,7 +469,8 @@ def test_close_uses_fresh_full_size_reduce_only_and_bounded_enrichment(monkeypat
         assert calls["signal_type"] == "close_long"
 
 
-def test_binance_full_market_close_reports_snapshot_residual_for_one_safe_retry(monkeypatch):
+@pytest.mark.parametrize("ui_size", [0, 4.76])
+def test_binance_full_market_close_reports_snapshot_residual_for_one_safe_retry(monkeypatch, ui_size):
     from app.services.live_trading import execution
     from app.services.live_trading import fee_quote
 
@@ -516,6 +520,7 @@ def test_binance_full_market_close_reports_snapshot_residual_for_one_safe_retry(
             "market_type": "swap",
             "position_side": "short",
             "close_scope": "full",
+            "size": ui_size,
         })
 
     data = response.json["data"]

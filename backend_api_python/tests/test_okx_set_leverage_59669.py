@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import pytest
+
 from app.services.live_trading.base import LiveTradingError
 from app.services.live_trading.okx import OkxClient
 
@@ -37,6 +39,7 @@ def test_okx_set_leverage_skips_when_leverage_info_already_at_target():
 
 
 def test_okx_set_leverage_59669_accepts_existing_leverage(monkeypatch):
+    monkeypatch.setenv("OKX_CANCEL_ALL_ALGO_ORDERS", "true")
     monkeypatch.setattr("app.services.live_trading.okx.time.sleep", lambda *_a, **_k: None)
     calls = {"set": 0}
 
@@ -88,14 +91,27 @@ def _59669_client(monkeypatch, sweeps):
     )
 
 
-def test_okx_59669_never_cancels_other_instruments_without_opt_in(monkeypatch):
+def test_okx_59669_preserves_all_protection_without_opt_in(monkeypatch):
     monkeypatch.delenv("OKX_CANCEL_ALL_ALGO_ORDERS", raising=False)
     sweeps = []
     client = _59669_client(monkeypatch, sweeps)
 
-    assert client.set_leverage(inst_id="BTC-USDT-SWAP", lever=1, mgn_mode="cross", pos_side="net") is True
-    assert sweeps
-    assert all(call.get("inst_id") for call in sweeps)
+    with pytest.raises(LiveTradingError, match="Protective orders were preserved"):
+        client.set_leverage(inst_id="BTC-USDT-SWAP", lever=1, mgn_mode="cross", pos_side="net")
+    assert sweeps == []
+
+
+def test_okx_59669_accepts_confirmed_target_without_cancelling(monkeypatch):
+    monkeypatch.delenv("OKX_CANCEL_ALL_ALGO_ORDERS", raising=False)
+    readings = iter([None, 5])
+    client = _client(
+        _read_configured_leverage=lambda **kwargs: next(readings),
+        _signed_request=lambda *args, **kwargs: (_ for _ in ()).throw(
+            LiveTradingError("OKX error 59669")
+        ),
+        cancel_all_algo_orders=lambda **kwargs: pytest.fail("must preserve protection"),
+    )
+    assert client.set_leverage(inst_id="BTC-USDT-SWAP", lever=5, pos_side="net")
 
 
 def test_okx_59669_cancels_across_instruments_when_opted_in(monkeypatch):

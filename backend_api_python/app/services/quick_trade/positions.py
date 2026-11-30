@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from typing import Any
 
 from app.services.live_trading.position_row_parse import (
@@ -14,7 +15,7 @@ from app.utils.logger import get_logger
 logger = get_logger(__name__)
 
 
-def normalize_okx_positions_raw(raw: Any) -> Any:
+def normalize_okx_positions_raw(raw: Any, *, client: Any = None) -> Any:
     """Attach explicit sides to signed OKX net-mode position rows."""
     if not isinstance(raw, dict):
         return raw
@@ -27,6 +28,15 @@ def normalize_okx_positions_raw(raw: Any) -> Any:
             out_rows.append(item)
             continue
         row = dict(item)
+        if client is not None:
+            from app.services.live_trading.fill_accounting import base_quantity, contract_multiplier
+
+            contracts = float(row.get("pos") or 0)
+            if not math.isfinite(contracts):
+                raise ValueError("Invalid OKX position quantity")
+            if contracts:
+                symbol = str(row.get("instId") or "").removesuffix("-SWAP").replace("-", "/")
+                row["positionAmt"] = base_quantity(abs(contracts), contract_multiplier(client, "okx", symbol))
         position_side = str(row.get("posSide") or "").strip().lower()
         if position_side in ("long", "short"):
             row.setdefault("positionSide", position_side.upper())
@@ -48,7 +58,7 @@ def normalize_okx_positions_raw(raw: Any) -> Any:
     return out
 
 
-def parse_positions(raw: Any) -> list:
+def parse_positions(raw: Any, *, strict: bool = False) -> list:
     """Best-effort parse positions from normalized or venue-native responses."""
     result = []
     if not raw:
@@ -69,7 +79,23 @@ def parse_positions(raw: Any) -> list:
 
         for item in items:
             if not isinstance(item, dict):
+                if strict:
+                    raise ValueError("Invalid position row")
                 continue
+            if strict:
+                # The permissive shared extractor skips invalid numbers; closing
+                # must not interpret a malformed quantity as an empty position.
+                for key in (
+                    "pos", "size", "positionAmt", "position_amt", "posAmt", "currentQty",
+                    "volume", "contracts", "total", "current_qty", "availPos", "bal",
+                    "balance", "walletBalance", "equity", "cashBal", "qty", "quantity",
+                    "position", "availBal", "free", "available",
+                ):
+                    value = item.get(key)
+                    if value in (None, ""):
+                        continue
+                    if isinstance(value, bool) or not math.isfinite(float(value)):
+                        raise ValueError("Invalid position quantity")
             symbol = str(
                 item.get("symbol")
                 or item.get("instId")
@@ -87,6 +113,8 @@ def parse_positions(raw: Any) -> list:
                         break
 
             size = extract_signed_position_qty(item)
+            if not math.isfinite(size):
+                raise ValueError("Invalid position quantity")
             explicit_side = str(
                 item.get("positionSide") or item.get("position_side") or ""
             ).strip().upper()
@@ -201,9 +229,14 @@ def parse_positions(raw: Any) -> list:
                 }
             if available is not None:
                 normalized["available"] = available
+            margin_mode = str(item.get("mgnMode") or item.get("marginMode") or item.get("margin_mode") or "").lower()
+            if margin_mode in ("isolated", "cross", "crossed"):
+                normalized["margin_mode"] = "cross" if margin_mode == "crossed" else margin_mode
             result.append(normalized)
     except Exception as exc:
         logger.warning("Quick Trade position parse failed: %s", exc)
+        if strict:
+            raise
     return result
 
 
