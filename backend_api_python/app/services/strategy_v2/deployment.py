@@ -114,6 +114,7 @@ class StrategyV2DeploymentService:
             execution_mode=execution_mode,
         )
 
+        unavailable_lot_symbols = []
         if execution_mode == "live" and exchange_id == "forthright":
             from app.services.exchange_execution import resolve_exchange_config
             from app.services.live_trading.factory import create_client
@@ -124,8 +125,10 @@ class StrategyV2DeploymentService:
             client = None
             try:
                 client = create_client(account_config)
-                for instrument in live_instruments or (manifest.metadata().get("universe") or {}).get("instruments", []):
-                    client.validate_instrument(instrument["symbol"], instrument["market"])
+                instruments = live_instruments if live_instruments is not None else (
+                    manifest.metadata().get("universe") or {}
+                ).get("instruments", [])
+                unavailable_lot_symbols = self._validate_broker_instruments(client, instruments)
                 if manifest.markets == ("Futures",):
                     quote_currency = account_config.get("currency", "USD")
             except (ValueError, RuntimeError, ConnectionError) as exc:
@@ -388,7 +391,30 @@ class StrategyV2DeploymentService:
                 deployment_id = int(cur.lastrowid or 0)
             db.commit()
             cur.close()
+        if unavailable_lot_symbols:
+            from app.utils.strategy_runtime_logs import append_strategy_log
+
+            append_strategy_log(
+                deployment_id, "warning",
+                "brokerAccounts.forthright.lotUnavailable:"
+                f"symbols={','.join(unavailable_lot_symbols)}",
+            )
         return deployment_id
+
+    @staticmethod
+    def _validate_broker_instruments(client, instruments):
+        unavailable = []
+        for instrument in instruments:
+            try:
+                client.validate_instrument(instrument["symbol"], instrument["market"])
+            except ValueError as exc:
+                if (len(instruments) <= 1 or instrument["market"] != "HKStock"
+                        or str(exc) != "brokerAccounts.forthright.lotUnavailable"):
+                    raise
+                unavailable.append(instrument["symbol"])
+        if unavailable and len(unavailable) == len(instruments):
+            raise ValueError("brokerAccounts.forthright.lotUnavailable")
+        return unavailable
 
     @staticmethod
     def _object(value: Any) -> dict[str, Any]:

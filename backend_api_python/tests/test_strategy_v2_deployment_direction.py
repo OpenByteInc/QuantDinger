@@ -129,7 +129,8 @@ def test_forthright_futures_deployment_validates_contract_and_persists_currency(
     assert calls == []
 
 
-def test_hk_stock_connect_deployment_uses_canonical_pool_members(monkeypatch):
+@pytest.mark.parametrize("missing_member", [False, True])
+def test_hk_stock_connect_deployment_uses_canonical_pool_members(monkeypatch, missing_member):
     from types import SimpleNamespace
     from app.services import exchange_execution
     from app.services.live_trading import factory
@@ -153,9 +154,12 @@ def on_rebalance(context, data):
     monkeypatch.setattr(deployment, "is_live_trading_enabled", lambda: True)
     monkeypatch.setattr(deployment, "is_trading_venue_enabled", lambda value: True)
     monkeypatch.setattr(StrategyV2DeploymentService, "_credential_exchange", staticmethod(lambda *a: "forthright"))
+    members = [{"market": "HKStock", "symbol": "00700"}]
+    if missing_member:
+        members.append({"market": "HKStock", "symbol": "02947"})
     universe = SimpleNamespace(
         list_universes=lambda user_id: [{"id": 7, "code": "hk_stock_connect"}],
-        candidate_members=lambda *args, **kwargs: [{"market": "HKStock", "symbol": "00700"}],
+        candidate_members=lambda *args, **kwargs: members,
     )
     monkeypatch.setattr("app.services.strategy_v2.service.get_universe_service", lambda: universe)
     monkeypatch.setattr(exchange_execution, "resolve_exchange_config", lambda *a, **k: {"currency": "HKD"})
@@ -163,14 +167,26 @@ def on_rebalance(context, data):
     client.is_futures = False
     client.strategy_units = True
     checked = []
-    monkeypatch.setattr(hk_board_lots, "board_lot_rule", lambda symbol: checked.append(symbol) or {"lot_size": 100})
+    def rule(symbol):
+        checked.append(symbol)
+        if symbol == "02947":
+            raise ValueError("brokerAccounts.forthright.lotUnavailable")
+        return {"lot_size": 100}
+    monkeypatch.setattr(hk_board_lots, "board_lot_rule", rule)
+    logs = []
+    monkeypatch.setattr("app.utils.strategy_runtime_logs.append_strategy_log", lambda *args: logs.append(args))
     monkeypatch.setattr(client, "disconnect", lambda: None)
     monkeypatch.setattr(factory, "create_client", lambda *args: client)
     strategy_id = StrategyV2DeploymentService().save(user_id=7, payload={
         **_payload("long_only"), "executionMode": "live", "credentialId": 8,
     })
     assert strategy_id == 41
-    assert checked == ["00700"]
+    assert checked == (["00700", "02947"] if missing_member else ["00700"])
+    if missing_member:
+        assert logs[0][:2] == (41, "warning")
+        assert "02947.HK" in logs[0][2]
+    else:
+        assert not logs
     trading_config = json.loads(cursor.params[-2])
     assert trading_config["strategy_manifest"]["universe"]["reference"] == "POOL:hk_stock_connect"
 

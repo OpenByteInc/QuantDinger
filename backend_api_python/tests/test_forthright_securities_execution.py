@@ -79,6 +79,46 @@ def test_worker_submits_forthright_stock_wire_order_without_changing_other_broke
     assert sent[0]['exchange_id'] == 'forthright'
 
 
+@pytest.mark.parametrize('cancel_requested', [False, True])
+@pytest.mark.parametrize('broker_status', ['5', '6'])
+@pytest.mark.parametrize('broker_message', ['', 'System Cancel', 'System Cancel\napi_key=private-value'])
+def test_cancelled_orders_report_confirmed_status_without_inventing_cause(
+    monkeypatch, cancel_requested, broker_status, broker_message,
+):
+    client = object.__new__(ForthrightClient)
+    client.is_futures = False
+    wire = {'order_id': 'F1', 'exchange_code': 'HK', 'product_code': '00780',
+            'order_status': broker_status, 'order_qty': 800, 'last_qty': 0, 'last_amt': 0, 'side': 'B',
+            'message': broker_message, 'external_error_code': 107 if broker_message else 0}
+    monkeypatch.setattr(client, 'get_order_status', lambda _: client._result(client._order(wire)))
+    config = {'exchange_id': 'forthright', 'credential_id': 18}
+    monkeypatch.setattr(worker_module, 'load_strategy_configs', lambda _: {'user_id': 1, 'exchange_config': config})
+    monkeypatch.setattr(worker_module, 'resolve_exchange_config', lambda *a, **kw: config)
+    monkeypatch.setattr(worker_module, 'create_client', lambda _: client)
+    monkeypatch.setattr(worker_module, 'dispatch_requested_cancel', lambda *a: None)
+    logs = []
+    monkeypatch.setattr(worker_module, 'append_strategy_log', lambda *a: logs.append(a))
+    row = {'id': 42, 'strategy_id': 3, 'status': 'sent', 'exchange_id': 'forthright', 'exchange_order_id': 'F1',
+           'payload_json': json.dumps({'symbol': '00780.HK', 'strategy_cancel_requested': cancel_requested})}
+    worker = object.__new__(worker_module.PendingOrderWorker)
+    worker._claim_alpaca_sent_order = lambda _: row.copy()
+    worker._update_alpaca_sent_order_snapshot = lambda **kw: row.update(kw)
+    worker._sync_one_alpaca_sent_order(row)
+    worker._sync_one_alpaca_sent_order(row)
+    assert row['status'] == 'cancelled'
+    assert len(logs) == 1
+    assert 'exchange=forthright' in logs[0][2]
+    assert 'status=cancelled, filled=0.0' in logs[0][2]
+    assert f'cancel_requested={cancel_requested}' in logs[0][2]
+    if broker_message:
+        assert 'System Cancel' in logs[0][2]
+        assert '"external_error_code": "107"' in logs[0][2]
+    else:
+        assert 'System Cancel' not in logs[0][2]
+    assert 'private-value' not in logs[0][2]
+    assert '\n' not in logs[0][2]
+
+
 @pytest.mark.parametrize('market,symbol', [('USStock', 'AAPL'), ('HKStock', '00700.HK')])
 def test_worker_rejects_closed_session_before_connecting_to_any_broker(monkeypatch, market, symbol):
     worker = object.__new__(worker_module.PendingOrderWorker)
