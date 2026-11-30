@@ -12,6 +12,45 @@ from app.services.live_trading.bybit import BybitClient
 from app.services.live_trading.binance import BinanceFuturesClient
 from app.services.live_trading.gate import GateUsdtFuturesClient
 from app.services.live_trading.okx import OkxClient
+from app.services.live_trading.bitget import BitgetMixClient
+from app.services.live_trading.bitget_classic import BitgetClassicMixClient
+
+
+@pytest.mark.parametrize("client_type", [BitgetMixClient, BitgetClassicMixClient])
+def test_bitget_reapplies_leverage_when_returning_to_previous_setting(client_type):
+    client = client_type.__new__(client_type)
+    client._lev_cache = {}
+    client.get_contract = lambda **kwargs: {"maxLeverage": "100"}
+    applied = []
+
+    def signed_request(method, path, *, json_body):
+        applied.append(int(json_body["leverage"]))
+        return {"code": "00000", "data": {"longLeverage": json_body["leverage"]}}
+
+    client._signed_request = signed_request
+    for leverage in (5, 10, 5):
+        assert client.set_leverage(symbol="BTC/USDT", leverage=leverage)
+    assert applied == [5, 10, 5]
+
+
+def test_okx_rechecks_actual_leverage_after_previous_success():
+    client = OkxClient.__new__(OkxClient)
+    client._lev_cache = {}
+    actual = {"leverage": 1}
+    applied = []
+    client._read_configured_leverage = lambda **kwargs: actual["leverage"]
+
+    def signed_request(method, path, *, json_body):
+        actual["leverage"] = int(json_body["lever"])
+        applied.append(actual["leverage"])
+        return {"data": [{"lever": json_body["lever"]}]}
+
+    client._signed_request = signed_request
+    for leverage in (5, 10, 5):
+        assert client.set_leverage(inst_id="BTC-USDT-SWAP", lever=leverage, pos_side="net")
+    actual["leverage"] = 20
+    assert client.set_leverage(inst_id="BTC-USDT-SWAP", lever=5, pos_side="net")
+    assert applied == [5, 10, 5, 5]
 
 
 def test_okx_spot_account_mode_is_rejected_before_leverage_change():

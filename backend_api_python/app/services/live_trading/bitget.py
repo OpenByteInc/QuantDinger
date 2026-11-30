@@ -792,11 +792,6 @@ class BitgetMixClient(BaseRestClient):
 
         cache_key = f"{pt}:{sym}:{mc}:{mm}:{hs}:{lv}"
         now = time.time()
-        cached = self._lev_cache.get(cache_key)
-        if cached:
-            ts, ok = cached
-            if ok and (now - float(ts or 0.0)) <= float(self._lev_cache_ttl_sec or 60.0):
-                return True
 
         body: Dict[str, Any] = {
             "symbol": sym,

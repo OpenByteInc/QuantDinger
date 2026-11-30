@@ -157,7 +157,10 @@ def verify_full_market_close(
     tolerance = max(1e-12, requested * 1e-9)
     complete = remaining <= tolerance
     terminal = status in {"filled", "cancelled"}
-    retry = min(remaining, requested) if not complete and terminal else 0.0
+    # Position snapshots can lag fills or include a concurrent new opening.
+    # Never retry quantity already confirmed filled by this close order.
+    unfilled = max(0.0, requested - filled)
+    retry = min(remaining, unfilled) if not complete and terminal else 0.0
     return {
         "remaining_size": remaining,
         "close_complete": complete,
