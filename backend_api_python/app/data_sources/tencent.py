@@ -11,6 +11,7 @@ This is used as a stable alternative when Yahoo/yfinance gets rate-limited.
 from __future__ import annotations
 
 from datetime import datetime
+import re
 from typing import Any, Dict, List, Optional
 
 import requests
@@ -70,6 +71,36 @@ def normalize_hk_code(symbol: str) -> str:
 
 def _lower_code(code: str) -> str:
     return (code or "").strip().lower()
+
+
+def fetch_quotes(codes: List[str], timeout: int = 5) -> Dict[str, List[str]]:
+    """Fetch one bounded batch, matching responses by code rather than order.
+
+    The caller retries missing quotes on its next cycle instead of expanding a
+    failed batch into hundreds of individual requests.
+    """
+    requested = list(dict.fromkeys(_lower_code(code) for code in codes if code))
+    if not requested:
+        return {}
+    if len(requested) > 100 or any(not re.fullmatch(r"hk\d{5}", code) for code in requested):
+        raise ValueError("Expected at most 100 canonical HK quote codes")
+    assert_fd_available("Tencent quote batch")
+    get_tencent_limiter().wait()
+    with requests.get(
+        "https://qt.gtimg.cn/q=" + ",".join(requested),
+        headers=get_request_headers(referer="https://qt.gtimg.cn/"),
+        timeout=timeout,
+    ) as resp:
+        resp.raise_for_status()
+        resp.encoding = "gbk"
+        text = resp.text or ""
+    output = {}
+    for match in re.finditer(r'v_(hk\d{5})="([^"\r\n]*)"', text):
+        code, payload = match.groups()
+        parts = payload.split("~")
+        if code in requested and len(parts) > 5 and parts[2] == code[2:]:
+            output[code.upper()] = parts
+    return output
 
 
 @retry_with_backoff(max_attempts=3, base_delay=1.2, max_delay=8.0, exceptions=(Exception,))
@@ -133,10 +164,14 @@ def parse_quote_to_ticker(parts: List[str]) -> Dict[str, Any]:
     # Indices are not fully consistent across markets; keep conservative.
     high = _f(33, last_) if len(parts) > 33 else last_
     low = _f(34, last_) if len(parts) > 34 else last_
-    try:
-        observed = datetime.strptime(parts[30], "%Y%m%d%H%M%S")
-    except (IndexError, TypeError, ValueError):
-        observed = None
+    observed = None
+    raw_time = str(parts[30] or "").strip() if len(parts) > 30 else ""
+    for fmt in ("%Y%m%d%H%M%S", "%Y/%m/%d %H:%M:%S", "%Y-%m-%d %H:%M:%S"):
+        try:
+            observed = datetime.strptime(raw_time, fmt)
+            break
+        except ValueError:
+            continue
 
     return {
         "symbol": symbol,
