@@ -7,6 +7,7 @@ import csv
 import io
 import json
 import logging
+import math
 import sys
 from datetime import date
 from functools import lru_cache
@@ -49,6 +50,16 @@ HK_HSI_SERIES = {
     "hk_hsi": ("hsi", "00001.00"),
     "hk_tech30": ("hstech", "02083.00"),
     "hk_china_enterprises50": ("hscei", "00014.00"),
+    "hk_hsi_finance": ("hsi", "00001.01"),
+    "hk_hsi_utilities": ("hsi", "00001.02"),
+    "hk_hsi_properties": ("hsi", "00001.03"),
+    "hk_hsi_commerce_industry": ("hsi", "00001.04"),
+}
+
+CRYPTO_RANKED_UNIVERSES = {
+    "crypto_market_cap20": ("market_cap_usd", 20),
+    "crypto_market_cap50": ("market_cap_usd", 50),
+    "crypto_top100_volume30": ("total_volume_usd", 30),
 }
 
 US_SECTOR_UNIVERSES = {
@@ -90,9 +101,15 @@ EXPECTED_MEMBER_COUNTS = {
     "sp600": (595, 610),
     "russell1000": (950, 1050),
     "crypto_top100": (95, 100),
+    "crypto_btc_eth": (2, 2),
+    **{code: (limit, limit) for code, (_, limit) in CRYPTO_RANKED_UNIVERSES.items()},
     "hk_hsi": (80, 110),
     "hk_tech30": (30, 30),
     "hk_china_enterprises50": (50, 50),
+    "hk_hsi_finance": (1, 110),
+    "hk_hsi_utilities": (1, 110),
+    "hk_hsi_properties": (1, 110),
+    "hk_hsi_commerce_industry": (1, 110),
     "hk_stock_connect": (500, 900),
     "hk_etf": (1, 1000),
     "us_etf": (1, 1000),
@@ -197,6 +214,9 @@ def load_universe_members(code: str, cache: dict[str, list[dict]] | None = None)
     if code in US_SECTOR_UNIVERSES:
         base_members = load_universe_members("sp500", member_cache)
         members = _filter_sp500_sector(base_members, US_SECTOR_UNIVERSES[code])
+    elif code in CRYPTO_RANKED_UNIVERSES:
+        base_members = load_universe_members("crypto_top100", member_cache)
+        members = _rank_crypto_members(base_members, *CRYPTO_RANKED_UNIVERSES[code])
     else:
         loader = LOADERS.get(code)
         if loader is None:
@@ -327,6 +347,19 @@ def _parse_hsi_constituent_payload(payload: dict, index_code: str, series_code: 
                 "source_timestamp": item.get("dateTime") or "",
             },
         })
+    counts = list(data.get("numOfConsList") or []) if isinstance(data, dict) else []
+    while counts:
+        entry = counts.pop()
+        counts.extend(entry.get("subIndexes") or [])
+        if entry.get("indexCode") == index_code:
+            expected = int(entry.get("count") or 0)
+            actual = len({row["symbol"] for row in rows})
+            if expected <= 0 or actual != expected:
+                raise RuntimeError(f"incomplete HSI constituents for {index_code}: {actual}/{expected}")
+            break
+    else:
+        if index_code in {"00001.01", "00001.02", "00001.03", "00001.04"}:
+            raise RuntimeError(f"missing HSI constituent count for {index_code}")
     return rows
 
 
@@ -475,6 +508,40 @@ def csi(code: str, index_code: str) -> list[dict]:
     return rows
 
 
+def crypto_btc_eth() -> list[dict]:
+    return [
+        {"market": "Crypto", "symbol": symbol, "name": name, "rank": rank,
+         "metadata": {"selection": "fixed_btc_eth", "coingecko_id": coin_id}}
+        for rank, (symbol, name, coin_id) in enumerate([
+            ("BTC/USDT", "Bitcoin", "bitcoin"),
+            ("ETH/USDT", "Ethereum", "ethereum"),
+        ], start=1)
+    ]
+
+
+def _rank_crypto_members(members: list[dict], metric: str, limit: int) -> list[dict]:
+    eligible = {}
+    for item in members:
+        symbol = str(item.get("symbol") or "").strip().upper()
+        if not symbol.endswith("/USDT") or symbol in {"/USDT", "USDT/USDT"}:
+            continue
+        try:
+            value = float((item.get("metadata") or {}).get(metric) or 0)
+        except (TypeError, ValueError):
+            continue
+        if math.isfinite(value) and value > 0 and symbol not in eligible:
+            eligible[symbol] = (value, item)
+    ranked = sorted(eligible.items(), key=lambda pair: (-pair[1][0], pair[0]))[:limit]
+    if len(ranked) != limit:
+        raise RuntimeError(f"insufficient crypto ranking data for {metric}: {len(ranked)}/{limit}")
+    return [
+        {**item, "symbol": symbol, "rank": rank, "metadata": {
+            **(item.get("metadata") or {}), "derived_from": "crypto_top100", "ranking_metric": metric,
+        }}
+        for rank, (symbol, (_, item)) in enumerate(ranked, start=1)
+    ]
+
+
 def crypto_top100() -> list[dict]:
     response = requests.get(
         COINGECKO_URL,
@@ -563,6 +630,11 @@ LOADERS = {
     "csi800": lambda: csi("csi800", "000906"),
     "sse50": lambda: csi("sse50", "000016"),
     "crypto_top100": crypto_top100,
+    "crypto_btc_eth": crypto_btc_eth,
+    **{
+        code: (lambda metric=metric, limit=limit: _rank_crypto_members(crypto_top100(), metric, limit))
+        for code, (metric, limit) in CRYPTO_RANKED_UNIVERSES.items()
+    },
     "hk_stock_connect": hk_stock_connect,
     "hk_etf": lambda: symbol_master_etfs("HKStock"),
     "us_etf": lambda: symbol_master_etfs("USStock"),
@@ -589,6 +661,12 @@ SOURCE_METADATA = {
     "csi800": {"url": "https://www.csindex.com.cn/", "adapter": "AKShare index_stock_cons_weight_csindex", "snapshot_only": True},
     "sse50": {"url": "https://www.csindex.com.cn/", "adapter": "AKShare index_stock_cons_weight_csindex", "snapshot_only": True},
     "crypto_top100": {"url": COINGECKO_URL, "snapshot_only": True},
+    "crypto_btc_eth": {"selection": "fixed_btc_eth", "snapshot_only": True},
+    **{
+        code: {"url": COINGECKO_URL, "derived_from": "crypto_top100", "ranking_metric": metric,
+               "limit": limit, "excluded_symbols": ["USDT/USDT"], "snapshot_only": True}
+        for code, (metric, limit) in CRYPTO_RANKED_UNIVERSES.items()
+    },
     "hk_stock_connect": {
         "urls": [SSE_HK_CONNECT_URL, SZSE_HK_CONNECT_URL],
         "publisher": "Shanghai Stock Exchange / Shenzhen Stock Exchange",
