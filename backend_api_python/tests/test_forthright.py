@@ -28,6 +28,44 @@ def client(config, monkeypatch):
     return ForthrightClient(config)
 
 
+@pytest.mark.parametrize('exchange,quantity,cost,price,expected', [
+    ('HK', 100, 353.1, 359.2, 610),
+    ('US', .0706, 58.610125, 59.125, .036350175),
+    ('US', -.0706, 58.610125, 59.125, -.036350175),
+    ('US', 10, 59, 59, 0),
+    ('US', 10, None, 59, None),
+    ('US', 10, 0, 59, None),
+    ('US', 10, 59, None, None),
+    ('US', 10, 59, 0, None),
+    ('US', 10, 59, 'NaN', None),
+    ('US', 10, 59, 'invalid', None),
+])
+def test_stock_position_pnl_uses_signed_shares_and_available_average_cost(
+    client, monkeypatch, exchange, quantity, cost, price, expected,
+):
+    monkeypatch.setattr(client, '_query', lambda _: [{
+        'exchange_code': exchange, 'product_code': '00700' if exchange == 'HK' else 'INTC',
+        'quality': quantity, 'avg_buying_price': cost, 'price': price,
+        'pnl_cost': 1, 'is_valid_pnl_cost': 1,
+    }])
+    row = client.get_positions()[0]
+    if expected is None:
+        assert row['unrealized_pnl'] is None
+    else:
+        assert row['unrealized_pnl'] == pytest.approx(expected)
+
+
+@pytest.mark.parametrize('quantity', [.0706, 10.0706])
+def test_us_fractional_sell_preserves_four_decimal_shares(client, monkeypatch, quantity):
+    calls = []
+    monkeypatch.setattr(client, '_trade', lambda method, **payload: calls.append(payload) or {'order_id': 'F1'})
+    result = client.place_market_order(symbol='INTC', side='sell', quantity=quantity,
+                                       market_type='USStock', reference_price=59.1)
+    assert result.success
+    assert calls[0]['order_qty'] == quantity
+    assert calls[0]['side'] == 'S'
+
+
 def test_official_signature_vector(client):
     client.base_url = "https://openapi.example"
     headers = client._headers("/account/list", b"{}", created=1700000000,
@@ -546,6 +584,24 @@ def test_error_details_redact_request_secrets(client):
     result = {"status": 10000, "info": f"{client.config.private_key} {client.config.trade_password} {client.config.app_id} 4321"}
     details = client._error_details(result, SimpleNamespace(status_code=200), {}, {"sms_code": "4321"})
     assert all(value not in details["message"] for value in [client.config.private_key, client.config.trade_password, client.config.app_id, "4321"])
+
+
+def test_order_rejection_logs_sanitized_broker_reason_without_retry(client, monkeypatch, caplog):
+    result = {'status': 10022, 'info': (
+        f'Selling restricted\n{client.config.private_key} {client.config.trade_password} '
+        f'{client.config.app_id} {client.account_id}'
+    )}
+    calls = []
+    response = SimpleNamespace(ok=True, status_code=200, json=lambda: result)
+    monkeypatch.setattr(client.session, 'post', lambda *a, **kw: calls.append(kw) or response)
+    with pytest.raises(BrokerApiError):
+        client._post('/stock/trade/place_order', {'trade_account': client.account_id})
+    assert len(calls) == 1
+    message = caplog.records[-1].getMessage()
+    assert 'code=10022' in message and 'Selling restricted' in message
+    assert '\n' not in message
+    for secret in (client.config.private_key, client.config.trade_password, client.config.app_id, client.account_id):
+        assert secret not in message
 
 
 def test_success_snapshot_never_uses_guessed_encoding(client):
