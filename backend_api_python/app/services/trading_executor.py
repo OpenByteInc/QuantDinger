@@ -1573,14 +1573,18 @@ class TradingExecutor:
                                 )
                             )
                             if daily_policy:
+                                daily_quotes_available = any(
+                                    str(member["key"]) in active_prices for member in daily_members
+                                )
                                 wait_reason = daily_signal_wait_reason(
                                     daily_members, active_prices, last_price_seen_at,
                                     clock=time.monotonic(), max_age=price_stale_after,
                                     quotes=equity_quotes, now=pd.Timestamp.now(tz="UTC"),
                                     execution_mode=execution_mode,
+                                    skip_unavailable=True,
                                 )
                                 if wait_reason:
-                                    signal_data_error = "marketData.incomplete_market_data"
+                                    signal_data_error = "" if daily_quotes_available else "marketData.incomplete_market_data"
                                     if not daily_wait_reason or time.monotonic() - daily_wait_logged_at >= 60:
                                         append_strategy_log(strategy_id, "warning", wait_reason)
                                         daily_wait_logged_at = time.monotonic()
@@ -1596,7 +1600,7 @@ class TradingExecutor:
                                         signal_session,
                                         daily_policy[0],
                                     )
-                                    and not wait_reason
+                                    and daily_quotes_available
                                 )
                             if frame_advanced or schedule_due:
                                 begin_signal_cycle = getattr(
@@ -1624,6 +1628,22 @@ class TradingExecutor:
                                     ) not in protected
                                 ]
                                 if daily_policy:
+                                    skipped_intents = [
+                                        intent for intent in intents if str(intent.symbol) not in active_prices
+                                    ]
+                                    intents = [intent for intent in intents if str(intent.symbol) in active_prices]
+                                    if skipped_intents:
+                                        session.context.update_order_statuses({
+                                            intent.client_order_id: {
+                                                "client_order_id": intent.client_order_id,
+                                                "status": "rejected",
+                                                "reason": "marketData.incomplete_market_data",
+                                            }
+                                            for intent in skipped_intents if intent.client_order_id
+                                        })
+                                        append_strategy_log(strategy_id, "warning",
+                                            f"Daily signal skipped {len(skipped_intents)} order intent(s) without fresh quotes: "
+                                            + ", ".join(sorted({str(intent.symbol) for intent in skipped_intents})[:10]))
                                     append_strategy_log(strategy_id, "info",
                                         f"Daily signal evaluated: session={signal_session.date()}, "
                                         f"instruments={len(daily_members)}, intents={len(intents)}, "
