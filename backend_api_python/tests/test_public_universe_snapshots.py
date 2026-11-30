@@ -2,6 +2,7 @@ import json
 from pathlib import Path
 
 import pandas as pd
+import pytest
 
 from scripts import refresh_public_universe_snapshots as snapshots
 
@@ -66,6 +67,52 @@ def test_hsi_api_parser_uses_requested_parent_index_and_normalizes_codes():
     assert rows[0]["metadata"]["source_timestamp"] == "2026-10-23 16:08:30"
 
 
+@pytest.mark.parametrize("code,index_code", [
+    ("hk_hsi_finance", "00001.01"),
+    ("hk_hsi_utilities", "00001.02"),
+    ("hk_hsi_properties", "00001.03"),
+    ("hk_hsi_commerce_industry", "00001.04"),
+])
+def test_hsi_sector_loaders_select_only_their_official_constituents(monkeypatch, code, index_code):
+    payload = {"data": {
+        "numOfConsList": [{"indexCode": "00001.00", "count": 2, "subIndexes": [
+            {"indexCode": index_code, "count": 1},
+        ]}],
+        "viewConsDetail": {
+            "00001.00": [{"stockCode": "5"}, {"stockCode": "700"}],
+            index_code: [{"stockCode": "5", "stockName": "HSBC"}],
+        },
+    }}
+
+    class Response:
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return payload
+
+    monkeypatch.setattr(snapshots, "_resilient_get", lambda *args, **kwargs: Response())
+    rows = snapshots.load_universe_members(code)
+    assert [row["symbol"] for row in rows] == ["00005"]
+    assert rows[0]["metadata"]["index_code"] == index_code
+    assert snapshots.SOURCE_METADATA[code]["snapshot_only"] is True
+
+
+@pytest.mark.parametrize("members", [[], [{"stockCode": "5"}], [{"stockCode": "5"}, {"stockCode": "5"}]])
+def test_hsi_sector_rejects_incomplete_or_duplicate_constituents(members):
+    payload = {"data": {
+        "numOfConsList": [{"indexCode": "00001.01", "count": 2}],
+        "viewConsDetail": {"00001.01": members},
+    }}
+    with pytest.raises(RuntimeError, match="incomplete HSI constituents"):
+        snapshots._parse_hsi_constituent_payload(payload, "00001.01", "hsi")
+
+
+def test_hsi_sector_requires_official_count():
+    with pytest.raises(RuntimeError, match="missing HSI constituent count"):
+        snapshots._parse_hsi_constituent_payload({"data": {}}, "00001.01", "hsi")
+
+
 def test_sse_hk_stock_connect_parser_normalizes_codes():
     rows = snapshots._parse_sse_hk_stock_connect_payload({"pageHelp": {"data": [
         {"SECURITY_CODE": "700", "ABBR_CN": "Tencent", "ABBR_EN": "TENCENT"},
@@ -75,6 +122,48 @@ def test_sse_hk_stock_connect_parser_normalizes_codes():
 
     assert [row["symbol"] for row in rows] == ["00700", "09988"]
     assert rows[0]["metadata"]["source"] == "sse_hk_stock_connect_official"
+
+
+def test_crypto_ranked_pools_share_one_collection_and_rank_by_their_metric(monkeypatch):
+    calls = []
+    members = [{"market": "Crypto", "symbol": f"C{index:03d}/USDT", "rank": index,
+                "metadata": {"market_cap_usd": 101 - index, "total_volume_usd": index}}
+               for index in range(1, 101)]
+
+    def load():
+        calls.append(True)
+        return members
+
+    monkeypatch.setitem(snapshots.LOADERS, "crypto_top100", load)
+    cache = {}
+    cap20 = snapshots.load_universe_members("crypto_market_cap20", cache)
+    cap50 = snapshots.load_universe_members("crypto_market_cap50", cache)
+    volume30 = snapshots.load_universe_members("crypto_top100_volume30", cache)
+    assert len(calls) == 1
+    assert len(cap20) == 20 and len(cap50) == 50 and len(volume30) == 30
+    assert cap20[0]["symbol"] == "C001/USDT"
+    assert volume30[0]["symbol"] == "C100/USDT"
+    assert volume30[0]["rank"] == 1
+    assert members[-1]["rank"] == 100
+
+
+def test_crypto_rankings_exclude_invalid_metrics_duplicate_symbols_and_self_pairs():
+    members = [{"symbol": symbol, "metadata": {"total_volume_usd": value}}
+               for symbol, value in [("USDT/USDT", 1000), ("BTC/USDT", 100),
+                                     ("BTC/USDT", 99), ("ETH/USDT", 50),
+                                     ("BAD/USDT", "nan"), ("BAD2/USDT", "inf"),
+                                     ("BAD3/USDT", -1), ("BAD4/USDT", "invalid")]]
+    assert [item["symbol"] for item in snapshots._rank_crypto_members(members, "total_volume_usd", 2)] == ["BTC/USDT", "ETH/USDT"]
+    with pytest.raises(RuntimeError, match="insufficient crypto ranking"):
+        snapshots._rank_crypto_members(members, "total_volume_usd", 3)
+
+
+def test_crypto_core_is_available_without_a_market_data_request(monkeypatch):
+    def unavailable(*args, **kwargs):
+        raise AssertionError("fixed universe must not request market data")
+
+    monkeypatch.setattr(snapshots.requests, "get", unavailable)
+    assert [item["symbol"] for item in snapshots.load_universe_members("crypto_btc_eth")] == ["BTC/USDT", "ETH/USDT"]
 
 
 def test_szse_hk_stock_connect_parser_normalizes_codes():

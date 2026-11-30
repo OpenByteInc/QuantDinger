@@ -1731,6 +1731,19 @@ ON CONFLICT DO NOTHING;
 INSERT INTO qd_universes
   (code, name, name_i18n_key, market, universe_type, source, source_ref, is_system, status)
 VALUES
+  ('crypto_btc_eth', 'Bitcoin & Ethereum', 'universe.catalog.cryptoBtcEth', 'Crypto', 'manual', 'public_snapshot', 'BTC_ETH', TRUE, 'data_required'),
+  ('crypto_market_cap20', 'Crypto Market Cap Selection 20', 'universe.catalog.cryptoMarketCap20', 'Crypto', 'market_cap', 'public_snapshot', 'COINGECKO_CAP20', TRUE, 'data_required'),
+  ('crypto_market_cap50', 'Crypto Market Cap Selection 50', 'universe.catalog.cryptoMarketCap50', 'Crypto', 'market_cap', 'public_snapshot', 'COINGECKO_CAP50', TRUE, 'data_required'),
+  ('crypto_top100_volume30', 'Crypto Top 100 - Volume Selection 30', 'universe.catalog.cryptoTop100Volume30', 'Crypto', 'market', 'public_snapshot', 'COINGECKO_TOP100_VOLUME30', TRUE, 'data_required'),
+  ('hk_hsi_finance', 'Hang Seng Index - Finance', 'universe.catalog.hkHsiFinance', 'HKStock', 'industry', 'public_snapshot', 'HSI_FINANCE', TRUE, 'data_required'),
+  ('hk_hsi_utilities', 'Hang Seng Index - Utilities', 'universe.catalog.hkHsiUtilities', 'HKStock', 'industry', 'public_snapshot', 'HSI_UTILITIES', TRUE, 'data_required'),
+  ('hk_hsi_properties', 'Hang Seng Index - Properties', 'universe.catalog.hkHsiProperties', 'HKStock', 'industry', 'public_snapshot', 'HSI_PROPERTIES', TRUE, 'data_required'),
+  ('hk_hsi_commerce_industry', 'Hang Seng Index - Commerce & Industry', 'universe.catalog.hkHsiCommerceIndustry', 'HKStock', 'industry', 'public_snapshot', 'HSI_COMMERCE_INDUSTRY', TRUE, 'data_required')
+ON CONFLICT DO NOTHING;
+
+INSERT INTO qd_universes
+  (code, name, name_i18n_key, market, universe_type, source, source_ref, is_system, status)
+VALUES
   ('us_sector_information_technology', 'US Information Technology', 'universe.catalog.usSectorInformationTechnology', 'USStock', 'industry', 'public_snapshot', 'sp500:GICS Sector:Information Technology', TRUE, 'data_required'),
   ('us_sector_health_care', 'US Health Care', 'universe.catalog.usSectorHealthCare', 'USStock', 'industry', 'public_snapshot', 'sp500:GICS Sector:Health Care', TRUE, 'data_required'),
   ('us_sector_financials', 'US Financials', 'universe.catalog.usSectorFinancials', 'USStock', 'industry', 'public_snapshot', 'sp500:GICS Sector:Financials', TRUE, 'data_required'),

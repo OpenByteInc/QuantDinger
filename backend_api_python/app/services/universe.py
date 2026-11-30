@@ -473,8 +473,10 @@ class UniverseService:
                 "us_sector_consumer_staples", "us_sector_energy",
                 "us_sector_utilities", "us_sector_real_estate", "us_sector_materials",
                 "crypto_top100",
+                "crypto_btc_eth", "crypto_market_cap20", "crypto_market_cap50", "crypto_top100_volume30",
                 "hk_etf", "us_etf",
                 "hk_hsi", "hk_tech30", "hk_china_enterprises50", "hk_stock_connect",
+                "hk_hsi_finance", "hk_hsi_utilities", "hk_hsi_properties", "hk_hsi_commerce_industry",
             ],
         }
 

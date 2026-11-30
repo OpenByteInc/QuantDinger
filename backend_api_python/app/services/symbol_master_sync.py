@@ -27,6 +27,15 @@ from app.utils.logger import get_logger
 logger = get_logger(__name__)
 
 
+class EquitySymbolSnapshot(list):
+    """A complete official directory, eligible for scoped retirement on sync."""
+
+    def __init__(self, rows, market, exchanges):
+        super().__init__(rows)
+        self.market = market
+        self.exchanges = tuple(exchanges)
+
+
 @dataclass(frozen=True)
 class SymbolMasterRow:
     market: str
@@ -191,10 +200,11 @@ def fetch_hk_stock_symbols() -> List[SymbolMasterRow]:
 def fetch_hk_stock_symbols_hkex() -> List[SymbolMasterRow]:
     from app.services.market.hk_board_lots import _download, SOURCE
     data = _download()
-    return [SymbolMasterRow("HKStock", row["symbol"], row["name"], "HKEX", row["currency"],
+    rows = [SymbolMasterRow("HKStock", row["symbol"], row["name"], "HKEX", row["currency"],
                             asset_class=row["asset_class"], board_lot=row["board_lot"],
                             rules_as_of=data["as_of"], rules_source=SOURCE)
             for row in data["records"]]
+    return EquitySymbolSnapshot(rows, "HKStock", ("HKEX",))
 
 
 def fetch_hk_stock_symbols_akshare() -> List[SymbolMasterRow]:
@@ -215,8 +225,18 @@ def _fetch_nasdaq_trader_file(url: str) -> List[Dict[str, str]]:
     resp = requests.get(url, timeout=20)
     resp.raise_for_status()
     text = resp.text
-    lines = [line for line in text.splitlines() if line and not line.startswith("File Creation Time")]
-    return list(csv.DictReader(io.StringIO("\n".join(lines)), delimiter="|"))
+    lines = [line for line in text.splitlines() if line.strip()]
+    if not lines or not lines[-1].startswith("File Creation Time"):
+        raise ValueError("Incomplete Nasdaq symbol directory")
+    reader = csv.DictReader(io.StringIO("\n".join(lines[:-1])), delimiter="|")
+    required = {"Security Name", "Test Issue", "ETF"}
+    required.update({"Symbol"} if url.endswith("/nasdaqlisted.txt") else {"ACT Symbol", "Exchange"})
+    if not required.issubset(reader.fieldnames or []):
+        raise ValueError("Invalid Nasdaq symbol directory header")
+    rows = list(reader)
+    if not rows or any(None in row or any(not str(row.get(key) or "").strip() for key in required) for row in rows):
+        raise ValueError("Empty or truncated Nasdaq symbol directory")
+    return rows
 
 
 def fetch_us_stock_symbols() -> List[SymbolMasterRow]:
@@ -242,6 +262,8 @@ def fetch_us_stock_symbols() -> List[SymbolMasterRow]:
             )
 
     other_rows = _fetch_nasdaq_trader_file("https://www.nasdaqtrader.com/dynamic/SymDir/otherlisted.txt")
+    if not nasdaq_rows or not other_rows:
+        raise ValueError("Both US symbol directories must be available")
     exchange_map = {
         "A": "NYSE American",
         "N": "NYSE",
@@ -253,6 +275,8 @@ def fetch_us_stock_symbols() -> List[SymbolMasterRow]:
         symbol = _clean_symbol(item.get("ACT Symbol"))
         name = _clean_text(item.get("Security Name"))
         exchange = exchange_map.get(_clean_symbol(item.get("Exchange")), _clean_symbol(item.get("Exchange")))
+        if exchange not in exchange_map.values():
+            raise ValueError("Unknown exchange in Nasdaq symbol directory")
         test_issue = _clean_symbol(item.get("Test Issue"))
         etf = _clean_symbol(item.get("ETF"))
         if symbol and name and test_issue != "Y":
@@ -267,7 +291,7 @@ def fetch_us_stock_symbols() -> List[SymbolMasterRow]:
                 )
             )
 
-    return _unique_rows(rows)
+    return EquitySymbolSnapshot(_unique_rows(rows), "USStock", ("NASDAQ", *exchange_map.values()))
 
 
 def fetch_crypto_symbols_with_diagnostics():
@@ -857,12 +881,38 @@ FETCHERS = {
 }
 
 
+def _retire_equity_snapshot(cur, rows):
+    if not isinstance(rows, EquitySymbolSnapshot):
+        return
+    if rows.market not in {"HKStock", "USStock"} or not rows.exchanges or any(
+        not row.symbol or not row.name or row.market != rows.market or row.exchange not in rows.exchanges
+        or row.market_type != "spot" or row.instrument_id for row in rows
+    ):
+        raise ValueError("Invalid equity snapshot scope")
+    # Serialize replacement of a market directory across API and scheduled syncs.
+    cur.execute("SELECT pg_advisory_xact_lock(hashtext(?))", (f"symbol-master:{rows.market}",))
+    placeholders = ",".join("?" for _ in rows.exchanges)
+    clause = f"market = ? AND exchange IN ({placeholders}) AND market_type = 'spot' AND instrument_id = ''"
+    params = (rows.market, *rows.exchanges)
+    cur.execute(f"SELECT COUNT(*) AS total FROM qd_market_symbols WHERE {clause} AND is_active = 1", params)
+    previous_count = int(cur.fetchone()["total"])
+    incoming_count = len({(row.symbol, row.exchange) for row in rows})
+    if incoming_count < previous_count * 0.8:
+        raise ValueError("Equity directory shrank by more than 20%; preserving existing catalog")
+    # Upserts reactivate returned identities in the same transaction. Historical
+    # records, pools, positions and trades are never deleted by catalog sync.
+    cur.execute(f"UPDATE qd_market_symbols SET is_active = 0 WHERE {clause}", params)
+
+
 def upsert_symbol_master(rows: Sequence[SymbolMasterRow]) -> int:
     """Upsert rows while preserving curated hot flags and sort order."""
     if not rows:
+        if isinstance(rows, EquitySymbolSnapshot):
+            raise ValueError("Empty equity directory; preserving existing catalog")
         return 0
     with get_db_connection() as db:
         cur = db.cursor()
+        _retire_equity_snapshot(cur, rows)
         count = 0
         crypto_contexts = {(row.exchange, row.market_type) for row in rows if row.market == "Crypto" and row.exchange}
         for exchange_id, market_type in crypto_contexts:

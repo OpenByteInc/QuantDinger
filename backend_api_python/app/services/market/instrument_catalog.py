@@ -9,7 +9,7 @@ def list_instrument_catalog(market, keyword="", page=1, page_size=30):
     keyword = str(keyword).strip()[:80]
     clause = "market = ? AND (symbol ILIKE ? OR name ILIKE ? OR product_meta->>'root' ILIKE ?)"
     params = [market, *([f"%{keyword}%"] * 3)]
-    clause += " AND exchange = 'HKEX'" if market == "HKStock" else " AND product_type = 'futures' AND product_meta ? 'expiry'"
+    clause += " AND exchange = 'HKEX' AND is_active = 1" if market == "HKStock" else " AND product_type = 'futures' AND product_meta ? 'expiry'"
     # Use jsonb_exists because the database wrapper rewrites question-mark placeholders.
     clause = clause.replace("product_meta ? 'expiry'", "jsonb_exists(product_meta, 'expiry')")
     with get_db_connection() as db:

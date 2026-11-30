@@ -92,6 +92,7 @@ from app.services.pending_orders.broker_support import (
     submit_broker_order,
 )
 from app.services.pending_orders.submission_recovery import SubmissionRecoveryMixin
+from app.services.pending_orders.broker_order_status import FINAL_BROKER_STATUSES, broker_queue_status, broker_terminal_notice
 from app.services.pending_orders.claims import claim_pending_order
 from app.services.pending_orders.execution_contract import (
     ExecutionContractError,
@@ -595,14 +596,11 @@ class PendingOrderWorker(
                 f"Broker fill synced: {signal_type} {symbol} filled={delta:.6f} @ {delta_avg:.6f}{_pstr} (exchange={exchange_id})",
             )
 
-        final_statuses = {"filled", "canceled", "cancelled", "rejected", "expired"}
-        new_status = "sent"
-        if status == "filled":
-            new_status = "filled"
-        elif status in ("canceled", "cancelled"):
-            new_status = "cancelled"
-        elif status in ("rejected", "expired"):
-            new_status = "failed"
+        new_status = broker_queue_status(status)
+        terminal_notice = broker_terminal_notice(
+            exchange_id=exchange_id, row=row, payload=payload, raw=result.raw,
+            status=status, filled=cumulative_filled, order_id=order_id,
+        )
 
         self._update_alpaca_sent_order_snapshot(
             order_id=order_id,
@@ -611,10 +609,12 @@ class PendingOrderWorker(
             filled=cumulative_filled,
             avg_price=cumulative_avg,
             exchange_response_json=raw_json,
-            final=status in final_statuses,
+            final=status in FINAL_BROKER_STATUSES,
             fee_status=fee_status,
             fee_source="rest" if fee_status in {"actual", "actual_zero"} else "",
         )
+        if terminal_notice:
+            append_strategy_log(strategy_id, *terminal_notice)
 
     def _sync_live_sent_orders(self, limit: int = 50) -> None:
         """Reconcile submitted crypto orders, including durable resting limits."""
@@ -2665,7 +2665,7 @@ class PendingOrderWorker(
         order_id: int,
         order_row: Dict[str, Any],
         payload: Dict[str, Any],
-        client,  # AlpacaClient instance
+        client,
         strategy_id: int,
         exchange_config: Dict[str, Any],
         market_category: str,
@@ -2675,7 +2675,7 @@ class PendingOrderWorker(
         _console_print,
     ) -> None:
         """
-        Execute order via Alpaca for US stocks (USStock) or crypto.
+        Execute orders through the supplied stock broker client.
 
         Supports market/limit orders and Alpaca equity bracket protection.
         """
@@ -2684,6 +2684,7 @@ class PendingOrderWorker(
         amount = float(payload.get("amount") or order_row.get("amount") or 0.0)
         ref_price = float(payload.get("ref_price") or payload.get("price") or order_row.get("price") or 0.0)
 
+        broker_name = str(exchange_id or "alpaca").strip().lower()
         sig = str(signal_type or "").strip().lower()
 
         if sig in ("open_long", "add_long", "close_short", "reduce_short", "close_short_stop", "close_short_profit", "close_short_trailing"):
@@ -2691,14 +2692,12 @@ class PendingOrderWorker(
         elif sig in ("close_long", "reduce_long", "close_long_stop", "close_long_profit", "close_long_trailing", "open_short", "add_short"):
             action = "sell"
         else:
-            self._mark_failed(order_id=order_id, error=f"alpaca_unsupported_signal:{signal_type}")
-            _console_print(f"[worker] Alpaca order rejected: strategy_id={strategy_id} pending_id={order_id} unsupported signal {signal_type}")
-            _notify_live_best_effort(status="failed", error=f"alpaca_unsupported_signal:{signal_type}")
+            self._mark_failed(order_id=order_id, error=f"{broker_name}_unsupported_signal:{signal_type}")
+            _console_print(f"[worker] {broker_name} order rejected: strategy_id={strategy_id} pending_id={order_id} unsupported signal {signal_type}")
+            _notify_live_best_effort(status="failed", error=f"{broker_name}_unsupported_signal:{signal_type}")
             return
 
-        # Decide stock vs crypto leg of the Alpaca account based on the
-        # strategy's market_category (USStock by default).
-        broker_name = str(exchange_id or "alpaca").strip().lower()
+        # Preserve the strategy market when calling the broker adapter.
         mc = (market_category or "USStock").strip()
         market_type_for_client = "crypto" if mc.lower() in ("crypto", "cryptocurrency") else mc
         if market_type_for_client == "crypto" and "short" in sig:
@@ -2737,18 +2736,18 @@ class PendingOrderWorker(
                 if self._is_ambiguous_submit_error(result.message):
                     self._mark_submit_unknown(
                         order_id=order_id,
-                        error=f"alpaca_submit_unknown:{result.message}",
+                        error=f"{broker_name}_submit_unknown:{result.message}",
                     )
                     append_strategy_log(
                         strategy_id,
                         "warning",
-                        f"Alpaca submission outcome unknown; reconciling by client order id ({symbol} {signal_type})",
+                        f"{broker_name} submission outcome unknown; reconciling by client order id ({symbol} {signal_type})",
                     )
                     return
-                self._mark_failed(order_id=order_id, error=f"alpaca_order_failed:{result.message}")
-                _console_print(f"[worker] Alpaca order failed: strategy_id={strategy_id} pending_id={order_id} err={result.message}")
-                _notify_live_best_effort(status="failed", error=f"alpaca_order_failed:{result.message}")
-                append_strategy_log(strategy_id, "error", f"Alpaca order failed ({symbol} {signal_type}): {result.message}")
+                self._mark_failed(order_id=order_id, error=f"{broker_name}_order_failed:{result.message}")
+                _console_print(f"[worker] {broker_name} order failed: strategy_id={strategy_id} pending_id={order_id} err={result.message}")
+                _notify_live_best_effort(status="failed", error=f"{broker_name}_order_failed:{result.message}")
+                append_strategy_log(strategy_id, "error", f"{broker_name} order failed ({symbol} {signal_type}): {result.message}")
                 return
             submission_accepted = True
 
@@ -2780,7 +2779,7 @@ class PendingOrderWorker(
                 client_order_id=str((result.raw or {}).get("client_order_id") or client_order_id),
             )
             _console_print(
-                f"[worker] Alpaca order sent: strategy_id={strategy_id} pending_id={order_id} "
+                f"[worker] {broker_name} order sent: strategy_id={strategy_id} pending_id={order_id} "
                 f"order_id={exchange_order_id} filled={filled} avg={avg_price}"
             )
 
@@ -2808,7 +2807,7 @@ class PendingOrderWorker(
                         fee_source="rest" if abs(float(commission or 0.0)) > 1e-18 else "",
                         raw_fill=result.raw or {},
                     )
-                    logger.info(f"Alpaca record done: pending_id={order_id} strategy_id={strategy_id} symbol={symbol}")
+                    logger.info(f"{broker_name} record done: pending_id={order_id} strategy_id={strategy_id} symbol={symbol}")
                     _pstr = f", profit={profit:.4f}" if profit is not None else ""
                     append_strategy_log(
                         strategy_id, "trade",
@@ -2817,10 +2816,10 @@ class PendingOrderWorker(
                 else:
                     append_strategy_log(
                         strategy_id, "info",
-                        f"Alpaca order submitted: {signal_type} {symbol} status={result.status or 'submitted'}, awaiting fill",
+                        f"{broker_name} order submitted: {signal_type} {symbol} status={result.status or 'submitted'}, awaiting fill",
                     )
             except Exception as e:
-                logger.warning(f"Alpaca record_trade/update_position failed: pending_id={order_id}, err={e}")
+                logger.warning(f"{broker_name} record_trade/update_position failed: pending_id={order_id}, err={e}")
 
             _notify_live_best_effort(
                 status="sent",
@@ -2833,14 +2832,14 @@ class PendingOrderWorker(
         except EquityOrderSessionError as e:
             self._reject_equity_session_order(order_id, strategy_id, str(e))
         except Exception as e:
-            logger.error(f"Alpaca order execution failed: pending_id={order_id}, strategy_id={strategy_id}, err={e}")
+            logger.error(f"{broker_name} order execution failed: pending_id={order_id}, strategy_id={strategy_id}, err={e}")
             if submission_accepted or self._is_ambiguous_submit_error(e):
-                self._mark_submit_unknown(order_id=order_id, error=f"alpaca_submit_unknown:{e}")
+                self._mark_submit_unknown(order_id=order_id, error=f"{broker_name}_submit_unknown:{e}")
             else:
-                self._mark_failed(order_id=order_id, error=f"alpaca_exception:{e}")
-            _console_print(f"[worker] Alpaca order exception: strategy_id={strategy_id} pending_id={order_id} err={e}")
+                self._mark_failed(order_id=order_id, error=f"{broker_name}_exception:{e}")
+            _console_print(f"[worker] {broker_name} order exception: strategy_id={strategy_id} pending_id={order_id} err={e}")
             _notify_live_best_effort(status="failed", error=str(e))
-            append_strategy_log(strategy_id, "error", f"Alpaca order exception ({symbol} {signal_type}): {e}")
+            append_strategy_log(strategy_id, "error", f"{broker_name} order exception ({symbol} {signal_type}): {e}")
 
     def _mark_sent(
         self,

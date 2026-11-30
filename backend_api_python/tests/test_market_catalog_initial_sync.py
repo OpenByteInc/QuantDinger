@@ -110,7 +110,7 @@ def test_catalog_schema_version_is_recorded_for_upgrade_detection(monkeypatch):
     market_catalog_sync._run_sync(17)
 
     assert completed["status"] == "success"
-    assert {item['market_type'] for item in completed['result']['contexts']} == {'HKStock', 'Futures'}
+    assert {item['market_type'] for item in completed['result']['contexts']} == {'HKStock', 'USStock', 'Futures'}
     assert completed["result"]["catalog_schema_version"] == (
         market_catalog_sync.MARKET_CATALOG_SCHEMA_VERSION
     )
