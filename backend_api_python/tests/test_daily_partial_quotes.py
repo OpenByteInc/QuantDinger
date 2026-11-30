@@ -18,7 +18,8 @@ from app.services.strategy_v2.models import InstrumentSpec, StrategyManifest, Su
     ("USStock", ["AAPL", "MSFT"], 15),
 ])
 @pytest.mark.parametrize("unavailable", ["stale", "missing", "unknown", "all", "recovered"])
-def test_daily_partial_quotes_skip_orders_without_blocking_other_members(monkeypatch, market, symbols, hour, unavailable):
+@pytest.mark.parametrize("has_position", [False, True])
+def test_daily_partial_quotes_skip_orders_without_blocking_other_members(monkeypatch, market, symbols, hour, unavailable, has_position):
     now = pd.Timestamp(f"2026-11-25T{hour:02d}:00:00Z")
     tick = [100.0]
 
@@ -80,7 +81,7 @@ def test_daily_partial_quotes_skip_orders_without_blocking_other_members(monkeyp
     monkeypatch.setattr(runtime, "build_runtime_event_bus", Mock(return_value=Mock()))
     executor = runtime.TradingExecutor(external_bar_triggers=False)
     strategy = {"id": 1, "user_id": 1, "execution_mode": "live", "initial_capital": 1000, "market_category": market}
-    positions = {keys[1]: {"amount": 1., "avg_cost": 90., "last_price": 100.}}
+    positions = {keys[1]: {"amount": 1., "avg_cost": 90., "last_price": 100.}} if has_position else {}
     monkeypatch.setattr(executor, "_load_strategy", lambda _: strategy)
     monkeypatch.setattr(executor, "_load_source", lambda _: (1, "fixture"))
     monkeypatch.setattr(executor, "_load_schedule_timezone", lambda _: "UTC")
@@ -112,7 +113,8 @@ def test_daily_partial_quotes_skip_orders_without_blocking_other_members(monkeyp
     assert not executor._last_exit_reason, logs.call_args_list
     executor._mark_stopped.assert_not_called()
     assert session.synchronize_positions.call_args.args[0] == positions
-    assert session.synchronize_positions.call_args.kwargs["available_cash"] == (900 if unavailable == "recovered" else 0)
+    expected_cash = (900 if unavailable == "recovered" else 0) if has_position else 1000
+    assert session.synchronize_positions.call_args.kwargs["available_cash"] == expected_cash
     if unavailable == "all":
         session.process.assert_not_called()
         submit.assert_not_called()
@@ -136,6 +138,8 @@ def test_daily_partial_quotes_skip_orders_without_blocking_other_members(monkeyp
                     for key, value in call.args[0].items()}
         assert statuses["order-1"]["status"] == "rejected"
         assert statuses["order-0"]["status"] == "submitted"
-        assert heartbeat.call_args.kwargs["status"] == "healthy"
+        assert heartbeat.call_args.kwargs["status"] == ("degraded" if has_position else "healthy")
+        assert heartbeat.call_args.kwargs["last_error"] == ("live_price_stale" if has_position else "")
+        assert ("scope=positions" in str(logs.call_args_list)) == has_position
         assert "Daily signal skipping unavailable quotes: 1/2" in str(logs.call_args_list)
         assert "Daily signal skipped 1 order intent(s)" in str(logs.call_args_list)

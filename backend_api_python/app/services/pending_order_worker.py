@@ -92,6 +92,7 @@ from app.services.pending_orders.broker_support import (
     submit_broker_order,
 )
 from app.services.pending_orders.submission_recovery import SubmissionRecoveryMixin
+from app.services.pending_orders.broker_order_status import FINAL_BROKER_STATUSES, broker_queue_status, broker_terminal_notice
 from app.services.pending_orders.claims import claim_pending_order
 from app.services.pending_orders.execution_contract import (
     ExecutionContractError,
@@ -595,17 +596,11 @@ class PendingOrderWorker(
                 f"Broker fill synced: {signal_type} {symbol} filled={delta:.6f} @ {delta_avg:.6f}{_pstr} (exchange={exchange_id})",
             )
 
-        final_statuses = {"filled", "canceled", "cancelled", "rejected", "expired"}
-        report_terminal = status in final_statuses and str(row.get("status") or "") not in {
-            "filled", "failed", "cancelled",
-        }
-        new_status = "sent"
-        if status == "filled":
-            new_status = "filled"
-        elif status in ("canceled", "cancelled"):
-            new_status = "cancelled"
-        elif status in ("rejected", "expired"):
-            new_status = "failed"
+        new_status = broker_queue_status(status)
+        terminal_notice = broker_terminal_notice(
+            exchange_id=exchange_id, row=row, payload=payload, raw=result.raw,
+            status=status, filled=cumulative_filled, order_id=order_id,
+        )
 
         self._update_alpaca_sent_order_snapshot(
             order_id=order_id,
@@ -614,29 +609,12 @@ class PendingOrderWorker(
             filled=cumulative_filled,
             avg_price=cumulative_avg,
             exchange_response_json=raw_json,
-            final=status in final_statuses,
+            final=status in FINAL_BROKER_STATUSES,
             fee_status=fee_status,
             fee_source="rest" if fee_status in {"actual", "actual_zero"} else "",
         )
-        if report_terminal:
-            broker_detail = ""
-            if exchange_id == "forthright":
-                from app.utils.redaction import redact_secrets
-
-                raw = result.raw or {}
-                detail = {
-                    key: " ".join(redact_secrets(raw[key]).split())[:500]
-                    for key in ("external_error_code", "message")
-                    if raw.get(key) is not None and str(raw[key]).strip()
-                }
-                if detail:
-                    broker_detail = f", broker_detail={json.dumps(detail, ensure_ascii=False)}"
-            append_strategy_log(
-                strategy_id, "warning" if new_status == "failed" else "info",
-                f"Broker order status: exchange={exchange_id}, symbol={row.get('symbol') or payload.get('symbol')}, "
-                f"status={status}, filled={cumulative_filled}, pending_id={order_id}, "
-                f"cancel_requested={bool(payload.get('strategy_cancel_requested'))}{broker_detail}",
-            )
+        if terminal_notice:
+            append_strategy_log(strategy_id, *terminal_notice)
 
     def _sync_live_sent_orders(self, limit: int = 50) -> None:
         """Reconcile submitted crypto orders, including durable resting limits."""
