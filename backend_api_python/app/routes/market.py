@@ -235,7 +235,13 @@ def get_symbol_capabilities():
 
 @market_blp.route('/assets/search', methods=['GET'])
 def search_assets():
-    """Search the logical asset catalog used by user watchlists."""
+    """Search the logical asset catalog used by user watchlists.
+
+    Matches codes, source names and active aliases, including Simplified and
+    Traditional Chinese variants. Results retain their catalog asset_id.
+    The name field follows X-App-Lang (or language / Accept-Language), using
+    a stored translation when available; name_original retains the source name.
+    """
     try:
         market = (request.args.get('market') or '').strip()
         keyword = (request.args.get('keyword') or '').strip()
@@ -284,7 +290,11 @@ def asset_capabilities():
 @market_blp.route('/watchlist/get', methods=['GET'])
 @login_required
 def get_watchlist():
-    """Get watchlist for the current user."""
+    """Get watchlist for the current user.
+
+    Names use the same request-language preference as asset search, with the
+    source value in name_original. Saved user_id / asset_id associations are unchanged.
+    """
     try:
         _ensure_watchlist_table()
         from app.services.market.names import request_localized_names

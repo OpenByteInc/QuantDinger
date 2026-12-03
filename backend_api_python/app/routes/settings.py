@@ -2238,6 +2238,13 @@ def sync_market_catalog():
 @login_required
 @admin_required
 def instrument_catalog():
+    """Get instrument specifications.
+
+    Matches codes, source names and active aliases across Simplified and
+    Traditional Chinese. Display names follow X-App-Lang (or language /
+    Accept-Language); name_original retains the catalog source name.
+    Board lots and other trading specifications remain source-defined.
+    """
     from app.services.market.instrument_catalog import list_instrument_catalog
     from app.services.market.names import request_localized_names
     try:

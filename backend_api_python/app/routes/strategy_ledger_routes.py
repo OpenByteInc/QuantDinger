@@ -213,6 +213,14 @@ def _virtual_trades_payload(strategy_id: int, *, leverage: float, market_type: s
 
 
 @strategy_blp.route('/strategies/trades', methods=['GET'])
+@strategy_blp.doc(parameters=[{
+    'in': 'query', 'name': 'group_by', 'schema': {'type': 'string', 'enum': ['order']},
+    'description': (
+        'Optional order grouping before pagination. Non-grid fills with a verified order identity '
+        'are summarized with fill_count and children containing the original executions. '
+        'Omit for the existing per-fill response. Cost summaries always use the original ledger.'
+    ),
+}])
 @login_required
 def get_trades():
     """Get trade records for the current user's strategy."""
