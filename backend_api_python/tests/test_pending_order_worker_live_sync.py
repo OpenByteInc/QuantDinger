@@ -90,7 +90,8 @@ def test_live_sent_sync_persists_only_incremental_partial_fill(monkeypatch):
 
 
 @pytest.mark.parametrize("reported_average", [210.5, 210.500001, 210.499999])
-def test_alpaca_filled_order_backfills_authoritative_zero_fee(monkeypatch, reported_average):
+@pytest.mark.parametrize("previous_filled", [1.0, 0.5, 1.0000000001, 0.99999998])
+def test_alpaca_filled_order_backfills_authoritative_zero_fee(monkeypatch, reported_average, previous_filled):
     class Broker:
         def get_order_status(self, order_id):
             assert order_id == "alpaca-order-41"
@@ -117,7 +118,7 @@ def test_alpaca_filled_order_backfills_authoritative_zero_fee(monkeypatch, repor
         "exchange_id": "alpaca",
         "exchange_order_id": "alpaca-order-41",
         "amount": 1.0,
-        "filled": 1.0,
+        "filled": previous_filled,
         "avg_price": 210.5,
         "payload_json": '{"strategy_id":9,"strategy_run_id":3,"order_intent_id":5,"symbol":"AAPL","signal_type":"open_long"}',
     }
@@ -136,11 +137,20 @@ def test_alpaca_filled_order_backfills_authoritative_zero_fee(monkeypatch, repor
     monkeypatch.setattr(worker_module, "create_client", lambda cfg: Broker())
     monkeypatch.setattr(worker_module, "dispatch_requested_cancel", lambda *args, **kwargs: None)
     monkeypatch.setattr(worker_module, "persist_strategy_fill", lambda **kwargs: persisted.append(kwargs) or (None, None))
-    monkeypatch.setattr(worker_module, "append_strategy_log", lambda *args, **kwargs: None)
+    logs = []
+    monkeypatch.setattr(worker_module, "append_strategy_log", lambda *args, **kwargs: logs.append(args))
 
     worker._sync_one_alpaca_sent_order(row)
 
-    assert persisted[0]["filled"] == 0.0
+    assert persisted[0]["filled"] == pytest.approx(1.0 - previous_filled)
+    fill_logs = [entry[2] for entry in logs if entry[1] == "trade"]
+    if 1.0 - previous_filled > worker_module.ALPACA_FILL_DELTA_EPSILON:
+        assert len(fill_logs) == 1
+        assert "pending_id=41" in fill_logs[0]
+        assert "cumulative_filled=1" in fill_logs[0]
+        assert "filled=0.000000 " not in fill_logs[0]
+    else:
+        assert fill_logs == []
     assert persisted[0]["cumulative_fees"] == {"USD": 0.0}
     assert persisted[0]["cumulative_commission_quote"] == 0.0
     assert persisted[0]["fee_status"] == "actual_zero"

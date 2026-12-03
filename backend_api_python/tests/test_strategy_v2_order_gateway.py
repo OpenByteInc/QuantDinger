@@ -361,3 +361,24 @@ def test_guard_is_shared_across_venues_and_scoped_to_credential(monkeypatch, exc
     assert StrategyV2OrderGateway()._exit_size_retry_deferred(request) is True
     assert cursor.params[-2:] == (exchange_id, 25)
     assert "COALESCE(credential_id, 0) = %s" in cursor.query
+
+
+@pytest.mark.parametrize("error", ["brokerAccounts.forthright.belowBoardLot", "positionOwnership.noStrategyInventory"])
+@pytest.mark.parametrize("age,deferred", [(0, True), (5, True), (59, True), (60, False), (600, False)])
+def test_broker_cap_rechecks_after_cooldown_even_across_restart(monkeypatch, error, age, deferred):
+    cursor = _Cursor(_size_failure(last_error=error, failure_age_seconds=age))
+    monkeypatch.setattr(live_execution, "get_db_connection", lambda: _Db(cursor))
+    for run_id in (42, 43):
+        request = _request("close_long", strategy_run_id=run_id, exchange_id="forthright", credential_id=1177)
+        assert StrategyV2OrderGateway()._exit_size_retry_deferred(request) is deferred
+    assert "NOW() - updated_at" in cursor.query
+    assert cursor.params[-2:] == ("forthright", 1177)
+
+
+def test_broker_cap_does_not_create_forty_new_orders_on_risk_ticks(monkeypatch):
+    cursor = _Cursor(_size_failure(last_error="brokerAccounts.forthright.belowBoardLot", failure_age_seconds=5))
+    monkeypatch.setattr(live_execution, "get_db_connection", lambda: _Db(cursor))
+    monkeypatch.setattr(live_execution, "OrderIntentService", lambda **kw: pytest.fail("must not create intent"))
+    for timestamp in range(40):
+        assert StrategyV2OrderGateway().submit(_request("close_long", signal_timestamp=timestamp)) is None
+    assert not StrategyV2OrderGateway()._exit_size_retry_deferred(_request("close_long", quantity=0.02))

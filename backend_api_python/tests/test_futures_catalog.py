@@ -66,9 +66,10 @@ def test_futures_empty_search_browses_only_unexpired_catalog(monkeypatch):
     assert assets.search_market_assets(market='Futures', keyword='') == []
     assert len(calls) == 1
     assets.search_market_assets(market='Futures', keyword='AUD')
-    assert calls[1][1][1:5] == ('%%', '%%', '%%', 'AUD')
+    assert "s.product_meta::jsonb->>'root' = ?" in calls[1][0]
+    assert calls[1][1][1] == 'AUD'
     assert 'last_trade_date' in calls[0][0] and "AT TIME ZONE 'UTC'" in calls[0][0]
-    assert calls[0][1][1] == '%%'
+    assert '1 = 1' in calls[0][0]
     assert assets.search_market_assets(market='USStock', keyword='') == []
     assert len(calls) == 2
 
@@ -82,7 +83,9 @@ def test_stale_or_root_only_futures_cannot_be_added(monkeypatch, meta):
 
 def test_futures_browse_route_allows_empty_keyword(monkeypatch):
     from app.routes import market
+    from app.services.market import names
     from flask import Flask
     monkeypatch.setattr(market, 'search_market_assets', lambda **kw: [{'asset_id': 12, 'symbol': 'MESZ99'}])
+    monkeypatch.setattr(names, 'request_localized_names', lambda rows: rows)
     with Flask(__name__).test_request_context('/api/market/assets/search?market=Futures'):
         assert market.search_assets().get_json()['data'][0]['asset_id'] == 12

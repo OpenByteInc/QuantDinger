@@ -10,6 +10,7 @@ from __future__ import annotations
 from typing import Dict, List, Optional
 
 from app.utils.logger import get_logger
+from app.services.market.names import normalize_catalog_keyword, search_condition
 
 logger = get_logger(__name__)
 
@@ -87,12 +88,13 @@ def search_symbols(market: str, keyword: str, limit: int = 20) -> List[Dict]:
         List of {market, symbol, name} dicts
     """
     market = (market or '').strip()
-    kw = (keyword or '').strip()
+    kw = normalize_catalog_keyword(market, keyword)
     if not market or not kw:
         return []
     
     pattern = f'%{kw}%'
     prefix_pattern = f'{kw}%'
+    name_clause, name_params = search_condition('s.market', 's.symbol', ['s.name'], kw)
     
     try:
         with _get_db_connection() as db:
@@ -117,17 +119,7 @@ def search_symbols(market: str, keyword: str, limit: int = 20) -> List[Dict]:
                 f"""
                 SELECT market, symbol, name FROM {_SEARCHABLE_SYMBOLS} s
                 WHERE market = ? AND is_active = 1
-                  AND (
-                    UPPER(symbol) LIKE UPPER(?)
-                    OR UPPER(name) LIKE UPPER(?)
-                    OR EXISTS (
-                      SELECT 1 FROM qd_market_symbol_aliases a
-                      WHERE a.market = s.market
-                        AND UPPER(a.symbol) = UPPER(s.symbol)
-                        AND a.is_active = 1
-                        AND UPPER(a.alias) LIKE UPPER(?)
-                    )
-                  )
+                  AND {name_clause}
                 ORDER BY
                   CASE
                     WHEN UPPER(symbol) = UPPER(?) THEN 0
@@ -157,9 +149,7 @@ def search_symbols(market: str, keyword: str, limit: int = 20) -> List[Dict]:
                 """,
                 (
                     market,
-                    pattern,
-                    pattern,
-                    pattern,
+                    *name_params,
                     kw,
                     prefix_pattern,
                     pattern,

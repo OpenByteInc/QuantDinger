@@ -150,6 +150,11 @@ class ForthrightClient(_HttpClient):
         if not response.ok or result.get("status") != 0:
             code = result.get("code", result.get("status", response.status_code))
             details = self._error_details(result, response, decoding, payload)
+            if path.endswith("/place_order"):
+                logging.getLogger(__name__).warning(
+                    "forthright order failed: code=%s http_status=%s reason=%s",
+                    details["code"], details["http_status"], details["message"],
+                )
             if code == 10000:
                 exc = ConnectionError(error_key)
                 exc.broker_details = details
@@ -348,12 +353,26 @@ class ForthrightClient(_HttpClient):
             positions.append({"symbol": symbol, "quantity": qty, "qty": qty,
                               "side": "short" if qty < 0 else "long", "market": market,
                               "avg_entry_price": avg, "current_price": row.get("price"),
-                              "market_value": row.get("market_value"), "unrealized_pnl": None,
+                              "market_value": row.get("market_value"),
+                              "unrealized_pnl": None if self.is_futures else self._stock_unrealized_pnl(row, qty, avg),
                               "currency": row.get("ccy") or ({"HKStock": "HKD", "USStock": "USD"}.get(market)), "raw": row})
             if not self.is_futures and row.get("enable_qty") is not None:
                 available = self._number(row["enable_qty"])
                 positions[-1].update(salable_qty=available, available_qty=available)
         return positions
+
+    @staticmethod
+    def _stock_unrealized_pnl(row, quantity, average):
+        # Use the displayed average cost, not the broker's diluted pnl_cost.
+        try:
+            current = Decimal(str(row.get("price")))
+            cost = Decimal(str(average))
+            if not current.is_finite() or not cost.is_finite() or current <= 0 or cost <= 0:
+                return None
+            pnl = float((current - cost) * Decimal(str(quantity)))
+            return pnl if math.isfinite(pnl) else None
+        except (ValueError, ArithmeticError):
+            return None
 
     @staticmethod
     def _stock_identity(row):

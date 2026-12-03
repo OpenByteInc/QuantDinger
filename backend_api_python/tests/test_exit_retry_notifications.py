@@ -11,7 +11,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from app.services.pending_orders import live_order_support as support
-from app.services.pending_orders.error_classification import exit_size_rejection_kind
+from app.services.pending_orders.error_classification import exit_retry_rejection_kind, exit_size_rejection_kind
 from app.services.pending_orders.live_order_support import LiveOrderNotifier
 from app.services.strategy_v2 import live_execution
 
@@ -60,10 +60,14 @@ def _mock_db(monkeypatch, result):
     return db
 
 
-def test_duplicate_failure_does_not_send_any_channel(monkeypatch):
+@pytest.mark.parametrize("error", [
+    "qty too small", "brokerAccounts.forthright.belowBoardLot",
+    "brokerAccounts.forthright.wholeBoardLot", "positionOwnership.noStrategyInventory",
+])
+def test_duplicate_failure_does_not_send_any_channel(monkeypatch, error):
     db = _mock_db(monkeypatch, None)
     notice = _notifier()
-    notice.notify(status="failed", error="qty too small")
+    notice.notify(status="failed", error=error)
     notice.notifier.notify_signal.assert_not_called()
     query, params = db.cursor.return_value.execute.call_args.args
     assert "ON CONFLICT" in query and "DO NOTHING" in query and "INTERVAL" not in query
@@ -71,12 +75,13 @@ def test_duplicate_failure_does_not_send_any_channel(monkeypatch):
     db.commit.assert_called_once()
 
 
-def test_pending_id_and_price_do_not_change_failure_key(monkeypatch):
+@pytest.mark.parametrize("error", ["qty too small", "brokerAccounts.forthright.belowBoardLot", "positionOwnership.noStrategyInventory"])
+def test_pending_id_and_price_do_not_change_failure_key(monkeypatch, error):
     db = _mock_db(monkeypatch, {"state_key": "claimed"})
     first = _notifier()
-    claim1 = first._claim_exit_failure_notice("qty too small", "")
+    claim1 = first._claim_exit_failure_notice(error, "")
     second = _notifier(order_id=999, payload={**first.payload, "ref_price": 1005})
-    claim2 = second._claim_exit_failure_notice("qty too small", "binance")
+    claim2 = second._claim_exit_failure_notice(error, "binance")
     assert claim1[0] == claim2[0] and claim1[1] != claim2[1]
     assert len(claim1[0]) <= 128
     assert db.commit.call_count == 2
@@ -108,6 +113,24 @@ def test_success_is_sent_and_resets_previous_size_notices(monkeypatch):
     query, params = db.cursor.return_value.execute.call_args.args
     assert "DELETE FROM strategy_runtime_state" in query
     assert "::bigint <= %s" in query and params[-1] == 101
+
+
+@pytest.mark.parametrize("signal", ["open_long", "add_long", "reduce_long", "close_long", "close_short"])
+def test_success_clears_both_exit_actions_only_for_its_own_leg(monkeypatch, signal):
+    db = _mock_db(monkeypatch, None)
+    notice = _notifier()
+    notice.payload["signal_type"] = signal
+    notice.notify(status="sent", exchange_id="binance")
+    query, params = db.cursor.return_value.execute.call_args.args
+    side = signal.split("_")[1]
+    prefixes = tuple(notice._exit_notice_scope("binance", signal_type=f"{action}_{side}")[1] + "%"
+                     for action in ("close", "reduce"))
+    assert params == (0, 7, *prefixes, notice.order_id)
+    assert "::bigint <= %s" in query
+    opposite = "short" if side == "long" else "long"
+    assert notice._exit_notice_scope("binance", signal_type=f"close_{opposite}")[1] + "%" not in params
+    other_account = _notifier(resolved_credential_id=6)
+    assert other_account._exit_notice_scope("binance", signal_type=f"close_{side}")[1] + "%" not in params
 
 
 @pytest.mark.parametrize("raises", [False, True])
@@ -196,10 +219,11 @@ def test_postgres_notification_claim_concurrency_without_expiry(monkeypatch):
                     id SERIAL PRIMARY KEY, user_id INTEGER, strategy_id INTEGER,
                     symbol TEXT, market_type TEXT, execution_mode TEXT, signal_type TEXT,
                     exchange_id TEXT, credential_id INTEGER, status TEXT, amount NUMERIC,
-                    filled NUMERIC, last_error TEXT, payload_json TEXT)""")
+                    filled NUMERIC, last_error TEXT, payload_json TEXT,
+                    updated_at TIMESTAMP NOT NULL DEFAULT NOW())""")
                 cur.execute("""INSERT INTO pending_orders VALUES
                     (1, 12, 7, 'META', 'spot', 'live', 'close_long', 'alpaca', 5,
-                     'failed', 0.00000001, 0, 'qty too small', %s)""",
+                     'failed', 0.00000001, 0, 'qty too small', %s, NOW())""",
                             (json.dumps({"amount": 0.00000001}),))
             conn.commit()
         monkeypatch.setattr(live_execution, "get_db_connection", connection)
@@ -218,3 +242,28 @@ def test_postgres_notification_claim_concurrency_without_expiry(monkeypatch):
         with admin.cursor() as cur:
             cur.execute(f"DROP SCHEMA IF EXISTS {schema} CASCADE")
         admin.close()
+
+
+@pytest.mark.parametrize("error,expected", [
+    ("brokerAccounts.forthright.belowBoardLot", "board_lot"),
+    ("brokerAccounts.forthright.wholeBoardLot", "board_lot"),
+    ("positionOwnership.noStrategyInventory", "inventory"),
+    ("brokerAccounts.forthright.lotUnavailable", ""),
+    ("positionOwnership.snapshotUnavailable", ""),
+    ("qty too small", "quantity"),
+])
+def test_broker_caps_are_distinct_from_permanent_dust(error, expected):
+    assert exit_retry_rejection_kind(error) == expected
+
+
+def test_first_broker_failure_is_delivered_and_repeated_failures_are_suppressed(monkeypatch):
+    db = _mock_db(monkeypatch, None)
+    db.cursor.return_value.fetchone.side_effect = [{"state_key": "claimed"}] + [None] * 39
+    sender = MagicMock(notify_signal=MagicMock(return_value={"email": {"ok": True}}))
+    for order_id in range(270645, 270685):
+        _notifier(order_id=order_id, notifier=sender, resolved_exchange_id="forthright",
+                  payload={"symbol": "06808.HK", "signal_type": "close_long", "amount": 7500,
+                           "notification_config": {"email": True}}).notify(
+            status="failed", error="brokerAccounts.forthright.belowBoardLot",
+        )
+    assert sender.notify_signal.call_count == 1

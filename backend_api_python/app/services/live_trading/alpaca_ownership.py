@@ -125,9 +125,18 @@ def guarded_alpaca_quantity(*, client, strategy_id, user_id, credential_id, symb
         raise ValueError("positionOwnership.invalidRepairRequest")
     available = max(0.0, account[side] - max(0.0, total - own))
     quantity = min(amount, own, available)
+    if exchange_id == "forthright":
+        quantity = min(quantity, sellable[side])
+    if quantity < amount:
+        logger.info(
+            "Broker exit quantity capped: exchange=%s strategy_id=%s pending_id=%s "
+            "symbol=%s requested=%s owned=%s allocated=%s account=%s sellable=%s capped=%s",
+            exchange_id, strategy_id, order_id, symbol, amount, own, total,
+            account[side], sellable[side] if exchange_id == "forthright" else None, quantity,
+        )
+    if quantity <= 1e-8:
+        raise ValueError("positionOwnership.noStrategyInventory")
     if exchange_id == "forthright" or whole_lot_tiger:
-        if exchange_id == "forthright":
-            quantity = min(quantity, sellable[side])
         quantity = client.normalize_strategy_quantity(symbol, quantity)
     if quantity <= 1e-8:
         raise ValueError("positionOwnership.noStrategyInventory")

@@ -68,7 +68,7 @@ def test_exit_reapplies_lot_after_ownership_cap_preserving_residual(client, monk
     monkeypatch.setattr(guard, "evaluate_and_record_ownership", lambda **kw:SimpleNamespace(allowed=True))
     kwargs=dict(client=client,strategy_id=1,user_id=1,credential_id=18,symbol="00700.HK",signal_type="close_long",amount=1000,order_id=42,exchange_id="forthright")
     if expected is None:
-        with pytest.raises(ValueError, match="belowBoardLot"):
+        with pytest.raises(ValueError, match="noStrategyInventory" if sellable == 0 else "belowBoardLot"):
             guard.guarded_alpaca_quantity(**kwargs)
     else:
         assert guard.guarded_alpaca_quantity(**kwargs) == expected

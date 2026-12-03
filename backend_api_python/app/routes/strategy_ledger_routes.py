@@ -31,12 +31,20 @@ def _trade_page(rows: list[dict]) -> tuple[list[dict], dict]:
 
 
 def _trade_payload(rows: list[dict], *, leverage: float, market_type: str, **extra) -> dict:
+    rows = _trade_display_rows(rows)
     page_rows, pagination = _trade_page(rows)
     items = [_normalize_trade_row_for_api(row, leverage=leverage, market_type=market_type) for row in page_rows]
     payload = {'items': items, **pagination, **extra}
     if not pagination:
         payload['trades'] = items
     return payload
+
+
+def _trade_display_rows(rows: list[dict]) -> list[dict]:
+    if request.args.get('group_by') == 'order':
+        from app.utils.trade_order_groups import group_trade_orders
+        return group_trade_orders(rows)
+    return rows
 
 
 def _normalize_trade_row_for_api(trade: dict, *, leverage: float = 1.0, market_type: str = "spot") -> dict:
@@ -46,6 +54,11 @@ def _normalize_trade_row_for_api(trade: dict, *, leverage: float = 1.0, market_t
     except Exception:  # pragma: no cover
         Decimal = ()  # type: ignore
     out = dict(trade)
+    if out.get("children"):
+        out["children"] = [
+            _normalize_trade_row_for_api(child, leverage=leverage, market_type=market_type)
+            for child in out["children"]
+        ]
     commission_ccy = str(out.get("commission_ccy") or "").strip().upper()
     exchange_id = str(out.get("exchange_id") or "").strip().lower()
     if (
@@ -200,6 +213,14 @@ def _virtual_trades_payload(strategy_id: int, *, leverage: float, market_type: s
 
 
 @strategy_blp.route('/strategies/trades', methods=['GET'])
+@strategy_blp.doc(parameters=[{
+    'in': 'query', 'name': 'group_by', 'schema': {'type': 'string', 'enum': ['order']},
+    'description': (
+        'Optional order grouping before pagination. Non-grid fills with a verified order identity '
+        'are summarized with fill_count and children containing the original executions. '
+        'Omit for the existing per-fill response. Cost summaries always use the original ledger.'
+    ),
+}])
 @login_required
 def get_trades():
     """Get trade records for the current user's strategy."""
@@ -257,7 +278,7 @@ def get_trades():
                 SELECT t.id, t.strategy_id, t.symbol, t.type, t.price, t.amount, t.value,
                        t.commission, t.commission_ccy, t.commission_quote, t.profit, t.close_reason,
                        t.matched_entry_price, t.grid_matched_profit, t.fee_status, t.fee_source, t.created_at,
-                       t.fill_source, t.exchange_order_id, t.exchange_fill_id,
+                       t.fill_source, t.pending_order_id, t.exchange_order_id, t.exchange_fill_id,
                        t.credential_id, t.market_type, t.strategy_run_id, t.grid_order_id, t.commission_breakdown,
                        i.client_order_id AS grid_client_reference,
                        c.exchange_id,
@@ -310,7 +331,7 @@ def get_trades():
         try:
             from app.services.execution_streams.pnl_reconciliation import order_key
             from app.tasks.reported_pnl import schedule_reported_pnl
-            page_rows, _ = _trade_page(processed_rows)
+            page_rows, _ = _trade_page(_trade_display_rows(processed_rows))
             page_keys = {order_key(row) for row in page_rows}
             # Include every fill of a visible order, even when a split fill is on another page.
             report_rows = [row for row in processed_rows if order_key(row) in page_keys]

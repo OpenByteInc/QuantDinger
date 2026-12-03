@@ -991,6 +991,13 @@ def sync_symbol_master(markets: Optional[Sequence[str]] = None) -> Dict[str, Dic
             rows = fetcher()
             written = upsert_symbol_master(rows)
             stats[market] = {"ok": True, "rows": len(rows), "upserted": written}
+            if market == "HKStock":
+                try:
+                    from app.services.market.names import persist_chinese_names
+                    stats[market]["localized_names"] = persist_chinese_names(fetch_hk_stock_symbols_akshare())
+                except Exception as exc:
+                    logger.warning("HK name enrichment unavailable; retaining stored names: %s", exc)
+                    stats[market]["localized_names_error"] = type(exc).__name__
         except Exception as e:
             logger.warning("symbol master sync failed market=%s: %s", market, e)
             stats[market] = {"ok": False, "error": str(e), "rows": 0}

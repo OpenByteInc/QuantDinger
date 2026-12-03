@@ -8,7 +8,7 @@ import threading
 from dataclasses import dataclass
 from typing import Any
 
-from app.services.pending_orders.error_classification import exit_size_rejection_kind
+from app.services.pending_orders.error_classification import exit_retry_rejection_kind
 from app.services.strategy_runtime.order_intents import OrderIntentService
 from app.services.strategy_runtime.signals import StrategySignal
 from app.utils.db import get_db_connection
@@ -363,7 +363,7 @@ class StrategyV2OrderGateway:
         return pending_id or self._pending_id(key)
 
     def _exit_size_retry_deferred(self, request: LiveOrderRequest) -> bool:
-        """Skip an unchanged rejected exit; elapsed time never retries a tail."""
+        """Suppress rejected tails; recheck broker inventory/rule caps after a minute."""
         if (request.execution_mode != "live"
                 or not request.action.startswith(("close_", "reduce_"))
                 or not math.isfinite(request.quantity) or request.quantity <= 0):
@@ -373,7 +373,8 @@ class StrategyV2OrderGateway:
             cur = db.cursor()
             cur.execute(
                 """
-                SELECT status, signal_type, amount, filled, last_error, payload_json
+                SELECT status, signal_type, amount, filled, last_error, payload_json,
+                       EXTRACT(EPOCH FROM (NOW() - updated_at)) AS failure_age_seconds
                 FROM pending_orders
                 WHERE user_id = %s AND strategy_id = %s AND symbol = %s AND market_type = %s
                   AND execution_mode = 'live' AND signal_type IN (%s, %s, %s, %s)
@@ -388,7 +389,8 @@ class StrategyV2OrderGateway:
             cur.close()
         if row.get("status") != "failed" or not str(row.get("signal_type") or "").startswith(("close_", "reduce_")):
             return False
-        if not exit_size_rejection_kind(row.get("last_error")):
+        kind = exit_retry_rejection_kind(row.get("last_error"))
+        if not kind:
             return False
         try:
             payload = row.get("payload_json")
@@ -397,7 +399,13 @@ class StrategyV2OrderGateway:
             if not isinstance(payload, dict) or float(row.get("filled") or 0) != 0:
                 return False
             quantity = float(payload.get("amount", row.get("amount")) or 0)
-            return math.isclose(quantity, request.quantity, rel_tol=1e-9, abs_tol=0)
+            if not math.isclose(quantity, request.quantity, rel_tol=1e-9, abs_tol=0):
+                return False
+            # These errors can reflect a cap of the original requested amount,
+            # not dust. Allow fresh ownership checks without a poll-rate storm.
+            if kind in {"board_lot", "inventory"}:
+                return float(row.get("failure_age_seconds") or 0) < 60
+            return True
         except (TypeError, ValueError, OverflowError):
             return False
 

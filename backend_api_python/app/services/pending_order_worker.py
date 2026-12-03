@@ -589,12 +589,14 @@ class PendingOrderWorker(
                 exchange_order_id=str(exchange_order_id or ""),
                 raw_fill=result.raw or {},
             )
-            _pstr = f", profit={profit:.4f}" if profit is not None else ""
-            append_strategy_log(
-                strategy_id,
-                "trade",
-                f"Broker fill synced: {signal_type} {symbol} filled={delta:.6f} @ {delta_avg:.6f}{_pstr} (exchange={exchange_id})",
-            )
+            if delta > ALPACA_FILL_DELTA_EPSILON:
+                _pstr = f", profit={profit:.4f}" if profit is not None else ""
+                append_strategy_log(
+                    strategy_id,
+                    "trade",
+                    f"Broker fill synced: {signal_type} {symbol} filled={delta:.12g} @ {delta_avg:.12g}{_pstr} "
+                    f"(exchange={exchange_id}, pending_id={order_id}, cumulative_filled={cumulative_filled:.12g})",
+                )
 
         new_status = broker_queue_status(status)
         terminal_notice = broker_terminal_notice(

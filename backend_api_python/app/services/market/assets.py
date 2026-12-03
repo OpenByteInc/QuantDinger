@@ -7,6 +7,7 @@ import re
 from typing import Any
 
 from app.services.market.instrument_products import PRODUCT_CRYPTO
+from app.services.market.names import normalize_catalog_keyword, search_condition
 from app.services.openapi_brokers.symbols import equity_symbol
 from app.utils.db import get_db_connection
 
@@ -113,11 +114,7 @@ def get_market_asset(
 
 def search_market_assets(*, market: str, keyword: str, limit: int = 20) -> list[dict[str, Any]]:
     normalized_market = _clean(market)
-    normalized_keyword = _clean(keyword).upper()
-    if normalized_market == 'HKStock' and not normalized_keyword.isdigit():
-        canonical = equity_symbol(normalized_keyword, 'HKStock')
-        if re.fullmatch(r'\d{5}\.HK', canonical):
-            normalized_keyword = canonical[:-3]
+    normalized_keyword = normalize_catalog_keyword(normalized_market, keyword)
     safe_limit = max(1, min(int(limit or 20), 100))
     if not normalized_market or (not normalized_keyword and normalized_market != 'Futures'):
         return []
@@ -136,6 +133,12 @@ def search_market_assets(*, market: str, keyword: str, limit: int = 20) -> list[
             futures_clause += " AND s.product_meta::jsonb->>'root' = ?"
             catalog_params.append(normalized_keyword)
             like_value = '%%'
+    name_clause, name_params = search_condition(
+        'qd_market_assets.market', 'qd_market_assets.symbol',
+        ['qd_market_assets.name', 'qd_market_assets.underlying_symbol'], normalized_keyword,
+    )
+    if like_value == '%%':
+        name_clause, name_params = '1 = 1', []
     with get_db_connection() as db:
         cur = db.cursor()
         cur.execute(
@@ -144,7 +147,7 @@ def search_market_assets(*, market: str, keyword: str, limit: int = 20) -> list[
                    underlying_market, underlying_symbol, is_active
             FROM qd_market_assets
             WHERE market = ? AND is_active = 1
-              AND (UPPER(symbol) LIKE ? OR UPPER(name) LIKE ? OR UPPER(underlying_symbol) LIKE ?)
+              AND {name_clause}
               AND EXISTS (
                 SELECT 1 FROM qd_market_symbols s
                 WHERE s.asset_id = qd_market_assets.id AND s.is_active = 1
@@ -157,9 +160,7 @@ def search_market_assets(*, market: str, keyword: str, limit: int = 20) -> list[
             """,
             (
                 normalized_market,
-                like_value,
-                like_value,
-                like_value,
+                *name_params,
                 *catalog_params,
                 normalized_keyword,
                 f"{normalized_keyword}%",

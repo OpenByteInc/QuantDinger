@@ -340,6 +340,10 @@ def list_strategy_allocations_for_account(
     if str(exchange_id).lower() == "alpaca":
         # Historical Alpaca fills used asset classes instead of the spot bucket.
         market_types = ["spot", "usstock", "crypto"]
+    elif (str(exchange_id).lower() in {"forthright", "tiger", "webull", "ibkr"}
+          and mt in {"spot", "usstock", "hkstock"}):
+        # Broker fills retain their asset class; ownership uses the spot lane.
+        market_types = ["spot", "usstock", "hkstock"]
     with get_db_connection() as db:
         cur = db.cursor()
         cur.execute(

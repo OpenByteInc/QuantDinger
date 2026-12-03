@@ -240,6 +240,19 @@ def classify_strategy_exchange_log(message: Any) -> dict[str, Any] | None:
     return classified
 
 
+def exit_retry_rejection_kind(error: Any) -> str:
+    """Include local broker caps that can recover after inventory/rule refresh."""
+    raw = str(error or "").strip()
+    if raw == "positionOwnership.noStrategyInventory":
+        return "inventory"
+    if raw in {
+        "brokerAccounts.forthright.belowBoardLot",
+        "brokerAccounts.forthright.wholeBoardLot",
+    }:
+        return "board_lot"
+    return exit_size_rejection_kind(error)
+
+
 def exit_size_rejection_kind(error: Any) -> str:
     """Recognize explicit minimum-size rejections, not generic filter failures."""
     # The friendly suffix includes generic minimum-size advice even for a
@@ -264,4 +277,5 @@ __all__ = [
     "classify_strategy_exchange_log",
     "is_exchange_price_band_error",
     "exit_size_rejection_kind",
+    "exit_retry_rejection_kind",
 ]

@@ -460,6 +460,10 @@ def _apply_init_sql(logger, *, strict: bool = False):
                 baseline_table="qd_script_templates",
                 baseline_min_rows=1,
             )
+            _apply_migration_component(
+                conn, logger, name="catalog-names-20261203",
+                path=Path(__file__).resolve().parent.parent.parent / "migrations" / "20261203_catalog_names.sql",
+            )
         logger.info("Database bootstrap components are current")
         _migration_progress("all components complete")
     except Exception as exc:

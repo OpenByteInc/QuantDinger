@@ -2238,11 +2238,20 @@ def sync_market_catalog():
 @login_required
 @admin_required
 def instrument_catalog():
+    """Get instrument specifications.
+
+    Matches codes, source names and active aliases across Simplified and
+    Traditional Chinese. Display names follow X-App-Lang (or language /
+    Accept-Language); name_original retains the catalog source name.
+    Board lots and other trading specifications remain source-defined.
+    """
     from app.services.market.instrument_catalog import list_instrument_catalog
+    from app.services.market.names import request_localized_names
     try:
         data = list_instrument_catalog(request.args.get('market', 'Futures'),
                                        request.args.get('keyword', ''),
                                        request.args.get('page', 1), request.args.get('page_size', 30))
+        data['items'] = request_localized_names(data['items'])
         return jsonify({'code': 1, 'msg': 'success', 'data': data})
     except ValueError:
         return jsonify({'code': 0, 'msg': 'brokerAccounts.invalidOrder'}), 400
