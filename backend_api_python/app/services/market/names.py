@@ -49,24 +49,23 @@ def localize_names(rows, language):
     """Decorate API copies without changing identities or the stored source name."""
     rows = [dict(row) for row in rows]
     asset_ids = sorted({int(row.get('asset_id') or 0) for row in rows} - {0})
-    if not asset_ids:
-        return rows
-    with get_db_connection() as db:
-        cur = db.cursor()
-        placeholders = ','.join('?' for _ in asset_ids)
-        cur.execute(f'SELECT id, name_zh, name_en FROM qd_market_assets WHERE id IN ({placeholders})', asset_ids)
-        names = {int(row['id']): row for row in cur.fetchall()}
-        cur.close()
-    for row in rows:
-        entry = names.get(int(row.get('asset_id') or 0), {})
-        original = row.get('name') or row.get('symbol') or ''
-        chinese = entry.get('name_zh') or ''
-        english = entry.get('name_en') or ''
-        preferred = chinese if language.startswith('zh') else english
-        row['name_original'] = original
-        row['name'] = preferred or original
-        if language.startswith('zh'):
-            row['name'] = _converter('s2t' if language == 'zh-TW' else 't2s').convert(row['name'])
+    if asset_ids:
+        with get_db_connection() as db:
+            cur = db.cursor()
+            placeholders = ','.join('?' for _ in asset_ids)
+            cur.execute(f'SELECT id, name_zh, name_en FROM qd_market_assets WHERE id IN ({placeholders})', asset_ids)
+            names = {int(row['id']): row for row in cur.fetchall()}
+            cur.close()
+        for row in rows:
+            entry = names.get(int(row.get('asset_id') or 0), {})
+            original = row.get('name') or row.get('symbol') or ''
+            chinese = entry.get('name_zh') or ''
+            english = entry.get('name_en') or ''
+            preferred = chinese if language.startswith('zh') else english
+            row['name_original'] = original
+            row['name'] = preferred or original
+            if language.startswith('zh'):
+                row['name'] = _converter('s2t' if language == 'zh-TW' else 't2s').convert(row['name'])
     return rows
 
 
