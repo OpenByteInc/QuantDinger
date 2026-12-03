@@ -23,6 +23,9 @@ def catalog(monkeypatch):
             settle_currency TEXT, product_type TEXT, api_family TEXT,
             product_meta TEXT, is_active INTEGER
         );
+        CREATE TABLE qd_market_symbol_aliases (
+            market TEXT, symbol TEXT, alias TEXT, is_active INTEGER
+        );
     ''')
     rows = [(1, 'HK07709'), (2, '07709'), (3, '07710'), (4, 'HK07711')]
     for identity, symbol in rows:

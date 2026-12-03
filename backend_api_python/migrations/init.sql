@@ -1485,6 +1485,8 @@ CREATE TABLE IF NOT EXISTS qd_market_assets (
     market VARCHAR(50) NOT NULL,
     symbol VARCHAR(50) NOT NULL,
     name VARCHAR(255) NOT NULL DEFAULT '',
+    name_zh TEXT NOT NULL DEFAULT '',
+    name_en TEXT NOT NULL DEFAULT '',
     asset_class VARCHAR(32) NOT NULL DEFAULT '',
     product_type VARCHAR(32) NOT NULL DEFAULT '',
     underlying_market VARCHAR(32) NOT NULL DEFAULT '',

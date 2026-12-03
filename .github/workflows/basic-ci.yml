@@ -132,6 +132,8 @@ jobs:
       - name: Run backend test shard
         working-directory: ./backend_api_python
         shell: bash
+        env:
+          TEST_CATALOG_NAMES_DSN: ${{ env.DATABASE_URL }}
         run: |
           mapfile -t test_files < <(find tests -maxdepth 1 -type f -name 'test_*.py' | sort)
           selected=()

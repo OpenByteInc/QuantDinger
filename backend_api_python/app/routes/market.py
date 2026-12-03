@@ -242,10 +242,11 @@ def search_assets():
         limit = int(request.args.get('limit') or 20)
         if not market or (not keyword and market != 'Futures'):
             return jsonify({'code': 1, 'msg': 'success', 'data': []})
+        from app.services.market.names import request_localized_names
         return jsonify({
             'code': 1,
             'msg': 'success',
-            'data': search_market_assets(market=market, keyword=keyword, limit=limit),
+            'data': request_localized_names(search_market_assets(market=market, keyword=keyword, limit=limit)),
         })
     except Exception as e:
         logger.error(f"search_assets failed: {str(e)}")
@@ -286,7 +287,8 @@ def get_watchlist():
     """Get watchlist for the current user."""
     try:
         _ensure_watchlist_table()
-        rows = list_watchlist(g.user_id)
+        from app.services.market.names import request_localized_names
+        rows = request_localized_names(list_watchlist(g.user_id))
         return jsonify({'code': 1, 'msg': 'success', 'data': rows})
     except Exception as e:
         logger.error(f"get_watchlist failed: {str(e)}")

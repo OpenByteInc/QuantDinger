@@ -2790,6 +2790,11 @@ paths:
               schema:
                 $ref: '#/components/schemas/HumanSuccessEnvelope'
       summary: Search the logical asset catalog used by user watchlists.
+      description: >-
+        Matches codes, source names and active aliases, including Simplified and
+        Traditional Chinese variants. Results retain their catalog asset_id.
+        The name field follows X-App-Lang (or language / Accept-Language), using
+        a stored translation when available; name_original retains the source name.
       tags:
       - Market
       operationId: getApiMarketAssetsSearch
@@ -2850,6 +2855,9 @@ paths:
               schema:
                 $ref: '#/components/schemas/HumanSuccessEnvelope'
       summary: Get watchlist for the current user.
+      description: >-
+        Names use the same request-language preference as asset search, with the
+        source value in name_original. Saved user_id / asset_id associations are unchanged.
       tags:
       - Market
       operationId: getApiMarketWatchlistGet
@@ -5386,6 +5394,13 @@ paths:
       x-visibility: internal
   /api/strategies/trades:
     get:
+      parameters:
+      - in: query
+        name: group_by
+        schema:
+          type: string
+          enum: [order]
+        description: Optional order grouping before pagination. Non-grid fills with a verified order identity are summarized with fill_count and children containing the original executions. Omit for the existing per-fill response. Cost summaries always use the original ledger.
       responses:
         '400':
           description: Bad Request
@@ -6594,6 +6609,11 @@ paths:
       - Settings
       operationId: getApiSettingsInstrumentCatalog
       summary: Get Api Settings Instrument Catalog
+      description: >-
+        Matches codes, source names and active aliases across Simplified and
+        Traditional Chinese. Display names follow X-App-Lang (or language /
+        Accept-Language); name_original retains the catalog source name.
+        Board lots and other trading specifications remain source-defined.
       x-visibility: internal
   /api/settings/save:
     post:

@@ -80,6 +80,7 @@ multitasking==0.0.13
 nest-asyncio==1.6.0
 numpy==2.5.1
 openai==2.45.0
+opencc-python-reimplemented==0.1.7
 openpyxl==3.1.5
 packaging==26.2
 pandas==3.0.6
