@@ -40,7 +40,8 @@ def schedule_virtual_account_sync(self) -> None:
     if str(os.getenv("QD_PROCESS_ROLE", "")).strip().lower() != "trading":
         return
     now = time.monotonic()
-    if now - float(getattr(self, "_last_virtual_sync_ts", 0.0) or 0.0) < 30.0:
+    last_sync = getattr(self, "_last_virtual_sync_ts", None)
+    if last_sync is not None and now - float(last_sync) < 30.0:
         return
     thread = getattr(self, "_virtual_sync_thread", None)
     if thread is not None and thread.is_alive():

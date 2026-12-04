@@ -32,7 +32,7 @@ logger = logging.getLogger(__name__)
 DEFAULT_MAINTENANCE_MARGIN_RATE = 0.005
 _SWAP_MARKET_TYPES = {"swap", "future", "futures", "perp", "perpetual"}
 _funding_sync_last: dict[int, float] = {}
-_virtual_account_sync_last = 0.0
+_virtual_account_sync_last: float | None = None
 _virtual_account_sync_cursor = 0
 
 
@@ -1644,7 +1644,8 @@ def accrue_virtual_funding(
         return 0.0
     moment = _naive_utc(now)
     mono = time.monotonic()
-    if not force and mono - _funding_sync_last.get(sid, 0.0) < 300:
+    last_sync = _funding_sync_last.get(sid)
+    if not force and last_sync is not None and mono - last_sync < 300:
         return 0.0
     _funding_sync_last[sid] = mono
     earliest = moment - timedelta(days=min(_funding_window_days(), max(1, max_lookback_days)))
@@ -1866,7 +1867,7 @@ def sync_virtual_accounts() -> dict[str, int]:
     """
     global _virtual_account_sync_last, _virtual_account_sync_cursor
     mono = time.monotonic()
-    if mono - _virtual_account_sync_last < 30.0:
+    if _virtual_account_sync_last is not None and mono - _virtual_account_sync_last < 30.0:
         return {"strategies": 0, "marked": 0, "liquidated": 0}
     _virtual_account_sync_last = mono
     try:

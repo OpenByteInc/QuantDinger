@@ -9,7 +9,9 @@ from tests.test_virtual_account_maintenance import (
 from app.services import virtual_trading as v
 
 
-def test_review_funding_uses_size_at_settlement(monkeypatch):
+@pytest.mark.parametrize('uptime', [0.0, 1.0, 299.0, 300.0, 10000.0])
+def test_review_funding_uses_size_at_settlement(monkeypatch, uptime):
+    monkeypatch.setattr(v.time, 'monotonic', lambda: uptime)
     moment = _dt('2026-12-04 10:00')
     settlement = _dt('2026-12-04 08:00')
     state = {
@@ -31,6 +33,9 @@ def test_review_funding_uses_size_at_settlement(monkeypatch):
     monkeypatch.setattr(v, '_funding_history', lambda *a, **kw: ('binance', [(timestamp, .001, 100)]))
     monkeypatch.setattr(v, '_close_map', lambda *a: {timestamp: 100})
     assert v.accrue_virtual_funding(42, now=moment) == pytest.approx(-.1)
+    queries_after_first = len(state['queries'])
+    assert v.accrue_virtual_funding(42, now=moment) == 0
+    assert len(state['queries']) == queries_after_first
 
 
 def test_review_liquidation_keeps_each_symbol(monkeypatch):
@@ -50,7 +55,8 @@ def test_review_liquidation_keeps_each_symbol(monkeypatch):
         ('BTC/USDT', 'BTC/USDT'), ('ETH/USDT', 'ETH/USDT')]
 
 
-def test_review_sweep_eventually_reaches_account_51(monkeypatch):
+@pytest.mark.parametrize('uptime', [0.0, 1.0, 29.0, 10000.0])
+def test_review_sweep_eventually_reaches_account_51(monkeypatch, uptime):
     class Cursor:
         def execute(self, sql, params=()):
             self.is_ids = 'SELECT DISTINCT candidates.strategy_id' in sql
@@ -70,9 +76,15 @@ def test_review_sweep_eventually_reaches_account_51(monkeypatch):
     monkeypatch.setattr(v, 'liquidate_virtual_positions', lambda *a: 0)
     monkeypatch.setenv('VIRTUAL_ACCOUNT_SYNC_MAX_STRATEGIES', '50')
     monkeypatch.setattr(v, '_virtual_account_sync_cursor', 0)
+    monkeypatch.setattr(v, '_virtual_account_sync_last', None)
+    clock = [uptime]
+    monkeypatch.setattr(v.time, 'monotonic', lambda: clock[0])
     for _ in range(2):
-        monkeypatch.setattr(v, '_virtual_account_sync_last', 0)
         v.sync_virtual_accounts()
+        touched = len(seen)
+        v.sync_virtual_accounts()
+        assert len(seen) == touched
+        clock[0] += 30
     assert 51 in seen
 
 
@@ -149,9 +161,11 @@ def test_virtual_sweep_schedules_even_when_live_position_sync_is_disabled(monkey
     assert seen == [worker]
 
 
-def test_background_sweep_only_runs_in_trading_and_never_overlaps(monkeypatch):
+@pytest.mark.parametrize('uptime', [0.0, 1.0, 29.0, 10000.0])
+def test_background_sweep_only_runs_in_trading_and_never_overlaps(monkeypatch, uptime):
     from app.services.pending_orders import account_maintenance as module
     starts = []
+    monkeypatch.setattr(module.time, 'monotonic', lambda: uptime)
     class Thread:
         def __init__(self, **kwargs): pass
         def is_alive(self): return True
