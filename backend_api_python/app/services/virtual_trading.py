@@ -1148,14 +1148,48 @@ def liquidate_virtual_positions(
             return 0
 
         # A forced close must not be undone by a resting virtual entry order.
+        # Cancel the whole chain (virtual order + pending order + intent) like
+        # the normal cancellation path does, otherwise dispatch/reconciliation
+        # keeps seeing a non-terminal order after the account is liquidated.
         cur.execute(
             """
-            UPDATE qd_strategy_virtual_orders
-            SET status = 'cancelled', reason = 'liquidation'
+            SELECT id, pending_order_id, order_intent_id
+            FROM qd_strategy_virtual_orders
             WHERE strategy_id = %s AND status = 'open'
+            FOR UPDATE
             """,
             (sid,),
         )
+        for open_order in [dict(row) for row in (cur.fetchall() or [])]:
+            cur.execute(
+                """
+                UPDATE qd_strategy_virtual_orders
+                SET status = 'cancelled', reason = 'liquidation', filled_at = NULL
+                WHERE id = %s AND status = 'open'
+                """,
+                (int(open_order.get("id") or 0),),
+            )
+            pending_order_id = int(open_order.get("pending_order_id") or 0)
+            if pending_order_id > 0:
+                cur.execute(
+                    """
+                    UPDATE pending_orders
+                    SET status = 'cancelled', updated_at = NOW()
+                    WHERE id = %s AND status IN ('pending', 'processing', 'sent', 'syncing')
+                    """,
+                    (pending_order_id,),
+                )
+            order_intent_id = int(open_order.get("order_intent_id") or 0)
+            if order_intent_id > 0:
+                cur.execute(
+                    """
+                    UPDATE strategy_order_intents
+                    SET status = 'cancelled', updated_at = NOW()
+                    WHERE id = %s
+                      AND status NOT IN ('filled', 'cancelled', 'rejected', 'failed', 'expired')
+                    """,
+                    (order_intent_id,),
+                )
         gross_total = 0.0
         fee_total = 0.0
         for position, mark in position_marks:
@@ -1247,11 +1281,63 @@ def liquidate_virtual_positions(
             closed += 1
 
         realized_after = realized + gross_total - fee_total
-        equity_after = initial + realized_after
-        if equity_after < 0:
-            # Forced settlement can never leave the ledger below zero.
+        bad_debt = 0.0
+        if realized_after < -initial:
+            # Forced settlement can never leave the ledger below zero, but the
+            # forgiven loss must stay visible: book it as an explicit bad-debt
+            # adjustment so trade-ledger PnL keeps summing to the account's
+            # realized PnL instead of silently disagreeing with it.
+            bad_debt = round(-initial - realized_after, 8)
             realized_after = -initial
-            equity_after = 0.0
+        equity_after = initial + realized_after
+        if bad_debt > 0:
+            cur.execute("SELECT -nextval('qd_strategy_virtual_orders_id_seq') AS synthetic_id")
+            adjustment_pending_id = int((cur.fetchone() or {}).get("synthetic_id") or 0)
+            cur.execute(
+                """
+                INSERT INTO qd_strategy_virtual_orders
+                    (user_id, strategy_id, strategy_run_id, pending_order_id, order_intent_id,
+                     symbol, side, action, order_type, requested_qty, fill_qty,
+                     reference_price, limit_price, fill_price, exchange_id, market_type, leverage,
+                     commission_rate, commission_quote, slippage_rate, slippage_quote,
+                     status, reason, filled_at)
+                VALUES (%s, %s, 0, %s, 0, '', '', 'bad_debt', 'adjustment', 0, 0,
+                        0, 0, 0, '', %s, %s, 0, 0, 0, 0, 'filled', 'bad_debt', NOW())
+                RETURNING id
+                """,
+                (
+                    int(account.get("user_id") or strategy.get("user_id") or 0),
+                    sid,
+                    adjustment_pending_id,
+                    strategy_market_type or "swap",
+                    leverage,
+                ),
+            )
+            adjustment_virtual_order_id = int((cur.fetchone() or {}).get("id") or 0)
+            cur.execute(
+                """
+                INSERT INTO qd_strategy_virtual_trades
+                    (user_id, strategy_id, strategy_run_id, virtual_order_id, pending_order_id,
+                     order_intent_id, symbol, symbol_canonical, type, side, price, amount,
+                     value, commission, commission_quote, profit, close_reason,
+                     matched_entry_price, account_equity, market_type, exchange_id, leverage,
+                     reference_price, commission_rate, slippage_rate, slippage_quote,
+                     fill_source, created_at)
+                VALUES (%s, %s, 0, %s, %s, 0, '', '', 'bad_debt', '', 0, 0,
+                        0, 0, 0, %s, 'bad_debt',
+                        0, 0, %s, '', %s, 0, 0, 0, 0,
+                        'virtual_liquidation', NOW())
+                """,
+                (
+                    int(account.get("user_id") or strategy.get("user_id") or 0),
+                    sid,
+                    adjustment_virtual_order_id,
+                    adjustment_pending_id,
+                    bad_debt,
+                    strategy_market_type or "swap",
+                    leverage,
+                ),
+            )
         total_commission += fee_total
         cur.execute(
             """
@@ -1493,6 +1579,125 @@ def _settlement_price(closes: Mapping[int, float], funding_ms: int, fallback: fl
     return float(fallback or 0.0)
 
 
+# A position cycle ends only when the position is fully closed. Partial
+# reductions (reduce_long/reduce_short) must never restart the funding clock,
+# otherwise the next sweep would back-charge the whole holding period at the
+# current size.
+_ZERO_POSITION_EPSILON = 1e-9
+
+
+def _position_cycle_start_from_trades(
+    rows: Any,
+    *,
+    initial_size: float = 0.0,
+    initial_start: datetime | None = None,
+) -> datetime | None:
+    """Return the first trade timestamp after the position was last flat.
+
+    Replays the trade ledger for one (strategy, symbol, side) so a partial
+    reduction that leaves size > 0 does not look like the cycle start.
+    `initial_size`/`initial_start` carry the state at the start of a bounded
+    replay window (a position already open before the window). Returns None
+    when the ledger is inconsistent (open position but no entry after the last
+    full close); callers must then skip funding instead of guessing a start.
+    """
+    net_size = max(0.0, float(initial_size or 0.0))
+    cycle_start: datetime | None = initial_start if net_size > _ZERO_POSITION_EPSILON else None
+    for row in rows or []:
+        action = str(row.get("type") or "").strip().lower()
+        try:
+            amount = abs(float(row.get("amount") or 0.0))
+        except (TypeError, ValueError):
+            amount = 0.0
+        if action in _ENTRY_ACTIONS:
+            if net_size <= _ZERO_POSITION_EPSILON:
+                cycle_start = row.get("created_at")
+            net_size += amount
+        elif action in _EXIT_ACTIONS:
+            net_size = max(0.0, net_size - amount)
+            if net_size <= _ZERO_POSITION_EPSILON:
+                cycle_start = None
+    return cycle_start if hasattr(cycle_start, "timestamp") else None
+
+
+def _position_cycle_start(
+    cur: Any,
+    strategy_id: int,
+    symbol: str,
+    side: str,
+    *,
+    window_start: datetime | None = None,
+) -> datetime | None:
+    """Replay the trade ledger, bounded to `window_start` when provided.
+
+    Only the part of the cycle inside the funding backfill window can change
+    the accrual start, so older trades are summarised into a carried net size
+    instead of being fetched row by row.
+    """
+    params = (int(strategy_id), symbol, side)
+    initial_size = 0.0
+    if window_start is not None:
+        cur.execute(
+            """
+            SELECT COALESCE(SUM(CASE
+                       WHEN LOWER(type) IN ('open_long', 'add_long', 'open_short', 'add_short')
+                           THEN amount
+                       WHEN LOWER(type) IN ('close_long', 'close_short', 'reduce_long', 'reduce_short')
+                           THEN -amount
+                       ELSE 0
+                   END), 0) AS net_size
+            FROM qd_strategy_virtual_trades
+            WHERE strategy_id = %s AND symbol_canonical = %s AND side = %s
+              AND created_at < %s
+            """,
+            params + (window_start,),
+        )
+        try:
+            initial_size = float((cur.fetchone() or {}).get("net_size") or 0.0)
+        except (TypeError, ValueError):
+            initial_size = 0.0
+    if window_start is not None:
+        cur.execute(
+            """
+            SELECT created_at, type, amount
+            FROM qd_strategy_virtual_trades
+            WHERE strategy_id = %s AND symbol_canonical = %s AND side = %s
+              AND created_at >= %s
+            ORDER BY created_at, id
+            """,
+            params + (window_start,),
+        )
+    else:
+        cur.execute(
+            """
+            SELECT created_at, type, amount
+            FROM qd_strategy_virtual_trades
+            WHERE strategy_id = %s AND symbol_canonical = %s AND side = %s
+            ORDER BY created_at, id
+            """,
+            params,
+        )
+    return _position_cycle_start_from_trades(
+        cur.fetchall() or [],
+        initial_size=initial_size,
+        initial_start=window_start,
+    )
+
+
+def _funding_boundary_crossed(since: datetime, moment: datetime) -> bool:
+    """True when an 8h settlement boundary (00/08/16 UTC) lies in (since, moment].
+
+    Funding settles on fixed clock boundaries, not every 8 hours of holding
+    time: a position opened at 07:59 and closed at 08:30 still pays the 08:00
+    settlement. Comparing wall-clock duration would skip that settlement.
+    """
+    span = int(_FUNDING_SETTLEMENT_SECONDS)
+    anchor = datetime(1970, 1, 1)
+    since_bucket = int((since - anchor).total_seconds()) // span
+    moment_bucket = int((moment - anchor).total_seconds()) // span
+    return moment_bucket > since_bucket
+
+
 def accrue_virtual_funding(
     strategy_id: int,
     *,
@@ -1551,52 +1756,69 @@ def accrue_virtual_funding(
             return 0.0
 
         earliest = moment - timedelta(days=max(1, int(max_lookback_days)))
+        try:
+            max_backfill_days = max(
+                1, int(os.getenv("VIRTUAL_FUNDING_MAX_BACKFILL_DAYS", "7"))
+            )
+        except (TypeError, ValueError):
+            max_backfill_days = 7
+
         jobs: list[dict[str, Any]] = []
+        skipped_unknown_since = 0
         for position in positions:
             symbol = canonical_symbol(position.get("symbol_canonical") or position.get("symbol"))
             if not symbol:
                 continue
-            # Funding starts when the *current* position was opened. A funding
-            # row from a previous position must not pull the start backwards
-            # (that would charge settlements while the account was flat).
-            cur.execute(
-                """
-                SELECT MIN(created_at) AS since
-                FROM qd_strategy_virtual_trades
-                WHERE strategy_id = %s AND symbol_canonical = %s
-                  AND LOWER(type) IN ('open_long', 'add_long', 'open_short', 'add_short')
-                  AND created_at > COALESCE((
-                      SELECT MAX(created_at)
-                      FROM qd_strategy_virtual_trades
-                      WHERE strategy_id = %s AND symbol_canonical = %s
-                        AND LOWER(type) IN ('close_long', 'close_short', 'reduce_long', 'reduce_short')
-                  ), '1970-01-01'::timestamp)
-                """,
-                (sid, symbol, sid, symbol),
+            side = str(position.get("side") or "long").strip().lower()
+            # Funding starts when the *current* position cycle began. A partial
+            # reduction must not reset that point, and a previous cycle's
+            # funding rows must not pull it backwards.
+            position_since = _position_cycle_start(
+                cur,
+                sid,
+                symbol,
+                side,
+                window_start=moment - timedelta(days=max_backfill_days),
             )
-            position_since = (cur.fetchone() or {}).get("since")
             cur.execute(
                 """
                 SELECT MAX(occurred_at) AS since
                 FROM qd_strategy_funding_fees
-                WHERE strategy_id = %s AND symbol = %s
+                WHERE strategy_id = %s AND exchange_id = 'virtual' AND symbol = %s
+                  AND COALESCE(raw_json->>'side', '') = %s
                 """,
-                (sid, symbol),
+                (sid, symbol, side),
             )
             funding_since = (cur.fetchone() or {}).get("since")
-            if position_since and funding_since:
-                since = max(position_since, funding_since)
-            else:
-                since = position_since or funding_since or strategy.get("created_at")
-            if not hasattr(since, "timestamp"):
+            if not hasattr(position_since, "timestamp"):
+                # An open position with no replayable entry is a ledger we
+                # cannot reason about. Fail closed: never fall back to the
+                # strategy creation time and back-charge at today's size.
+                skipped_unknown_since += 1
                 continue
-            since_dt = _naive_utc(since)
+            since_dt = _naive_utc(position_since)
+            if hasattr(funding_since, "timestamp"):
+                since_dt = max(since_dt, _naive_utc(funding_since))
+            # Never back-charge more than a short window in one sweep. The
+            # settlement size is today's position size, so closing a long gap
+            # (first deploy, worker outage, long unaccrued cycle) would erase
+            # the account and trigger a liquidation on otherwise healthy
+            # positions. Undercharging a recovery gap is the safe direction.
+            since_dt = max(since_dt, moment - timedelta(days=max_backfill_days))
             if since_dt < earliest:
                 since_dt = earliest
-            if not force and (moment - since_dt).total_seconds() < _FUNDING_SETTLEMENT_SECONDS - 60:
-                # Nothing could have settled since the last accrual yet.
+            if not force and not _funding_boundary_crossed(since_dt, moment):
+                # No 8h settlement boundary has passed since the last accrual.
                 continue
-            jobs.append({"position": position, "symbol": symbol, "since": since_dt})
+            jobs.append(
+                {"position": position, "symbol": symbol, "side": side, "since": since_dt}
+            )
+        if skipped_unknown_since:
+            logger.warning(
+                "Virtual funding skipped %s position(s) with no traceable cycle start: strategy=%s",
+                skipped_unknown_since,
+                sid,
+            )
         cur.close()
 
     if not jobs:
@@ -1610,7 +1832,7 @@ def accrue_virtual_funding(
     for job in jobs:
         position = job["position"]
         symbol = job["symbol"]
-        side = str(position.get("side") or "long").strip().lower()
+        side = job["side"]
         size = abs(float(position.get("size") or 0.0))
         if size <= 0:
             continue
@@ -1672,11 +1894,12 @@ def accrue_virtual_funding(
                     """
                     SELECT 1
                     FROM qd_strategy_funding_fees
-                    WHERE strategy_id = %s AND symbol = %s
+                    WHERE strategy_id = %s AND exchange_id = 'virtual' AND symbol = %s
                       AND date_trunc('minute', occurred_at) = date_trunc('minute', %s::timestamp)
+                      AND COALESCE(raw_json->>'side', '') = %s
                     LIMIT 1
                     """,
-                    (sid, symbol, occurred_at),
+                    (sid, symbol, occurred_at, payment["side"]),
                 )
                 if cur.fetchone():
                     continue
