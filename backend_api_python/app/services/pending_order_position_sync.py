@@ -1105,6 +1105,8 @@ class PendingOrderPositionSyncMixin:
 
                 try:
                     cred_id = credential_id_from_exchange_config(exchange_config)
+                    from app.services.live_trading.account_positions import account_position_market_type
+                    account_market = account_position_market_type(market_type, exchange_id)
                     legs = account_legs_from_exchange_maps(
                         exch_size, exch_entry_price, exch_inst_id
                     )
@@ -1112,7 +1114,7 @@ class PendingOrderPositionSyncMixin:
                         user_id=int(sync_user_id),
                         credential_id=cred_id,
                         exchange_id=str(exchange_id or ""),
-                        market_type=str(market_type or "swap"),
+                        market_type=account_market,
                         legs=legs,
                     )
                     if snapshot_started_at > 0:
@@ -1120,7 +1122,7 @@ class PendingOrderPositionSyncMixin:
                             user_id=int(sync_user_id),
                             credential_id=cred_id,
                             exchange_id=str(exchange_id or ""),
-                            market_type=str(market_type or "swap"),
+                            market_type=account_market,
                             account_rows=[
                                 {
                                     "symbol": leg.symbol,

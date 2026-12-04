@@ -59,7 +59,7 @@ def _ownership_context(strategy_id: int, user_id: int) -> Tuple[Dict[str, Any], 
     exchange = strategy.get("exchange_config") if isinstance(strategy.get("exchange_config"), dict) else {}
     from app.services.exchange_execution import resolve_exchange_config
     from app.services.live_trading.leg_context import credential_id_from_exchange_config
-    from app.services.live_trading.position_ownership import normalize_market_type
+    from app.services.live_trading.account_positions import account_position_market_type
     from app.services.live_trading.records import strategy_allowed_symbols
 
     resolved = resolve_exchange_config(exchange, user_id=int(user_id))
@@ -68,15 +68,32 @@ def _ownership_context(strategy_id: int, user_id: int) -> Tuple[Dict[str, Any], 
         or credential_id_from_exchange_config(exchange)
         or 0
     )
-    market_type = normalize_market_type(
-        str(trading.get("market_type") or strategy.get("market_type") or resolved.get("market_type") or "swap")
+    market_type = account_position_market_type(
+        str(trading.get("market_type") or strategy.get("market_type") or resolved.get("market_type") or "swap"),
+        str(resolved.get("exchange_id") or ""),
     )
-    if str(resolved.get("exchange_id") or "").lower() == "alpaca":
-        market_type = "spot"
+    if credential_id <= 0:
+        raise ValueError("positionOwnership.snapshotUnavailable")
     allowed = strategy_allowed_symbols(
         {"symbol": strategy.get("symbol"), "trading_config": trading},
         strategy_id=int(strategy_id),
     )
+    exchange_id = str(resolved.get("exchange_id") or "").strip().lower()
+    products = trading.get("instrument_products") or []
+    products = products if isinstance(products, list) else []
+    # Credential-only snapshots do not include independent stock/Reality wallets.
+    if str(resolved.get("api_family") or "").lower() in {"stock", "reality"} or any(
+        isinstance(item, dict) and str(item.get("api_family") or "").lower() in {"stock", "reality"}
+        for item in products
+    ):
+        raise ValueError("positionOwnership.snapshotUnavailable")
+    # Crypto wallet rows currently use a USDT display pair for each base asset.
+    # Reusing them for other quote pairs could double-count shared inventory.
+    if market_type == "spot" and exchange_id in {
+        "binance", "binanceusdm", "binancefutures", "okx", "okex", "bitget", "bybit", "gate", "gateio", "htx",
+    }:
+        if any("/" in symbol and symbol.upper().split("/", 1)[1].split("@", 1)[0] != "USDT" for symbol in allowed):
+            raise ValueError("positionOwnership.snapshotUnavailable")
     return strategy, resolved, credential_id, market_type, allowed
 
 
@@ -105,7 +122,11 @@ def _load_ownership_rows(strategy_id: int, user_id: int, *, fresh: bool = False)
         if snapshot.get("error") or snapshot.get("partial") or snapshot.get("warnings"):
             raise ValueError("positionOwnership.snapshotUnavailable")
         bucket = "spot_positions" if market_type == "spot" else "swap_positions"
-        account_rows = snapshot_rows_to_account_legs(snapshot.get(bucket) or [])
+        if not isinstance(snapshot.get(bucket), list):
+            raise ValueError("positionOwnership.snapshotUnavailable")
+        account_rows = snapshot_rows_to_account_legs(snapshot[bucket], strict=True)
+        if any(row["market_type"] != market_type for row in account_rows):
+            raise ValueError("positionOwnership.snapshotUnavailable")
         _persist_fresh_account_mirror(
             rows=account_rows,
             user_id=int(user_id),
