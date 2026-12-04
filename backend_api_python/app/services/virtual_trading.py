@@ -682,11 +682,7 @@ def match_virtual_limit_orders(
     strategy_run_id: int = 0,
 ) -> list[dict[str, Any]]:
     """Match open signal-mode orders against fresh in-session market prices."""
-    normalized_prices = {
-        canonical_symbol(symbol): float(price or 0.0)
-        for symbol, price in (prices or {}).items()
-        if canonical_symbol(symbol) and float(price or 0.0) > 0
-    }
+    normalized_prices = _normalized_prices(prices)
     if not normalized_prices:
         return []
     with get_db_connection() as db:
@@ -775,6 +771,18 @@ def match_virtual_limit_orders(
         )
         matched.append(result)
     return matched
+
+
+def reconcile_virtual_tick(strategy_id: int, prices: Mapping[str, Any], *, strategy_run_id: int = 0) -> bool:
+    """Check existing exposure before filling orders, then check new exposure."""
+    mark_virtual_positions(strategy_id, prices)
+    if liquidate_virtual_positions(strategy_id, prices):
+        return True
+    fills = match_virtual_limit_orders(strategy_id, prices, strategy_run_id=strategy_run_id)
+    if fills:
+        mark_virtual_positions(strategy_id, prices)
+        liquidate_virtual_positions(strategy_id, prices)
+    return bool(fills)
 
 
 def mark_virtual_positions(
@@ -1652,19 +1660,18 @@ def accrue_virtual_funding(
     with get_db_connection() as db:
         cur = db.cursor()
         strategy = _virtual_strategy(cur, sid, lock=True)
-        config = _mapping(strategy.get("trading_config"))
-        if (str(strategy.get("execution_mode") or "").lower() != "signal"
-                or str(config.get("market_type") or strategy.get("market_type") or "").lower()
-                not in _SWAP_MARKET_TYPES):
+        if str(strategy.get("execution_mode") or "").lower() != "signal":
             cur.close()
             return 0.0
         cur.execute(
             """
             SELECT symbol_canonical, side FROM qd_strategy_virtual_positions
             WHERE strategy_id = %s AND ABS(size) > 0
+              AND LOWER(market_type) IN ('swap','future','futures','perp','perpetual')
             UNION
             SELECT symbol_canonical, side FROM qd_strategy_virtual_trades
             WHERE strategy_id = %s AND created_at >= %s AND created_at < %s
+              AND LOWER(market_type) IN ('swap','future','futures','perp','perpetual')
               AND type IN ('open_long', 'add_long', 'open_short', 'add_short',
                            'close_long', 'reduce_long', 'close_short', 'reduce_short')
             """,
@@ -1682,13 +1689,18 @@ def accrue_virtual_funding(
                 SELECT COALESCE(SUM(CASE
                     WHEN type IN ('open_long','add_long','open_short','add_short') THEN amount
                     WHEN type IN ('close_long','reduce_long','close_short','reduce_short') THEN -amount
-                    ELSE 0 END), 0) AS net_size
+                    ELSE 0 END), 0) AS net_size,
+                    ARRAY_AGG(DISTINCT LOWER(exchange_id)) FILTER (
+                        WHERE type IN ('open_long','add_long','open_short','add_short')
+                    ) AS entry_venues
                 FROM qd_strategy_virtual_trades
                 WHERE strategy_id = %s AND symbol_canonical = %s AND side = %s AND created_at < %s
+                  AND LOWER(market_type) IN ('swap','future','futures','perp','perpetual')
                 """,
                 (sid, symbol, side, earliest),
             )
-            carried = float((cur.fetchone() or {}).get("net_size") or 0)
+            carried_row = cur.fetchone() or {}
+            carried = float(carried_row.get("net_size") or 0)
             if not math.isfinite(carried) or carried < -_ZERO_POSITION_EPSILON:
                 continue
             cur.execute(
@@ -1696,21 +1708,21 @@ def accrue_virtual_funding(
                 SELECT created_at, type, amount, exchange_id FROM qd_strategy_virtual_trades
                 WHERE strategy_id = %s AND symbol_canonical = %s AND side = %s
                   AND created_at >= %s AND created_at < %s
+                  AND LOWER(market_type) IN ('swap','future','futures','perp','perpetual')
                 ORDER BY created_at, id
                 """,
                 (sid, symbol, side, earliest, moment),
             )
             rows = [dict(row) for row in cur.fetchall() or []]
-            venue = str(config.get("exchange_id")
-                        or _mapping(strategy.get("exchange_config")).get("exchange_id") or "binance").lower()
-            venues = {str(row.get("exchange_id") or venue).lower() for row in rows
+            venues = {str(row.get("exchange_id") or "").strip().lower() for row in rows
                       if row.get("type") in _ENTRY_ACTIONS}
-            if len(venues) > 1:
-                logger.warning("Virtual funding skipped mixed venues: strategy=%s symbol=%s", sid, symbol)
+            if carried > _ZERO_POSITION_EPSILON:
+                venues.update(carried_row.get("entry_venues") or [""])
+            venues = {"gate" if venue == "gateio" else venue for venue in venues}
+            if len(venues) != 1 or "" in venues:
+                logger.warning("Virtual funding skipped ambiguous historical venue: strategy=%s symbol=%s", sid, symbol)
                 continue
-            venue = next(iter(venues), venue)
-            if venue == "gateio":
-                venue = "gate"
+            venue = next(iter(venues))
             if venue not in {"binance", "gate"}:
                 logger.debug("Virtual funding source unsupported: strategy=%s venue=%s", sid, venue)
                 continue
@@ -1939,10 +1951,15 @@ def sync_virtual_accounts() -> dict[str, int]:
                     if str(row.get("symbol") or "").strip()
                 ]
                 cur.close()
+            # Funding history can require slow network calls. Fetch marks only
+            # afterwards, and keep margin protection active if funding fails.
+            try:
+                accrue_virtual_funding(sid)
+            except Exception:
+                logger.warning("Virtual funding failed for strategy=%s", sid, exc_info=True)
             marks = _public_marks(strategy, symbols)
             if marks:
                 marked += int(mark_virtual_positions(sid, marks) or 0)
-            accrue_virtual_funding(sid)
             liquidated += int(liquidate_virtual_positions(sid, marks) or 0)
             touched += 1
         except Exception as exc:

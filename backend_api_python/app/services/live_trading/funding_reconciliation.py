@@ -217,13 +217,14 @@ def sync_strategy_funding(strategy_id: int, *, user_id: int = 0, force: bool = F
         return 0
 
 
-def load_strategy_funding_summary(strategy_id: int) -> Dict[str, float]:
+def load_strategy_funding_summary(strategy_id: int, *, exchange_id: str | None = None) -> Dict[str, float]:
     try:
         with get_db_connection() as db:
             cur = db.cursor()
             cur.execute(
-                "SELECT COALESCE(SUM(amount), 0) AS payment FROM qd_strategy_funding_fees WHERE strategy_id = %s",
-                (int(strategy_id),),
+                "SELECT COALESCE(SUM(amount), 0) AS payment FROM qd_strategy_funding_fees WHERE strategy_id = %s"
+                + (" AND exchange_id = %s" if exchange_id is not None else ""),
+                (int(strategy_id), exchange_id) if exchange_id is not None else (int(strategy_id),),
             )
             row = cur.fetchone() or {}
             cur.close()

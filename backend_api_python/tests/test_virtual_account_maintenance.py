@@ -203,7 +203,7 @@ class _FundingCursor:
         if self.kind == "open_position":
             return {"exists": 1} if self.state["positions"] else None
         if self.kind == "carried":
-            return {"net_size": self.state.get("carried", 0.0)}
+            return {"net_size": self.state.get("carried", 0.0), "entry_venues": ["binance"]}
         if self.kind == "funding_since":
             return {"since": self.state.get("funding_since")}
         if self.kind == "dedupe":
@@ -217,7 +217,7 @@ class _FundingCursor:
             window_start = getattr(self, "window_start", None)
             if window_start is None:
                 return list(self.state["trades"])
-            return [row for row in self.state["trades"] if row["created_at"] >= window_start]
+            return [{"exchange_id": "binance", **row} for row in self.state["trades"] if row["created_at"] >= window_start]
         return []
 
     def close(self):

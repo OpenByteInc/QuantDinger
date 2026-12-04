@@ -245,3 +245,30 @@ def test_unavailable_equity_never_falls_back_to_initial_capital(monkeypatch, mod
     executor._load_strategy = lambda _sid: {"execution_mode": mode}
     with pytest.raises(RuntimeError, match="ledger unavailable"):
         executor._calculate_current_equity(7, 500, strategy_run_id=12)
+
+
+def test_virtual_debt_forgiveness_is_not_a_winning_trade(equity_ledger):
+    equity_ledger.executescript("""
+        UPDATE qd_strategies_trading SET execution_mode='signal' WHERE id=7;
+        INSERT INTO qd_strategy_virtual_accounts VALUES (7,-500);
+        INSERT INTO qd_strategy_virtual_trades VALUES
+            (7,'close_long',-700),(7,'bad_debt',200);
+    """)
+    metrics = _load_current_equity([7])[7]
+    assert metrics['equity'] == 0
+    assert metrics['completed_trades'] == 1
+    assert metrics['wins'] == 0
+
+
+def test_virtual_opening_equity_includes_only_prior_virtual_funding(equity_ledger):
+    from app.services.strategy_daily_pnl import _load_reconstructed_opening
+    equity_ledger.executescript("""
+        UPDATE qd_strategies_trading SET execution_mode='signal' WHERE id=7;
+        ALTER TABLE qd_strategy_virtual_trades ADD COLUMN created_at TEXT;
+        ALTER TABLE qd_strategy_virtual_trades ADD COLUMN commission_quote REAL;
+        ALTER TABLE qd_strategy_funding_fees ADD COLUMN exchange_id TEXT DEFAULT 'binance';
+        INSERT INTO qd_strategy_virtual_trades VALUES (7,'close_long',20,'2026-01-01',1);
+        INSERT INTO qd_strategy_funding_fees VALUES
+            (7,-3,'2026-01-01','virtual'), (7,-10,'2026-01-03','virtual');
+    """)
+    assert _load_reconstructed_opening([7], 2, datetime(2026, 1, 2))[7] == 516

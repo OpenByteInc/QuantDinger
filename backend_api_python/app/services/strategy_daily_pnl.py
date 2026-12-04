@@ -231,13 +231,13 @@ def _load_current_equity(strategy_ids: Iterable[int], user_id: int | None = None
             ), virtual_trade_totals AS (
                 SELECT strategy_id,
                        COUNT(*) FILTER (
-                           WHERE LOWER(COALESCE(type, '')) NOT LIKE 'open%%'
-                             AND LOWER(COALESCE(type, '')) NOT LIKE 'add%%'
+                           WHERE LOWER(COALESCE(type, '')) IN
+                               ('close_long', 'reduce_long', 'close_short', 'reduce_short')
                              AND profit IS NOT NULL
                        ) AS completed_trades,
                        COUNT(*) FILTER (
-                           WHERE LOWER(COALESCE(type, '')) NOT LIKE 'open%%'
-                             AND LOWER(COALESCE(type, '')) NOT LIKE 'add%%'
+                           WHERE LOWER(COALESCE(type, '')) IN
+                               ('close_long', 'reduce_long', 'close_short', 'reduce_short')
                              AND profit IS NOT NULL
                              AND profit > 0
                        ) AS wins
@@ -446,6 +446,10 @@ def _load_reconstructed_opening(strategy_ids: list[int], user_id: int, day_start
                             SELECT SUM(COALESCE(v.profit, 0) - COALESCE(v.commission_quote, 0))
                             FROM qd_strategy_virtual_trades v
                             WHERE v.strategy_id = s.id AND v.created_at < %s
+                        ), 0) + COALESCE((
+                            SELECT SUM(COALESCE(f.amount, 0))
+                            FROM qd_strategy_funding_fees f
+                            WHERE f.strategy_id = s.id AND f.exchange_id = 'virtual' AND f.occurred_at < %s
                         ), 0)
                         ELSE COALESCE((
                             SELECT SUM(COALESCE(t.profit, 0) - COALESCE(t.commission_quote, t.commission, 0))
@@ -464,7 +468,7 @@ def _load_reconstructed_opening(strategy_ids: list[int], user_id: int, day_start
             FROM qd_strategies_trading s
             WHERE s.id IN ({placeholders}) AND s.user_id = %s
             """,
-            tuple([day_start, day_start, day_start, day_start] + strategy_ids + [int(user_id)]),
+            tuple([day_start] * 5 + strategy_ids + [int(user_id)]),
         )
         rows = cur.fetchall() or []
         cur.close()

@@ -144,12 +144,14 @@ def _virtual_trades_payload(strategy_id: int, *, leverage: float, market_type: s
     from app.services.virtual_trading import list_virtual_trades
     from app.utils.trade_net_pnl import enrich_trades_net_pnl
     from app.utils.trade_close_reason import is_exit_trade_type
+    from app.services.live_trading.funding_reconciliation import load_strategy_funding_summary
 
     ledger_rows = []
     opening_commission = 0.0
     closing_commission = 0.0
     total_slippage = 0.0
     gross_realized = 0.0
+    account_adjustment = 0.0
     for raw in list_virtual_trades(strategy_id):
         trade = dict(raw)
         created_at = trade.get("created_at")
@@ -169,14 +171,16 @@ def _virtual_trades_payload(strategy_id: int, *, leverage: float, market_type: s
             )
         gross = float(trade.get("profit") or 0.0)
         exit_trade = is_exit_trade_type(str(trade.get("type") or ""))
+        adjustment = str(trade.get("type") or "") == "bad_debt"
+        account_adjustment += gross if adjustment else 0.0
         opening_commission += 0.0 if exit_trade else fee
         closing_commission += fee if exit_trade else 0.0
         gross_realized += gross if exit_trade else 0.0
         total_slippage += slippage
         trade.update({
-            "profit": gross if exit_trade else None,
-            "profit_gross": gross if exit_trade else None,
-            "net_pnl": None,
+            "profit": gross if exit_trade or adjustment else None,
+            "profit_gross": gross if exit_trade or adjustment else None,
+            "net_pnl": gross if adjustment else None,
             "open_commission_allocated": 0.0,
             "close_commission": fee if exit_trade else 0.0,
             "total_commission": fee,
@@ -189,6 +193,7 @@ def _virtual_trades_payload(strategy_id: int, *, leverage: float, market_type: s
         ledger_rows.append(trade)
     enrich_trades_net_pnl(ledger_rows)
     trading_fees = opening_commission + closing_commission
+    funding = load_strategy_funding_summary(strategy_id, exchange_id="virtual")
     return _trade_payload(
         ledger_rows, leverage=leverage, market_type=market_type, ledger_mode="virtual",
         cost_summary={
@@ -197,15 +202,15 @@ def _virtual_trades_payload(strategy_id: int, *, leverage: float, market_type: s
             "closing_commission": round(closing_commission, 8),
             "trading_commission": round(trading_fees, 8),
             "slippage_cost": round(total_slippage, 8),
-            "funding_payment": 0.0,
-            "funding_cost": 0.0,
+            **funding,
+            "account_adjustment": round(account_adjustment, 8),
             "broker_activity_payment": 0.0,
             "regulatory_payment": 0.0,
             "adr_payment": 0.0,
             "margin_interest_payment": 0.0,
             "other_broker_payment": 0.0,
             "broker_activity_applicable": False,
-            "net_realized_pnl": round(gross_realized - trading_fees, 8),
+            "net_realized_pnl": round(gross_realized - trading_fees + funding["funding_payment"] + account_adjustment, 8),
             "pnl_pending_count": 0,
             "pnl_status": "complete",
         },

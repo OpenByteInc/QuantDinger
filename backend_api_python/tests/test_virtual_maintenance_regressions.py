@@ -180,3 +180,28 @@ def test_background_sweep_only_runs_in_trading_and_never_overlaps(monkeypatch, u
     worker._last_virtual_sync_ts = 0
     module.schedule_virtual_account_sync(worker)
     assert starts == [1]
+
+
+@pytest.mark.parametrize('already_liquidatable', [False, True])
+def test_tick_checks_margin_before_matching_and_again_after_fills(monkeypatch, already_liquidatable):
+    events = []
+    monkeypatch.setattr(v, 'mark_virtual_positions', lambda *a: events.append('mark'))
+    def liquidate(*args):
+        events.append('liquidate')
+        return int(already_liquidatable)
+    monkeypatch.setattr(v, 'liquidate_virtual_positions', liquidate)
+    def match(*args, **kwargs):
+        events.append('fill')
+        assert kwargs['strategy_run_id'] == 2
+        return [{'id': 1}]
+    monkeypatch.setattr(v, 'match_virtual_limit_orders', match)
+    assert v.reconcile_virtual_tick(42, {'BTC/USDT': 99}, strategy_run_id=2)
+    assert events == (['mark', 'liquidate'] if already_liquidatable else
+                      ['mark', 'liquidate', 'fill', 'mark', 'liquidate'])
+
+
+def test_invalid_or_conflicting_match_prices_never_reach_the_ledger(monkeypatch):
+    monkeypatch.setattr(v, 'get_db_connection', lambda: pytest.fail('No usable price'))
+    for marks in ({'BTC/USDT': float('inf')}, {'BTC/USDT': 'invalid'},
+                  {'BTC/USDT': 100, 'Crypto:BTC/USDT': 90}):
+        assert v.match_virtual_limit_orders(42, marks) == []

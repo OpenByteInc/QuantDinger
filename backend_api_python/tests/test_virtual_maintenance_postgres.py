@@ -182,9 +182,79 @@ def test_sweep_query_includes_recently_closed_accounts(ledger, monkeypatch):
     _, trade, _ = ledger
     trade(datetime.now(timezone.utc).replace(tzinfo=None), "open_long", 1)
     seen = []
-    monkeypatch.setattr(v, "_virtual_account_sync_last", 0)
+    monkeypatch.setattr(v, "_virtual_account_sync_last", None)
     monkeypatch.setattr(v, "_virtual_account_sync_cursor", 0)
     monkeypatch.setattr(v, "_public_marks", lambda *a: {})
     monkeypatch.setattr(v, "accrue_virtual_funding", lambda sid: seen.append(sid))
     v.sync_virtual_accounts()
     assert seen == [42]
+
+
+@pytest.mark.parametrize('current_market', ['spot', 'swap'])
+def test_funding_uses_historical_product_and_venue_even_after_config_change(ledger, monkeypatch, current_market):
+    query, trade, position = ledger
+    trade('2026-11-01 07:00', 'open_long', 1)
+    query("UPDATE qd_strategy_virtual_trades SET exchange_id='gateio'")
+    position(size=1)
+    trade('2026-12-04 07:00', 'add_long', 100)
+    query("UPDATE qd_strategy_virtual_trades SET market_type='spot' WHERE amount=100")
+    query('UPDATE qd_strategies_trading SET market_type=%s,exchange_config=%s::jsonb',
+          (current_market, '{"exchange_id":"binance"}'))
+    now = funding(monkeypatch)
+    ms = int(datetime(2026, 12, 4, 8, tzinfo=timezone.utc).timestamp() * 1000)
+    venues = []
+    def history(*args, venue):
+        venues.append(venue)
+        return venue, [(ms, .001, 100)]
+    monkeypatch.setattr(v, '_funding_history', history)
+    assert v.accrue_virtual_funding(42, now=now, force=True) == pytest.approx(-.1)
+    assert venues == ['gate']
+    assert query('SELECT raw_json FROM qd_strategy_funding_fees')[0]['raw_json']['size'] == 1
+
+
+def test_missing_historical_venue_never_falls_back_to_current_configuration(ledger, monkeypatch):
+    query, trade, position = ledger
+    trade('2026-11-01 07:00', 'open_long', 1)
+    query("UPDATE qd_strategy_virtual_trades SET exchange_id=''")
+    position(size=1)
+    now = funding(monkeypatch)
+    monkeypatch.setattr(v, '_funding_history', lambda *a, **kw: pytest.fail('Unknown venue must not be priced'))
+    assert v.accrue_virtual_funding(42, now=now, force=True) == 0
+    assert not query('SELECT * FROM qd_strategy_funding_fees')
+
+
+@pytest.mark.parametrize('funding_fails', [True, False])
+def test_sweep_fetches_marks_after_funding_and_protects_even_if_funding_fails(ledger, monkeypatch, funding_fails):
+    query, _, position = ledger
+    position(size=1000)
+    events = []
+    monkeypatch.setattr(v, '_virtual_account_sync_last', None)
+    def funding_call(sid):
+        events.append('funding')
+        if funding_fails:
+            raise RuntimeError('funding source unavailable')
+    def marks(*args):
+        events.append('marks')
+        return {'BTC/USDT': 99}
+    monkeypatch.setattr(v, 'accrue_virtual_funding', funding_call)
+    monkeypatch.setattr(v, '_public_marks', marks)
+    result = v.sync_virtual_accounts()
+    assert events == ['funding', 'marks']
+    assert result['liquidated'] == 1
+    assert not query('SELECT * FROM qd_strategy_virtual_positions')
+
+
+def test_virtual_summary_excludes_real_broker_funding(ledger, monkeypatch):
+    from flask import Flask
+    from app.routes.strategy_ledger_routes import _virtual_trades_payload
+    query, trade, _ = ledger
+    trade('2026-12-04 07:00', 'open_long', 1)
+    now = funding(monkeypatch)
+    v.accrue_virtual_funding(42, now=now, force=True)
+    query("""INSERT INTO qd_strategy_funding_fees
+        (user_id,strategy_id,exchange_id,external_id,amount,occurred_at)
+        VALUES (7,42,'binance','live-only',-999,'2026-12-04 08:00')""")
+    with Flask(__name__).test_request_context('/strategies/trades?id=42'):
+        result = _virtual_trades_payload(42, leverage=100, market_type='swap')
+    assert result['cost_summary']['funding_payment'] == -.1
+    assert result['cost_summary']['net_realized_pnl'] == -.1
