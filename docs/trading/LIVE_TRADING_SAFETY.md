@@ -1,5 +1,19 @@
 # Live-trading safety guide
 
+## Signal account maintenance
+
+Signal mode maintains a simulated account, including positions from earlier runtime runs. The trading worker refreshes open positions and recently closed accounts independently of live-account position synchronization. Stopping a strategy stops new signals; it does not freeze its existing virtual exposure. This maintenance never submits real broker orders.
+
+- Simulated liquidation applies only to linear USDT/USDC crypto swaps, using a simplified account-wide maintenance margin. It requires valid prices for every open position; the background sweep rejects crypto quotes older than 120 seconds or more than five seconds in the future. Missing prices defer liquidation instead of using entry prices. This is not an exact reproduction of a venue's margin tiers, mark-price engine, or insurance rules.
+- Funding currently supports Binance and Gate USDT perpetuals only. Other venues, inverse contracts and other settlement currencies are skipped, not treated as proof of zero funding. A provider failure never substitutes another venue's rates. Binance settlement marks are preferred; when unavailable, the immediately preceding hourly close from the same venue is an explicit estimate recorded in the funding metadata.
+- Each settlement replays historical fills, including additions, reductions, hedge sides and recently closed legs. Database locks and settlement identities prevent concurrent or repeated charges. Liquidation cancels resting virtual orders and records each closed instrument separately. Any simulated bad-debt forgiveness is an explicit ledger adjustment.
+- Funding uses the product and venue recorded on historical fills, including quantities carried into the backfill window. Spot fills are excluded; unknown or mixed historical venues are skipped rather than inferred from today's strategy configuration. Such skipped history needs separate reconciliation.
+- Runtime margin checks run before resting orders can fill and again after fills. The background sweep fetches fresh quotes after funding I/O and still checks margin if funding fails. Trade summaries include virtual funding and debt adjustments; adjustments do not count as winning or completed trades. Daily opening-equity reconstruction includes prior virtual funding.
+
+The first sweep after deployment may append previously missing funding charges and trigger simulated liquidation. Existing trade history is not rewritten. Funding backfill defaults to seven days (`VIRTUAL_FUNDING_MAX_BACKFILL_DAYS`, bounded to 1–30); older missed settlements require separate reconciliation. The worker sweeps at most every 30 seconds, checks funding at most every five minutes per account, and rotates through accounts. `VIRTUAL_ACCOUNT_SYNC_MAX_STRATEGIES` defaults to 50 and `VIRTUAL_ACCOUNT_SYNC_BUDGET_SEC` to 60; the budget is checked between accounts, so an in-flight request may extend a sweep.
+
+Deploy the backend and trading/evaluator workers together. No additional schema migration is required beyond the existing virtual-account and funding ledgers. The offline regression suite includes isolated PostgreSQL transactions and concurrent funding settlement; it does not certify live exchange availability or exact venue liquidation behavior.
+
 > Forthright futures currently support manual trading only. Automated futures strategy execution is disabled; contract specification notes below are retained for future integration.
 
 This guide defines the minimum checks before moving from backtest or signal mode to real capital. Venue, broker, region, and account type affect available products; the active catalog and account response take precedence over static examples.

@@ -1263,22 +1263,9 @@ class TradingExecutor:
                         mark_live_positions(strategy_id, active_prices)
                         next_position_mark_at = price_clock + position_mark_interval
                     if execution_mode == "signal" and active_prices:
-                        from app.services.virtual_trading import (
-                            mark_virtual_positions,
-                            match_virtual_limit_orders,
-                        )
+                        from app.services.virtual_trading import reconcile_virtual_tick
 
-                        virtual_fills = match_virtual_limit_orders(
-                            strategy_id,
-                            active_prices,
-                            strategy_run_id=run_id,
-                        )
-                        mark_virtual_positions(
-                            strategy_id,
-                            active_prices,
-                            strategy_run_id=run_id,
-                        )
-                        if virtual_fills:
+                        if reconcile_virtual_tick(strategy_id, active_prices, strategy_run_id=run_id):
                             positions = self._positions_by_symbol(
                                 strategy_id,
                                 candidates,

@@ -414,24 +414,7 @@ class PendingOrderWorker(
             db.commit()
             cur.close()
 
-    def _maybe_sync_positions(self) -> None:
-        if not self._position_sync_enabled:
-            return
-        now = time.time()
-        if self._position_sync_interval_sec <= 0:
-            return
-        if now - float(self._last_position_sync_ts or 0.0) < float(self._position_sync_interval_sec):
-            return
-        logger.debug(f"[PendingOrderWorker] Triggering sync... (now={now}, last={self._last_position_sync_ts})")
-        self._last_position_sync_ts = now
-        try:
-            self._sync_positions_best_effort()
-            from app.services.live_trading.funding_reconciliation import sync_running_strategy_funding
-            sync_running_strategy_funding()
-            from app.services.live_trading.alpaca_activity_reconciliation import sync_running_alpaca_activities
-            sync_running_alpaca_activities()
-        except Exception as e:
-            logger.debug(f"position sync skipped/failed: {e}")
+    from app.services.pending_orders.account_maintenance import maybe_sync_positions as _maybe_sync_positions
 
     def _sync_alpaca_sent_orders(self, limit: int = 50) -> None:
         rows = self._fetch_alpaca_sent_orders(limit=limit)
