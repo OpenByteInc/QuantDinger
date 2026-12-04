@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import os
 import re
 import time
@@ -30,9 +31,9 @@ logger = logging.getLogger(__name__)
 # with `maintenance_margin_rate` / `liquidation_margin_rate`.
 DEFAULT_MAINTENANCE_MARGIN_RATE = 0.005
 _SWAP_MARKET_TYPES = {"swap", "future", "futures", "perp", "perpetual"}
-_FUNDING_SETTLEMENT_SECONDS = 8 * 60 * 60
 _funding_sync_last: dict[int, float] = {}
 _virtual_account_sync_last = 0.0
+_virtual_account_sync_cursor = 0
 
 
 def canonical_symbol(value: Any) -> str:
@@ -791,7 +792,7 @@ def mark_virtual_positions(
             price = float(raw_price or 0.0)
         except (TypeError, ValueError):
             continue
-        if not symbol_key or price <= 0:
+        if not symbol_key or not math.isfinite(price) or price <= 0:
             continue
         previous = normalized_prices.get(symbol_key)
         if previous is not None and abs(previous - price) > max(1e-10, abs(previous) * 1e-10):
@@ -973,11 +974,11 @@ def build_virtual_equity_curve(strategy_id: int, initial_capital: float) -> list
     if rows:
         curve.append({"time": _timestamp(rows[0].get("created_at")), "equity": round(float(initial_capital), 2)})
         curve.extend(
-            {"time": _timestamp(row.get("created_at")), "equity": round(float(row.get("account_equity") or initial_capital), 2)}
+            {"time": _timestamp(row.get("created_at")), "equity": round(float(initial_capital if row.get("account_equity") is None else row["account_equity"]), 2)}
             for row in rows
         )
     latest = float(initial_capital) + float(account.get("realized_pnl") or 0.0) + unrealized
-    if not curve or abs(unrealized) > 1e-12:
+    if not curve or abs(float(curve[-1]["equity"]) - latest) > 0.005:
         curve.append({"time": int(time.time()), "equity": round(latest, 2)})
     return curve
 
@@ -1001,14 +1002,14 @@ def _naive_utc(value: datetime | None = None) -> datetime:
     return moment
 
 
-def _virtual_strategy(cur, strategy_id: int) -> dict[str, Any]:
+def _virtual_strategy(cur, strategy_id: int, *, lock: bool = False) -> dict[str, Any]:
     cur.execute(
         """
         SELECT id, user_id, initial_capital, leverage, execution_mode,
-               market_type, symbol, created_at, trading_config
+               market_type, market_category, symbol, created_at, trading_config, exchange_config
         FROM qd_strategies_trading
         WHERE id = %s
-        """,
+        """ + (" FOR UPDATE" if lock else ""),
         (int(strategy_id),),
     )
     return dict(cur.fetchone() or {})
@@ -1024,13 +1025,13 @@ def _maintenance_margin_rate(strategy: Mapping[str, Any]) -> float:
         rate = float(raw)
     except (TypeError, ValueError):
         rate = DEFAULT_MAINTENANCE_MARGIN_RATE
-    if rate <= 0:
+    if not math.isfinite(rate) or rate <= 0:
         rate = DEFAULT_MAINTENANCE_MARGIN_RATE
     try:
         leverage = float(trading_config.get("leverage") or strategy.get("leverage") or 1.0)
     except (TypeError, ValueError):
         leverage = 1.0
-    if leverage > 0:
+    if math.isfinite(leverage) and leverage > 0:
         # The liquidation line must sit below the initial margin requirement,
         # otherwise a position liquidates the moment it is opened.
         rate = min(rate, 0.5 / leverage)
@@ -1039,15 +1040,79 @@ def _maintenance_margin_rate(strategy: Mapping[str, Any]) -> float:
 
 def _normalized_prices(prices: Mapping[str, Any] | None) -> dict[str, float]:
     normalized: dict[str, float] = {}
+    ambiguous = set()
     for key, value in (prices or {}).items():
         symbol = canonical_symbol(key)
         try:
             price = float(value or 0.0)
         except (TypeError, ValueError):
             continue
-        if symbol and price > 0:
+        if symbol and math.isfinite(price) and price > 0:
+            if symbol in normalized and not math.isclose(price, normalized[symbol], rel_tol=1e-10):
+                ambiguous.add(symbol)
             normalized[symbol] = price
+    for symbol in ambiguous:
+        normalized.pop(symbol, None)
     return normalized
+
+
+def _book_virtual_bad_debt(cur, strategy, account, realized_after: float) -> float:
+    """Record an explicit adjustment when a terminal virtual balance goes below zero."""
+    initial = float(account.get("initial_cash") or 0)
+    bad_debt = round(max(0.0, -initial - realized_after), 8)
+    sid = int(strategy["id"])
+    config = _mapping(strategy.get("trading_config"))
+    strategy_market_type = str(config.get("market_type") or strategy.get("market_type") or "swap")
+    leverage = float(config.get("leverage") or strategy.get("leverage") or 1)
+    if bad_debt > 0:
+        cur.execute("SELECT -nextval('qd_strategy_virtual_orders_id_seq') AS synthetic_id")
+        adjustment_pending_id = int((cur.fetchone() or {}).get("synthetic_id") or 0)
+        cur.execute(
+            """
+            INSERT INTO qd_strategy_virtual_orders
+                (user_id, strategy_id, strategy_run_id, pending_order_id, order_intent_id,
+                 symbol, side, action, order_type, requested_qty, fill_qty,
+                 reference_price, limit_price, fill_price, exchange_id, market_type, leverage,
+                 commission_rate, commission_quote, slippage_rate, slippage_quote,
+                 status, reason, filled_at)
+            VALUES (%s, %s, 0, %s, 0, '', '', 'bad_debt', 'adjustment', 0, 0,
+                    0, 0, 0, '', %s, %s, 0, 0, 0, 0, 'filled', 'bad_debt', NOW())
+            RETURNING id
+            """,
+            (
+                int(account.get("user_id") or strategy.get("user_id") or 0),
+                sid,
+                adjustment_pending_id,
+                strategy_market_type or "swap",
+                leverage,
+            ),
+        )
+        adjustment_virtual_order_id = int((cur.fetchone() or {}).get("id") or 0)
+        cur.execute(
+            """
+            INSERT INTO qd_strategy_virtual_trades
+                (user_id, strategy_id, strategy_run_id, virtual_order_id, pending_order_id,
+                 order_intent_id, symbol, symbol_canonical, type, side, price, amount,
+                 value, commission, commission_quote, profit, close_reason,
+                 matched_entry_price, account_equity, market_type, exchange_id, leverage,
+                 reference_price, commission_rate, slippage_rate, slippage_quote,
+                 fill_source, created_at)
+            VALUES (%s, %s, 0, %s, %s, 0, '', '', 'bad_debt', '', 0, 0,
+                    0, 0, 0, %s, 'bad_debt',
+                    0, 0, %s, '', %s, 0, 0, 0, 0,
+                    'virtual_liquidation', NOW())
+            """,
+            (
+                int(account.get("user_id") or strategy.get("user_id") or 0),
+                sid,
+                adjustment_virtual_order_id,
+                adjustment_pending_id,
+                bad_debt,
+                strategy_market_type or "swap",
+                leverage,
+            ),
+        )
+    return max(realized_after, -initial)
 
 
 def liquidate_virtual_positions(
@@ -1068,6 +1133,11 @@ def liquidate_virtual_positions(
     closed = 0
     with get_db_connection() as db:
         cur = db.cursor()
+        # Use the same outer lock as fills before locking accounts/positions.
+        strategy = _virtual_strategy(cur, sid, lock=True)
+        if str(strategy.get("execution_mode") or "").strip().lower() != "signal":
+            cur.close()
+            return 0
         cur.execute(
             """
             SELECT strategy_id, user_id, initial_cash, cash_balance, realized_pnl,
@@ -1082,15 +1152,12 @@ def liquidate_virtual_positions(
         if not account:
             cur.close()
             return 0
-        strategy = _virtual_strategy(cur, sid)
-        if str(strategy.get("execution_mode") or "").strip().lower() != "signal":
-            cur.close()
-            return 0
         strategy_trading_config = _mapping(strategy.get("trading_config"))
         strategy_market_type = str(
             strategy_trading_config.get("market_type") or strategy.get("market_type") or ""
         ).strip().lower()
-        if strategy_market_type not in _SWAP_MARKET_TYPES:
+        category = str(strategy.get("market_category") or "").strip().lower()
+        if strategy_market_type not in _SWAP_MARKET_TYPES or category not in {"", "crypto"}:
             # Spot/equity virtual holdings have no maintenance-margin line.
             cur.close()
             return 0
@@ -1118,22 +1185,33 @@ def liquidate_virtual_positions(
             leverage = float(trading_config.get("leverage") or strategy.get("leverage") or 1.0)
         except (TypeError, ValueError):
             leverage = 1.0
+        if not all(math.isfinite(value) for value in (initial, realized, total_commission, leverage)):
+            cur.close()
+            return 0
 
         position_marks: list[tuple[dict[str, Any], float]] = []
         unrealized_total = 0.0
         maintenance = 0.0
         for position in positions:
             symbol = canonical_symbol(position.get("symbol_canonical") or position.get("symbol"))
-            mark = marks.get(symbol) or float(position.get("current_price") or 0.0)
-            if mark <= 0:
-                mark = float(position.get("entry_price") or 0.0)
+            if (not re.fullmatch(r"[A-Z0-9]+/(USDT|USDC)", symbol)
+                    or str(position.get("market_type") or "").lower() not in _SWAP_MARKET_TYPES):
+                cur.close()
+                return 0
+            mark = marks.get(symbol, 0.0)
             if mark <= 0:
                 # Without a usable mark we cannot judge (or settle) a forced exit.
                 cur.close()
                 return 0
             side = str(position.get("side") or "long").strip().lower()
+            if side not in {"long", "short"}:
+                cur.close()
+                return 0
             size = abs(float(position.get("size") or 0.0))
             entry = float(position.get("entry_price") or 0.0)
+            if not all(math.isfinite(value) and value > 0 for value in (size, entry)):
+                cur.close()
+                return 0
             unrealized = (entry - mark) * size if side == "short" else (mark - entry) * size
             unrealized_total += unrealized
             maintenance += size * mark * mmr
@@ -1143,6 +1221,9 @@ def liquidate_virtual_positions(
             cur.close()
             return 0
         equity = initial + realized + unrealized_total
+        if not all(math.isfinite(value) for value in (maintenance, equity)):
+            cur.close()
+            return 0
         if equity > maintenance:
             cur.close()
             return 0
@@ -1193,6 +1274,7 @@ def liquidate_virtual_positions(
         gross_total = 0.0
         fee_total = 0.0
         for position, mark in position_marks:
+            symbol = canonical_symbol(position.get("symbol_canonical") or position.get("symbol"))
             side = str(position.get("side") or "long").strip().lower()
             size = abs(float(position.get("size") or 0.0))
             entry = float(position.get("entry_price") or 0.0)
@@ -1267,7 +1349,8 @@ def liquidate_virtual_positions(
                     gross,
                     reason,
                     entry,
-                    max(0.0, initial + realized + gross_total - fee_total),
+                    max(0.0, equity - sum(abs(float(p["size"])) * m * VIRTUAL_COMMISSION_RATE
+                                          for p, m in position_marks)),
                     market_type,
                     leverage,
                     mark,
@@ -1281,63 +1364,8 @@ def liquidate_virtual_positions(
             closed += 1
 
         realized_after = realized + gross_total - fee_total
-        bad_debt = 0.0
-        if realized_after < -initial:
-            # Forced settlement can never leave the ledger below zero, but the
-            # forgiven loss must stay visible: book it as an explicit bad-debt
-            # adjustment so trade-ledger PnL keeps summing to the account's
-            # realized PnL instead of silently disagreeing with it.
-            bad_debt = round(-initial - realized_after, 8)
-            realized_after = -initial
+        realized_after = _book_virtual_bad_debt(cur, strategy, account, realized_after)
         equity_after = initial + realized_after
-        if bad_debt > 0:
-            cur.execute("SELECT -nextval('qd_strategy_virtual_orders_id_seq') AS synthetic_id")
-            adjustment_pending_id = int((cur.fetchone() or {}).get("synthetic_id") or 0)
-            cur.execute(
-                """
-                INSERT INTO qd_strategy_virtual_orders
-                    (user_id, strategy_id, strategy_run_id, pending_order_id, order_intent_id,
-                     symbol, side, action, order_type, requested_qty, fill_qty,
-                     reference_price, limit_price, fill_price, exchange_id, market_type, leverage,
-                     commission_rate, commission_quote, slippage_rate, slippage_quote,
-                     status, reason, filled_at)
-                VALUES (%s, %s, 0, %s, 0, '', '', 'bad_debt', 'adjustment', 0, 0,
-                        0, 0, 0, '', %s, %s, 0, 0, 0, 0, 'filled', 'bad_debt', NOW())
-                RETURNING id
-                """,
-                (
-                    int(account.get("user_id") or strategy.get("user_id") or 0),
-                    sid,
-                    adjustment_pending_id,
-                    strategy_market_type or "swap",
-                    leverage,
-                ),
-            )
-            adjustment_virtual_order_id = int((cur.fetchone() or {}).get("id") or 0)
-            cur.execute(
-                """
-                INSERT INTO qd_strategy_virtual_trades
-                    (user_id, strategy_id, strategy_run_id, virtual_order_id, pending_order_id,
-                     order_intent_id, symbol, symbol_canonical, type, side, price, amount,
-                     value, commission, commission_quote, profit, close_reason,
-                     matched_entry_price, account_equity, market_type, exchange_id, leverage,
-                     reference_price, commission_rate, slippage_rate, slippage_quote,
-                     fill_source, created_at)
-                VALUES (%s, %s, 0, %s, %s, 0, '', '', 'bad_debt', '', 0, 0,
-                        0, 0, 0, %s, 'bad_debt',
-                        0, 0, %s, '', %s, 0, 0, 0, 0,
-                        'virtual_liquidation', NOW())
-                """,
-                (
-                    int(account.get("user_id") or strategy.get("user_id") or 0),
-                    sid,
-                    adjustment_virtual_order_id,
-                    adjustment_pending_id,
-                    bad_debt,
-                    strategy_market_type or "swap",
-                    leverage,
-                ),
-            )
         total_commission += fee_total
         cur.execute(
             """
@@ -1383,23 +1411,28 @@ def _binance_symbol(symbol: Any) -> str:
 
 def _http_json(url: str, params: Mapping[str, Any]) -> Any:
     import requests
+    from app.utils.binance_request_guard import guarded_binance_request
 
-    response = requests.get(
+    response = guarded_binance_request(
+        requests.get,
         url,
         params=dict(params),
         timeout=6,
         headers={"User-Agent": "QuantDinger/1.0"},
     )
-    response.raise_for_status()
-    return response.json()
+    try:
+        response.raise_for_status()
+        return response.json()
+    finally:
+        response.close()
 
 
-def _binance_funding_history(symbol: str, start_ms: int, end_ms: int) -> list[tuple[int, float]]:
+def _binance_funding_history(symbol: str, start_ms: int, end_ms: int) -> list[tuple[int, float, float]]:
     """Fetch settled funding rates from Binance's public futures endpoint."""
     url = "https://fapi.binance.com/fapi/v1/fundingRate"
     cursor = max(0, int(start_ms))
     end = int(end_ms)
-    out: list[tuple[int, float]] = []
+    out = []
     for _ in range(20):
         if cursor > end:
             break
@@ -1416,7 +1449,7 @@ def _binance_funding_history(symbol: str, start_ms: int, end_ms: int) -> list[tu
             except (TypeError, ValueError):
                 continue
             if funding_time > 0:
-                out.append((funding_time, rate))
+                out.append((funding_time, rate, float(item.get("markPrice") or 0)))
         if len(data) < 1000:
             break
         cursor = int(data[-1].get("fundingTime") or cursor) + 1
@@ -1472,11 +1505,11 @@ def _gate_contract(symbol: Any) -> str:
 
 
 def _gate_funding_history(contract: str, start_ms: int, end_ms: int) -> list[tuple[int, float]]:
-    """Gate.io public USDT-perp funding history (reachable from the Pi)."""
+    """Fetch settled funding rates from Gate's public USDT futures endpoint."""
     url = "https://api.gateio.ws/api/v4/futures/usdt/funding_rate"
     cursor_s = max(0, int(start_ms // 1000))
     end_s = int(end_ms // 1000)
-    out: list[tuple[int, float]] = []
+    out = []
     for _ in range(20):
         if cursor_s > end_s:
             break
@@ -1535,167 +1568,63 @@ def _gate_close_map(contract: str, start_ms: int, end_ms: int) -> dict[int, floa
     return closes
 
 
-def _funding_history(symbol: str, start_ms: int, end_ms: int) -> tuple[str, list[tuple[int, float]]]:
-    """Try Binance first, then Gate.io (China-reachable fallback)."""
-    attempts = (
-        ("binance", lambda: _binance_funding_history(_binance_symbol(symbol), start_ms, end_ms)),
-        ("gate", lambda: _gate_funding_history(_gate_contract(symbol), start_ms, end_ms)),
-    )
-    for source_id, fetch in attempts:
-        try:
-            rows = fetch()
-        except Exception as exc:
-            logger.debug("Funding history via %s failed: %s", source_id, exc)
-            continue
-        if rows:
-            return source_id, rows
-    return "", []
+def _funding_history(symbol: str, start_ms: int, end_ms: int, *, venue: str = "binance"):
+    try:
+        if venue == "binance":
+            return venue, _binance_funding_history(_binance_symbol(symbol), start_ms, end_ms)
+        if venue == "gate":
+            return venue, _gate_funding_history(_gate_contract(symbol), start_ms, end_ms)
+    except Exception:
+        logger.debug("Virtual funding history unavailable: venue=%s symbol=%s", venue, symbol, exc_info=True)
+    return venue, []
 
 
-def _close_map(symbol: str, start_ms: int, end_ms: int) -> dict[int, float]:
-    attempts = (
-        lambda: _binance_close_map(_binance_symbol(symbol), start_ms, end_ms),
-        lambda: _gate_close_map(_gate_contract(symbol), start_ms, end_ms),
-    )
-    for fetch in attempts:
-        try:
-            closes = fetch()
-        except Exception as exc:
-            logger.debug("Funding price history failed: %s", exc)
-            continue
-        if closes:
-            return closes
+def _close_map(symbol: str, start_ms: int, end_ms: int, *, venue: str = "binance") -> dict[int, float]:
+    try:
+        if venue == "binance":
+            return _binance_close_map(_binance_symbol(symbol), start_ms, end_ms)
+        if venue == "gate":
+            return _gate_close_map(_gate_contract(symbol), start_ms, end_ms)
+    except Exception:
+        logger.debug("Virtual settlement price unavailable: venue=%s symbol=%s", venue, symbol, exc_info=True)
     return {}
 
 
-def _settlement_price(closes: Mapping[int, float], funding_ms: int, fallback: float) -> float:
-    hour_ms = 60 * 60 * 1000
-    key = (int(funding_ms) // hour_ms) * hour_ms
-    if key in closes:
-        return float(closes[key])
-    earlier = [ts for ts in closes if ts <= funding_ms]
-    if earlier:
-        return float(closes[max(earlier)])
-    return float(fallback or 0.0)
+def _settlement_price(closes: Mapping[int, float], funding_ms: int, fallback: float = 0) -> float:
+    # Candles are keyed by OPEN time. Only the preceding closed hour is usable;
+    # the same-hour close is future information and changes on every retry.
+    key = (int(funding_ms) // 3600000 - 1) * 3600000
+    price = float(closes.get(key) or 0)
+    return price if math.isfinite(price) and price > 0 else 0.0
 
 
-# A position cycle ends only when the position is fully closed. Partial
-# reductions (reduce_long/reduce_short) must never restart the funding clock,
-# otherwise the next sweep would back-charge the whole holding period at the
-# current size.
 _ZERO_POSITION_EPSILON = 1e-9
 
 
-def _position_cycle_start_from_trades(
-    rows: Any,
-    *,
-    initial_size: float = 0.0,
-    initial_start: datetime | None = None,
-) -> datetime | None:
-    """Return the first trade timestamp after the position was last flat.
+def _funding_window_days() -> int:
+    try:
+        return max(1, min(30, int(os.getenv("VIRTUAL_FUNDING_MAX_BACKFILL_DAYS", "7"))))
+    except (TypeError, ValueError):
+        return 7
 
-    Replays the trade ledger for one (strategy, symbol, side) so a partial
-    reduction that leaves size > 0 does not look like the cycle start.
-    `initial_size`/`initial_start` carry the state at the start of a bounded
-    replay window (a position already open before the window). Returns None
-    when the ledger is inconsistent (open position but no entry after the last
-    full close); callers must then skip funding instead of guessing a start.
-    """
-    net_size = max(0.0, float(initial_size or 0.0))
-    cycle_start: datetime | None = initial_start if net_size > _ZERO_POSITION_EPSILON else None
-    for row in rows or []:
-        action = str(row.get("type") or "").strip().lower()
-        try:
-            amount = abs(float(row.get("amount") or 0.0))
-        except (TypeError, ValueError):
-            amount = 0.0
+
+def _funding_size_at(rows, initial_size: float, settlement: datetime) -> float:
+    """Replay the immutable fill ledger strictly before a settlement boundary."""
+    size = initial_size
+    for row in rows:
+        if _naive_utc(row["created_at"]) >= settlement:
+            break
+        amount = float(row.get("amount") or 0)
+        if not math.isfinite(amount) or amount < 0:
+            raise ValueError("Invalid virtual funding ledger quantity")
+        action = str(row.get("type") or "")
         if action in _ENTRY_ACTIONS:
-            if net_size <= _ZERO_POSITION_EPSILON:
-                cycle_start = row.get("created_at")
-            net_size += amount
+            size += amount
         elif action in _EXIT_ACTIONS:
-            net_size = max(0.0, net_size - amount)
-            if net_size <= _ZERO_POSITION_EPSILON:
-                cycle_start = None
-    return cycle_start if hasattr(cycle_start, "timestamp") else None
-
-
-def _position_cycle_start(
-    cur: Any,
-    strategy_id: int,
-    symbol: str,
-    side: str,
-    *,
-    window_start: datetime | None = None,
-) -> datetime | None:
-    """Replay the trade ledger, bounded to `window_start` when provided.
-
-    Only the part of the cycle inside the funding backfill window can change
-    the accrual start, so older trades are summarised into a carried net size
-    instead of being fetched row by row.
-    """
-    params = (int(strategy_id), symbol, side)
-    initial_size = 0.0
-    if window_start is not None:
-        cur.execute(
-            """
-            SELECT COALESCE(SUM(CASE
-                       WHEN LOWER(type) IN ('open_long', 'add_long', 'open_short', 'add_short')
-                           THEN amount
-                       WHEN LOWER(type) IN ('close_long', 'close_short', 'reduce_long', 'reduce_short')
-                           THEN -amount
-                       ELSE 0
-                   END), 0) AS net_size
-            FROM qd_strategy_virtual_trades
-            WHERE strategy_id = %s AND symbol_canonical = %s AND side = %s
-              AND created_at < %s
-            """,
-            params + (window_start,),
-        )
-        try:
-            initial_size = float((cur.fetchone() or {}).get("net_size") or 0.0)
-        except (TypeError, ValueError):
-            initial_size = 0.0
-    if window_start is not None:
-        cur.execute(
-            """
-            SELECT created_at, type, amount
-            FROM qd_strategy_virtual_trades
-            WHERE strategy_id = %s AND symbol_canonical = %s AND side = %s
-              AND created_at >= %s
-            ORDER BY created_at, id
-            """,
-            params + (window_start,),
-        )
-    else:
-        cur.execute(
-            """
-            SELECT created_at, type, amount
-            FROM qd_strategy_virtual_trades
-            WHERE strategy_id = %s AND symbol_canonical = %s AND side = %s
-            ORDER BY created_at, id
-            """,
-            params,
-        )
-    return _position_cycle_start_from_trades(
-        cur.fetchall() or [],
-        initial_size=initial_size,
-        initial_start=window_start,
-    )
-
-
-def _funding_boundary_crossed(since: datetime, moment: datetime) -> bool:
-    """True when an 8h settlement boundary (00/08/16 UTC) lies in (since, moment].
-
-    Funding settles on fixed clock boundaries, not every 8 hours of holding
-    time: a position opened at 07:59 and closed at 08:30 still pays the 08:00
-    settlement. Comparing wall-clock duration would skip that settlement.
-    """
-    span = int(_FUNDING_SETTLEMENT_SECONDS)
-    anchor = datetime(1970, 1, 1)
-    since_bucket = int((since - anchor).total_seconds()) // span
-    moment_bucket = int((moment - anchor).total_seconds()) // span
-    return moment_bucket > since_bucket
+            size -= amount
+        if size < -_ZERO_POSITION_EPSILON:
+            raise ValueError("Inconsistent virtual funding position history")
+    return max(0.0, size)
 
 
 def accrue_virtual_funding(
@@ -1705,263 +1634,185 @@ def accrue_virtual_funding(
     force: bool = False,
     max_lookback_days: int = 120,
 ) -> float:
-    """Accrue settled perpetual funding into a virtual account.
+    """Book settled funding with the quantity held at each settlement.
 
-    Uses Binance/Gate.io public funding-rate history (no credentials needed),
-    writes one `qd_strategy_funding_fees` row per settlement and deducts the
-    payment from the virtual account's realised PnL, which is what every equity
-    view reads for signal strategies.
+    Includes recently closed legs. All network I/O is outside DB transactions;
+    settlement identity and the strategy lock make retries idempotent.
     """
     sid = int(strategy_id or 0)
     if sid <= 0:
         return 0.0
     moment = _naive_utc(now)
     mono = time.monotonic()
-    if not force and mono - float(_funding_sync_last.get(sid, 0.0)) < 300.0:
+    if not force and mono - _funding_sync_last.get(sid, 0.0) < 300:
         return 0.0
-
+    _funding_sync_last[sid] = mono
+    earliest = moment - timedelta(days=min(_funding_window_days(), max(1, max_lookback_days)))
     with get_db_connection() as db:
         cur = db.cursor()
-        strategy = _virtual_strategy(cur, sid)
-        if str(strategy.get("execution_mode") or "").strip().lower() != "signal":
-            cur.close()
-            return 0.0
-        trading_config = _mapping(strategy.get("trading_config"))
-        market_type = str(
-            trading_config.get("market_type") or strategy.get("market_type") or ""
-        ).strip().lower()
-        if market_type not in _SWAP_MARKET_TYPES:
+        strategy = _virtual_strategy(cur, sid, lock=True)
+        config = _mapping(strategy.get("trading_config"))
+        if (str(strategy.get("execution_mode") or "").lower() != "signal"
+                or str(config.get("market_type") or strategy.get("market_type") or "").lower()
+                not in _SWAP_MARKET_TYPES):
             cur.close()
             return 0.0
         cur.execute(
             """
-            SELECT id, user_id, symbol, symbol_canonical, side, size, entry_price,
-                   current_price, strategy_run_id
-            FROM qd_strategy_virtual_positions
+            SELECT symbol_canonical, side FROM qd_strategy_virtual_positions
             WHERE strategy_id = %s AND ABS(size) > 0
+            UNION
+            SELECT symbol_canonical, side FROM qd_strategy_virtual_trades
+            WHERE strategy_id = %s AND created_at >= %s AND created_at < %s
+              AND type IN ('open_long', 'add_long', 'open_short', 'add_short',
+                           'close_long', 'reduce_long', 'close_short', 'reduce_short')
             """,
-            (sid,),
+            (sid, sid, earliest, moment),
         )
-        positions = [dict(row) for row in (cur.fetchall() or [])]
-        if not positions:
+        legs = [dict(row) for row in cur.fetchall() or []]
+        jobs = []
+        for leg in legs:
+            symbol = str(leg.get("symbol_canonical") or "")
+            side = str(leg.get("side") or "")
+            if not re.fullmatch(r"[A-Z0-9]+/USDT", symbol) or side not in {"long", "short"}:
+                continue
+            cur.execute(
+                """
+                SELECT COALESCE(SUM(CASE
+                    WHEN type IN ('open_long','add_long','open_short','add_short') THEN amount
+                    WHEN type IN ('close_long','reduce_long','close_short','reduce_short') THEN -amount
+                    ELSE 0 END), 0) AS net_size
+                FROM qd_strategy_virtual_trades
+                WHERE strategy_id = %s AND symbol_canonical = %s AND side = %s AND created_at < %s
+                """,
+                (sid, symbol, side, earliest),
+            )
+            carried = float((cur.fetchone() or {}).get("net_size") or 0)
+            if not math.isfinite(carried) or carried < -_ZERO_POSITION_EPSILON:
+                continue
+            cur.execute(
+                """
+                SELECT created_at, type, amount, exchange_id FROM qd_strategy_virtual_trades
+                WHERE strategy_id = %s AND symbol_canonical = %s AND side = %s
+                  AND created_at >= %s AND created_at < %s
+                ORDER BY created_at, id
+                """,
+                (sid, symbol, side, earliest, moment),
+            )
+            rows = [dict(row) for row in cur.fetchall() or []]
+            venue = str(config.get("exchange_id")
+                        or _mapping(strategy.get("exchange_config")).get("exchange_id") or "binance").lower()
+            venues = {str(row.get("exchange_id") or venue).lower() for row in rows
+                      if row.get("type") in _ENTRY_ACTIONS}
+            if len(venues) > 1:
+                logger.warning("Virtual funding skipped mixed venues: strategy=%s symbol=%s", sid, symbol)
+                continue
+            venue = next(iter(venues), venue)
+            if venue == "gateio":
+                venue = "gate"
+            if venue not in {"binance", "gate"}:
+                logger.debug("Virtual funding source unsupported: strategy=%s venue=%s", sid, venue)
+                continue
+            jobs.append((symbol, side, max(0.0, carried), rows, venue))
+        cur.close()
+
+    start_ms = int(earliest.replace(tzinfo=timezone.utc).timestamp() * 1000)
+    end_ms = int(moment.replace(tzinfo=timezone.utc).timestamp() * 1000)
+    payments = []
+    for symbol, side, carried, rows, venue in jobs:
+        source, settlements = _funding_history(symbol, start_ms, end_ms, venue=venue)
+        closes = None
+        for settlement in sorted(settlements):
+            funding_ms, rate = settlement[:2]
+            if not start_ms < funding_ms <= end_ms or not math.isfinite(rate):
+                continue
+            occurred = datetime.fromtimestamp(funding_ms / 1000, timezone.utc).replace(tzinfo=None)
+            try:
+                size = _funding_size_at(rows, carried, occurred)
+            except ValueError:
+                logger.warning("Virtual funding skipped inconsistent ledger: strategy=%s symbol=%s", sid, symbol)
+                break
+            if size <= 0:
+                continue
+            price = float(settlement[2]) if len(settlement) > 2 else 0.0
+            price_source = "settlement_mark"
+            if not math.isfinite(price) or price <= 0:
+                if closes is None:
+                    closes = _close_map(symbol, start_ms - 3600000, end_ms, venue=venue)
+                price = _settlement_price(closes, funding_ms, 0)
+                price_source = "previous_hour_close_estimate"
+            if not math.isfinite(price) or price <= 0:
+                continue
+            amount = round((-1 if side == "long" else 1) * size * price * rate, 8)
+            if not math.isfinite(amount):
+                continue
+            payments.append({"symbol": symbol, "side": side, "amount": amount,
+                             "occurred_at": occurred, "rate": rate, "price": price,
+                             "size": size, "source_id": source, "price_source": price_source,
+                             "external_id": f"virtual:{symbol}:{funding_ms}:{side}"})
+
+    total = 0.0
+    with get_db_connection() as db:
+        cur = db.cursor()
+        current = _virtual_strategy(cur, sid, lock=True)
+        if str(current.get("execution_mode") or "").lower() != "signal":
             cur.close()
             return 0.0
-        cur.execute(
-            "SELECT initial_cash, realized_pnl FROM qd_strategy_virtual_accounts WHERE strategy_id = %s",
-            (sid,),
-        )
+        cur.execute("SELECT * FROM qd_strategy_virtual_accounts WHERE strategy_id = %s FOR UPDATE", (sid,))
         account = dict(cur.fetchone() or {})
         if not account:
             cur.close()
             return 0.0
-
-        earliest = moment - timedelta(days=max(1, int(max_lookback_days)))
-        try:
-            max_backfill_days = max(
-                1, int(os.getenv("VIRTUAL_FUNDING_MAX_BACKFILL_DAYS", "7"))
-            )
-        except (TypeError, ValueError):
-            max_backfill_days = 7
-
-        jobs: list[dict[str, Any]] = []
-        skipped_unknown_since = 0
-        for position in positions:
-            symbol = canonical_symbol(position.get("symbol_canonical") or position.get("symbol"))
-            if not symbol:
-                continue
-            side = str(position.get("side") or "long").strip().lower()
-            # Funding starts when the *current* position cycle began. A partial
-            # reduction must not reset that point, and a previous cycle's
-            # funding rows must not pull it backwards.
-            position_since = _position_cycle_start(
-                cur,
-                sid,
-                symbol,
-                side,
-                window_start=moment - timedelta(days=max_backfill_days),
-            )
+        for payment in payments:
             cur.execute(
                 """
-                SELECT MAX(occurred_at) AS since
-                FROM qd_strategy_funding_fees
+                SELECT 1 FROM qd_strategy_funding_fees
                 WHERE strategy_id = %s AND exchange_id = 'virtual' AND symbol = %s
+                  AND date_trunc('minute', occurred_at) = date_trunc('minute', %s::timestamp)
                   AND COALESCE(raw_json->>'side', '') = %s
-                """,
-                (sid, symbol, side),
+                LIMIT 1
+                """, (sid, payment["symbol"], payment["occurred_at"], payment["side"]),
             )
-            funding_since = (cur.fetchone() or {}).get("since")
-            if not hasattr(position_since, "timestamp"):
-                # An open position with no replayable entry is a ledger we
-                # cannot reason about. Fail closed: never fall back to the
-                # strategy creation time and back-charge at today's size.
-                skipped_unknown_since += 1
+            if cur.fetchone():
                 continue
-            since_dt = _naive_utc(position_since)
-            if hasattr(funding_since, "timestamp"):
-                since_dt = max(since_dt, _naive_utc(funding_since))
-            # Never back-charge more than a short window in one sweep. The
-            # settlement size is today's position size, so closing a long gap
-            # (first deploy, worker outage, long unaccrued cycle) would erase
-            # the account and trigger a liquidation on otherwise healthy
-            # positions. Undercharging a recovery gap is the safe direction.
-            since_dt = max(since_dt, moment - timedelta(days=max_backfill_days))
-            if since_dt < earliest:
-                since_dt = earliest
-            if not force and not _funding_boundary_crossed(since_dt, moment):
-                # No 8h settlement boundary has passed since the last accrual.
-                continue
-            jobs.append(
-                {"position": position, "symbol": symbol, "side": side, "since": since_dt}
-            )
-        if skipped_unknown_since:
-            logger.warning(
-                "Virtual funding skipped %s position(s) with no traceable cycle start: strategy=%s",
-                skipped_unknown_since,
-                sid,
-            )
-        cur.close()
-
-    if not jobs:
-        _funding_sync_last[sid] = mono
-        return 0.0
-
-    user_id = int(account.get("user_id") or strategy.get("user_id") or 0)
-    # Network phase: resolve settlements and marks before touching a pooled
-    # connection, so a slow public endpoint can never pin a DB session.
-    payments: list[dict[str, Any]] = []
-    for job in jobs:
-        position = job["position"]
-        symbol = job["symbol"]
-        side = job["side"]
-        size = abs(float(position.get("size") or 0.0))
-        if size <= 0:
-            continue
-        start_ms = int(job["since"].replace(tzinfo=timezone.utc).timestamp() * 1000)
-        end_ms = int(moment.replace(tzinfo=timezone.utc).timestamp() * 1000)
-        source_id, settlements = _funding_history(symbol, start_ms, end_ms)
-        if not settlements:
-            continue
-        fallback_price = float(position.get("current_price") or position.get("entry_price") or 0.0)
-        closes = _close_map(symbol, start_ms, end_ms)
-        for funding_ms, rate in settlements:
-            if funding_ms > end_ms or rate == 0:
-                continue
-            price = _settlement_price(closes, funding_ms, fallback_price)
-            if price <= 0:
-                continue
-            # Positive funding means longs pay shorts.
-            direction = 1.0 if side == "long" else -1.0
-            amount = -direction * size * price * rate
-            if amount == 0:
-                continue
-            payments.append(
-                {
-                    "symbol": symbol,
-                    "amount": amount,
-                    "rate": rate,
-                    "price": price,
-                    "size": size,
-                    "side": side,
-                    "source_id": source_id,
-                    "occurred_at": datetime.fromtimestamp(
-                        funding_ms / 1000.0, tz=timezone.utc
-                    ).replace(tzinfo=None),
-                    # Source-independent identity so the unique constraint also
-                    # serializes the same settlement across venues.
-                    "external_id": f"virtual:{symbol}:{funding_ms}:{side}",
-                }
-            )
-
-    total_payment = 0.0
-    inserted = 0
-    if payments:
-        with get_db_connection() as db:
-            cur = db.cursor()
-            # Serialize accrual per strategy across processes; the duplicate
-            # check below is then a true check-then-act inside one transaction.
             cur.execute(
-                "SELECT pg_advisory_xact_lock(hashtext(%s))",
-                (f"virtual-funding:{sid}",),
+                """
+                INSERT INTO qd_strategy_funding_fees
+                    (user_id, strategy_id, credential_id, exchange_id, symbol, asset, amount,
+                     allocation_ratio, external_id, occurred_at, raw_json)
+                VALUES (%s, %s, 0, 'virtual', %s, 'USDT', %s, 1, %s, %s, %s::jsonb)
+                ON CONFLICT (credential_id, exchange_id, external_id, strategy_id) DO NOTHING
+                """,
+                (int(current["user_id"]), sid, payment["symbol"], payment["amount"],
+                 payment["external_id"], payment["occurred_at"], json.dumps({
+                     "funding_rate": payment["rate"], "mark_price": payment["price"],
+                     "size": payment["size"], "side": payment["side"],
+                     "source": f"{payment['source_id']}_public_funding",
+                     "price_source": payment["price_source"],
+                 })),
             )
-            for payment in payments:
-                symbol = payment["symbol"]
-                occurred_at = payment["occurred_at"]
-                # The trading worker (behind a proxy) and the API worker (direct)
-                # may resolve the same settlement through different venues with
-                # slightly different timestamps. Dedupe by settlement minute so
-                # a settlement is never charged twice.
-                cur.execute(
-                    """
-                    SELECT 1
-                    FROM qd_strategy_funding_fees
-                    WHERE strategy_id = %s AND exchange_id = 'virtual' AND symbol = %s
-                      AND date_trunc('minute', occurred_at) = date_trunc('minute', %s::timestamp)
-                      AND COALESCE(raw_json->>'side', '') = %s
-                    LIMIT 1
-                    """,
-                    (sid, symbol, occurred_at, payment["side"]),
-                )
-                if cur.fetchone():
-                    continue
-                cur.execute(
-                    """
-                    INSERT INTO qd_strategy_funding_fees
-                        (user_id, strategy_id, credential_id, exchange_id, symbol, asset, amount,
-                         allocation_ratio, external_id, occurred_at, raw_json)
-                    VALUES (%s, %s, 0, 'virtual', %s, 'USDT', %s, 1, %s, %s, %s::jsonb)
-                    ON CONFLICT (credential_id, exchange_id, external_id, strategy_id) DO NOTHING
-                    """,
-                    (
-                        user_id,
-                        sid,
-                        symbol,
-                        payment["amount"],
-                        payment["external_id"],
-                        occurred_at,
-                        json.dumps(
-                            {
-                                "funding_rate": payment["rate"],
-                                "mark_price": payment["price"],
-                                "size": payment["size"],
-                                "side": payment["side"],
-                                "source": f"{payment['source_id']}_public_funding",
-                            },
-                            ensure_ascii=False,
-                        ),
-                    ),
-                )
-                if int(cur.rowcount or 0) > 0:
-                    total_payment += payment["amount"]
-                    inserted += 1
-            if inserted:
-                # Relative update: another worker may have committed funding while
-                # this one was fetching history, and must not be overwritten.
-                cur.execute(
-                    """
-                    UPDATE qd_strategy_virtual_accounts
-                    SET realized_pnl = GREATEST(realized_pnl + %s, -initial_cash),
-                        cash_balance = GREATEST(initial_cash + realized_pnl + %s, 0),
-                        updated_at = NOW()
-                    WHERE strategy_id = %s
-                    """,
-                    (total_payment, total_payment, sid),
-                )
-            db.commit()
-            cur.close()
-
-    _funding_sync_last[sid] = mono
-    if inserted:
-        logger.info(
-            "Virtual funding accrued: strategy=%s settlements=%s payment=%s",
-            sid,
-            inserted,
-            round(total_payment, 8),
-        )
-    return total_payment
+            if cur.rowcount:
+                total += payment["amount"]
+        total = round(total, 8)
+        if total:
+            realized_after = float(account.get("realized_pnl") or 0) + total
+            cur.execute("SELECT 1 FROM qd_strategy_virtual_positions WHERE strategy_id = %s AND ABS(size) > 0 LIMIT 1", (sid,))
+            if not cur.fetchone():
+                realized_after = _book_virtual_bad_debt(cur, current, account, realized_after)
+            cur.execute(
+                """
+                UPDATE qd_strategy_virtual_accounts
+                SET realized_pnl = %s, cash_balance = initial_cash + %s, updated_at = NOW()
+                WHERE strategy_id = %s
+                """, (realized_after, realized_after, sid),
+            )
+        db.commit()
+        cur.close()
+    return total
 
 
 def _public_marks(strategy: Mapping[str, Any], symbols: list[str]) -> dict[str, float]:
-    """Fetch public last prices for the strategy's crypto instruments."""
+    """Resolve each instrument's market and venue; reject stale crypto quotes."""
     if not symbols:
         return {}
     try:
@@ -1977,20 +1828,33 @@ def _public_marks(strategy: Mapping[str, Any], symbols: list[str]) -> dict[str, 
         trading_config.get("market_type") or strategy.get("market_type") or "swap"
     ).strip().lower()
     marks: dict[str, float] = {}
-    try:
-        quotes = DataSourceFactory.get_tickers(
-            "Crypto",
-            symbols,
-            exchange_id=exchange_id or None,
-            market_type=market_type or None,
-        )
-        for symbol in symbols:
-            ticker = quotes.get(symbol) or quotes.get(symbol.upper()) or {}
+    from app.services.strategy_v2.instruments import parse_instrument
+    from app.data_sources.quote_time import quote_timestamp
+
+    groups = {}
+    for raw in symbols:
+        try:
+            spec = parse_instrument(raw, default_market=str(strategy.get("market_category") or ""))
+        except ValueError:
+            continue
+        key = (spec.market, spec.exchange_id or exchange_id or None,
+               (spec.market_type if "@" in raw else market_type) if spec.market == "Crypto" else None)
+        groups.setdefault(key, []).append(spec.symbol)
+    for (market, venue, product), group in groups.items():
+        try:
+            quotes = DataSourceFactory.get_tickers(market, group, exchange_id=venue, market_type=product)
+        except Exception:
+            logger.debug("Virtual mark price fetch failed", exc_info=True)
+            continue
+        for symbol in group:
+            ticker = quotes.get(symbol) or {}
             price = float(ticker.get("last") or ticker.get("close") or 0.0)
-            if price > 0:
+            if market == "Crypto":
+                stamp = quote_timestamp(ticker.get("quote_time") or ticker.get("timestamp"))
+                if not stamp or not -5 <= time.time() - stamp <= 120:
+                    continue
+            if math.isfinite(price) and price > 0:
                 marks[symbol] = price
-    except Exception as exc:  # pragma: no cover - network dependent
-        logger.debug("Virtual mark price fetch failed: %s", exc)
     return marks
 
 
@@ -2000,7 +1864,7 @@ def sync_virtual_accounts() -> dict[str, int]:
     Safe to call from a background reconciliation worker: it only touches
     `qd_strategy_virtual_*` ledgers and never the live execution path.
     """
-    global _virtual_account_sync_last
+    global _virtual_account_sync_last, _virtual_account_sync_cursor
     mono = time.monotonic()
     if mono - _virtual_account_sync_last < 30.0:
         return {"strategies": 0, "marked": 0, "liquidated": 0}
@@ -2010,11 +1874,17 @@ def sync_virtual_accounts() -> dict[str, int]:
             cur = db.cursor()
             cur.execute(
                 """
-                SELECT DISTINCT strategy_id
-                FROM qd_strategy_virtual_positions
-                WHERE ABS(size) > 0
+                SELECT DISTINCT candidates.strategy_id
+                FROM (
+                    SELECT strategy_id FROM qd_strategy_virtual_positions WHERE ABS(size) > 0
+                    UNION
+                    SELECT strategy_id FROM qd_strategy_virtual_trades WHERE created_at >= %s
+                ) candidates
+                JOIN qd_strategies_trading s ON s.id = candidates.strategy_id
+                WHERE s.execution_mode = 'signal'
                 ORDER BY strategy_id
-                """
+                """,
+                (_naive_utc() - timedelta(days=_funding_window_days()),),
             )
             strategy_ids = [int(row.get("strategy_id") or 0) for row in (cur.fetchall() or [])]
             cur.close()
@@ -2034,7 +1904,10 @@ def sync_virtual_accounts() -> dict[str, int]:
     marked = 0
     liquidated = 0
     touched = 0
-    for sid in strategy_ids[:max_strategies]:
+    # Resume after the previous batch, including after a time-budget exit.
+    ordered = ([sid for sid in strategy_ids if sid > _virtual_account_sync_cursor]
+               + [sid for sid in strategy_ids if sid <= _virtual_account_sync_cursor])
+    for sid in ordered[:max_strategies]:
         if sid <= 0:
             continue
         if time.monotonic() - started > budget_seconds:
@@ -2043,6 +1916,7 @@ def sync_virtual_accounts() -> dict[str, int]:
                 touched,
             )
             break
+        _virtual_account_sync_cursor = sid
         try:
             with get_db_connection() as db:
                 cur = db.cursor()

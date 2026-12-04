@@ -10,10 +10,8 @@ import pytest
 from app.services import virtual_trading
 from app.services.virtual_trading import (
     DEFAULT_MAINTENANCE_MARGIN_RATE,
-    _funding_boundary_crossed,
     _funding_history,
     _maintenance_margin_rate,
-    _position_cycle_start_from_trades,
     _settlement_price,
     accrue_virtual_funding,
     execute_virtual_signal_order,
@@ -89,13 +87,14 @@ def test_maintenance_margin_rate_defaults_and_caps_below_initial_margin():
     assert _maintenance_margin_rate(extreme) == pytest.approx(0.5 / 1000)
 
 
-def test_settlement_price_uses_same_hour_close_then_previous_hour():
+def test_settlement_price_never_uses_future_or_current_price():
     hour_ms = 60 * 60 * 1000
     closes = {10 * hour_ms: 100.0, 11 * hour_ms: 110.0}
 
-    assert _settlement_price(closes, 11 * hour_ms, fallback=1.0) == pytest.approx(110.0)
-    assert _settlement_price(closes, 11 * hour_ms + 60_000, fallback=1.0) == pytest.approx(110.0)
+    assert _settlement_price(closes, 11 * hour_ms, fallback=1.0) == pytest.approx(100.0)
+    assert _settlement_price(closes, 11 * hour_ms + 60_000, fallback=1.0) == pytest.approx(100.0)
     assert _settlement_price(closes, 12 * hour_ms, fallback=1.0) == pytest.approx(110.0)
+    assert _settlement_price(closes, 13 * hour_ms, fallback=500.0) == 0
 
 
 def test_sync_virtual_accounts_handles_empty_ledger(monkeypatch):
@@ -130,7 +129,7 @@ def test_sync_virtual_accounts_handles_empty_ledger(monkeypatch):
     }
 
 
-def test_funding_history_falls_back_to_gate(monkeypatch):
+def test_funding_history_keeps_venue_on_outage(monkeypatch):
     def boom(*args, **kwargs):
         raise RuntimeError("binance unreachable")
 
@@ -143,58 +142,10 @@ def test_funding_history_falls_back_to_gate(monkeypatch):
 
     source, rows = _funding_history("BTC/USDT", 1_699_000_000_000, 1_701_000_000_000)
 
-    assert source == "gate"
-    assert rows == [(1_700_000_000_000, 0.0001)]
-
-
-def test_position_cycle_start_survives_partial_reduction():
-    """A reduce that leaves size open must not reset the funding clock.
-
-    The previous query treated reduce_* as a cycle end, so the following entry
-    lookup came back empty and the accrual fell back to the strategy creation
-    time, back-charging months of funding at today's position size.
-    """
-    opened = _dt("2026-11-01 00:00")
-    rows = [
-        {"created_at": opened, "type": "open_long", "amount": 2},
-        {"created_at": _dt("2026-11-15 00:00"), "type": "reduce_long", "amount": 0.5},
-    ]
-    assert _position_cycle_start_from_trades(rows) == opened
-
-    reopened = _dt("2026-11-20 00:00")
-    rows += [
-        {"created_at": _dt("2026-11-19 00:00"), "type": "close_long", "amount": 1.5},
-        {"created_at": reopened, "type": "open_long", "amount": 1},
-    ]
-    assert _position_cycle_start_from_trades(rows) == reopened
-
-    # An open position with exits but no replayable entry is inconsistent.
-    assert _position_cycle_start_from_trades(
-        [{"created_at": opened, "type": "close_long", "amount": 1}]
-    ) is None
-
-    # A close+reopen inside the replay window must still find the new entry,
-    # even though the position was already open when the window began.
-    window = _dt("2026-11-27 00:00")
-    reopened_inside = _dt("2026-11-29 00:00")
-    assert _position_cycle_start_from_trades(
-        [
-            {"created_at": _dt("2026-11-28 00:00"), "type": "close_long", "amount": 1.0},
-            {"created_at": reopened_inside, "type": "open_long", "amount": 0.5},
-        ],
-        initial_size=1.0,
-        initial_start=window,
-    ) == reopened_inside
-
-
-def test_funding_boundary_uses_clock_settlements_not_holding_duration():
-    """Settlements fire at 00/08/16 UTC, not every 8 hours of holding time."""
-    # 07:59 -> 08:30 crosses the 08:00 settlement even though only 31 minutes passed.
-    assert _funding_boundary_crossed(_dt("2026-12-04 07:59"), _dt("2026-12-04 08:30"))
-    # 08:01 -> 15:59 stays inside the same settlement window.
-    assert not _funding_boundary_crossed(_dt("2026-12-04 08:01"), _dt("2026-12-04 15:59"))
-    # A full 8 hours of holding that lands exactly on the next boundary still settles.
-    assert _funding_boundary_crossed(_dt("2026-12-04 08:00"), _dt("2026-12-04 16:00"))
+    assert source == "binance"
+    assert rows == []
+    assert _funding_history("BTC/USDT", 1_699_000_000_000, 1_701_000_000_000, venue="gate") == (
+        "gate", [(1_700_000_000_000, 0.0001)])
 
 
 class _FundingCursor:
@@ -209,19 +160,21 @@ class _FundingCursor:
         self.rowcount = 0
         if "FROM qd_strategies_trading" in q:
             self.kind = "strategy"
-        elif q.startswith("SELECT id, user_id, symbol, symbol_canonical, side, size"):
+        elif q.startswith("SELECT symbol_canonical, side"):
             self.kind = "positions"
-        elif "SELECT initial_cash, realized_pnl FROM qd_strategy_virtual_accounts" in q:
+        elif "SELECT * FROM qd_strategy_virtual_accounts" in q:
             self.kind = "account"
         elif "AS net_size" in q:
             self.kind = "carried"
         elif "SELECT created_at, type, amount" in q:
             self.kind = "trades"
-            self.window_start = params[-1] if "created_at >= %s" in q else None
+            self.window_start = params[-2] if "created_at >= %s" in q else None
         elif "SELECT MAX(occurred_at) AS since" in q:
             self.kind = "funding_since"
         elif "pg_advisory_xact_lock" in q:
             self.kind = "lock"
+        elif q.startswith("SELECT 1 FROM qd_strategy_virtual_positions"):
+            self.kind = "open_position"
         elif q.startswith("SELECT 1"):
             self.kind = "dedupe"
         elif "INSERT INTO qd_strategy_funding_fees" in q:
@@ -246,7 +199,9 @@ class _FundingCursor:
                 "trading_config": {"market_type": "swap"},
             }
         if self.kind == "account":
-            return {"initial_cash": 1000, "realized_pnl": 0}
+            return {"initial_cash": 1000, "realized_pnl": 0, "cash_balance": 1000}
+        if self.kind == "open_position":
+            return {"exists": 1} if self.state["positions"] else None
         if self.kind == "carried":
             return {"net_size": self.state.get("carried", 0.0)}
         if self.kind == "funding_since":
@@ -407,10 +362,10 @@ def test_accrue_caps_first_backfill_and_replays_cycle_start(monkeypatch):
     }
     funding_calls = []
 
-    def fake_funding_history(symbol, start_ms, end_ms):
+    def fake_funding_history(symbol, start_ms, end_ms, **kwargs):
         funding_calls.append((symbol, start_ms, end_ms))
         settle_ms = end_ms - 60_000
-        return "binance", [(settle_ms, 0.0001)]
+        return "binance", [(settle_ms, 0.0001, 100)]
 
     monkeypatch.setattr(virtual_trading, "get_db_connection", lambda: _FundingConnection(state))
     monkeypatch.setattr(virtual_trading, "_funding_history", fake_funding_history)
@@ -461,7 +416,7 @@ def test_accrue_records_both_sides_for_same_symbol(monkeypatch):
     monkeypatch.setattr(
         virtual_trading,
         "_funding_history",
-        lambda symbol, start_ms, end_ms: ("binance", [(end_ms - 60_000, 0.0001)]),
+        lambda symbol, start_ms, end_ms, **kwargs: ("binance", [(end_ms - 60_000, 0.0001, 100)]),
     )
     monkeypatch.setattr(virtual_trading, "_close_map", lambda *args: {})
     monkeypatch.setattr(virtual_trading, "_funding_sync_last", {})
