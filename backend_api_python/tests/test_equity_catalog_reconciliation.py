@@ -153,3 +153,41 @@ def test_hk_operator_catalog_hides_inactive_records(monkeypatch):
     monkeypatch.setattr(instrument_catalog, "get_db_connection", connection)
     assert instrument_catalog.list_instrument_catalog("HKStock")["total"] == 0
     assert all("is_active = 1" in sql for sql in calls)
+
+
+@pytest.mark.parametrize("code,exchange", [
+    ("A", "NYSE American"), ("N", "NYSE"), ("P", "NYSE Arca"),
+    ("Z", "Cboe BZX"), ("V", "IEX"), ("F", "Texas Stock Exchange"), ("M", "NYSE Texas"),
+])
+def test_us_directory_maps_current_listing_exchanges(monkeypatch, code, exchange):
+    nasdaq = [{"Symbol": "AAPL", "Security Name": "Apple", "Test Issue": "N", "ETF": "N"}]
+    other = [{"ACT Symbol": "EXAMPLE", "Security Name": "Example ETF", "Test Issue": "N", "ETF": "Y",
+              "Exchange": code}]
+    monkeypatch.setattr(sync, "_fetch_nasdaq_trader_file", lambda url: nasdaq if "nasdaqlisted" in url else other)
+    rows = sync.fetch_us_stock_symbols()
+    assert isinstance(rows, sync.EquitySymbolSnapshot)
+    assert [(row.symbol, row.exchange, row.asset_class) for row in rows] == [
+        ("AAPL", "NASDAQ", "equity"), ("EXAMPLE", exchange, "etf"),
+    ]
+    assert exchange in rows.exchanges
+    assert {"F", "M"}.issubset(rows.exchanges)
+
+
+def test_test_issue_on_unknown_exchange_cannot_block_us_catalog(monkeypatch):
+    nasdaq = [{"Symbol": "AAPL", "Security Name": "Apple", "Test Issue": "N", "ETF": "N"}]
+    other = [
+        {"ACT Symbol": "IBM", "Security Name": "IBM", "Test Issue": "N", "ETF": "N", "Exchange": "N"},
+        {"ACT Symbol": "MTEST", "Security Name": "Test", "Test Issue": "Y", "ETF": "N", "Exchange": "?"},
+    ]
+    monkeypatch.setattr(sync, "_fetch_nasdaq_trader_file", lambda url: nasdaq if "nasdaqlisted" in url else other)
+    assert [row.symbol for row in sync.fetch_us_stock_symbols()] == ["AAPL", "IBM"]
+
+
+def test_unknown_real_exchange_fails_with_context_without_retiring_catalog(monkeypatch):
+    nasdaq = [{"Symbol": "AAPL", "Security Name": "Apple", "Test Issue": "N", "ETF": "N"}]
+    other = [{"ACT Symbol": "NEW", "Security Name": "New", "Test Issue": "N", "ETF": "N", "Exchange": "?"}]
+    monkeypatch.setattr(sync, "_fetch_nasdaq_trader_file", lambda url: nasdaq if "nasdaqlisted" in url else other)
+    monkeypatch.setattr(sync, "get_db_connection", lambda: pytest.fail("Incomplete catalog touched DB"))
+    result = sync.sync_symbol_master(["USStock"])["USStock"]
+    assert result["ok"] is False
+    assert "code='?'" in result["error"] and "symbol='NEW'" in result["error"]
