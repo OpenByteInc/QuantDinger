@@ -109,6 +109,7 @@ def classify_exchange_order_error(error: Any) -> dict[str, Any]:
             "connection timed out", "connect timed out", "read timed out", "readtimeout",
             "timeout waiting for response", "connection aborted", "execution status unknown",
             "remote end closed connection", "temporarily unavailable",
+            "brokeraccounts.forthright.serviceunavailable",
         ))
     ):
         return result("transport", retryable=True)
@@ -241,8 +242,12 @@ def classify_strategy_exchange_log(message: Any) -> dict[str, Any] | None:
 
 
 def exit_retry_rejection_kind(error: Any) -> str:
-    """Include local broker caps that can recover after inventory/rule refresh."""
+    """Recognize recoverable pre-submit failures separately from rejected dust."""
     raw = str(error or "").strip()
+    # Client creation precedes order submission. Never infer safe resubmission
+    # from a transport failure that occurred while placing the order itself.
+    if raw.startswith("create_client_failed:") and classify_exchange_order_error(raw)["category"] == "transport":
+        return "client_unavailable"
     if raw == "positionOwnership.noStrategyInventory":
         return "inventory"
     if raw in {

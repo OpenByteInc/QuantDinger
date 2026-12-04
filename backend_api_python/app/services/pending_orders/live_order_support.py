@@ -231,7 +231,8 @@ class LiveOrderNotifier:
         # Retries and restarts do not warrant another identical failure alert.
         # A successful submission clears the claim so a later incident can alert.
         quantity = float(self.payload.get("amount") or self.order_row.get("amount") or 0)
-        fingerprint = hashlib.sha256(f"{kind}:{quantity:.12g}".encode()).hexdigest()[:32]
+        identity = kind if kind == "client_unavailable" else f"{kind}:{quantity:.12g}"
+        fingerprint = hashlib.sha256(identity.encode()).hexdigest()[:32]
         key, token = prefix + fingerprint, uuid.uuid4().hex
         try:
             with get_db_connection() as db:

@@ -363,7 +363,7 @@ class StrategyV2OrderGateway:
         return pending_id or self._pending_id(key)
 
     def _exit_size_retry_deferred(self, request: LiveOrderRequest) -> bool:
-        """Suppress rejected tails; recheck broker inventory/rule caps after a minute."""
+        """Suppress rejected tails and pace recoverable pre-submit exit failures."""
         if (request.execution_mode != "live"
                 or not request.action.startswith(("close_", "reduce_"))
                 or not math.isfinite(request.quantity) or request.quantity <= 0):
@@ -393,10 +393,15 @@ class StrategyV2OrderGateway:
         if not kind:
             return False
         try:
+            if float(row.get("filled") or 0) != 0:
+                return False
+            if kind == "client_unavailable":
+                # A new quantity or runtime does not restore broker connectivity.
+                return float(row.get("failure_age_seconds") or 0) < 60
             payload = row.get("payload_json")
             if isinstance(payload, str):
                 payload = json.loads(payload)
-            if not isinstance(payload, dict) or float(row.get("filled") or 0) != 0:
+            if not isinstance(payload, dict):
                 return False
             quantity = float(payload.get("amount", row.get("amount")) or 0)
             if not math.isclose(quantity, request.quantity, rel_tol=1e-9, abs_tol=0):
