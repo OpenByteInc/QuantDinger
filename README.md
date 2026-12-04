@@ -316,6 +316,21 @@ software fee; normal AWS infrastructure charges still apply. See the
 [deployment and upgrade guide](docs/deployment/AWS_MARKETPLACE_DEPLOYMENT.md)
 for first login, backups, upgrades, rollback, and cost notes.
 
+### One-click deployment: Railway
+
+<p align="center">
+  <a href="https://railway.com/deploy/quantdinger-1"><img src="https://railway.com/button.svg" alt="Deploy QuantDinger on Railway"></a>
+</p>
+
+The community [Railway template](https://railway.com/deploy/quantdinger-1)
+deploys the prebuilt GHCR images as 16 Railway services: PostgreSQL, two Redis
+services, Kafka, the backend API, the frontend, and the workers. Each deployment
+generates its own database password, secret keys, and administrator password.
+Sign in as `quantdinger` with the `ADMIN_PASSWORD` value from the backend
+service's Variables tab. Railway bills resource use, and the free plan's
+three-service limit is too small for this stack. QuantDinger maintainers do not
+maintain this template.
+
 ### Option A: prebuilt images
 
 Prerequisites: Docker with Compose v2. Node.js and a local Python environment are
