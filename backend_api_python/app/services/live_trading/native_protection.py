@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import math
 from dataclasses import dataclass
 from decimal import Decimal
@@ -180,6 +181,10 @@ def place_native_protection_orders(
 
 def _place_binance(client: Any, request: NativeProtectionRequest) -> List[Dict[str, Any]]:
     close_side = "SELL" if request.pos_side == "long" else "BUY"
+    broker_id = str(client.broker_id or "").strip()
+    id_budget = 36 - (len(f"x-{broker_id}") if broker_id else 0)
+    if id_budget < 24:
+        raise LiveTradingError("binance_native_protection_client_id_budget_invalid")
     dual = client.get_dual_side_position()
     if dual is None:
         raise LiveTradingError("binance_position_mode_unknown")
@@ -216,7 +221,7 @@ def _place_binance(client: Any, request: NativeProtectionRequest) -> List[Dict[s
             triggerPrice=client._dec_str(trigger_price),
         )
         client_algo_id = client._format_client_order_id(
-            f"{request.client_order_id}-{suffix}" if request.client_order_id else ""
+            _protection_client_id(request.client_order_id, suffix, max_length=id_budget)
         )
         if client_algo_id:
             body["clientAlgoId"] = client_algo_id
@@ -246,7 +251,7 @@ def _place_binance(client: Any, request: NativeProtectionRequest) -> List[Dict[s
                 raise LiveTradingError("binance_native_protection_price_below_minimum")
             body["activatePrice"] = client._dec_str(activation_price)
         client_algo_id = client._format_client_order_id(
-            f"{request.client_order_id}-trail" if request.client_order_id else ""
+            _protection_client_id(request.client_order_id, "trail", max_length=id_budget)
         )
         if client_algo_id:
             body["clientAlgoId"] = client_algo_id
@@ -261,6 +266,15 @@ def _place_binance(client: Any, request: NativeProtectionRequest) -> List[Dict[s
             ],
         ))
     return responses
+
+
+def _protection_client_id(entry_id: str, role: str, *, max_length: int = 32) -> str:
+    if not entry_id:
+        return ""
+    # Hash the full entry identity so truncation cannot merge entries or roles.
+    prefix = f"qd{role}"
+    digest = hashlib.sha256(f"{role}\0{entry_id}".encode("utf-8")).hexdigest()
+    return prefix + digest[:max_length - len(prefix)]
 
 
 def _place_okx(client: Any, request: NativeProtectionRequest) -> List[Dict[str, Any]]:
@@ -303,7 +317,7 @@ def _place_okx(client: Any, request: NativeProtectionRequest) -> List[Dict[str, 
         )
         body[f"{prefix}OrdPx"] = "-1"
         body[f"{prefix}TriggerPxType"] = "mark"
-        algo_client_id = f"{request.client_order_id}-{prefix}"[:32] if request.client_order_id else ""
+        algo_client_id = _protection_client_id(request.client_order_id, prefix)
         if algo_client_id:
             body["algoClOrdId"] = algo_client_id
         raw = client._signed_request("POST", "/api/v5/trade/order-algo", json_body=body)
@@ -331,7 +345,7 @@ def _place_okx(client: Any, request: NativeProtectionRequest) -> List[Dict[str, 
                 activation_price,
                 strict_precision=price_precision,
             )
-        algo_client_id = f"{request.client_order_id}-trail"[:32] if request.client_order_id else ""
+        algo_client_id = _protection_client_id(request.client_order_id, "trail")
         if algo_client_id:
             body["algoClOrdId"] = algo_client_id
         raw = client._signed_request("POST", "/api/v5/trade/order-algo", json_body=body)
@@ -405,7 +419,7 @@ def _place_bitget(client: Any, request: NativeProtectionRequest) -> List[Dict[st
                 tpOrderType="market",
             )
         if request.client_order_id:
-            body["clientOid"] = str(request.client_order_id)[:32]
+            body["clientOid"] = _protection_client_id(request.client_order_id, "tpsl")
         raw = client._signed_request("POST", "/api/v3/trade/place-strategy-order", json_body=body)
         data = _response_data(raw)
         responses.append(_annotate_protection_response(
@@ -442,7 +456,7 @@ def _place_bitget(client: Any, request: NativeProtectionRequest) -> List[Dict[st
             },
         }
         if request.client_order_id:
-            body["clientOid"] = f"{request.client_order_id}-trail"[:32]
+            body["clientOid"] = _protection_client_id(request.client_order_id, "trail")
         raw = client._signed_request("POST", "/api/v3/trade/place-strategy-order", json_body=body)
         data = _response_data(raw)
         responses.append(_annotate_protection_response(
@@ -493,7 +507,7 @@ def _place_bitget_classic(client: Any, request: NativeProtectionRequest) -> List
             triggerPrice=client._dec_str(trigger_price, strict_precision=price_precision),
         )
         if request.client_order_id:
-            body["clientOid"] = f"{request.client_order_id}-{suffix}"[:64]
+            body["clientOid"] = _protection_client_id(request.client_order_id, suffix)
         raw = client._signed_request(
             "POST",
             "/api/v2/mix/order/place-tpsl-order",
@@ -524,7 +538,7 @@ def _place_bitget_classic(client: Any, request: NativeProtectionRequest) -> List
         )
         body.pop("executePrice", None)
         if request.client_order_id:
-            body["clientOid"] = f"{request.client_order_id}-trail"[:64]
+            body["clientOid"] = _protection_client_id(request.client_order_id, "trail")
         raw = client._signed_request(
             "POST",
             "/api/v2/mix/order/place-tpsl-order",
@@ -577,7 +591,7 @@ def _place_bybit(client: Any, request: NativeProtectionRequest) -> List[Dict[str
             triggerDirection=1 if rises else 2,
         )
         if request.client_order_id:
-            body["orderLinkId"] = f"{request.client_order_id}-{suffix}"[:36]
+            body["orderLinkId"] = _protection_client_id(request.client_order_id, suffix)
         raw = client._signed_request("POST", "/v5/order/create", json_body=body)
         data = _response_data(raw)
         responses.append(_annotate_protection_response(
@@ -610,12 +624,6 @@ def _place_gate(client: Any, request: NativeProtectionRequest) -> List[Dict[str,
         "tif": "ioc",
         "reduce_only": True,
     }
-    safe_text = ""
-    if request.client_order_id:
-        safe_text = "".join(
-            character for character in str(request.client_order_id)
-            if character.isalnum() or character in "_- ."
-        ).replace(" ", "")[:23]
     # Gate's price-order schema is stricter than the regular futures-order
     # schema: ``initial.size`` is int64. Fractional-contract orders use the
     # string-typed ``initial.amount`` field instead.
@@ -645,8 +653,8 @@ def _place_gate(client: Any, request: NativeProtectionRequest) -> List[Dict[str,
         if trigger_price <= 0:
             raise LiveTradingError("gate_native_protection_price_below_minimum")
         order_initial = dict(initial)
-        if safe_text:
-            order_initial["text"] = f"t-{safe_text}-{suffix}"
+        if request.client_order_id:
+            order_initial["text"] = "t-" + _protection_client_id(request.client_order_id, suffix, max_length=28)
         body = {
             "initial": order_initial,
             "trigger": {
@@ -687,8 +695,8 @@ def _place_gate(client: Any, request: NativeProtectionRequest) -> List[Dict[str,
             "price_offset": f"{Decimal(str(request.trailing_stop_pct)) * 100:f}%",
             "reduce_only": True,
         }
-        if safe_text:
-            body["text"] = f"t-{safe_text}-tr"
+        if request.client_order_id:
+            body["text"] = "t-" + _protection_client_id(request.client_order_id, "trail", max_length=28)
         raw = client._signed_request(
             "POST", "/api/v4/futures/usdt/autoorder/v1/trail/create", json_body=body,
         )

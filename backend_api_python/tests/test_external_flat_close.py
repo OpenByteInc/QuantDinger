@@ -32,7 +32,12 @@ class _FakeOkx:
         return {"data": []}
 
 
-def test_resolve_okx_external_close_matches_entry_and_fee(monkeypatch):
+@pytest.mark.parametrize("close_type,expected", [
+    ("1", "exchange_native_close"), ("2", "exchange_native_close"),
+    ("3", "exchange_liquidation"), ("4", "exchange_liquidation"),
+    ("5", "exchange_adl"), ("6", "exchange_adl"),
+])
+def test_resolve_okx_external_close_matches_entry_and_fee(monkeypatch, close_type, expected):
     monkeypatch.setattr(mod, "OkxClient", _FakeOkx)
     opened = datetime(2026, 9, 12, 8, 0, 0, tzinfo=timezone.utc)
     closed_ms = int(datetime(2026, 9, 14, 2, 12, 23, tzinfo=timezone.utc).timestamp() * 1000)
@@ -44,7 +49,7 @@ def test_resolve_okx_external_close_matches_entry_and_fee(monkeypatch):
                 "openAvgPx": "77240",
                 "closeAvgPx": "77348.6",
                 "uTime": str(closed_ms),
-                "type": "2",
+                "type": close_type,
             }
         ],
         fills=[
@@ -74,7 +79,7 @@ def test_resolve_okx_external_close_matches_entry_and_fee(monkeypatch):
     assert abs(float(snap["price"]) - 77348.6) < 1e-9
     assert abs(float(snap["fee"]) - 0.00773486) < 1e-9
     assert snap["exchange_fill_id"] == "2900408350"
-    assert snap["close_reason"] == EXCHANGE_NATIVE_CLOSE
+    assert snap["close_reason"] == expected
 
 
 def test_record_external_flat_close_writes_trade_and_clears_local(monkeypatch):

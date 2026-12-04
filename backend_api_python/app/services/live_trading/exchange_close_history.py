@@ -131,26 +131,30 @@ def _fill(
 
 def _forced_reason(row: Dict[str, Any]) -> str:
     """Normalize venue-specific forced-close markers without guessing from PnL."""
-    values = " ".join(
-        str(row.get(key) or "").strip().lower()
-        for key in (
-            "autoCloseType",
-            "execType",
-            "tradeSide",
-            "closeType",
-            "reason",
-            "type",
-            "clientOrderId",
-            "clientOid",
-            "text",
-        )
-    )
-    compact = values.replace("_", "").replace("-", "").replace(" ", "")
-    if "adl" in compact:
+    # Only semantic venue fields are evidence; custom order IDs are not.
+    values = [
+        str(row.get(key) or "").strip().lower().replace("-", "_").replace(" ", "_")
+        for key in ("autoCloseType", "execType", "tradeSide", "closeType", "reason", "type")
+    ]
+    if any("adl" in value.split("_") or value.replace("_", "") in {"adltrade", "autodeleveraging"}
+           for value in values):
         return EXCHANGE_ADL
-    if any(token in compact for token in ("liquidat", "busttrade", "forcedclose", "forceclose", "autoclose")):
+    if any(token in value.replace("_", "") for value in values
+           for token in ("liquidat", "busttrade", "forcedclose", "forceclose", "autoclose")):
         return EXCHANGE_LIQUIDATION
     return EXCHANGE_NATIVE_CLOSE
+
+
+def _gate_forced_reason(row: Dict[str, Any]) -> str:
+    # Gate reserves these text values; user text must start with "t-".
+    text = str(row.get("text") or "").strip().lower()
+    if text == "auto_deleveraging":
+        return EXCHANGE_ADL
+    if text in {
+        "liquidation", "pm_liquidate", "comb_margin_liquidate", "scm_liquidate", "insurance",
+    } or text.startswith(("liq-", "hedge-liq-")):
+        return EXCHANGE_LIQUIDATION
+    return _forced_reason(row)
 
 
 def _binance_rows(client: Any, symbol: str, side: str) -> List[Dict[str, Any]]:
@@ -327,7 +331,7 @@ def _gate_rows(client: Any, symbol: str, side: str) -> List[Dict[str, Any]]:
             fee=row.get("fee"),
             fee_ccy=row.get("fee_currency") or "USDT",
             closed_at=row.get("create_time_ms") or row.get("time_ms") or row.get("create_time") or row.get("time"),
-            reason=_forced_reason(row),
+            reason=_gate_forced_reason(row),
             exchange_order_id=row.get("order_id") or row.get("orderId"),
             client_order_id=row.get("text") or row.get("client_order_id"),
         )
@@ -403,7 +407,7 @@ def _okx_rows(
         if newest is None or (closed and closed > newest):
             newest = closed
             close_type = str(row.get("type") or "")
-            reason = EXCHANGE_LIQUIDATION if close_type in {"3", "4"} else EXCHANGE_ADL if close_type == "5" else EXCHANGE_NATIVE_CLOSE
+            reason = EXCHANGE_LIQUIDATION if close_type in {"3", "4"} else EXCHANGE_ADL if close_type in {"5", "6"} else EXCHANGE_NATIVE_CLOSE
     for item in output:
         item["close_reason"] = reason
     return output
@@ -455,7 +459,7 @@ def _htx_rows(client: HtxClient, symbol: str, side: str, market_type: str) -> Li
             price=price,
             fee=row.get("trade_fee") or row.get("filled-fees") or row.get("fee"),
             fee_ccy=row.get("fee-currency") or row.get("fee_asset") or "USDT",
-            closed_at=row.get("created_at") or row.get("created-at") or row.get("ts"),
+            closed_at=row.get("create_date") or row.get("created_at") or row.get("created-at") or row.get("ts"),
             reason=_forced_reason(row),
             exchange_order_id=row.get("order_id") or row.get("order-id") or row.get("orderId"),
             client_order_id=row.get("client_order_id") or row.get("client-order-id"),

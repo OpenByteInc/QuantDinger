@@ -249,19 +249,29 @@ def test_gate_converts_contracts_to_base_quantity():
     assert snap["amount"] == pytest.approx(0.025)
 
 
-def test_gate_preserves_adl_reason():
+@pytest.mark.parametrize("text,reason", [
+    ("auto_deleveraging", "exchange_adl"),
+    *[(value, "exchange_liquidation") for value in (
+        "liquidation", "liq-123", "hedge-liq-123", "pm_liquidate",
+        "comb_margin_liquidate", "scm_liquidate", "insurance",
+    )],
+    *[(value, "exchange_native_close") for value in (
+        "t-my-adl", "t-liquidation", "t-auto_deleveraging", "clear", "normal",
+    )],
+])
+def test_gate_preserves_forced_close_reason(text, reason):
     snap = _resolve(
         _Gate([{
             "id": "gate-adl",
             "size": "-25",
             "price": "80",
-            "text": "adl_auto_close",
+            "text": text,
             "create_time_ms": TS1,
         }]),
         0.025,
     )
     assert snap is not None
-    assert snap["components"][0]["close_reason"] == "exchange_adl"
+    assert snap["components"][0]["close_reason"] == reason
 
 
 def test_okx_converts_contracts_and_preserves_liquidation_reason():
@@ -276,16 +286,21 @@ def test_okx_converts_contracts_and_preserves_liquidation_reason():
     assert snap["components"][0]["close_reason"] == "exchange_liquidation"
 
 
-def test_okx_preserves_adl_reason():
+@pytest.mark.parametrize("close_type,expected", [
+    ("1", "exchange_native_close"), ("2", "exchange_native_close"),
+    ("3", "exchange_liquidation"), ("4", "exchange_liquidation"),
+    ("5", "exchange_adl"), ("6", "exchange_adl"),
+])
+def test_okx_preserves_close_reason(close_type, expected):
     snap = _resolve(
         _Okx(
             [{"tradeId": "o-adl", "side": "sell", "posSide": "long", "fillSz": "2", "fillPx": "95", "ts": TS1}],
-            history=[{"posSide": "long", "type": "5", "uTime": TS1}],
+            history=[{"posSide": "long", "type": close_type, "uTime": TS1}],
         ),
         0.02,
     )
     assert snap is not None
-    assert snap["components"][0]["close_reason"] == "exchange_adl"
+    assert snap["components"][0]["close_reason"] == expected
 
 
 def test_okx_ignores_forced_close_history_from_before_current_position():
@@ -384,3 +399,34 @@ def test_ibkr_uses_account_executions_for_native_protection_close():
     assert snap["price"] == pytest.approx(203.25)
     assert snap["fee"] == pytest.approx(0.35)
     assert snap["exchange_order_id"] == "901"
+
+
+@pytest.mark.parametrize("field", ["clientOrderId", "clientOid", "orderLinkId", "text"])
+@pytest.mark.parametrize("value", ["my-adl-order", "my-liquidation-order", "my-autoclose-order"])
+def test_custom_ids_are_not_forced_close_evidence(field, value):
+    from app.services.live_trading.exchange_close_history import _forced_reason
+    assert _forced_reason({field: value, "execType": "Trade"}) == "exchange_native_close"
+
+
+def test_close_reason_does_not_join_field_boundaries():
+    from app.services.live_trading.exchange_close_history import _forced_reason
+    assert _forced_reason({"reason": "bad", "type": "limit"}) == "exchange_native_close"
+
+
+@pytest.mark.parametrize("marker,reason", [
+    ("ADL", "exchange_adl"), ("AdlTrade", "exchange_adl"),
+    ("dte_sys_adl_close_long", "exchange_adl"), ("badlimit", "exchange_native_close"),
+    ("BustTrade", "exchange_liquidation"), ("force_close", "exchange_liquidation"),
+])
+def test_explicit_forced_close_markers(marker, reason):
+    from app.services.live_trading.exchange_close_history import _forced_reason
+    assert _forced_reason({"execType": marker}) == reason
+
+
+@pytest.mark.parametrize("timestamp,matched", [(TS1, True), (int(OPENED.timestamp() * 1000) - 1, False)])
+def test_htx_native_create_date_bounds_close_to_current_position(timestamp, matched):
+    snap = _resolve(_Htx([{
+        "id": "htx-fill", "order_id": "htx-order", "direction": "sell", "offset": "close",
+        "trade_volume": "25", "trade_price": "80", "create_date": timestamp,
+    }]), 0.025)
+    assert (snap is not None) is matched

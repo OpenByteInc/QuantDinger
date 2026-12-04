@@ -286,7 +286,8 @@ def test_purge_flat_strategy_positions_is_on_by_default(monkeypatch):
     assert deleted == [(15, "BTC/USDT", "long")]
 
 
-def test_purge_auto_stops_strategy_after_exchange_liquidation(monkeypatch):
+@pytest.mark.parametrize("close_reason", ["exchange_liquidation", "exchange_adl"])
+def test_purge_auto_stops_strategy_after_forced_close(monkeypatch, close_reason):
     _no_recent_open_fills(monkeypatch)
     _attributed_close(monkeypatch, trade_id=9001)
     monkeypatch.setattr(
@@ -298,7 +299,7 @@ def test_purge_auto_stops_strategy_after_exchange_liquidation(monkeypatch):
     monkeypatch.setattr(
         external_close_mod,
         "forced_close_reason",
-        lambda *_args, **_kwargs: "exchange_liquidation",
+        lambda *_args, **_kwargs: close_reason,
     )
     stopped = []
     monkeypatch.setattr(
@@ -314,5 +315,5 @@ def test_purge_auto_stops_strategy_after_exchange_liquidation(monkeypatch):
 
     assert count == 1
     assert stopped == [
-        (1006, "exchange_liquidation", "position_sync_forced_close")
+        (1006, close_reason, "position_sync_forced_close")
     ]

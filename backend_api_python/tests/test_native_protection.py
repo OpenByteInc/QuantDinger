@@ -250,14 +250,56 @@ def test_okx_hedge_protection_uses_position_side_without_net_only_reduce_flag():
     assert calls[0]["tag"] == "broker"
     assert any("slTriggerPx" in body for body in calls)
     assert any("tpTriggerPx" in body for body in calls)
-    assert {body["algoClOrdId"] for body in calls} == {
-        "qdprot1-sl",
-        "qdprot1-tp",
-    }
+    assert len({body["algoClOrdId"] for body in calls}) == 2
+    assert all(body["algoClOrdId"].isascii() and body["algoClOrdId"].isalnum() for body in calls)
     assert {item["_qd_protection"]["role"] for item in result} == {
         "stop_loss",
         "take_profit",
     }
+
+
+@pytest.mark.parametrize("entry_id", ["qdentry123", "q" * 32, "q" * 100, "entry-/\u4fdd\u62a4"])
+@pytest.mark.parametrize("echo_id", [True, False])
+def test_okx_protection_ids_are_valid_stable_and_distinct(entry_id, echo_id):
+    from app.services.live_trading.okx import OkxClient
+
+    client = OkxClient.__new__(OkxClient)
+    client.broker_code = ""
+    client._normalize_order_size = lambda **_kwargs: (Decimal("2"), 0)
+    client._normalize_price = lambda **kwargs: (Decimal(str(kwargs["price"])), 2)
+    client._resolve_pos_side = lambda **_kwargs: "net"
+    calls = []
+
+    def submit(method, path, json_body):
+        assert (method, path) == ("POST", "/api/v5/trade/order-algo")
+        calls.append(json_body)
+        data = {"algoId": "exchangealgo"}
+        if echo_id:
+            data["algoClOrdId"] = "exchangereturned"
+        return {"data": [data]}
+
+    client._signed_request = submit
+
+    def place(identity):
+        calls.clear()
+        receipt = place_native_protection_orders(
+            client, _request(client_order_id=identity, trailing_stop_pct=0.02),
+        )
+        for item, body in zip(receipt, calls):
+            identifiers = [{"type": "algo_id", "value": "exchangealgo"}]
+            client_id = "exchangereturned" if echo_id else body.get("algoClOrdId")
+            if client_id:
+                identifiers.append({"type": "algo_client_id", "value": client_id})
+            assert item["_qd_protection"]["identifiers"] == identifiers
+        return [body.get("algoClOrdId") for body in calls]
+
+    first = place(entry_id)
+    assert len(first) == len(set(first)) == 3
+    assert all(value.isascii() and value.isalnum() and len(value) <= 32 for value in first)
+    assert place(entry_id) == first
+    assert set(place(entry_id + "next")).isdisjoint(first)
+    assert set(place("entry-one")).isdisjoint(place("entryone"))
+    assert place("") == [None, None, None]
 
 
 def test_okx_net_protection_sets_reduce_only():
@@ -534,9 +576,7 @@ def test_gate_price_orders_use_reduce_only_signed_contract_size():
     assert len(calls) == 2
     assert all(kwargs["json_body"]["initial"]["reduce_only"] is True for _, kwargs in calls)
     assert all(kwargs["json_body"]["initial"]["size"] == -2 for _, kwargs in calls)
-    assert {
-        kwargs["json_body"]["initial"]["text"] for _, kwargs in calls
-    } == {"t-qdprot1-sl", "t-qdprot1-tp"}
+    assert len({kwargs["json_body"]["initial"]["text"] for _, kwargs in calls}) == 2
     assert {item["_qd_protection"]["role"] for item in result} == {
         "stop_loss",
         "take_profit",
@@ -643,8 +683,9 @@ def test_gate_trigger_rule_follows_side_and_role_not_entry_price(
         ),
     )
 
+    roles_by_price = {sl_price: "sl", tp_price: "tp"}
     rules_by_suffix = {
-        body["initial"]["text"].rsplit("-", 1)[-1]: body["trigger"]["rule"]
+        roles_by_price[float(body["trigger"]["price"])]: body["trigger"]["rule"]
         for body in sent
     }
     assert rules_by_suffix == expected_rules
@@ -707,3 +748,78 @@ def test_htx_rejects_native_protection_quantity_below_exchange_minimum():
         match="htx_native_protection_quantity_below_minimum",
     ):
         place_native_protection_orders(client, _request(quantity=0.0001))
+
+
+@pytest.mark.parametrize("venue,expected_count", [
+    ("binance", 3), ("binance_no_broker", 3), ("bitget", 2),
+    ("bitget_classic", 3), ("bybit", 2), ("gate", 3),
+])
+@pytest.mark.parametrize("entry_id", ["q" * 32, "q" * 100, "entry-/\u4fdd\u62a4"])
+def test_cross_venue_protection_ids_survive_full_entry_identity(venue, expected_count, entry_id):
+    import re
+    from app.services.live_trading.binance import BinanceFuturesClient
+    from app.services.live_trading.bitget import BitgetMixClient
+    from app.services.live_trading.bitget_compat import BitgetCompatibleMixClient
+    from app.services.live_trading.bybit import BybitClient
+    from app.services.live_trading.gate import GateUsdtFuturesClient
+
+    classes = {"binance": BinanceFuturesClient, "binance_no_broker": BinanceFuturesClient,
+               "bitget": BitgetMixClient, "bybit": BybitClient, "gate": GateUsdtFuturesClient}
+    if venue == "bitget_classic":
+        client = BitgetCompatibleMixClient(api_key="test", secret_key="test", passphrase="test",
+                                          account_mode="classic")
+        routed = client._classic_client
+    else:
+        client = classes[venue].__new__(classes[venue])
+        routed = client
+    routed._normalize_price = lambda **kw: (Decimal(str(kw["price"])), 2)
+    routed._normalize_size = lambda **kw: (Decimal("0.01"), 2)
+    routed._normalize_qty = lambda **kw: (Decimal("0.01"), 2)
+    routed._normalize_quantity = lambda **kw: (Decimal("0.01"), 2)
+    routed._resolve_order_size = lambda **kw: ("-2", None)
+    routed._resolve_position_idx = lambda *args, **kw: 0
+    routed.get_dual_side_position = lambda: False
+    routed.broker_id = BinanceFuturesClient._BROKER_ID if venue == "binance" else ""
+    if venue.startswith("binance"):
+        routed._normalize_price = lambda **kw: Decimal(str(kw["price"]))
+    calls = []
+
+    def submit(method, path, **kwargs):
+        assert method == "POST"
+        body = kwargs.get("json_body") or kwargs.get("params")
+        calls.append(body)
+        return {"code": 0, "data": {"id": "trail"}, "algoId": "algo"}
+
+    routed._signed_request = submit
+
+    def place(identity):
+        calls.clear()
+        receipts = place_native_protection_orders(
+            client, _request(client_order_id=identity, trailing_stop_pct=0.02),
+        )
+        ids = []
+        for body, receipt in zip(calls, receipts):
+            payload = body.get("initial", body)
+            value = next((payload[key] for key in ("clientAlgoId", "clientOid", "orderLinkId", "text")
+                          if key in payload), None)
+            ids.append(value)
+            bound = [item["value"] for item in receipt["_qd_protection"]["identifiers"]]
+            if value:
+                assert value in bound
+        return ids
+
+    ids = place(entry_id)
+    assert len(ids) == expected_count and len(set(ids)) == expected_count
+    for value in ids:
+        if venue.startswith("binance"):
+            assert re.fullmatch(r"[A-Za-z0-9-]{1,36}", value)
+            if venue == "binance":
+                assert value.startswith(f"x-{BinanceFuturesClient._BROKER_ID}")
+        elif venue == "gate":
+            assert re.fullmatch(r"t-[A-Za-z0-9]{1,28}", value)
+        else:
+            assert re.fullmatch(r"[A-Za-z0-9]{1,32}", value)
+    assert place(entry_id) == ids
+    assert set(place(entry_id + "next")).isdisjoint(ids)
+    assert set(place("entry-one")).isdisjoint(place("entryone"))
+    assert place("") == [None] * expected_count

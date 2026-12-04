@@ -27,8 +27,10 @@ def test_gate_native_trailing_preserves_percent_signed_quantity_and_activation(s
     method, path = client._signed_request.call_args.args
     body = client._signed_request.call_args.kwargs["json_body"]
     assert method == "POST" and path.endswith("/trail/create")
+    text = body.pop("text")
+    assert text.startswith("t-") and len(text[2:]) <= 28 and text[2:].isascii()
     assert body == dict(contract="BTC_USDT", amount=amount, activation_price=activation,
-                        is_gte=rises, price_type=1, price_offset="2.00%", reduce_only=True, text="t-entry-1-tr")
+                        is_gte=rises, price_type=1, price_offset="2.00%", reduce_only=True)
     assert receipt[0]["_qd_protection"]["identifiers"][0]["value"] == "trail-1"
 
 
