@@ -1264,6 +1264,7 @@ class TradingExecutor:
                         next_position_mark_at = price_clock + position_mark_interval
                     if execution_mode == "signal" and active_prices:
                         from app.services.virtual_trading import (
+                            liquidate_virtual_positions,
                             mark_virtual_positions,
                             match_virtual_limit_orders,
                         )
@@ -1278,7 +1279,13 @@ class TradingExecutor:
                             active_prices,
                             strategy_run_id=run_id,
                         )
-                        if virtual_fills:
+                        # Funding is accrued by the off-thread virtual-account
+                        # sweep; only the cheap DB margin check runs here.
+                        liquidated = liquidate_virtual_positions(
+                            strategy_id,
+                            active_prices,
+                        )
+                        if virtual_fills or liquidated:
                             positions = self._positions_by_symbol(
                                 strategy_id,
                                 candidates,
