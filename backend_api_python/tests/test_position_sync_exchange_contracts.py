@@ -203,11 +203,18 @@ def _run_sync(monkeypatch, client, exchange_id, market_type="swap", symbol="BTC/
             (key, sizes, prices, inst_ids)
         ),
     )
-    monkeypatch.setattr(
-        sync_module,
-        "sync_account_positions",
-        lambda **kwargs: account_legs.extend(kwargs["legs"]),
-    )
+    def persist_account(**kwargs):
+        expected = "spot" if exchange_id in {"tiger", "webull", "forthright"} else market_type
+        assert kwargs["market_type"] == expected
+        assert kwargs["user_id"] == 7 and kwargs["credential_id"] == 11
+        account_legs.extend(kwargs["legs"])
+
+    def refresh_ownership(**kwargs):
+        expected = "spot" if exchange_id in {"tiger", "webull", "forthright"} else market_type
+        assert kwargs["market_type"] == expected
+
+    monkeypatch.setattr(sync_module, "sync_account_positions", persist_account)
+    monkeypatch.setattr(sync_module, "refresh_account_ownership_from_snapshot", refresh_ownership)
     monkeypatch.setattr(
         sync_module,
         "_purge_flat_strategy_positions_from_exchange",
@@ -220,12 +227,13 @@ def _run_sync(monkeypatch, client, exchange_id, market_type="swap", symbol="BTC/
 
 
 @pytest.mark.parametrize("broker", ["tiger", "webull", "forthright"])
-def test_stock_broker_sync_never_falls_through_to_crypto_wallet(monkeypatch, broker):
+@pytest.mark.parametrize("market", ["spot", "usstock", "hkstock", "mixed"])
+def test_stock_broker_sync_never_falls_through_to_crypto_wallet(monkeypatch, broker, market):
     from types import SimpleNamespace
     def positions(**kwargs):
         assert kwargs == {"raise_on_error": True}
         return [{"symbol": "AAPL", "quantity": 10, "avg_entry_price": 200}]
-    snapshots, legs, purges = _run_sync(monkeypatch, SimpleNamespace(get_positions=positions), broker, "spot", "AAPL")
+    snapshots, legs, purges = _run_sync(monkeypatch, SimpleNamespace(get_positions=positions), broker, market, "AAPL")
     assert snapshots[0][1]["AAPL"]["long"] == 10
     assert legs[0].size == 10
     assert purges[0]["AAPL"]["long"] == 10

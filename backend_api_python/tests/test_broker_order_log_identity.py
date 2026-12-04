@@ -52,3 +52,11 @@ def test_board_lot_failure_is_size_not_credentials():
     result = classify_strategy_exchange_log("forthright order exception (00941.HK open_long): brokerAccounts.forthright.belowBoardLot")
     assert result["exchange"] == "forthright"
     assert result["category"] == "order_size"
+
+
+def test_forthright_client_service_failure_is_not_a_broker_order_rejection():
+    result = classify_strategy_exchange_log(
+        "Exchange client creation failed (forthright): brokerAccounts.forthright.serviceUnavailable"
+    )
+    assert result["exchange"] == "forthright"
+    assert result["category"] == "transport"

@@ -696,12 +696,25 @@ def _fetch_equity_broker_snapshot(exchange_config, errors):
         errors.append("brokerAccounts.snapshotConnectionFailed")
         return [], positions, orders
     try:
-        sizes, prices, instruments = broker_position_maps(client.get_positions(raise_on_error=True))
+        raw_positions = client.get_positions(raise_on_error=True)
+        sizes, prices, instruments = broker_position_maps(raw_positions)
+        marks = {}
+        for row in raw_positions:
+            symbol = normalize_strategy_symbol(row.get("symbol"))
+            quantity = float(row.get("quantity", row.get("qty")))
+            side = str(row.get("side") or ("short" if quantity < 0 else "long")).lower()
+            try:
+                mark = float(row.get("mark_price") or row.get("current_price") or 0)
+            except (TypeError, ValueError):
+                continue
+            if math.isfinite(mark) and mark > 0:
+                marks[(symbol, side)] = mark
         for symbol, sides in sizes.items():
             for side, size in sides.items():
                 if size > 0:
                     positions.append({"symbol": symbol, "side": side, "size": size,
                                       "entry_price": prices[symbol][side], "inst_id": instruments[symbol][side],
+                                      "mark_price": marks.get((symbol, side), 0.0),
                                       "market_type": "spot"})
     except Exception:
         errors.append("brokerAccounts.snapshotPositionsFailed")

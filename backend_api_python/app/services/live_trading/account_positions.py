@@ -5,6 +5,7 @@ L1 account position mirror — exchange truth keyed by credential + market_type 
 from __future__ import annotations
 
 from dataclasses import dataclass
+import math
 from typing import Any, Dict, List, Optional
 
 from app.services.live_trading.records import normalize_strategy_symbol
@@ -12,6 +13,22 @@ from app.utils.db import get_db_connection
 from app.utils.logger import get_logger
 
 logger = get_logger(__name__)
+
+
+def account_position_market_type(market_type: str, exchange_id: str = "") -> str:
+    """Map strategy asset classes to L1 buckets without changing L3 identities."""
+    market = str(market_type or "swap").strip().lower()
+    exchange = str(exchange_id or "").strip().lower()
+    if exchange in {"alpaca", "forthright", "tiger", "webull", "ibkr"}:
+        # Dynamic equity universes have no static instruments and persist mixed.
+        if market in {"spot", "usstock", "hkstock", "mixed"} or (exchange == "alpaca" and market == "crypto"):
+            return "spot"
+        raise ValueError("positionOwnership.snapshotUnavailable")
+    if market in {"future", "futures", "perp", "perpetual"}:
+        market = "swap"
+    if market not in {"spot", "swap"}:
+        raise ValueError("positionOwnership.snapshotUnavailable")
+    return market
 
 
 @dataclass
@@ -371,30 +388,41 @@ def list_strategy_allocations_for_account(
     ]
 
 
-def snapshot_rows_to_account_legs(rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+def snapshot_rows_to_account_legs(rows: List[Dict[str, Any]], *, strict: bool = False) -> List[Dict[str, Any]]:
     """Normalize ``fetch_account_snapshot`` position rows for strategy UI."""
     out: List[Dict[str, Any]] = []
     for r in rows or []:
         if not isinstance(r, dict):
+            if strict:
+                raise ValueError("positionOwnership.snapshotUnavailable")
             continue
         sym = normalize_strategy_symbol(str(r.get("symbol") or "")) or str(r.get("symbol") or "").strip()
         side = str(r.get("side") or "long").strip().lower()
         try:
             size = float(r.get("size") or 0.0)
         except Exception:
+            if strict:
+                raise ValueError("positionOwnership.snapshotUnavailable") from None
             size = 0.0
+        if strict and (not sym or side not in ("long", "short") or r.get("size") in (None, "")
+                       or isinstance(r.get("size"), bool) or not math.isfinite(size) or size < 0):
+            raise ValueError("positionOwnership.snapshotUnavailable")
         if not sym or side not in ("long", "short") or size <= 1e-12:
             continue
         mt = str(r.get("market_type") or "swap").strip().lower()
         if mt in ("futures", "future", "perp", "perpetual"):
             mt = "swap"
+        entry = float(r.get("entry_price") or 0.0)
+        mark = float(r.get("mark_price") or 0.0)
+        if strict and (not math.isfinite(entry) or not math.isfinite(mark)):
+            raise ValueError("positionOwnership.snapshotUnavailable")
         out.append(
             {
                 "symbol": sym,
                 "side": side,
                 "size": size,
-                "entry_price": float(r.get("entry_price") or 0.0),
-                "mark_price": float(r.get("mark_price") or 0.0),
+                "entry_price": entry,
+                "mark_price": mark,
                 "market_type": mt,
                 "inst_id": str(r.get("inst_id") or ""),
             }
@@ -452,6 +480,7 @@ def live_account_mirror_for_strategy(
         smt = "swap"
 
     snap = fetch_account_snapshot(user_id=int(user_id), credential_id=cred)
+    smt = account_position_market_type(smt, str(snap.get("exchange_id") or ""))
     swap_legs = snapshot_rows_to_account_legs(snap.get("swap_positions") or [])
     spot_legs = snapshot_rows_to_account_legs(snap.get("spot_positions") or [])
     account_legs = swap_legs + spot_legs

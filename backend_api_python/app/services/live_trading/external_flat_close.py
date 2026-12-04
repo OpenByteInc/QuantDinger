@@ -309,10 +309,10 @@ def resolve_okx_external_close(
             continue
         close_type = str(row.get("type") or "").strip()
         reason = EXCHANGE_NATIVE_CLOSE
-        # OKX type: 1 partial close, 2 full close, 3 liquidation, 4 partial liq, 5 ADL
+        # OKX type: 1/2 ordinary close, 3/4 liquidation, 5/6 partial/full ADL.
         if close_type in {"3", "4"}:
             reason = EXCHANGE_LIQUIDATION
-        elif close_type == "5":
+        elif close_type in {"5", "6"}:
             reason = EXCHANGE_ADL
         candidate = {
             "price": close_px,

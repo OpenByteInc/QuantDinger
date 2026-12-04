@@ -63,6 +63,7 @@ def _mock_db(monkeypatch, result):
 @pytest.mark.parametrize("error", [
     "qty too small", "brokerAccounts.forthright.belowBoardLot",
     "brokerAccounts.forthright.wholeBoardLot", "positionOwnership.noStrategyInventory",
+    "create_client_failed:brokerAccounts.forthright.serviceUnavailable",
 ])
 def test_duplicate_failure_does_not_send_any_channel(monkeypatch, error):
     db = _mock_db(monkeypatch, None)
@@ -251,6 +252,13 @@ def test_postgres_notification_claim_concurrency_without_expiry(monkeypatch):
     ("brokerAccounts.forthright.lotUnavailable", ""),
     ("positionOwnership.snapshotUnavailable", ""),
     ("qty too small", "quantity"),
+    ("create_client_failed:brokerAccounts.forthright.serviceUnavailable", "client_unavailable"),
+    ("create_client_failed:read timed out", "client_unavailable"),
+    ("create_client_failed:HTTP 503", "client_unavailable"),
+    ("create_client_failed:invalid api key", ""),
+    ("brokerAccounts.forthright.serviceUnavailable", ""),
+    ("forthright_order_exception:read timed out", ""),
+    ("brokerAccounts.forthright.executionUnknown", ""),
 ])
 def test_broker_caps_are_distinct_from_permanent_dust(error, expected):
     assert exit_retry_rejection_kind(error) == expected
@@ -267,3 +275,48 @@ def test_first_broker_failure_is_delivered_and_repeated_failures_are_suppressed(
             status="failed", error="brokerAccounts.forthright.belowBoardLot",
         )
     assert sender.notify_signal.call_count == 1
+
+
+def test_service_outage_sends_once_for_98_orders_and_alerts_again_after_recovery(monkeypatch):
+    db = _mock_db(monkeypatch, None)
+    claims = {}
+    cursor = db.cursor.return_value
+
+    def execute(query, params):
+        cursor.fetchone.return_value = None
+        if "INSERT INTO strategy_runtime_state" in query:
+            scope = tuple(params[:3])
+            if scope not in claims:
+                claims[scope] = json.loads(params[3])
+                cursor.fetchone.return_value = {"state_key": params[2]}
+        elif "DELETE FROM strategy_runtime_state" in query:
+            for scope, value in list(claims.items()):
+                if (scope[:2] == tuple(params[:2])
+                        and any(scope[2].startswith(prefix[:-1]) for prefix in params[2:4])
+                        and value["order_id"] <= params[-1]):
+                    del claims[scope]
+
+    cursor.execute.side_effect = execute
+    sender = MagicMock(notify_signal=MagicMock(return_value={"email": {"ok": True}}))
+
+    def notice(order_id, **changes):
+        return _notifier(
+            order_id=order_id, strategy_id=1373, notifier=sender,
+            order_row={"user_id": 12, "strategy_run_id": order_id, "credential_id": 1177},
+            resolved_exchange_id="forthright", resolved_credential_id=1177,
+            payload={"symbol": "CPRT", "signal_type": "close_long", "amount": 52.0276,
+                     "market_type": "spot", "notification_config": {"email": True}, **changes},
+        )
+
+    error = "create_client_failed:brokerAccounts.forthright.serviceUnavailable"
+    for order_id in range(302014, 302112):
+        notice(order_id, amount=52.0276 + (order_id % 2)).notify(status="failed", error=error)
+    assert sender.notify_signal.call_count == 1
+    assert len(claims) == 1
+    notice(302112, signal_type="reduce_long").notify(status="sent")
+    assert sender.notify_signal.call_count == 2
+    assert not claims
+    notice(302113).notify(status="failed", error=error)
+    assert sender.notify_signal.call_count == 3
+    notice(302114).notify(status="failed", error=error)
+    assert sender.notify_signal.call_count == 3
