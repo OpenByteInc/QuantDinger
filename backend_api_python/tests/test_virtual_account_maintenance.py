@@ -16,6 +16,7 @@ from app.services.virtual_trading import (
     _position_cycle_start_from_trades,
     _settlement_price,
     accrue_virtual_funding,
+    execute_virtual_signal_order,
     liquidate_virtual_positions,
     mark_virtual_positions,
 )
@@ -309,6 +310,11 @@ class _LiquidationCursor:
             self.kind = "order_insert"
         elif "INSERT INTO qd_strategy_virtual_trades" in q:
             self.kind = "trade_insert"
+        elif "DELETE FROM qd_strategy_virtual_positions" in q:
+            # The real ledger deletes the position row; make the fake stateful
+            # so a repeated liquidation sees nothing left to close.
+            self.state["positions"] = []
+            self.kind = "delete_position"
         elif "UPDATE qd_strategy_virtual_accounts" in q:
             self.kind = "account_update"
         else:
@@ -344,17 +350,7 @@ class _LiquidationCursor:
 
     def fetchall(self):
         if self.kind == "positions":
-            return [{
-                "id": 1,
-                "symbol": "BTC/USDT",
-                "symbol_canonical": "BTC/USDT",
-                "side": "long",
-                "size": 1000.0,
-                "entry_price": 100.0,
-                "current_price": 100.0,
-                "market_type": "swap",
-                "strategy_run_id": 1,
-            }]
+            return list(self.state.get("positions") or [])
         if self.kind == "open_orders":
             return [{"id": 91, "pending_order_id": 77, "order_intent_id": 88}]
         return []
@@ -481,7 +477,20 @@ def test_accrue_records_both_sides_for_same_symbol(monkeypatch):
 
 def test_liquidation_cancels_full_order_chain_and_books_bad_debt(monkeypatch):
     """Liquidation must terminalize pending_orders/intents and keep the ledger reconcilable."""
-    state = {"queries": []}
+    state = {
+        "queries": [],
+        "positions": [{
+            "id": 1,
+            "symbol": "BTC/USDT",
+            "symbol_canonical": "BTC/USDT",
+            "side": "long",
+            "size": 1000.0,
+            "entry_price": 100.0,
+            "current_price": 100.0,
+            "market_type": "swap",
+            "strategy_run_id": 1,
+        }],
+    }
     monkeypatch.setattr(
         virtual_trading, "get_db_connection", lambda: _LiquidationConnection(state)
     )
@@ -492,6 +501,8 @@ def test_liquidation_cancels_full_order_chain_and_books_bad_debt(monkeypatch):
     )
 
     closed = liquidate_virtual_positions(9, {"Crypto:BTC/USDT@binance:swap": 99})
+    # A repeated sweep must be a no-op: the position row is gone.
+    assert liquidate_virtual_positions(9, {"Crypto:BTC/USDT@binance:swap": 99}) == 0
 
     assert closed == 1
     updates = [(q, p) for q, p in state["queries"]]
@@ -514,3 +525,91 @@ def test_liquidation_cancels_full_order_chain_and_books_bad_debt(monkeypatch):
 
     account_updates = [p for q, p in updates if "UPDATE qd_strategy_virtual_accounts" in q]
     assert account_updates[-1][1] == pytest.approx(-1000.0)
+
+
+class _EntryGuardCursor:
+    def __init__(self):
+        self.kind = "other"
+        self.rowcount = 0
+
+    def execute(self, query, params=()):
+        q = " ".join(str(query).split())
+        self.kind = "other"
+        if "FROM qd_strategies_trading" in q:
+            self.kind = "strategy"
+        elif "FROM qd_strategy_virtual_orders" in q:
+            self.kind = "existing"
+        elif "SELECT * FROM qd_strategy_virtual_accounts" in q:
+            self.kind = "account"
+        elif "COALESCE(SUM(unrealized_pnl)" in q:
+            self.kind = "unrealized"
+
+    def fetchone(self):
+        if self.kind == "strategy":
+            return {
+                "id": 3,
+                "user_id": 7,
+                "execution_mode": "signal",
+                "initial_capital": 100.0,
+                "exchange_config": {},
+                "trading_config": {},
+                "market_type": "swap",
+                "leverage": 10,
+                "market_category": "",
+            }
+        if self.kind == "existing":
+            return {}
+        if self.kind == "account":
+            # Liquidated account: realized PnL already consumed the capital.
+            return {
+                "initial_cash": 100.0,
+                "cash_balance": 0.0,
+                "realized_pnl": -100.0,
+                "total_commission": 0.0,
+            }
+        if self.kind == "unrealized":
+            return {"unrealized": 0.0}
+        return {}
+
+    def fetchall(self):
+        return []
+
+    def close(self):
+        return None
+
+
+class _EntryGuardConnection:
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc_info):
+        return False
+
+    def cursor(self):
+        return _EntryGuardCursor()
+
+    def commit(self):
+        return None
+
+
+def test_entry_guard_rejects_new_order_when_equity_is_not_positive(monkeypatch):
+    """After liquidation the account must not open a new position again."""
+    monkeypatch.setattr(virtual_trading, "get_db_connection", _EntryGuardConnection)
+    monkeypatch.setattr(virtual_trading, "is_equity_market_open", lambda market: True)
+
+    order_row = {
+        "id": 501,
+        "user_id": 7,
+        "strategy_id": 3,
+        "strategy_run_id": 4,
+        "execution_mode": "signal",
+        "symbol": "Crypto:BTC/USDT@binance:swap",
+        "signal_type": "open_long",
+        "amount": 1,
+        "price": 100,
+        "order_type": "market",
+    }
+    payload = dict(order_row, execution_mode="signal")
+
+    with pytest.raises(ValueError, match="virtualTrading.insufficientMargin"):
+        execute_virtual_signal_order(order_row, payload)
