@@ -501,6 +501,11 @@ Production rules:
 
 The full checklist is in [Production hardening](docs/deployment/PRODUCTION_HARDENING.md).
 
+
+## Community MCP Data Integrations
+
+- [Deribit Crypto Options Volatility MCP](https://www.mcpstamp.com/free-servers/deribit-crypto-options-vol-mcp/) - Free MCP server for live Deribit BTC and ETH options chains and implied volatility data.
+
 ## Local endpoints
 
 All published ports bind to loopback by default.
