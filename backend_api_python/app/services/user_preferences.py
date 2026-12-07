@@ -194,6 +194,8 @@ def change_user_password(user_id: int, old_password: str, new_password: str) -> 
     """Change or set the current user's password."""
     if not new_password:
         return False, "New password required", 400
+    if not isinstance(new_password, str) or len(new_password) > 1024:
+        return False, "Invalid password", 400
     if len(new_password) < 6:
         return False, "New password must be at least 6 characters", 400
 
@@ -208,10 +210,12 @@ def change_user_password(user_id: int, old_password: str, new_password: str) -> 
         row = cur.fetchone()
         cur.close()
 
-    password_hash = row.get("password_hash", "") if row else ""
+    if not row:
+        return False, "User not found", 404
+    password_hash = row.get("password_hash", "")
     has_password = bool(password_hash and password_hash.strip())
     if not has_password:
-        success = user_service.reset_password(user_id, new_password)
+        success = user_service.change_password(user_id, "", new_password)
         return (True, "Password set successfully", 200) if success else (False, "Failed to set password", 500)
 
     if not old_password:

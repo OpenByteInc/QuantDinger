@@ -280,6 +280,8 @@ def reset_user_password():
         if not user_id:
             return jsonify({'code': 0, 'msg': 'Missing user_id', 'data': None}), 400
         
+        if not isinstance(new_password, str) or len(new_password) > 1024:
+            return jsonify({'code': 0, 'msg': 'Invalid password', 'data': None}), 400
         if len(new_password) < 6:
             return jsonify({'code': 0, 'msg': 'Password must be at least 6 characters', 'data': None}), 400
         
@@ -292,8 +294,8 @@ def reset_user_password():
     except ValueError as e:
         return jsonify({'code': 0, 'msg': str(e), 'data': None}), 400
     except Exception as e:
-        logger.error(f"reset_user_password failed: {e}")
-        return jsonify({'code': 0, 'msg': str(e), 'data': None}), 500
+        logger.error("reset_user_password failed (%s)", type(e).__name__)
+        return jsonify({'code': 0, 'msg': 'Password reset failed', 'data': None}), 500
 
 
 @user_blp.route('/roles', methods=['GET'])
@@ -883,8 +885,8 @@ def change_password():
     except ValueError as e:
         return jsonify({'code': 0, 'msg': str(e), 'data': None}), 400
     except Exception as e:
-        logger.error(f"change_password failed: {e}")
-        return jsonify({'code': 0, 'msg': str(e), 'data': None}), 500
+        logger.error("change_password failed (%s)", type(e).__name__)
+        return jsonify({'code': 0, 'msg': 'Password change failed', 'data': None}), 500
 # ==================== System Overview (Admin) ====================
 
 def _safe_json_loads(s, default=None):

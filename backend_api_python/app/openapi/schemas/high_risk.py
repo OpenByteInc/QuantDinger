@@ -5,10 +5,20 @@ from __future__ import annotations
 from marshmallow import Schema, ValidationError, fields, pre_load, validate, validates_schema
 
 
+class PasswordField(fields.String):
+    def _deserialize(self, value, attr, data, **kwargs):
+        value = super()._deserialize(value, attr, data, **kwargs)
+        try:
+            value.encode("utf-8")
+        except UnicodeError:
+            raise ValidationError("Not a valid string.") from None
+        return value
+
+
 class LoginRequestSchema(Schema):
     username = fields.String(validate=validate.Length(min=1, max=254))
     account = fields.String(validate=validate.Length(min=1, max=254))
-    password = fields.String(required=True, validate=validate.Length(min=1, max=1024))
+    password = PasswordField(required=True, validate=validate.Length(min=1, max=1024))
     turnstile_token = fields.String(allow_none=True, validate=validate.Length(max=4096))
     turnstile_clearance = fields.String(allow_none=True, validate=validate.Length(max=4096))
     client_type = fields.String(load_default="pc", validate=validate.OneOf(["pc", "mobile"]))
@@ -23,7 +33,7 @@ class RegisterRequestSchema(Schema):
     email = fields.Email(required=True, validate=validate.Length(max=254))
     code = fields.String(required=True, validate=validate.Length(min=1, max=32))
     username = fields.String(required=True, validate=validate.Length(min=3, max=30))
-    password = fields.String(required=True, validate=validate.Length(min=1, max=1024))
+    password = PasswordField(required=True, validate=validate.Length(min=1, max=1024))
     referral_code = fields.String(load_default="", validate=validate.Length(max=64))
     client_type = fields.String(load_default="pc", validate=validate.OneOf(["pc", "mobile"]))
 
@@ -31,12 +41,12 @@ class RegisterRequestSchema(Schema):
 class ResetPasswordRequestSchema(Schema):
     email = fields.Email(required=True, validate=validate.Length(max=254))
     code = fields.String(required=True, validate=validate.Length(min=1, max=32))
-    new_password = fields.String(required=True, validate=validate.Length(min=1, max=1024))
+    new_password = PasswordField(required=True, validate=validate.Length(min=1, max=1024))
 
 
 class ChangePasswordRequestSchema(Schema):
     code = fields.String(required=True, validate=validate.Length(min=1, max=32))
-    new_password = fields.String(required=True, validate=validate.Length(min=1, max=1024))
+    new_password = PasswordField(required=True, validate=validate.Length(min=1, max=1024))
 
 
 class StrategyIdQuerySchema(Schema):
