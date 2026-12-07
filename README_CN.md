@@ -1,4 +1,4 @@
-<!-- README source: sha256:1f7aab47e39809814c87d9954d656999a06cde427d585acec1e88eac753a858c -->
+<!-- README source: sha256:c0430d47493415ab0e02af52abc5f09f35be14d9afeaf87224b75ad7b773d4ea -->
 
 <div align="center">
   <a href="https://github.com/OpenByteInc/QuantDinger">
@@ -27,6 +27,12 @@
   </p>
 
   <p><strong><a href="https://ai.quantdinger.com">在线体验</a> · <a href="https://youtu.be/y9EiCZSaIt0">观看演示</a> · <a href="#quick-start">自行部署</a></strong></p>
+  <p>
+    <strong>桌面端、手机端和 Codex 插件源码均公开</strong><br>
+    <a href="https://github.com/OpenByteInc/QuantDinger-Vue"><img src="https://img.shields.io/badge/Desktop%20Frontend-2563eb?style=for-the-badge&amp;logo=github&amp;logoColor=white" alt="PC 桌面端源码"></a>
+    <a href="https://github.com/OpenByteInc/QuantDinger-Mobile"><img src="https://img.shields.io/badge/Mobile%20Frontend-087f5b?style=for-the-badge&amp;logo=github&amp;logoColor=white" alt="手机端源码"></a>
+    <a href="https://github.com/OpenByteInc/QuantDinger_Codex_Plugin"><img src="https://img.shields.io/badge/Codex%20Plugin-6941c6?style=for-the-badge&amp;logo=github&amp;logoColor=white" alt="Codex 插件源码"></a>
+  </p>
   <p>
     <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache%202.0-blue.svg?style=flat-square" alt="Apache 2.0"></a>
     <a href="https://github.com/OpenByteInc/QuantDinger/releases/latest"><img src="docs/badges/latest-release.svg" alt="Latest release"></a>
@@ -370,6 +376,8 @@ Codex 等客户端调用经过批准的工具，而无需获取券商凭据或�
 请参阅 [MCP 设置](docs/agent/MCP_SETUP.md)、
 [Agent 快速开始](docs/agent/AGENT_QUICKSTART.md)和
 [Agent OpenAPI 文档](docs/agent/agent-openapi.json)。
+
+Windows 和 macOS 用户可在 [QuantDinger Codex 插件仓库](https://github.com/OpenByteInc/QuantDinger_Codex_Plugin) 查看安装指南。
 
 <a id="development"></a>
 

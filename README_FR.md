@@ -1,4 +1,4 @@
-<!-- README source: sha256:1f7aab47e39809814c87d9954d656999a06cde427d585acec1e88eac753a858c -->
+<!-- README source: sha256:c0430d47493415ab0e02af52abc5f09f35be14d9afeaf87224b75ad7b773d4ea -->
 
 <div align="center">
   <a href="https://github.com/OpenByteInc/QuantDinger">
@@ -27,6 +27,12 @@
   </p>
 
   <p><strong><a href="https://ai.quantdinger.com">Essayer en ligne</a> · <a href="https://youtu.be/y9EiCZSaIt0">Voir la démo</a> · <a href="#quick-start">Auto-héberger</a></strong></p>
+  <p>
+    <strong>Code source sur GitHub</strong><br>
+    <a href="https://github.com/OpenByteInc/QuantDinger-Vue"><img src="https://img.shields.io/badge/Desktop%20Frontend-2563eb?style=for-the-badge&amp;logo=github&amp;logoColor=white" alt="Code source de l’interface Web"></a>
+    <a href="https://github.com/OpenByteInc/QuantDinger-Mobile"><img src="https://img.shields.io/badge/Mobile%20Frontend-087f5b?style=for-the-badge&amp;logo=github&amp;logoColor=white" alt="Code source de l’interface mobile"></a>
+    <a href="https://github.com/OpenByteInc/QuantDinger_Codex_Plugin"><img src="https://img.shields.io/badge/Codex%20Plugin-6941c6?style=for-the-badge&amp;logo=github&amp;logoColor=white" alt="Code source du plugin Codex"></a>
+  </p>
   <p>
     <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache%202.0-blue.svg?style=flat-square" alt="Apache 2.0"></a>
     <a href="https://github.com/OpenByteInc/QuantDinger/releases/latest"><img src="docs/badges/latest-release.svg" alt="Latest release"></a>
@@ -250,6 +256,8 @@ Les stratégies réelles peuvent évaluer les nouvelles entrées avec JEV ou le 
 ## Agents IA et MCP
 
 Les clients Cursor, Claude Code et Codex accèdent aux outils approuvés via `/api/agent/v1`. Le trading réel exige un jeton autorisé à trader avec `paper_only=false`, `AGENT_LIVE_TRADING_ENABLED=true` sur le serveur et des limites et listes d’autorisation. Voir [configuration MCP](docs/agent/MCP_SETUP.md), [démarrage agent](docs/agent/AGENT_QUICKSTART.md), [OpenAPI Agent](docs/agent/agent-openapi.json) et [paquet MCP](mcp_server/README.md).
+
+Le dépôt du [plugin QuantDinger pour Codex](https://github.com/OpenByteInc/QuantDinger_Codex_Plugin) contient les instructions d’installation pour Windows et macOS.
 
 <a id="development"></a>
 

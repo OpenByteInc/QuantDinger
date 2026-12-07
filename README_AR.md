@@ -1,4 +1,4 @@
-<!-- README source: sha256:1f7aab47e39809814c87d9954d656999a06cde427d585acec1e88eac753a858c -->
+<!-- README source: sha256:c0430d47493415ab0e02af52abc5f09f35be14d9afeaf87224b75ad7b773d4ea -->
 
 <div align="center">
   <a href="https://github.com/OpenByteInc/QuantDinger">
@@ -27,6 +27,12 @@
   </p>
 
   <p><strong><a href="https://ai.quantdinger.com">جرّب عبر الإنترنت</a> · <a href="https://youtu.be/y9EiCZSaIt0">شاهد العرض</a> · <a href="#quick-start">استضف بنفسك</a></strong></p>
+  <p>
+    <strong>الشيفرة المصدرية على GitHub</strong><br>
+    <a href="https://github.com/OpenByteInc/QuantDinger-Vue"><img src="https://img.shields.io/badge/Desktop%20Frontend-2563eb?style=for-the-badge&amp;logo=github&amp;logoColor=white" alt="مصدر واجهة سطح المكتب"></a>
+    <a href="https://github.com/OpenByteInc/QuantDinger-Mobile"><img src="https://img.shields.io/badge/Mobile%20Frontend-087f5b?style=for-the-badge&amp;logo=github&amp;logoColor=white" alt="مصدر واجهة الهاتف"></a>
+    <a href="https://github.com/OpenByteInc/QuantDinger_Codex_Plugin"><img src="https://img.shields.io/badge/Codex%20Plugin-6941c6?style=for-the-badge&amp;logo=github&amp;logoColor=white" alt="مصدر إضافة Codex"></a>
+  </p>
   <p>
     <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache%202.0-blue.svg?style=flat-square" alt="Apache 2.0"></a>
     <a href="https://github.com/OpenByteInc/QuantDinger/releases/latest"><img src="docs/badges/latest-release.svg" alt="Latest release"></a>
@@ -250,6 +256,8 @@ docker compose \
 ## وكلاء الذكاء الاصطناعي وMCP
 
 يستخدم Cursor وClaude Code وCodex الأدوات المعتمدة عبر `/api/agent/v1`. يتطلب التنفيذ الفعلي رمزًا بنطاق تداول و`paper_only=false` وتفعيل `AGENT_LIVE_TRADING_ENABLED=true` على الخادم وحدودًا وقوائم سماح. راجع [إعداد MCP](docs/agent/MCP_SETUP.md) و[بدء الوكيل](docs/agent/AGENT_QUICKSTART.md) و[Agent OpenAPI](docs/agent/agent-openapi.json) و[حزمة MCP](mcp_server/README.md).
+
+يحتوي مستودع [إضافة QuantDinger لـ Codex](https://github.com/OpenByteInc/QuantDinger_Codex_Plugin) على تعليمات التثبيت على Windows وmacOS.
 
 <a id="development"></a>
 

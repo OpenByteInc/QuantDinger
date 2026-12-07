@@ -1,4 +1,4 @@
-<!-- README source: sha256:1f7aab47e39809814c87d9954d656999a06cde427d585acec1e88eac753a858c -->
+<!-- README source: sha256:c0430d47493415ab0e02af52abc5f09f35be14d9afeaf87224b75ad7b773d4ea -->
 
 <div align="center">
   <a href="https://github.com/OpenByteInc/QuantDinger">
@@ -27,6 +27,12 @@
   </p>
 
   <p><strong><a href="https://ai.quantdinger.com">Trải nghiệm trực tuyến</a> · <a href="https://youtu.be/y9EiCZSaIt0">Xem demo</a> · <a href="#quick-start">Tự triển khai</a></strong></p>
+  <p>
+    <strong>Xem mã nguồn trên GitHub</strong><br>
+    <a href="https://github.com/OpenByteInc/QuantDinger-Vue"><img src="https://img.shields.io/badge/Desktop%20Frontend-2563eb?style=for-the-badge&amp;logo=github&amp;logoColor=white" alt="Mã nguồn giao diện máy tính"></a>
+    <a href="https://github.com/OpenByteInc/QuantDinger-Mobile"><img src="https://img.shields.io/badge/Mobile%20Frontend-087f5b?style=for-the-badge&amp;logo=github&amp;logoColor=white" alt="Mã nguồn giao diện di động"></a>
+    <a href="https://github.com/OpenByteInc/QuantDinger_Codex_Plugin"><img src="https://img.shields.io/badge/Codex%20Plugin-6941c6?style=for-the-badge&amp;logo=github&amp;logoColor=white" alt="Mã nguồn plugin Codex"></a>
+  </p>
   <p>
     <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache%202.0-blue.svg?style=flat-square" alt="Apache 2.0"></a>
     <a href="https://github.com/OpenByteInc/QuantDinger/releases/latest"><img src="docs/badges/latest-release.svg" alt="Latest release"></a>
@@ -250,6 +256,8 @@ Chiến lược live có thể dùng JEV hoặc LLM để đánh giá lệnh m�
 ## AI agent và MCP
 
 Cursor, Claude Code và Codex gọi công cụ đã duyệt qua `/api/agent/v1`. Giao dịch thật cần token có quyền giao dịch, `paper_only=false`, máy chủ bật `AGENT_LIVE_TRADING_ENABLED=true`, hạn mức và danh sách cho phép. Xem [thiết lập MCP](docs/agent/MCP_SETUP.md), [bắt đầu với agent](docs/agent/AGENT_QUICKSTART.md), [Agent OpenAPI](docs/agent/agent-openapi.json) và [gói MCP](mcp_server/README.md).
+
+Kho mã [plugin QuantDinger cho Codex](https://github.com/OpenByteInc/QuantDinger_Codex_Plugin) có hướng dẫn cài đặt trên Windows và macOS.
 
 <a id="development"></a>
 

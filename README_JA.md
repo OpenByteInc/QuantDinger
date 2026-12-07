@@ -1,4 +1,4 @@
-<!-- README source: sha256:1f7aab47e39809814c87d9954d656999a06cde427d585acec1e88eac753a858c -->
+<!-- README source: sha256:c0430d47493415ab0e02af52abc5f09f35be14d9afeaf87224b75ad7b773d4ea -->
 
 <div align="center">
   <a href="https://github.com/OpenByteInc/QuantDinger">
@@ -27,6 +27,12 @@
   </p>
 
   <p><strong><a href="https://ai.quantdinger.com">オンラインで試す</a> · <a href="https://youtu.be/y9EiCZSaIt0">デモを見る</a> · <a href="#quick-start">セルフホスト</a></strong></p>
+  <p>
+    <strong>GitHub でソースコードを見る</strong><br>
+    <a href="https://github.com/OpenByteInc/QuantDinger-Vue"><img src="https://img.shields.io/badge/Desktop%20Frontend-2563eb?style=for-the-badge&amp;logo=github&amp;logoColor=white" alt="デスクトップ版のソースコード"></a>
+    <a href="https://github.com/OpenByteInc/QuantDinger-Mobile"><img src="https://img.shields.io/badge/Mobile%20Frontend-087f5b?style=for-the-badge&amp;logo=github&amp;logoColor=white" alt="モバイル版のソースコード"></a>
+    <a href="https://github.com/OpenByteInc/QuantDinger_Codex_Plugin"><img src="https://img.shields.io/badge/Codex%20Plugin-6941c6?style=for-the-badge&amp;logo=github&amp;logoColor=white" alt="Codex プラグインのソースコード"></a>
+  </p>
   <p>
     <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache%202.0-blue.svg?style=flat-square" alt="Apache 2.0"></a>
     <a href="https://github.com/OpenByteInc/QuantDinger/releases/latest"><img src="docs/badges/latest-release.svg" alt="Latest release"></a>
@@ -250,6 +256,8 @@ Python 指標はチャートとシグナル、Strategy API V2 は発注意図、
 ## AI エージェントと MCP
 
 Cursor、Claude Code、Codex から `/api/agent/v1` 経由で承認済みツールを使用できます。実取引には取引スコープ付きトークン、`paper_only=false`、サーバーの `AGENT_LIVE_TRADING_ENABLED=true`、運用者の上限と許可リストが必要です。[MCP の設定](docs/agent/MCP_SETUP.md)、[Agent クイックスタート](docs/agent/AGENT_QUICKSTART.md)、[Agent OpenAPI](docs/agent/agent-openapi.json)、[MCP パッケージ](mcp_server/README.md)を参照してください。
+
+Windows と macOS のインストール方法は [QuantDinger Codex プラグイン](https://github.com/OpenByteInc/QuantDinger_Codex_Plugin) のリポジトリにあります。
 
 <a id="development"></a>
 

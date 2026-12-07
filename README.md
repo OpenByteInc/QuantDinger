@@ -26,6 +26,12 @@
 
   <p><strong><a href="https://ai.quantdinger.com">Try QuantDinger</a> · <a href="https://youtu.be/y9EiCZSaIt0">Watch the demo</a> · <a href="#quick-start">Self-host</a></strong></p>
   <p>
+    <strong>Browse the source code on GitHub</strong><br>
+    <a href="https://github.com/OpenByteInc/QuantDinger-Vue"><img src="https://img.shields.io/badge/Desktop%20Frontend-2563eb?style=for-the-badge&amp;logo=github&amp;logoColor=white" alt="Desktop frontend"></a>
+    <a href="https://github.com/OpenByteInc/QuantDinger-Mobile"><img src="https://img.shields.io/badge/Mobile%20Frontend-087f5b?style=for-the-badge&amp;logo=github&amp;logoColor=white" alt="Mobile frontend"></a>
+    <a href="https://github.com/OpenByteInc/QuantDinger_Codex_Plugin"><img src="https://img.shields.io/badge/Codex%20Plugin-6941c6?style=for-the-badge&amp;logo=github&amp;logoColor=white" alt="Codex plugin"></a>
+  </p>
+  <p>
     <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache%202.0-blue.svg?style=flat-square" alt="Apache 2.0"></a>
     <a href="https://github.com/OpenByteInc/QuantDinger/releases/latest"><img src="docs/badges/latest-release.svg" alt="Latest release"></a>
   </p>
@@ -404,6 +410,8 @@ Live trading through an agent requires all of the following:
 See [MCP setup](docs/agent/MCP_SETUP.md),
 [Agent quick start](docs/agent/AGENT_QUICKSTART.md), and the
 [Agent OpenAPI document](docs/agent/agent-openapi.json). The [MCP package](mcp_server/README.md) documents installation and the available tools.
+
+For the packaged Windows and macOS integration, see the [QuantDinger Codex plugin](https://github.com/OpenByteInc/QuantDinger_Codex_Plugin) and its installation guide.
 
 <a id="development"></a>
 

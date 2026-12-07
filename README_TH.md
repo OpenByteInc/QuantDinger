@@ -1,4 +1,4 @@
-<!-- README source: sha256:1f7aab47e39809814c87d9954d656999a06cde427d585acec1e88eac753a858c -->
+<!-- README source: sha256:c0430d47493415ab0e02af52abc5f09f35be14d9afeaf87224b75ad7b773d4ea -->
 
 <div align="center">
   <a href="https://github.com/OpenByteInc/QuantDinger">
@@ -27,6 +27,12 @@
   </p>
 
   <p><strong><a href="https://ai.quantdinger.com">ลองใช้ออนไลน์</a> · <a href="https://youtu.be/y9EiCZSaIt0">ดูการสาธิต</a> · <a href="#quick-start">โฮสต์เอง</a></strong></p>
+  <p>
+    <strong>ดูซอร์สโค้ดบน GitHub</strong><br>
+    <a href="https://github.com/OpenByteInc/QuantDinger-Vue"><img src="https://img.shields.io/badge/Desktop%20Frontend-2563eb?style=for-the-badge&amp;logo=github&amp;logoColor=white" alt="ซอร์สโค้ดส่วนหน้าเดสก์ท็อป"></a>
+    <a href="https://github.com/OpenByteInc/QuantDinger-Mobile"><img src="https://img.shields.io/badge/Mobile%20Frontend-087f5b?style=for-the-badge&amp;logo=github&amp;logoColor=white" alt="ซอร์สโค้ดส่วนหน้ามือถือ"></a>
+    <a href="https://github.com/OpenByteInc/QuantDinger_Codex_Plugin"><img src="https://img.shields.io/badge/Codex%20Plugin-6941c6?style=for-the-badge&amp;logo=github&amp;logoColor=white" alt="ซอร์สโค้ดปลั๊กอิน Codex"></a>
+  </p>
   <p>
     <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache%202.0-blue.svg?style=flat-square" alt="Apache 2.0"></a>
     <a href="https://github.com/OpenByteInc/QuantDinger/releases/latest"><img src="docs/badges/latest-release.svg" alt="Latest release"></a>
@@ -250,6 +256,8 @@ docker compose \
 ## เอเจนต์ AI และ MCP
 
 Cursor, Claude Code และ Codex เรียกเครื่องมือที่อนุมัติผ่าน `/api/agent/v1` การเทรดจริงต้องใช้โทเค็นที่มีสิทธิ์เทรด `paper_only=false` เปิด `AGENT_LIVE_TRADING_ENABLED=true` บนเซิร์ฟเวอร์ และกำหนดวงเงินกับรายการอนุญาต ดู[ตั้งค่า MCP](docs/agent/MCP_SETUP.md) [เริ่มต้นใช้เอเจนต์](docs/agent/AGENT_QUICKSTART.md) [Agent OpenAPI](docs/agent/agent-openapi.json) และ[แพ็กเกจ MCP](mcp_server/README.md)
+
+ดูวิธีติดตั้งบน Windows และ macOS ได้จากคลัง [ปลั๊กอิน QuantDinger สำหรับ Codex](https://github.com/OpenByteInc/QuantDinger_Codex_Plugin)
 
 <a id="development"></a>
 

@@ -1,4 +1,4 @@
-<!-- README source: sha256:1f7aab47e39809814c87d9954d656999a06cde427d585acec1e88eac753a858c -->
+<!-- README source: sha256:c0430d47493415ab0e02af52abc5f09f35be14d9afeaf87224b75ad7b773d4ea -->
 
 <div align="center">
   <a href="https://github.com/OpenByteInc/QuantDinger">
@@ -27,6 +27,12 @@
   </p>
 
   <p><strong><a href="https://ai.quantdinger.com">온라인 체험</a> · <a href="https://youtu.be/y9EiCZSaIt0">데모 보기</a> · <a href="#quick-start">직접 호스팅</a></strong></p>
+  <p>
+    <strong>GitHub에서 소스 코드 보기</strong><br>
+    <a href="https://github.com/OpenByteInc/QuantDinger-Vue"><img src="https://img.shields.io/badge/Desktop%20Frontend-2563eb?style=for-the-badge&amp;logo=github&amp;logoColor=white" alt="데스크톱 프런트엔드 소스"></a>
+    <a href="https://github.com/OpenByteInc/QuantDinger-Mobile"><img src="https://img.shields.io/badge/Mobile%20Frontend-087f5b?style=for-the-badge&amp;logo=github&amp;logoColor=white" alt="모바일 프런트엔드 소스"></a>
+    <a href="https://github.com/OpenByteInc/QuantDinger_Codex_Plugin"><img src="https://img.shields.io/badge/Codex%20Plugin-6941c6?style=for-the-badge&amp;logo=github&amp;logoColor=white" alt="Codex 플러그인 소스"></a>
+  </p>
   <p>
     <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache%202.0-blue.svg?style=flat-square" alt="Apache 2.0"></a>
     <a href="https://github.com/OpenByteInc/QuantDinger/releases/latest"><img src="docs/badges/latest-release.svg" alt="Latest release"></a>
@@ -250,6 +256,8 @@ Python 지표와 Strategy API V2는 차트, 신호, 주문 의도, 규모, 위�
 ## AI 에이전트와 MCP
 
 Cursor, Claude Code, Codex는 `/api/agent/v1`에서 승인된 도구를 호출합니다. 실거래에는 거래 범위가 있는 토큰, `paper_only=false`, 서버의 `AGENT_LIVE_TRADING_ENABLED=true`, 운영자 한도 및 허용 목록이 필요합니다. [MCP 설정](docs/agent/MCP_SETUP.md), [에이전트 시작](docs/agent/AGENT_QUICKSTART.md), [Agent OpenAPI](docs/agent/agent-openapi.json), [MCP 패키지](mcp_server/README.md)를 확인하세요.
+
+Windows 및 macOS 설치 방법은 [QuantDinger Codex 플러그인](https://github.com/OpenByteInc/QuantDinger_Codex_Plugin) 저장소에서 확인할 수 있습니다.
 
 <a id="development"></a>
 
