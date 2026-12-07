@@ -1,5 +1,10 @@
 # V5.2 Cooperative Runtime Upgrade
 
+> **Historical design record — not a current deployment guide.**
+> Configuration values and rollout stages below describe this phase. For current
+> defaults and operations, use the [configuration reference](../deployment/CONFIGURATION_REFERENCE.md)
+> and [distributed runtime guide](../deployment/DISTRIBUTED_RUNTIME_SCALING.md).
+
 ## Decision
 
 Strategy V2 runtimes execute on a fixed-size cooperative evaluator pool. The
@@ -10,7 +15,11 @@ Each active strategy owns a generator and durable runtime identity. A generator
 runs one risk or signal cycle, yields its next due delay, and is then rescheduled
 on the bounded evaluator pool. One strategy is never evaluated concurrently.
 
-## Configuration
+## Configuration at this phase
+
+The `100000` ceiling below was the historical V5.2 setting, not a recommendation
+for current deployments. Current defaults are maintained in
+[`.env.example`](../../.env.example) and the configuration reference.
 
 | Variable | Default | Purpose |
 |---|---:|---|

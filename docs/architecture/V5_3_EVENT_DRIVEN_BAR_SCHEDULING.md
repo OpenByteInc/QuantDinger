@@ -1,5 +1,10 @@
 # V5.3 Event Protocol and Bar-Close Scheduling
 
+> **Historical design record — not a current deployment guide.**
+> Configuration values and rollout stages below describe this phase. For current
+> defaults and operations, use the [configuration reference](../deployment/CONFIGURATION_REFERENCE.md)
+> and [distributed runtime guide](../deployment/DISTRIBUTED_RUNTIME_SCALING.md).
+
 ## Decision
 
 Ordinary Strategy V2 bar strategies use a versioned event envelope and a shared

@@ -1,5 +1,10 @@
 # V5.4 Kafka Event Backbone
 
+> **Historical design record — not a current deployment guide.**
+> Configuration values and rollout stages below describe this phase. For current
+> defaults and operations, use the [configuration reference](../deployment/CONFIGURATION_REFERENCE.md)
+> and [distributed runtime guide](../deployment/DISTRIBUTED_RUNTIME_SCALING.md).
+
 > Historical phase record: Kafka was a shadow path in V5.4. The current
 > deployment has completed the V5.7 cutover for eligible closed-bar strategies;
 > see [V5.7](V5_7_DISTRIBUTED_BAR_RUNTIME.md) and the
