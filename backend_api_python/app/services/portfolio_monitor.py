@@ -9,7 +9,6 @@ import json
 import os
 import threading
 import time
-import traceback
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Any, Dict, List, Optional
 
@@ -369,13 +368,13 @@ def _analyze_single_position(pos: Dict[str, Any], language: str, user_id: int = 
             'key_reasons': analysis_result.get('reasons', []),
             'professional_report': analysis_result.get('professional_report'),
             'ai_usage': analysis_result.get('ai_usage'),
-            'error': analysis_result.get('error')
+            'error': 'analysis_failed' if analysis_result.get('error') else None,
         }
         logger.info(f"Fast analysis completed for {market}:{symbol}: {analysis_result.get('decision', 'N/A')}")
         return result
-    except Exception as e:
-        logger.error(f"Failed to analyze {market}:{symbol}: {e}")
-        return {'market': market, 'symbol': symbol, 'name': name, 'error': str(e)}
+    except Exception:
+        logger.exception("Portfolio position analysis failed")
+        return {'market': market, 'symbol': symbol, 'name': name, 'error': 'analysis_failed'}
 
 
 def _run_ai_analysis(positions: List[Dict[str, Any]], config: Dict[str, Any], user_id: int = None) -> Dict[str, Any]:
@@ -411,11 +410,12 @@ def _run_ai_analysis(positions: List[Dict[str, Any]], config: Dict[str, Any], us
                 idx = future_to_idx[future]
                 try:
                     unique_analyses[idx] = future.result()
-                except Exception as e:
+                except Exception:
+                    logger.exception("Portfolio analysis worker failed")
                     pos = unique_positions[idx]
                     unique_analyses[idx] = {
                         'market': pos.get('market'), 'symbol': pos.get('symbol'),
-                        'name': pos.get('name') or pos.get('symbol'), 'error': str(e)
+                        'name': pos.get('name') or pos.get('symbol'), 'error': 'analysis_failed',
                     }
 
         # Map back: each position gets its own copy with position-specific P&L.
@@ -479,10 +479,9 @@ def _run_ai_analysis(positions: List[Dict[str, Any]], config: Dict[str, Any], us
             'timestamp': _now_ts()
         }
 
-    except Exception as e:
-        logger.error(f"_run_ai_analysis failed: {e}")
-        logger.error(traceback.format_exc())
-        return {'success': False, 'error': str(e), 'timestamp': _now_ts()}
+    except Exception:
+        logger.exception("Portfolio analysis failed")
+        return {'success': False, 'error': 'analysis_failed', 'timestamp': _now_ts()}
 
 
 def _build_comprehensive_report(
@@ -768,7 +767,7 @@ def _build_html_report(
                             </div>
                         </div>
                     </div>
-                    <div class="qd-error">{texts['analysis_failed']}: {pa.get('error')}</div>
+                    <div class="qd-error">{texts['analysis_failed']}</div>
                 </div>
             '''
             continue
@@ -1538,10 +1537,9 @@ def run_single_monitor(
             )
 
         return result
-    except Exception as e:
-        logger.error(f"run_single_monitor failed: {e}")
-        logger.error(traceback.format_exc())
-        return {'success': False, 'error': str(e)}
+    except Exception:
+        logger.exception("Portfolio monitor execution failed")
+        return {'success': False, 'error': 'monitor_execution_failed'}
 
 
 def _check_position_alerts():

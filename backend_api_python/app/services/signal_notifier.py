@@ -224,7 +224,7 @@ def _dingtalk_signed_url(url: str, secret: str) -> str:
 
 def _check_vendor_response(dialect: str, status_code: int, text: str) -> Tuple[bool, str]:
     if not (200 <= int(status_code or 0) < 300):
-        return False, f"http_{status_code}:{_shorten(text, 300)}"
+        return False, f"http_{status_code}"
     try:
         data = json.loads(text or "{}")
     except Exception:
@@ -232,8 +232,7 @@ def _check_vendor_response(dialect: str, status_code: int, text: str) -> Tuple[b
     if dialect in ("feishu", "dingtalk", "wecom") and isinstance(data, dict):
         code = data.get("StatusCode", data.get("code", data.get("errcode", 0)))
         if str(code) not in ("", "0", "200"):
-            msg = data.get("msg") or data.get("errmsg") or data.get("StatusMessage") or text
-            return False, f"vendor_{code}:{_shorten(msg, 300)}"
+            return False, "vendor_error"
     return True, ""
 
 
@@ -559,15 +558,12 @@ class SignalNotifier:
                     ok, err = self._notify_phone(to_phone=to_phone, body=message_plain)
                 else:
                     ok, err = False, f"unsupported_channel:{c}"
-            except Exception as e:
+            except Exception:
                 ok, err = False, "delivery_failed"
 
             results[c] = {"ok": bool(ok), "error": (err or "")}
             if not ok and c in ("webhook", "discord"):
-                # Keep logs high-signal and avoid leaking full URLs (webhook URLs contain secrets).
-                logger.info(
-                    f"notify failed: channel={c} strategy_id={strategy_id} symbol={symbol} signal={signal_type} err={err}"
-                )
+                logger.info("notify failed: channel=%s strategy_id=%s", c, strategy_id)
 
         return results
 
@@ -823,10 +819,7 @@ class SignalNotifier:
                 wh = None
         if isinstance(wh, dict):
             if dialect != 'generic':
-                logger.info(
-                    "webhook.headers_override.ignored_by_vendor dialect=%s keys=%s",
-                    dialect, list(wh.keys()),
-                )
+                logger.info("webhook.headers_override.ignored_by_vendor dialect=%s", dialect)
             for k, v in wh.items():
                 kk = str(k or "").strip()
                 if not kk:
@@ -919,11 +912,11 @@ class SignalNotifier:
         except requests.exceptions.Timeout:
             logger.warning("webhook.timeout dialect=%s", dialect)
             return False, "timeout"
-        except requests.exceptions.ConnectionError as e:
-            logger.warning("webhook.connection_error dialect=%s err=%s", dialect, str(e)[:200])
+        except requests.exceptions.ConnectionError:
+            logger.warning("webhook.connection_error dialect=%s", dialect)
             return False, "connection_error"
-        except Exception as e:
-            logger.exception("webhook.error dialect=%s", dialect)
+        except Exception:
+            logger.warning("webhook.error dialect=%s", dialect)
             return False, "delivery_failed"
 
     def _notify_discord(self, *, url: str, payload: Dict[str, Any], fallback_text: str) -> Tuple[bool, str]:
@@ -1041,9 +1034,9 @@ class SignalNotifier:
                 # If fallback also fails, return the original error (more useful than fallback sometimes).
             except Exception:
                 pass
-            return False, f"http_{resp.status_code}:{(resp.text or '')[:300]}"
-        except Exception as e:
-            logger.exception("discord.error")
+            return False, f"http_{resp.status_code}"
+        except Exception:
+            logger.warning("discord.error")
             return False, "delivery_failed"
 
     def _notify_telegram(

@@ -1,5 +1,7 @@
 import socket
 
+import pytest
+
 from app.services import signal_notifier as notifier_module
 from app.services.signal_notifier import (
     SignalNotifier,
@@ -111,3 +113,48 @@ def test_discord_channel_rejects_lookalike_host(monkeypatch):
 
     assert not ok
     assert error == "webhook_host_not_allowed"
+
+
+@pytest.mark.parametrize(
+    ("channel", "url", "status_code", "body", "public_error"),
+    [
+        ("webhook", "https://open.feishu.cn/hook", 200, '{"code": 1, "msg": "private-provider-detail"}', "vendor_error"),
+        ("webhook", "https://example.com/hook", 400, "private-provider-detail", "http_400"),
+        ("discord", "https://discord.com/api/webhooks/1/sample", 400, "private-provider-detail", "http_400"),
+    ],
+)
+def test_delivery_reports_safe_error_without_logging_provider_details(
+    monkeypatch, caplog, channel, url, status_code, body, public_error,
+):
+    response = _Response()
+    response.status_code = status_code
+    response.text = body
+    monkeypatch.setattr(notifier_module.socket, "getaddrinfo", _public_dns)
+    monkeypatch.setattr(notifier_module.requests, "post", lambda *args, **kwargs: response)
+
+    with caplog.at_level("INFO", logger=notifier_module.__name__):
+        result = SignalNotifier()._deliver_channels(
+            strategy_id=17, symbol="AAPL", signal_type="open_long",
+            cfg={"targets": {channel: url, "webhook_headers": {"X-Private-Header": "sample-value"}}},
+            channels=[channel], payload={"event": "qd.profile_test"}, rendered={},
+        )
+
+    assert result == {channel: {"ok": False, "error": public_error}}
+    assert "strategy_id=17" in caplog.text
+    assert "private-provider-detail" not in caplog.text
+    assert "X-Private-Header" not in caplog.text
+
+
+def test_webhook_connection_failure_does_not_log_transport_details(monkeypatch, caplog):
+    monkeypatch.setattr(notifier_module.socket, "getaddrinfo", _public_dns)
+
+    def fail_connection(*args, **kwargs):
+        raise notifier_module.requests.exceptions.ConnectionError("private-transport-detail")
+
+    monkeypatch.setattr(notifier_module.requests, "post", fail_connection)
+
+    result = SignalNotifier()._notify_webhook(url="https://example.com/hook", payload={})
+
+    assert result == (False, "connection_error")
+    assert "webhook.connection_error" in caplog.text
+    assert "private-transport-detail" not in caplog.text

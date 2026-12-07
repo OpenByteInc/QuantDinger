@@ -47,6 +47,45 @@ class _SingleRowCursor:
         pass
 
 
+def test_sync_portfolio_monitor_hides_notification_metadata(app, monkeypatch):
+    def run_monitor(monitor_id, *, override_language, user_id):
+        assert (monitor_id, override_language, user_id) == (17, 'zh-CN', 42)
+        return {'success': True, 'position_count': 1, '_meta': {'notification_config': {'webhook': 'private-setting'}}}
+
+    monkeypatch.setattr(portfolio_monitor_module, 'run_single_monitor', run_monitor)
+
+    with app.test_request_context('/api/portfolio/monitors/17/run', method='POST', json={'async': False, 'language': 'zh-CN'}):
+        g.user_id = 42
+        response = inspect.unwrap(portfolio_routes.run_monitor_now)(17)
+
+    assert response.get_json() == {'code': 1, 'msg': 'success', 'data': {'success': True, 'position_count': 1}}
+
+
+def test_portfolio_monitor_service_hides_internal_error(monkeypatch):
+    def fail_database():
+        raise RuntimeError('private database detail')
+
+    monkeypatch.setattr(portfolio_monitor_module, 'get_db_connection', fail_database)
+
+    assert portfolio_monitor_module.run_single_monitor(17, user_id=42) == {
+        'success': False, 'error': 'monitor_execution_failed',
+    }
+
+
+def test_manual_portfolio_monitor_route_hides_unexpected_error(app, monkeypatch):
+    def fail_monitor(*args, **kwargs):
+        raise RuntimeError('private service detail')
+
+    monkeypatch.setattr(portfolio_monitor_module, 'run_single_monitor', fail_monitor)
+
+    with app.test_request_context('/api/portfolio/monitors/17/run', method='POST', json={'async': False}):
+        g.user_id = 42
+        response, status = inspect.unwrap(portfolio_routes.run_monitor_now)(17)
+
+    assert status == 500
+    assert response.get_json() == {'code': 0, 'msg': 'monitor_execution_failed', 'data': None}
+
+
 def test_indicator_params_query_is_scoped_to_owner_or_approved_public_listing(monkeypatch):
     cursor = _SingleRowCursor()
     monkeypatch.setattr(
