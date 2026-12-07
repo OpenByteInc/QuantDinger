@@ -603,7 +603,7 @@ def kill_switch():
             live_failures.append({
                 "trade_id": row.get("id"),
                 "exchange_order_id": row.get("exchange_order_id"),
-                "error": str(exc)[:300],
+                "error": "cancel_failed",
             })
 
     with get_db_connection() as db:

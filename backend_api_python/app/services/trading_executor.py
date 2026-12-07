@@ -669,7 +669,7 @@ class TradingExecutor:
                     result["close_errors"].append("strategyV2.closeOrderQueueFailed")
             except Exception as exc:
                 logger.exception("Failed to queue stop-and-close for strategy %s", sid)
-                result["close_errors"].append(str(exc or "strategyV2.closeOrderQueueFailed"))
+                result["close_errors"].append("strategyV2.closeOrderQueueFailed")
         if result["close_errors"]:
             result["success"] = False
         return result
@@ -762,7 +762,7 @@ class TradingExecutor:
                 result["close_orders_completed"] += 1
             except Exception as exc:
                 logger.exception("Failed to settle virtual stop-and-close for strategy %s", sid)
-                result["close_errors"].append(str(exc or "strategyV2.virtualCloseSettlementFailed"))
+                result["close_errors"].append("strategyV2.virtualCloseSettlementFailed")
         if result["close_errors"]:
             result["success"] = False
         return result

@@ -277,10 +277,10 @@ def start_strategy(strategy_id: int):
         if running:
             return _ok({"id": strategy_id, "status": "running"}, "strategyV2.started")
         service.update_strategy_status(strategy_id, "stopped", user_id=int(g.user_id))
-        return _error(detail or "strategyV2.startFailed", 409)
+        return _error(public_strategy_error(detail, "strategyV2.startFailed"), 409)
     service.update_strategy_status(strategy_id, "stopped", user_id=int(g.user_id))
     detail = str(getattr(executor, "_last_start_failure", "") or "")
-    return _error(detail or "strategyV2.startFailed", 409)
+    return _error(public_strategy_error(detail, "strategyV2.startFailed"), 409)
 
 
 @strategy_blp.route("/strategies/<int:strategy_id>/stop", methods=["POST"])
@@ -434,7 +434,7 @@ def generate_strategy():
                 edit_plan = {
                     "executor": "model_full_fallback",
                     "operation": "generate_candidate",
-                    "patch_error": str(exc),
+                    "patch_error": public_strategy_error(exc),
                 }
         else:
             code = _strip_code_fence(str(content or ""))
@@ -790,7 +790,7 @@ def run_strategy_workspace_turn():
                     edit_plan = {
                         "executor": "model_full_fallback",
                         "operation": "generate_candidate",
-                        "patch_error": str(exc),
+                        "patch_error": public_strategy_error(exc),
                     }
             else:
                 candidate_code = _strip_code_fence(str(generated or ""))

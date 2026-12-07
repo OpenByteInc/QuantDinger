@@ -1,7 +1,5 @@
 """Regression coverage for CI findings at model and HTTP trust boundaries."""
-from contextlib import contextmanager
 from inspect import unwrap
-from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
@@ -95,21 +93,19 @@ def test_password_fallback_uses_slow_salted_hashes(monkeypatch):
     assert not service.verify_password('test-password', 'pbkdf2_sha256$invalid')
 
 
-def test_legacy_password_is_upgraded_only_after_successful_verification(monkeypatch):
+def test_legacy_password_requires_reset_before_login(monkeypatch):
     from app.services import user_service
     service = user_service.UserService.__new__(user_service.UserService)
     legacy = 'sha256$0123456789abcdef0123456789abcdef$8eecc5ab6aa4a3dc495fc6b963ecd56ed159aac5262722a3f519ce87a016f690'
     monkeypatch.setattr(service, 'get_user_by_username', lambda _: {'id': 7, 'status': 'active', 'password_hash': legacy})
-    upgrade = Mock()
-    monkeypatch.setattr(service, '_upgrade_password_hash', upgrade)
-    assert service.authenticate('legacy', 'wrong', update_last_login=False) is None
-    upgrade.assert_not_called()
-    user = service.authenticate('legacy', 'legacy-password', update_last_login=False)
-    upgrade.assert_called_once_with(7, 'legacy-password', legacy)
-    assert user == {'id': 7, 'status': 'active'}
+    assert not service.verify_password('legacy-password', legacy)
+    assert service.authenticate('legacy', 'legacy-password', update_last_login=False) is None
+    secure_hash = service.hash_password('replacement-password')
+    monkeypatch.setattr(service, 'get_user_by_username', lambda _: {'id': 7, 'status': 'active', 'password_hash': secure_hash})
+    assert service.authenticate('legacy', 'replacement-password', update_last_login=False) == {'id': 7, 'status': 'active'}
 
 
-def test_password_upgrade_handles_passwords_longer_than_bcrypt_limit():
+def test_password_hash_handles_passwords_longer_than_bcrypt_limit():
     from app.services.user_service import UserService
     service = UserService.__new__(UserService)
     password = 'long-password-' * 10
@@ -119,18 +115,53 @@ def test_password_upgrade_handles_passwords_longer_than_bcrypt_limit():
     assert not service.verify_password('test', 'sha256$bad$hash')
 
 
-def test_password_upgrade_cannot_overwrite_a_concurrent_reset(monkeypatch):
-    from app.services import user_service
-    service = user_service.UserService.__new__(user_service.UserService)
-    monkeypatch.setattr(service, 'hash_password', lambda _: 'new-hash')
-    cursor = Mock()
-    db = SimpleNamespace(cursor=lambda: cursor, commit=Mock())
-    @contextmanager
-    def connection():
-        yield db
-    monkeypatch.setattr(user_service, 'get_db_connection', connection)
-    service._upgrade_password_hash(7, 'test-password', 'old-hash')
-    sql, values = cursor.execute.call_args.args
-    assert 'WHERE id = ? AND password_hash = ?' in sql
-    assert values == ('new-hash', 7, 'old-hash')
-    db.commit.assert_called_once()
+
+@pytest.mark.parametrize('queued', [False, True])
+def test_strategy_start_keeps_internal_failure_details_private(app, monkeypatch, queued):
+    from app.routes import strategy as routes
+    executor = Mock(_last_start_failure='private-server-path')
+    executor.start_strategy.return_value = queued
+    executor.wait_strategy_running.return_value = (False, 'private-server-path')
+    monkeypatch.setattr(routes, '_strategy', lambda _: {'execution_mode': 'signal'})
+    monkeypatch.setattr(routes, 'get_strategy_service', Mock(return_value=Mock()))
+    monkeypatch.setattr(routes, 'get_trading_executor', lambda: executor)
+    with app.test_request_context('/strategies/1/start', method='POST'):
+        g.user_id = 7
+        response = app.make_response(unwrap(routes.start_strategy)(1))
+    assert response.status_code == 409
+    assert response.json['msg'] == 'strategyV2.startFailed'
+
+
+def test_snapshot_error_does_not_echo_exchange_exception():
+    from app.services.live_trading.account_snapshot import _user_facing_exchange_error
+    result = _user_facing_exchange_error(RuntimeError('secret-key in provider URL'), context='positions')
+    assert 'positions' in result
+    assert 'secret-key' not in result
+
+
+@pytest.mark.parametrize('failure', ['serialize', 'start', 'decode'])
+def test_sandbox_infrastructure_errors_do_not_echo_internal_details(monkeypatch, failure):
+    import subprocess
+    from app.utils import safe_exec
+    monkeypatch.setattr(safe_exec, 'validate_code_safety', lambda _: (True, None))
+    if failure == 'serialize':
+        monkeypatch.setattr(safe_exec, '_sandbox_transport_encode', Mock(side_effect=ValueError('private-server-path')))
+    elif failure == 'start':
+        monkeypatch.setattr(subprocess, 'Popen', Mock(side_effect=OSError('private-server-path')))
+    else:
+        process = Mock()
+        process.communicate.return_value = (b'not-json', b'private-server-path')
+        monkeypatch.setattr(subprocess, 'Popen', Mock(return_value=process))
+    result = safe_exec.safe_exec_isolated('value = 1')
+    assert not result['success']
+    assert 'private-server-path' not in result['error']
+
+
+def test_stop_queue_failure_keeps_failure_status_without_exception_text():
+    from app.services.strategy_command_client import StrategyCommandClient
+    repository = Mock()
+    repository.enqueue.side_effect = RuntimeError('private-server-path')
+    result = StrategyCommandClient(repository).stop_strategy_with_policy(1)
+    assert not result['success']
+    assert result['status'] == 'running'
+    assert result['close_errors'] == ['strategyV2.stopFailed']

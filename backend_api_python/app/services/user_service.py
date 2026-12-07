@@ -536,17 +536,6 @@ class UserService:
                 return hmac.compare_digest(computed, stored_hash)
             except (ValueError, UnicodeError):
                 return False
-        elif password_hash.startswith('sha256$'):
-            # Read-only compatibility: authenticate upgrades these hashes after a valid login.
-            parts = password_hash.split('$')
-            if len(parts) != 3:
-                return False
-            salt = parts[1]
-            stored_hash = parts[2]
-            if not re.fullmatch(r'[0-9a-f]{32}', salt) or not re.fullmatch(r'[0-9a-f]{64}', stored_hash):
-                return False
-            computed = hashlib.sha256((password + salt).encode('utf-8')).hexdigest()
-            return hmac.compare_digest(computed, stored_hash)
         return False
     
     def get_user_by_id(self, user_id: int) -> Optional[Dict[str, Any]]:
@@ -672,9 +661,6 @@ class UserService:
         
         if not self.verify_password(password, password_hash):
             return None
-
-        if password_hash.startswith('sha256$'):
-            self._upgrade_password_hash(user['id'], password, password_hash)
         
         if update_last_login:
             self.touch_last_login(user['id'])
@@ -682,18 +668,6 @@ class UserService:
         # Remove password_hash from return value
         user.pop('password_hash', None)
         return user
-
-    def _upgrade_password_hash(self, user_id: int, password: str, old_hash: str) -> None:
-        """Upgrade a verified legacy hash without overwriting a concurrent password reset."""
-        new_hash = self.hash_password(password)
-        with get_db_connection() as db:
-            cur = db.cursor()
-            cur.execute(
-                'UPDATE qd_users SET password_hash = ?, updated_at = NOW() WHERE id = ? AND password_hash = ?',
-                (new_hash, user_id, old_hash),
-            )
-            db.commit()
-            cur.close()
 
     def touch_last_login(self, user_id: int) -> bool:
         """Update last_login_at after the full login flow has completed."""

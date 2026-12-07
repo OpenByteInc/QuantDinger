@@ -560,7 +560,7 @@ class SignalNotifier:
                 else:
                     ok, err = False, f"unsupported_channel:{c}"
             except Exception as e:
-                ok, err = False, str(e)
+                ok, err = False, "delivery_failed"
 
             results[c] = {"ok": bool(ok), "error": (err or "")}
             if not ok and c in ("webhook", "discord"):
@@ -760,7 +760,7 @@ class SignalNotifier:
         except Exception as e:
             logger.warning(f"browser notify persist failed: {e}")
             logger.exception("browser.error")
-            return False, str(e)
+            return False, "delivery_failed"
 
     def _notify_webhook(
         self,
@@ -857,12 +857,12 @@ class SignalNotifier:
                 signed['sign'] = sign
                 adapted_payload = signed
             except Exception as e:
-                return False, f"feishu_sign_failed:{e}"
+                return False, "feishu_sign_failed"
         elif signing_secret and dialect == 'dingtalk':
             try:
                 post_url = _dingtalk_signed_url(validated_url, signing_secret)
             except Exception as e:
-                return False, f"dingtalk_sign_failed:{e}"
+                return False, "dingtalk_sign_failed"
         elif signing_secret and dialect == 'generic':
             # Original QuantDinger contract: body-bound HMAC-SHA256 hex
             # written to X-QD-Signature with X-QD-Timestamp. We send
@@ -877,7 +877,7 @@ class SignalNotifier:
                 headers["X-QD-Signature"] = sig
                 post_body_bytes = body
             except Exception as e:
-                return False, f"webhook_signing_failed:{e}"
+                return False, "webhook_signing_failed"
         # wecom/slack: no signing — secret embedded in URL already.
 
         def _post_once(timeout: float) -> requests.Response:
@@ -921,10 +921,10 @@ class SignalNotifier:
             return False, "timeout"
         except requests.exceptions.ConnectionError as e:
             logger.warning("webhook.connection_error dialect=%s err=%s", dialect, str(e)[:200])
-            return False, f"connection_error:{_shorten(str(e), 200)}"
+            return False, "connection_error"
         except Exception as e:
             logger.exception("webhook.error dialect=%s", dialect)
-            return False, str(e)
+            return False, "delivery_failed"
 
     def _notify_discord(self, *, url: str, payload: Dict[str, Any], fallback_text: str) -> Tuple[bool, str]:
         if not url:
@@ -1044,7 +1044,7 @@ class SignalNotifier:
             return False, f"http_{resp.status_code}:{(resp.text or '')[:300]}"
         except Exception as e:
             logger.exception("discord.error")
-            return False, str(e)
+            return False, "delivery_failed"
 
     def _notify_telegram(
         self,
@@ -1078,7 +1078,7 @@ class SignalNotifier:
             return False, f"http_{resp.status_code}:{(resp.text or '')[:300]}"
         except Exception as e:
             logger.exception("telegram.error")
-            return False, str(e)
+            return False, "delivery_failed"
 
     def _notify_email(self, *, to_email: str, subject: str, body_text: str, body_html: str = "") -> Tuple[bool, str]:
         if not to_email:
@@ -1124,7 +1124,7 @@ class SignalNotifier:
             return True, ""
         except Exception as e:
             logger.exception("email.error")
-            return False, str(e)
+            return False, "delivery_failed"
 
     def _notify_phone(self, *, to_phone: str, body: str) -> Tuple[bool, str]:
         # Optional provider: Twilio via REST (no extra dependency).
@@ -1141,7 +1141,7 @@ class SignalNotifier:
             return False, f"http_{resp.status_code}:{(resp.text or '')[:300]}"
         except Exception as e:
             logger.exception("phone.error")
-            return False, str(e)
+            return False, "delivery_failed"
 
     def send_profile_test_notifications(
         self,
@@ -1263,7 +1263,7 @@ class SignalNotifier:
                 else:
                     ok, err = False, f"unsupported_channel:{c}"
             except Exception as e:
-                ok, err = False, str(e)
+                ok, err = False, "delivery_failed"
             results[c] = {"ok": bool(ok), "error": (err or "")}
 
         return results

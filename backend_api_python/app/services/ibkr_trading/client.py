@@ -651,7 +651,7 @@ class IBKRClient:
             
         except Exception as e:
             logger.error(f"Get account summary failed: {e}")
-            return {"success": False, "error": str(e)}
+            return {"success": False, "error": "brokerAccounts.snapshotConnectionFailed"}
     
     def get_positions(self, *, raise_on_error: bool = False) -> List[Dict[str, Any]]:
         """

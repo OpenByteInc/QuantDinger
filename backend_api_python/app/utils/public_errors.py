@@ -24,6 +24,7 @@ STRATEGY_ERROR_CODES = frozenset({
     'strategyV2.topLevelDecoratorNotAllowed', 'strategyV2.topLevelExecutableNotAllowed',
     'strategyV2.topLevelValueMustBeLiteral', 'strategyV2.tradingVenueDisabled',
     'strategyV2.universeRequired', 'strategyV2.unsupportedFields',
+    'strategyV2.livePreflightFailed', 'strategyRuntime.leaseLost', 'strategyRuntime.startFailed',
 })
 
 
@@ -32,5 +33,5 @@ def public_error_message(error, allowed, fallback):
     return next((code for code in allowed if code == message), fallback)
 
 
-def public_strategy_error(error):
-    return public_error_message(error, STRATEGY_ERROR_CODES, 'strategyV2.generationInvalid')
+def public_strategy_error(error, fallback='strategyV2.generationInvalid'):
+    return public_error_message(error, STRATEGY_ERROR_CODES, fallback)
