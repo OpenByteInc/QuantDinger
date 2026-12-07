@@ -44,8 +44,10 @@ def ai_token_billing_settings():
     try:
         data = save_catalog(request.get_json() or {}) if request.method == 'PUT' else public_catalog(load_catalog())
         return jsonify({'code': 1, 'msg': 'success', 'data': data})
-    except (MeteringError, ValueError, TypeError, KeyError) as exc:
-        return jsonify({'code': 0, 'msg': str(exc), 'data': getattr(exc, 'details', None)}), 400
+    except MeteringError as exc:
+        return jsonify({'code': 0, 'msg': exc.public_code, 'data': exc.details}), 400
+    except (ValueError, TypeError, KeyError):
+        return jsonify({'code': 0, 'msg': 'invalid_catalog', 'data': None}), 400
 
 
 @settings_blp.route('/ai-token-billing/discover', methods=['POST'])
@@ -53,20 +55,14 @@ def ai_token_billing_settings():
 @admin_required
 def ai_token_billing_discover():
     from app.services.ai_token_admin import discover_models
-    from app.services.ai_token_pricing import MeteringError
+    from app.services.ai_token_pricing import MeteringError, MODEL_DISCOVERY_ERROR_CODES
     try:
         payload = request.get_json() or {}
         data = discover_models(payload.get('channel_id'), payload.get('pricing'))
         return jsonify({'code': 1, 'msg': 'success', 'data': data})
     except MeteringError as exc:
-        allowed = {
-            'channel_not_found', 'invalid_pricing_assumption', 'native_model_discovery_unavailable',
-            'model_discovery_url_required', 'model_discovery_key_required', 'model_discovery_unauthorized',
-            'model_discovery_forbidden', 'model_discovery_not_supported', 'model_discovery_rate_limited',
-            'model_discovery_redirect', 'model_discovery_unavailable', 'model_discovery_failed',
-            'model_discovery_timeout', 'model_discovery_network', 'invalid_model_catalog', 'model_catalog_too_large',
-        }
-        code = str(exc) if str(exc) in allowed else 'model_discovery_failed'
+        from app.utils.public_errors import public_error_message
+        code = public_error_message(exc, MODEL_DISCOVERY_ERROR_CODES, 'model_discovery_failed')
         return jsonify({'code': 0, 'msg': code, 'data': None}), 400
     except Exception:
         # Provider errors can contain credentials; do not return their bodies.
@@ -483,7 +479,6 @@ def save_settings():
                     admin_email_sync = {
                         'synced': False,
                         'reason': 'error',
-                        'message': str(sync_error),
                     }
 
             response_data = {

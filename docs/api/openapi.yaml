@@ -4487,7 +4487,8 @@ paths:
                   default: false
                 budget:
                   type: number
-                  exclusiveMinimum: 0
+                  minimum: 0
+                  exclusiveMinimum: true
                   maximum: 10000
                   default: 200
                 model:

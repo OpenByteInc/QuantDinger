@@ -67,7 +67,7 @@ def runtime_overview():
             cur.close()
     except Exception as exc:
         logger.error(f"agent_v1/runtime overview failed: {exc}", exc_info=True)
-        return error(500, "runtime overview failed", details=str(exc), http=500)
+        return error(500, "runtime overview failed", http=500)
 
     running = [s for s in strategies if str(s.get("status") or "").lower() == "running"]
     counts = {

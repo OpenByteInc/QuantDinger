@@ -22,6 +22,24 @@ def client(monkeypatch):
     return app.test_client()
 
 
+def test_dispatch_failure_does_not_inject_task_or_exception_text_into_logs(monkeypatch, caplog):
+    from app.services.copilot_agent import service
+    from app.tasks.copilot_agent import advance_research
+
+    task_id = 'untrusted\r\nforged audit entry'
+    enqueue = Mock(side_effect=RuntimeError('broker\r\nforged error entry'))
+    monkeypatch.setattr(advance_research, 'apply_async', enqueue)
+    with caplog.at_level('WARNING', logger=service.logger.name):
+        service.dispatch(task_id, 7, delay=3)
+
+    enqueue.assert_called_once_with(args=[task_id, 7], countdown=3)
+    record = next(record for record in caplog.records if 'Research dispatch deferred' in record.getMessage())
+    assert 'RuntimeError' in record.getMessage()
+    assert '\n' not in record.getMessage() and '\r' not in record.getMessage()
+    assert 'forged' not in record.getMessage()
+    assert record.exc_info is None
+
+
 def test_worker_model_context_pins_channel_and_reasoning(monkeypatch):
     config = {'selected_channel': 'a', 'channels': [
         {'id': 'a', 'enabled': True, 'provider': 'openrouter', 'default_model': 'other', 'models': []},

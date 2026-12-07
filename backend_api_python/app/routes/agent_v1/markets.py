@@ -16,7 +16,7 @@ from app.utils.market_visibility import is_market_visible
 from flask import request
 
 from . import agent_v1_bp
-from ._helpers import clip_int, envelope, error
+from ._helpers import public_request_error, clip_int, envelope, error
 
 logger = get_logger(__name__)
 _kline_service = KlineService()
@@ -115,7 +115,7 @@ def klines():
         ) or []
     except Exception as exc:
         logger.error(f"agent_v1/klines failed: {exc}", exc_info=True)
-        return error(500, "kline fetch failed", details=str(exc), retriable=True, http=502)
+        return error(500, "kline fetch failed", retriable=True, http=502)
 
     return envelope({
         "market": market,
@@ -155,7 +155,7 @@ def price():
         })
     except Exception as exc:
         logger.error(f"agent_v1/price failed: {exc}", exc_info=True)
-        return error(500, "price fetch failed", details=str(exc), retriable=True, http=502)
+        return error(500, "price fetch failed", retriable=True, http=502)
 
 
 def _venue_options():
@@ -174,7 +174,7 @@ def asset_capabilities(asset_id: int):
             return error(403, "Asset not allowed", http=403)
         return envelope(get_asset_capabilities(asset_id, exchange_id=request.args.get("exchange_id")))
     except AssetResolutionError as exc:
-        return error(400, str(exc))
+        return error(400, public_request_error(exc))
 
 
 @agent_v1_bp.route("/fundamentals", methods=["GET"])

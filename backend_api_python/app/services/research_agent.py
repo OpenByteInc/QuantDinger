@@ -91,7 +91,8 @@ def _model_decision(payload: dict) -> dict:
         temperature=0, use_fallback=False, try_alternative_providers=False,
         use_json_mode=True, timeout_seconds=15,
     )
-    text = re.sub(r"^```(?:json)?\s*|\s*```$", "", str(raw).strip())
+    from app.utils.model_text import strip_code_fence
+    text = strip_code_fence(raw)
     return json.loads(text)
 
 

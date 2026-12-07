@@ -7,7 +7,7 @@ from app.services.indicator_signal_alerts import IndicatorSignalAlertService
 from app.utils.agent_auth import SCOPE_N, agent_required, current_user_id
 
 from . import agent_v1_bp
-from ._helpers import clip_int, envelope, error, get_json_or_400
+from ._helpers import public_request_error, clip_int, envelope, error, get_json_or_400
 from ._security import redact_secrets
 
 _alerts = IndicatorSignalAlertService()
@@ -43,7 +43,7 @@ def create_signal_alert():
             message="created",
         )
     except ValueError as exc:
-        return error(400, str(exc))
+        return error(400, public_request_error(exc))
 
 
 @agent_v1_bp.route("/notifications/signal-alerts/<int:task_id>", methods=["PATCH"])
@@ -58,7 +58,9 @@ def update_signal_alert(task_id: int):
             message="updated",
         )
     except ValueError as exc:
-        return error(404 if "not found" in str(exc).lower() else 400, str(exc), http=404 if "not found" in str(exc).lower() else 400)
+        message = public_request_error(exc)
+        status = 404 if 'not found' in str(exc).lower() else 400
+        return error(status, message, http=status)
 
 
 @agent_v1_bp.route("/notifications/signal-alerts/<int:task_id>", methods=["DELETE"])
@@ -85,7 +87,7 @@ def set_signal_alert_status(task_id: int):
             message=status,
         )
     except ValueError as exc:
-        return error(404, str(exc), http=404)
+        return error(404, public_request_error(exc), http=404)
 
 
 @agent_v1_bp.route("/notifications/signal-alerts/<int:task_id>/run", methods=["POST"])

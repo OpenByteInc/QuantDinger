@@ -4,6 +4,7 @@ User Service - Multi-user management
 Handles user CRUD operations, password hashing, and role management.
 """
 import hashlib
+import hmac
 import re
 import os
 from typing import Optional, Dict, Any, List
@@ -22,7 +23,7 @@ try:
     HAS_BCRYPT = True
 except ImportError:
     HAS_BCRYPT = False
-    logger.warning("bcrypt not installed. Using SHA256 for password hashing (less secure).")
+    logger.warning("bcrypt not installed. Using PBKDF2-SHA256 for password hashing.")
 
 
 _DEFAULT_WATCHLIST = [
@@ -447,7 +448,7 @@ class UserService:
             return {'synced': True, 'user_id': admin_id, 'email': email}
         except Exception as e:
             logger.warning(f"sync_admin_email_from_config failed: {e}")
-            return {'synced': False, 'reason': 'error', 'message': str(e)}
+            return {'synced': False, 'reason': 'error'}
 
     def get_first_user_id(self) -> Optional[int]:
         """Return the lowest user id (bootstrap / first account created on install)."""
@@ -506,15 +507,14 @@ class UserService:
             return False
 
     def hash_password(self, password: str) -> str:
-        """Hash password using bcrypt (preferred) or SHA256 (fallback)"""
-        if HAS_BCRYPT:
+        """Hash passwords using bcrypt or a computationally expensive PBKDF2 fallback."""
+        if HAS_BCRYPT and len(password.encode('utf-8')) <= 72:
             salt = bcrypt.gensalt(rounds=12)
             return bcrypt.hashpw(password.encode('utf-8'), salt).decode('utf-8')
         else:
-            # Fallback to SHA256 with salt
             salt = os.urandom(16).hex()
-            hashed = hashlib.sha256((password + salt).encode('utf-8')).hexdigest()
-            return f"sha256${salt}${hashed}"
+            hashed = hashlib.pbkdf2_hmac('sha256', password.encode('utf-8'), salt.encode('ascii'), 600_000).hex()
+            return f"pbkdf2_sha256$600000${salt}${hashed}"
     
     def verify_password(self, password: str, password_hash: str) -> bool:
         """Verify password against hash"""
@@ -526,15 +526,27 @@ class UserService:
                 except Exception:
                     return False
             return False
+        elif password_hash.startswith('pbkdf2_sha256$'):
+            try:
+                _, rounds, salt, stored_hash = password_hash.split('$')
+                rounds = int(rounds)
+                if not 600_000 <= rounds <= 2_000_000 or len(salt) != 32 or len(stored_hash) != 64:
+                    return False
+                computed = hashlib.pbkdf2_hmac('sha256', password.encode('utf-8'), salt.encode('ascii'), rounds).hex()
+                return hmac.compare_digest(computed, stored_hash)
+            except (ValueError, UnicodeError):
+                return False
         elif password_hash.startswith('sha256$'):
-            # SHA256 fallback hash
+            # Read-only compatibility: authenticate upgrades these hashes after a valid login.
             parts = password_hash.split('$')
             if len(parts) != 3:
                 return False
             salt = parts[1]
             stored_hash = parts[2]
+            if not re.fullmatch(r'[0-9a-f]{32}', salt) or not re.fullmatch(r'[0-9a-f]{64}', stored_hash):
+                return False
             computed = hashlib.sha256((password + salt).encode('utf-8')).hexdigest()
-            return computed == stored_hash
+            return hmac.compare_digest(computed, stored_hash)
         return False
     
     def get_user_by_id(self, user_id: int) -> Optional[Dict[str, Any]]:
@@ -660,6 +672,9 @@ class UserService:
         
         if not self.verify_password(password, password_hash):
             return None
+
+        if password_hash.startswith('sha256$'):
+            self._upgrade_password_hash(user['id'], password, password_hash)
         
         if update_last_login:
             self.touch_last_login(user['id'])
@@ -667,6 +682,18 @@ class UserService:
         # Remove password_hash from return value
         user.pop('password_hash', None)
         return user
+
+    def _upgrade_password_hash(self, user_id: int, password: str, old_hash: str) -> None:
+        """Upgrade a verified legacy hash without overwriting a concurrent password reset."""
+        new_hash = self.hash_password(password)
+        with get_db_connection() as db:
+            cur = db.cursor()
+            cur.execute(
+                'UPDATE qd_users SET password_hash = ?, updated_at = NOW() WHERE id = ? AND password_hash = ?',
+                (new_hash, user_id, old_hash),
+            )
+            db.commit()
+            cur.close()
 
     def touch_last_login(self, user_id: int) -> bool:
         """Update last_login_at after the full login flow has completed."""

@@ -36,7 +36,7 @@ from app.utils.agent_auth import (
 )
 
 from . import agent_v1_bp
-from ._helpers import clip_int, envelope, error, get_json_or_400
+from ._helpers import public_request_error, clip_int, envelope, error, get_json_or_400
 
 _universes = UniverseService()
 _factor_benchmark = StrategyV2BacktestService(universe_service=_universes)
@@ -191,7 +191,7 @@ def _submit_factor_research(*, minimum_factors):
         if len(factors) == 1 and (body.get("combine") or mode != "full"):
             raise ValueError("Single-factor studies use full evaluation without combination")
     except (TypeError, ValueError, CustomFactorError, FactorError, TalibFactorError) as exc:
-        return error(400, getattr(exc, "code", str(exc)))
+        return error(400, getattr(exc, "code", public_request_error(exc)))
     try:
         universe = _universes.get_universe(current_user_id(), universe_id)
         members = _universes.candidate_members(
@@ -298,7 +298,7 @@ def _watchlist_asset(body: dict, *, removing: bool = False):
         if asset is None:
             asset = get_market_asset(asset_id=asset_id, market=str(body.get('market') or ''), symbol=str(body.get('symbol') or ''))
     except (ValueError, AssetResolutionError) as exc:
-        return None, error(400, str(exc))
+        return None, error(400, public_request_error(exc))
     if not asset:
         return None, error(400, "market.assetNotFound")
     if not market_allowed(asset['market']) or not instrument_allowed(asset['symbol']):

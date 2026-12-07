@@ -1,10 +1,33 @@
 """Pure, decimal-safe pricing and provider usage normalization."""
 from decimal import Decimal, ROUND_HALF_UP, InvalidOperation
+from app.utils.public_errors import public_error_message
 
 MILLION = Decimal(1_000_000)
 PRECISION = Decimal('0.000001')
 RATE_KEYS = ('input', 'output', 'cache_read', 'cache_write')
 CACHE_KEYS = ('cache_read', 'cache_write')
+
+MODEL_DISCOVERY_ERROR_CODES = frozenset({
+    'channel_not_found', 'invalid_pricing_assumption', 'native_model_discovery_unavailable',
+    'model_discovery_url_required', 'model_discovery_key_required', 'model_discovery_unauthorized',
+    'model_discovery_forbidden', 'model_discovery_not_supported', 'model_discovery_rate_limited',
+    'model_discovery_redirect', 'model_discovery_unavailable', 'model_discovery_failed',
+    'model_discovery_timeout', 'model_discovery_network', 'invalid_model_catalog', 'model_catalog_too_large',
+})
+
+PUBLIC_ERROR_CODES = frozenset({
+    'invalid_decimal', 'invalid_usage', 'unsupported_managed_usage', 'inconsistent_usage',
+    'unpriced_cache_usage', 'invalid_pricing_assumption', 'invalid_catalog', 'obsolete_meter_mode',
+    'invalid_attempt_limit', 'invalid_run_budget', 'invalid_channels', 'invalid_channel',
+    'invalid_channel_id', 'invalid_provider', 'invalid_channel_url', 'https_required',
+    'duplicate_channel_endpoint', 'invalid_key_reference', 'invalid_models', 'invalid_model',
+    'invalid_model_rate', 'missing_model_rate', 'invalid_model_limit', 'model_usage_not_verified',
+    'default_model_not_in_catalog', 'select_enabled_channel', 'select_verified_model',
+    'catalog_revision_conflict', 'meter_schema_not_ready', 'meter_user_required',
+    'meter_attempt_limit', 'meter_model_not_priced', 'meter_input_limit', 'meter_user_not_found',
+    'meter_pending_limit', 'meter_mode_changed_for_request', 'meter_duplicate_request',
+    'meter_budget_exceeded', 'insufficient_credits', 'meter_attempt_not_found',
+}) | MODEL_DISCOVERY_ERROR_CODES
 
 
 class MeteringError(RuntimeError):
@@ -13,6 +36,10 @@ class MeteringError(RuntimeError):
     def __init__(self, message, details=None):
         super().__init__(message)
         self.details = details
+
+    @property
+    def public_code(self):
+        return public_error_message(self, PUBLIC_ERROR_CODES, 'invalid_catalog')
 
 
 def decimal_value(value):

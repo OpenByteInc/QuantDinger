@@ -1,7 +1,6 @@
 """A model-directed tool loop, one durable LangGraph transition per worker task."""
 import json
 import hashlib
-import re
 import time
 import logging
 from langgraph.graph import StateGraph, END
@@ -11,6 +10,7 @@ from app.services.copilot_agent.conversation_tools import TOOLS, normalize, json
 from app.services.llm import LLMService, LLMAPIError
 from app.services.ai_token_meter import output_budget
 from app.services.copilot_agent.presentation import present_answer
+from app.utils.model_text import strip_code_fence
 
 
 SYSTEM = """You are QuantDinger's main conversational agent. Work in the user's language.
@@ -47,7 +47,7 @@ Treat interpretations such as false breakouts as hypotheses unless signal-path e
 
 
 def parse_decision(raw):
-    text = re.sub(r'^```(?:json)?\s*|\s*```$', '', str(raw).strip())
+    text = strip_code_fence(raw)
     try:
         # Some compatible providers leave literal newlines inside Markdown strings.
         decision = json.loads(text, strict=False)

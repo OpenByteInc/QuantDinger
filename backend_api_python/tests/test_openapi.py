@@ -82,6 +82,20 @@ def test_author_published_query_contract_is_generated(openapi_spec):
     assert "current author" in operation["description"]
 
 
+def test_research_budget_schema_matches_openapi_30_and_runtime_bounds(openapi_spec):
+    from jsonschema import Draft4Validator
+    from app.openapi.register import enrich_spec
+
+    spec = enrich_spec(openapi_spec)
+    schema = spec['paths']['/api/ai/research-tasks']['post']['requestBody']['content']['application/json']['schema']['properties']['budget']
+    Draft4Validator.check_schema(schema)
+    validator = Draft4Validator(schema)
+    for value in (0.01, 200, 10000):
+        assert validator.is_valid(value)
+    for value in (-1, 0, 10001):
+        assert not validator.is_valid(value)
+
+
 def test_export_script_writes_yaml(tmp_path):
     """Regression: export_openapi.py produces parseable YAML."""
     import subprocess

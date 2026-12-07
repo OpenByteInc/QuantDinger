@@ -8,6 +8,7 @@ from app.routes.strategy_services import get_strategy_service
 from app.services.billing_service import get_billing_service
 from app.utils.auth import login_required
 from app.utils.logger import get_logger
+from app.utils.public_errors import public_error_message
 
 
 logger = get_logger(__name__)
@@ -67,11 +68,15 @@ def get_strategy_review_report():
         report["billing"] = {"unit": "million_tokens", "remaining": float(get_billing_service().get_user_credits(user_id))}
         return jsonify({'code': 1, 'msg': 'success', 'data': report})
     except ValueError as e:
-        return jsonify(code=0, msg=str(e), data=None), 400
+        message = public_error_message(e, {
+            'Strategy not found', 'review_invalid_message', 'review_history_not_found',
+            'review_conversation_limit',
+        }, 'reviewChat.failed')
+        return jsonify(code=0, msg=message, data=None), 400
     except Exception as e:
         logger.error(f"get_strategy_review_report failed: {str(e)}")
         logger.error(traceback.format_exc())
-        return jsonify({'code': 0, 'msg': str(e), 'data': None}), 500
+        return jsonify({'code': 0, 'msg': 'reviewChat.failed', 'data': None}), 500
 
 
 @strategy_blp.route('/strategies/review-report/history', methods=['GET'])
@@ -117,4 +122,4 @@ def get_strategy_review_report_history():
     except Exception as e:
         logger.error(f"get_strategy_review_report_history failed: {str(e)}")
         logger.error(traceback.format_exc())
-        return jsonify({'code': 0, 'msg': str(e), 'data': None}), 500
+        return jsonify({'code': 0, 'msg': 'reviewChat.historyFailed', 'data': None}), 500

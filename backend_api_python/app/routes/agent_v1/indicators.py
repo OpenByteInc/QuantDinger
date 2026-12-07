@@ -19,7 +19,7 @@ from flask import request
 
 from ._security import assert_indicator_code_size
 from . import agent_v1_bp
-from ._helpers import clip_int, envelope, error, get_json_or_400
+from ._helpers import public_request_error, clip_int, envelope, error, get_json_or_400
 
 logger = get_logger(__name__)
 
@@ -63,7 +63,7 @@ def validate_indicator():
     try:
         assert_indicator_code_size(code)
     except ValueError as ve:
-        return error(400, str(ve))
+        return error(400, public_request_error(ve))
     params = body.get("indicator_params") or body.get("params") or {}
     result = validate_indicator_code(code, params)
     return envelope(result, message="validated" if result.get("success") else "validation_failed")
@@ -82,7 +82,7 @@ def save_indicator():
     try:
         assert_indicator_code_size(code)
     except ValueError as ve:
-        return error(400, str(ve))
+        return error(400, public_request_error(ve))
 
     validate_first = body.get("validate", True)
     if validate_first is not False and str(validate_first).lower() not in ("0", "false", "no"):
@@ -112,10 +112,10 @@ def save_indicator():
             indicator_id=indicator_id,
         )
     except ValueError as ve:
-        return error(400, str(ve))
+        return error(400, public_request_error(ve))
     except Exception as exc:
         logger.error(f"agent_v1/indicators save failed: {exc}", exc_info=True)
-        return error(500, "save_indicator failed", details=str(exc), http=500)
+        return error(500, "save_indicator failed", http=500)
 
     row = get_user_indicator(current_user_id(), new_id)
     return envelope(

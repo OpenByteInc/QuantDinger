@@ -1725,24 +1725,21 @@ def admin_toggle_system_strategy():
                 svc.update_strategy_status(strategy_id, 'running')
             except Exception as exc:
                 if str(exc) == 'strategyV2.strategyLimitExceeded':
-                    return jsonify({'code': 0, 'msg': str(exc), 'data': None}), 409
+                    return jsonify({'code': 0, 'msg': 'strategyV2.strategyLimitExceeded', 'data': None}), 409
                 raise
             ok = executor.start_strategy(strategy_id)
             if not ok:
                 svc.update_strategy_status(strategy_id, 'stopped')
-                detail = getattr(executor, '_last_start_failure', '') or ''
-                msg = 'Failed to start strategy executor'
-                if detail:
-                    msg = f'{msg}: {detail}'
-                return jsonify({'code': 0, 'msg': msg, 'data': {'status': 'stopped'}}), 500
+                logger.warning('Strategy executor start failed for %s', strategy_id)
+                return jsonify({'code': 0, 'msg': 'strategyV2.startFailed', 'data': {'status': 'stopped'}}), 500
             alive, hint = executor.wait_strategy_running(strategy_id, timeout=3.0)
             if not alive:
                 svc.update_strategy_status(strategy_id, 'stopped')
-                msg = f'Strategy executor exited immediately after start: {hint}'
+                logger.warning('Strategy executor exited during start for %s', strategy_id)
                 return jsonify({
                     'code': 0,
-                    'msg': msg,
-                    'data': {'id': strategy_id, 'status': 'stopped', 'detail': hint},
+                    'msg': 'strategyV2.startFailed',
+                    'data': {'id': strategy_id, 'status': 'stopped'},
                 }), 500
             logger.info(
                 'Admin %s started strategy %s (owner user_id=%s)',

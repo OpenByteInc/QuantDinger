@@ -31,6 +31,7 @@ def canonical_equity_symbol(market, symbol):
         match = re.fullmatch(r'(?:HK\.?)?([0-9]{1,5})(?:\.HK)?', value)
         if match:
             return match[1].zfill(5)
-    if market == 'USStock' and re.fullmatch(r'[A-Z0-9]+[-.][A-Z]', value):
+    if (market == 'USStock' and len(value) >= 3 and value[-2] in '-.'
+            and 'A' <= value[-1] <= 'Z' and value[:-2].isascii() and value[:-2].isalnum()):
         return value.replace('-', '.')
     return value

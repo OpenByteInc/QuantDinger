@@ -4,8 +4,14 @@ from app.routes.backtest_center import backtest_center_blp
 from app.services.backtest_review import BacktestReviewService
 from app.utils.auth import login_required
 from app.utils.logger import get_logger
+from app.utils.public_errors import public_error_message
 
 logger = get_logger(__name__)
+_ERRORS = frozenset({
+    'backtestChat.invalidRequest', 'backtestChat.runUnavailable', 'backtestChat.historyUnavailable',
+    'backtestChat.sameRun', 'backtestChat.contextTooLarge', 'backtestChat.experimentUnavailable',
+    'reviewChat.limit',
+})
 
 
 def identifiers(data):
@@ -40,7 +46,7 @@ def review_backtest():
             language=str(data.get('language') or 'en-US'), research_job_id=str(data.get('research_job_id') or '')[:64])
         return jsonify(code=1, msg='success', data=report)
     except ValueError as exc:
-        return jsonify(code=0, msg=str(exc), data=None), 400
+        return jsonify(code=0, msg=public_error_message(exc, _ERRORS, 'backtestChat.failed'), data=None), 400
     except Exception:
         logger.exception('Backtest review failed')
         return jsonify(code=0, msg='backtestChat.failed', data=None), 500
@@ -55,7 +61,7 @@ def backtest_review_history():
         result = BacktestReviewService().history(int(g.user_id), run_id, comparison, report_id)
         return jsonify(code=1, msg='success', data=result)
     except ValueError as exc:
-        return jsonify(code=0, msg=str(exc), data=None), 400
+        return jsonify(code=0, msg=public_error_message(exc, _ERRORS, 'backtestChat.historyUnavailable'), data=None), 400
     except Exception:
         logger.exception('Backtest review history failed')
         return jsonify(code=0, msg='backtestChat.historyUnavailable', data=None), 500
@@ -78,7 +84,7 @@ def start_backtest_experiment():
         result = action(int(g.user_id), run_id, comparison, report_id, experiment_id)
         return jsonify(code=1, msg='success', data=result), 200 if request.method == 'GET' else 202
     except ValueError as exc:
-        return jsonify(code=0, msg=str(exc), data=None), 400
+        return jsonify(code=0, msg=public_error_message(exc, _ERRORS, 'backtestChat.experimentFailed'), data=None), 400
     except Exception:
         logger.exception('Backtest experiment submission failed')
         return jsonify(code=0, msg='backtestChat.experimentFailed', data=None), 500

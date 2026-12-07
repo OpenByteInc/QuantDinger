@@ -11,7 +11,7 @@ from app.services.strategy_evolution.jobs import run_evolution_job
 from app.services.strategy_evolution.models import EvolutionConfig
 from app.utils.agent_auth import SCOPE_R, SCOPE_B, agent_required, current_user_id
 from . import agent_v1_bp
-from ._helpers import envelope, error, get_json_or_400
+from ._helpers import public_request_error, envelope, error, get_json_or_400
 from ._job_submission import queue_research
 from .backtests import _validate_request
 
@@ -69,7 +69,7 @@ def _prepare(body):
         payload.pop("allowAiBilling", None)
         return payload, None
     except (TypeError, ValueError) as exc:
-        return None, error(400, str(exc))
+        return None, error(400, public_request_error(exc))
 
 
 @agent_v1_bp.route("/research/evolution/parameter-space", methods=["GET"])
@@ -79,7 +79,7 @@ def evolution_parameter_space():
         source_id = int(request.args.get("source_id") or 0)
         return envelope(_service.parameter_space(user_id=current_user_id(), source_id=source_id))
     except (TypeError, ValueError) as exc:
-        return error(400, str(exc))
+        return error(400, public_request_error(exc))
 
 
 @agent_v1_bp.route("/research/evolution/estimate", methods=["POST"])
@@ -96,7 +96,7 @@ def estimate_evolution():
         estimate.update({"sourceHash": payload["sourceHash"], "aiBilled": payload["config"]["method"] == "ai"})
         return envelope(estimate)
     except ValueError as exc:
-        return error(400, str(exc))
+        return error(400, public_request_error(exc))
 
 
 @agent_v1_bp.route("/research/evolution", methods=["POST"])

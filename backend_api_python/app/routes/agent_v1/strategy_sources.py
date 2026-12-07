@@ -11,7 +11,7 @@ from app.utils.logger import get_logger
 from flask import request
 
 from . import agent_v1_bp
-from ._helpers import clip_int, envelope, error, get_json_or_400
+from ._helpers import public_request_error, clip_int, envelope, error, get_json_or_400
 from ._security import assert_strategy_code_size
 
 logger = get_logger(__name__)
@@ -76,7 +76,7 @@ def list_strategy_templates():
         return envelope(rows[:limit])
     except Exception as exc:
         logger.error("agent_v1 strategy template list failed: %s", exc, exc_info=True)
-        return error(500, "list_strategy_templates failed", details=str(exc), http=500)
+        return error(500, "list_strategy_templates failed", http=500)
 
 
 @agent_v1_bp.route("/strategy-sources/compile", methods=["POST"])
@@ -102,7 +102,7 @@ def compile_strategy_source():
         assert_strategy_code_size(code)
         manifest = inspect_strategy_v2(code).manifest.metadata()
     except ValueError as exc:
-        return error(400, str(exc))
+        return error(400, public_request_error(exc))
     except Exception as exc:
         logger.error("agent_v1 strategy compile failed: %s", exc, exc_info=True)
         return error(500, "strategyV2.compileFailed", http=500)
@@ -119,7 +119,7 @@ def list_strategy_sources():
         return envelope([_project_source(row, include_code=False) for row in rows[:limit]])
     except Exception as exc:
         logger.error("agent_v1 strategy source list failed: %s", exc, exc_info=True)
-        return error(500, "list_strategy_sources failed", details=str(exc), http=500)
+        return error(500, "list_strategy_sources failed", http=500)
 
 
 @agent_v1_bp.route("/strategy-sources/<int:source_id>", methods=["GET"])
@@ -156,10 +156,10 @@ def create_strategy_source():
         source_id = get_script_source_service().create_source(payload)
         source = get_script_source_service().get_source(source_id, user_id=current_user_id())
     except ValueError as exc:
-        return error(400, str(exc))
+        return error(400, public_request_error(exc))
     except Exception as exc:
         logger.error("agent_v1 strategy source create failed: %s", exc, exc_info=True)
-        return error(500, "create_strategy_source failed", details=str(exc), http=500)
+        return error(500, "create_strategy_source failed", http=500)
     return envelope(_project_source(source, include_code=True), message="created")
 
 
@@ -189,10 +189,10 @@ def update_strategy_source(source_id: int):
             return error(404, "Strategy source not found", http=404)
         source = get_script_source_service().get_source(source_id, user_id=current_user_id())
     except ValueError as exc:
-        return error(400, str(exc))
+        return error(400, public_request_error(exc))
     except Exception as exc:
         logger.error("agent_v1 strategy source update failed: %s", exc, exc_info=True)
-        return error(500, "update_strategy_source failed", details=str(exc), http=500)
+        return error(500, "update_strategy_source failed", http=500)
     return envelope(_project_source(source, include_code=True), message="updated")
 
 

@@ -18,6 +18,7 @@ from app.utils.agent_auth import (
 )
 from app.utils.agent_jobs import _job_receipt, count_active_jobs, submit_job
 from app.utils.logger import get_logger
+from app.utils.public_errors import public_error_message, public_strategy_error
 from flask import request
 
 from . import agent_v1_bp
@@ -47,14 +48,14 @@ def _validate_request(body: dict) -> tuple[Any, Any]:
         return None, error(400, "code is required")
     try:
         assert_indicator_code_size(code)
-    except ValueError as exc:
-        return None, error(400, str(exc))
+    except ValueError:
+        return None, error(400, 'source_code_too_large')
 
     try:
         start_date = _parse_date(body.get("startDate"))
         end_date = _parse_date(body.get("endDate"))
-    except ValueError as exc:
-        return None, error(400, str(exc))
+    except ValueError:
+        return None, error(400, 'startDate and endDate must use YYYY-MM-DD')
     if not start_date or not end_date:
         return None, error(400, "startDate and endDate are required (YYYY-MM-DD)")
     if end_date < start_date:
@@ -88,7 +89,7 @@ def _validate_request(body: dict) -> tuple[Any, Any]:
         manifest = program.manifest
         metadata = manifest.metadata()
     except Exception as exc:
-        return None, error(400, str(exc), http=400)
+        return None, error(400, public_strategy_error(exc), http=400)
 
     for market in manifest.markets:
         if not market_allowed(market):
@@ -245,7 +246,14 @@ def create_backtest_batch():
         if "leverageEnabled" in body and not isinstance(body["leverageEnabled"], bool):
             raise ValueError("leverageEnabled must be a boolean")
     except (TypeError, ValueError) as exc:
-        return error(400, str(exc))
+        message = public_error_message(exc, {
+            'candidates must contain 1 to 20 parameter objects', 'params must be an object',
+            'Each candidate must be a parameter object with at most 100 keys', 'Invalid parameter name',
+            'Parameter values must be finite numbers, booleans or strings',
+            'Duplicate parameter combinations are not allowed',
+            'sortBy must be return, sharpe or drawdown', 'leverageEnabled must be a boolean',
+        }, 'invalid_backtest_request')
+        return error(400, message)
     source, err = _resolve_source(body)
     if err:
         return err

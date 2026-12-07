@@ -2,6 +2,13 @@
 from flask import g, jsonify, request
 from app.openapi.blueprint import HumanBlueprint
 from app.utils.auth import login_required
+from app.utils.public_errors import public_error_message
+
+_ERRORS = frozenset({
+    'researchTask.invalid', 'researchTask.notFound', 'researchTask.conflict',
+    'researchTask.limit', 'researchTask.workerRequired', 'backtestChat.runUnavailable',
+    'ai_model_unavailable', 'ai_reasoning_unavailable',
+})
 from app.services.copilot_agent import service, store
 
 blp = HumanBlueprint('copilot_research', __name__)
@@ -16,7 +23,7 @@ blp = HumanBlueprint('copilot_research', __name__)
         'run_id': {'type': 'integer', 'minimum': 1},
         'goal': {'type': 'string', 'minLength': 1, 'maxLength': 4000},
         'validate': {'type': 'boolean', 'default': False},
-        'budget': {'type': 'number', 'exclusiveMinimum': 0, 'maximum': 10000, 'default': 200},
+        'budget': {'type': 'number', 'minimum': 0, 'exclusiveMinimum': True, 'maximum': 10000, 'default': 200},
         'model': {'type': 'string', 'maxLength': 200},
         'reasoning_choice': {'type': 'string', 'maxLength': 30},
         'language': {'type': 'string', 'maxLength': 20},
@@ -29,7 +36,7 @@ def start_research():
         result = service.start(int(g.user_id), request.get_json(silent=True), request.headers.get('Idempotency-Key'))
         return jsonify(code=1, msg='success', data=result), 202
     except ValueError as exc:
-        return jsonify(code=0, msg=str(exc), data=None), 400
+        return jsonify(code=0, msg=public_error_message(exc, _ERRORS, 'researchTask.invalid'), data=None), 400
 
 
 @blp.route('/research-tasks', methods=['GET'])
@@ -56,7 +63,7 @@ def cancel_research(task_id):
     try:
         return jsonify(code=1, msg='success', data=service.cancel(task_id, int(g.user_id)))
     except ValueError as exc:
-        return jsonify(code=0, msg=str(exc), data=None), 404
+        return jsonify(code=0, msg=public_error_message(exc, _ERRORS, 'researchTask.notFound'), data=None), 404
 
 
 @blp.route('/research-tasks/<task_id>/approve', methods=['POST'])
@@ -72,4 +79,4 @@ def approve_research(task_id):
         service.dispatch(task_id, int(g.user_id))
         return jsonify(code=1, msg='success', data=service.public(row))
     except ValueError as exc:
-        return jsonify(code=0, msg=str(exc), data=None), 404
+        return jsonify(code=0, msg=public_error_message(exc, _ERRORS, 'researchTask.notFound'), data=None), 404

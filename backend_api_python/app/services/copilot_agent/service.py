@@ -55,9 +55,9 @@ def dispatch(task_id, user_id, delay=0):
     from app.tasks.copilot_agent import advance_research
     try:
         advance_research.apply_async(args=[task_id, user_id], countdown=delay)
-    except Exception:
+    except Exception as exc:
         # The scheduler redelivers persisted work after a broker outage.
-        logger.exception('Research dispatch deferred for %s', task_id)
+        logger.warning('Research dispatch deferred (%s); scheduler will retry', type(exc).__name__)
 
 
 def public(row):

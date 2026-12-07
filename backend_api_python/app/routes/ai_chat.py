@@ -3438,10 +3438,11 @@ def _parse_llm_json(text: str) -> dict:
         return json.loads(text)
     except Exception:
         pass
-    match = re.search(r"\{[\s\S]*\}", text or "")
-    if match:
+    from app.utils.model_text import json_object_text
+    extracted = json_object_text(text or "")
+    if extracted is not None:
         try:
-            return json.loads(match.group(0))
+            return json.loads(extracted)
         except Exception:
             pass
     return {
@@ -3985,10 +3986,10 @@ def chat_message():
         })
     except MeteringError as e:
         status = 402 if str(e) == 'insufficient_credits' else 409
-        return jsonify({"code": 0, "msg": str(e), "data": None}), status
+        return jsonify({"code": 0, "msg": e.public_code, "data": None}), status
     except Exception as e:
         logger.error(f"chat_message failed: {e}", exc_info=True)
-        return jsonify({"code": 0, "msg": str(e), "data": None}), 500
+        return jsonify({"code": 0, "msg": 'trading-bot.ai.unknownError', "data": None}), 500
 
 
 def _sse(event: str, payload: dict) -> str:

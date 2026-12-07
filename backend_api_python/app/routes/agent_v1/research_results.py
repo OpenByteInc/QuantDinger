@@ -4,7 +4,7 @@ from flask import request
 from app.services.strategy_v2 import FactorResearchRepository, StrategyBacktestRepository
 from app.utils.agent_auth import SCOPE_R, agent_required, current_user_id
 from . import agent_v1_bp
-from ._helpers import clip_int, envelope, error
+from ._helpers import public_request_error, clip_int, envelope, error
 
 
 def result_page(row):
@@ -74,7 +74,7 @@ def list_backtest_runs():
             if start in filters and end in filters and filters[start] > filters[end]:
                 raise ValueError(f"{end} must not precede {start}")
     except ValueError as exc:
-        return error(400, str(exc))
+        return error(400, public_request_error(exc))
     limit = clip_int(request.args.get("limit"), default=20, lo=1, hi=100)
     offset = clip_int(request.args.get("offset"), default=0, lo=0, hi=10_000_000)
     rows = StrategyBacktestRepository().list_runs(user_id=current_user_id(), limit=limit + 1, offset=offset, **filters)
@@ -113,7 +113,7 @@ def compare_backtest_runs():
         if baseline not in ids or sort_by not in SORT_METRICS:
             raise ValueError("Invalid baseline_id or sort_by")
     except ValueError as exc:
-        return error(400, str(exc))
+        return error(400, public_request_error(exc))
     repository = StrategyBacktestRepository()
     rows = [repository.get_run(user_id=current_user_id(), run_id=run_id) for run_id in ids]
     if any(row is None for row in rows):
