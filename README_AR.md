@@ -1,4 +1,4 @@
-<!-- README source: sha256:c0430d47493415ab0e02af52abc5f09f35be14d9afeaf87224b75ad7b773d4ea -->
+<!-- README source: sha256:390a9766a5740b7bc71786580f19c1adc6ba03762c7d0eac4741d7bfcef44021 -->
 
 <div align="center">
   <a href="https://github.com/OpenByteInc/QuantDinger">
@@ -26,7 +26,7 @@
   <a href="README_VI.md">Tiếng Việt</a>
   </p>
 
-  <p><strong><a href="https://ai.quantdinger.com">جرّب عبر الإنترنت</a> · <a href="https://youtu.be/y9EiCZSaIt0">شاهد العرض</a> · <a href="#quick-start">استضف بنفسك</a></strong></p>
+  <p><strong><a href="https://ai.quantdinger.com">جرّب عبر الإنترنت</a> · <a href="https://youtu.be/y9EiCZSaIt0">شاهد العرض</a> · <a href="#quick-start">التثبيت السريع</a></strong></p>
   <p>
     <strong>الشيفرة المصدرية على GitHub</strong><br>
     <a href="https://github.com/OpenByteInc/QuantDinger-Vue"><img src="https://img.shields.io/badge/Desktop%20Frontend-2563eb?style=for-the-badge&amp;logo=github&amp;logoColor=white" alt="مصدر واجهة سطح المكتب"></a>
@@ -53,7 +53,71 @@
   </p>
 </div>
 
-[نظرة عامة](#overview) · [عرض المنتج](#watch-quantdinger-in-action) · [البدء السريع](#quick-start) · [وكلاء الذكاء الاصطناعي وMCP](#ai-agents-and-mcp) · [التوثيق](#documentation) · [المجتمع والدعم](#community-and-support) · [البنية](#architecture)
+[البدء السريع](#quick-start) · [نظرة عامة](#overview) · [عرض المنتج](#watch-quantdinger-in-action) · [وكلاء الذكاء الاصطناعي وMCP](#ai-agents-and-mcp) · [التوثيق](#documentation) · [المجتمع والدعم](#community-and-support) · [البنية](#architecture)
+
+<a id="quick-start"></a>
+
+## البدء السريع
+
+اختر المنصة من [نظرة عامة على التثبيت](docs/getting-started/INSTALLATION.md).
+
+### الخيار أ – صور جاهزة
+
+ثبّت Docker مع Compose v2. على Linux أو macOS شغّل الأمر التالي.
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/OpenByteInc/QuantDinger/main/install.sh | bash
+```
+
+استخدم Windows PowerShell للأمر التالي.
+
+```powershell
+irm https://raw.githubusercontent.com/OpenByteInc/QuantDinger/main/install.ps1 | iex
+```
+
+يضبط المثبّت المدير ويشغّل صور GHCR. افتح [الواجهة المحلية](#local-endpoints) بعد التثبيت.
+
+### المدير وإعدادات Docker
+
+ينشئ النظام أول مدير في قاعدة جديدة باستخدام `ADMIN_USER` و`ADMIN_PASSWORD` و`ADMIN_EMAIL` الاختياري. عيّن كلمة مرور قوية. تخزّن القاعدة تجزئات كلمات المرور وتحافظ على الحسابات القائمة. المزامنة تخص فقط المدير الافتراضي الذي لم يتغير ويستخدم صيغة تجزئة مدعومة.
+
+واجهة الإعدادات تكتب في `/app/.env`. افحص إذن UID 10001. في الإنتاج يُركّب الملف للقراءة فقط. عدّله على المضيف ثم أعد إنشاء الخدمات. راجع الدليل [بالإنجليزية](docs/deployment/ADMIN_AND_SETTINGS_TROUBLESHOOTING_EN.md) أو [بالصينية](docs/deployment/ADMIN_AND_SETTINGS_TROUBLESHOOTING_CN.md).
+
+```bash
+docker compose exec -u 10001:10001 -T backend \
+  sh -c 'test -w /app/.env && echo writable=yes || echo writable=no'
+```
+
+### الخيار ب – التشغيل من المصدر
+
+```bash
+git clone https://github.com/OpenByteInc/QuantDinger.git
+cd QuantDinger
+python scripts/bootstrap_env.py
+```
+
+راجع بيانات المدير في `.env`. ينشئ التمهيد أسرارًا منفصلة للقاعدة وتوقيع الجلسات والتشفير. انسخ الإعدادات والقاعدة قبل الترقية. يستكمل `env-sync` القيم الناقصة. راجع [الترقية والتراجع](docs/deployment/UPGRADE_ROLLBACK.md).
+
+```bash
+python scripts/sync_env.py --env-file .env --template .env.example --backup
+```
+
+شغّل الخدمات وافحص حالتها.
+
+```bash
+docker compose up -d --build
+docker compose ps
+```
+
+أدلة [Windows](docs/deployment/WINDOWS_INSTALLATION.md) و[Linux وmacOS](docs/deployment/LINUX_MACOS_INSTALLATION.md) و[السحابة](docs/deployment/CLOUD_DEPLOYMENT_EN.md) و[SaaS](docs/deployment/SAAS_DEPLOYMENT.md) و[الهاتف](docs/deployment/MOBILE_CLIENT_DEPLOYMENT.md). راجع [الإعداد الأولي](docs/getting-started/POST_INSTALL_SETUP.md) و[الأسئلة الشائعة](docs/deployment/INSTALLATION_FAQ.md) و[حل المشكلات](docs/deployment/INSTALL_TROUBLESHOOTING.md) و[بداية في 30 دقيقة](docs/getting-started/QUICKSTART_30_MINUTES.md) و[مرجع الإعدادات](docs/deployment/CONFIGURATION_REFERENCE.md) و[النسخ والاستعادة](docs/deployment/BACKUP_RESTORE_MIGRATION.md) و[الترقية والتراجع](docs/deployment/UPGRADE_ROLLBACK.md).
+
+### النشر عبر AWS Marketplace
+
+<p align="center">
+  <a href="https://aws.amazon.com/marketplace/pp/prodview-ywy4zb5wnsari"><img src="https://img.shields.io/badge/AWS%20Marketplace-Deploy%20QuantDinger-FF9900?style=for-the-badge&logo=amazonaws&logoColor=white" alt="Deploy QuantDinger from AWS Marketplace"></a>
+</p>
+
+ينشئ CloudFormation بيئة على عقدة واحدة. راجع [دليل النشر](docs/deployment/AWS_MARKETPLACE_DEPLOYMENT.md) للدخول والتكاليف والنسخ الاحتياطي والتراجع.
 
 <a id="watch-quantdinger-in-action"></a>
 
@@ -129,70 +193,6 @@ flowchart TB
 | `celery-beat` | تجدول مهام Celery الدورية. |
 
 راجع [أدوار العمليات](docs/architecture/PROCESS_ROLES_AND_TASKS.md) و[البنية](docs/architecture/ARCHITECTURE.md) و[نموذج التزامن](docs/architecture/CONCURRENCY_MODEL.md) و[النشر والتوسع](docs/deployment/DISTRIBUTED_RUNTIME_SCALING.md).
-
-<a id="quick-start"></a>
-
-## البدء السريع
-
-اختر المنصة من [نظرة عامة على التثبيت](docs/getting-started/INSTALLATION.md).
-
-### النشر عبر AWS Marketplace
-
-<p align="center">
-  <a href="https://aws.amazon.com/marketplace/pp/prodview-ywy4zb5wnsari"><img src="https://img.shields.io/badge/AWS%20Marketplace-Deploy%20QuantDinger-FF9900?style=for-the-badge&logo=amazonaws&logoColor=white" alt="Deploy QuantDinger from AWS Marketplace"></a>
-</p>
-
-ينشئ CloudFormation بيئة على عقدة واحدة. راجع [دليل النشر](docs/deployment/AWS_MARKETPLACE_DEPLOYMENT.md) للدخول والتكاليف والنسخ الاحتياطي والتراجع.
-
-### الخيار أ – صور جاهزة
-
-ثبّت Docker مع Compose v2. على Linux أو macOS شغّل الأمر التالي.
-
-```bash
-curl -fsSL https://raw.githubusercontent.com/OpenByteInc/QuantDinger/main/install.sh | bash
-```
-
-استخدم Windows PowerShell للأمر التالي.
-
-```powershell
-irm https://raw.githubusercontent.com/OpenByteInc/QuantDinger/main/install.ps1 | iex
-```
-
-يضبط المثبّت المدير ويشغّل صور GHCR. افتح [الواجهة المحلية](#local-endpoints) بعد التثبيت.
-
-### المدير وإعدادات Docker
-
-ينشئ النظام أول مدير في قاعدة جديدة باستخدام `ADMIN_USER` و`ADMIN_PASSWORD` و`ADMIN_EMAIL` الاختياري. عيّن كلمة مرور قوية. تخزّن القاعدة تجزئات كلمات المرور وتحافظ على الحسابات القائمة. المزامنة تخص فقط المدير الافتراضي الذي لم يتغير ويستخدم صيغة تجزئة مدعومة.
-
-واجهة الإعدادات تكتب في `/app/.env`. افحص إذن UID 10001. في الإنتاج يُركّب الملف للقراءة فقط. عدّله على المضيف ثم أعد إنشاء الخدمات. راجع الدليل [بالإنجليزية](docs/deployment/ADMIN_AND_SETTINGS_TROUBLESHOOTING_EN.md) أو [بالصينية](docs/deployment/ADMIN_AND_SETTINGS_TROUBLESHOOTING_CN.md).
-
-```bash
-docker compose exec -u 10001:10001 -T backend \
-  sh -c 'test -w /app/.env && echo writable=yes || echo writable=no'
-```
-
-### الخيار ب – التشغيل من المصدر
-
-```bash
-git clone https://github.com/OpenByteInc/QuantDinger.git
-cd QuantDinger
-python scripts/bootstrap_env.py
-```
-
-راجع بيانات المدير في `.env`. ينشئ التمهيد أسرارًا منفصلة للقاعدة وتوقيع الجلسات والتشفير. انسخ الإعدادات والقاعدة قبل الترقية. يستكمل `env-sync` القيم الناقصة. راجع [الترقية والتراجع](docs/deployment/UPGRADE_ROLLBACK.md).
-
-```bash
-python scripts/sync_env.py --env-file .env --template .env.example --backup
-```
-
-شغّل الخدمات وافحص حالتها.
-
-```bash
-docker compose up -d --build
-docker compose ps
-```
-
-أدلة [Windows](docs/deployment/WINDOWS_INSTALLATION.md) و[Linux وmacOS](docs/deployment/LINUX_MACOS_INSTALLATION.md) و[السحابة](docs/deployment/CLOUD_DEPLOYMENT_EN.md) و[SaaS](docs/deployment/SAAS_DEPLOYMENT.md) و[الهاتف](docs/deployment/MOBILE_CLIENT_DEPLOYMENT.md). راجع [الإعداد الأولي](docs/getting-started/POST_INSTALL_SETUP.md) و[الأسئلة الشائعة](docs/deployment/INSTALLATION_FAQ.md) و[حل المشكلات](docs/deployment/INSTALL_TROUBLESHOOTING.md) و[بداية في 30 دقيقة](docs/getting-started/QUICKSTART_30_MINUTES.md) و[مرجع الإعدادات](docs/deployment/CONFIGURATION_REFERENCE.md) و[النسخ والاستعادة](docs/deployment/BACKUP_RESTORE_MIGRATION.md) و[الترقية والتراجع](docs/deployment/UPGRADE_ROLLBACK.md).
 
 ## النشر في الإنتاج
 

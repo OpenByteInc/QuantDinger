@@ -1,4 +1,4 @@
-<!-- README source: sha256:c0430d47493415ab0e02af52abc5f09f35be14d9afeaf87224b75ad7b773d4ea -->
+<!-- README source: sha256:390a9766a5740b7bc71786580f19c1adc6ba03762c7d0eac4741d7bfcef44021 -->
 
 <div align="center">
   <a href="https://github.com/OpenByteInc/QuantDinger">
@@ -26,7 +26,7 @@
   <a href="README_VI.md">Tiếng Việt</a>
   </p>
 
-  <p><strong><a href="https://ai.quantdinger.com">Попробовать онлайн</a> · <a href="https://youtu.be/y9EiCZSaIt0">Смотреть демо</a> · <a href="#quick-start">Развернуть у себя</a></strong></p>
+  <p><strong><a href="https://ai.quantdinger.com">Попробовать онлайн</a> · <a href="https://youtu.be/y9EiCZSaIt0">Смотреть демо</a> · <a href="#quick-start">Быстрая установка</a></strong></p>
   <p>
     <strong>Исходный код на GitHub</strong><br>
     <a href="https://github.com/OpenByteInc/QuantDinger-Vue"><img src="https://img.shields.io/badge/Desktop%20Frontend-2563eb?style=for-the-badge&amp;logo=github&amp;logoColor=white" alt="Исходный код веб-клиента"></a>
@@ -53,7 +53,71 @@
   </p>
 </div>
 
-[Обзор](#overview) · [Демонстрация](#watch-quantdinger-in-action) · [Быстрый старт](#quick-start) · [ИИ-агенты и MCP](#ai-agents-and-mcp) · [Документация](#documentation) · [Сообщество и поддержка](#community-and-support) · [Архитектура](#architecture)
+[Быстрый старт](#quick-start) · [Обзор](#overview) · [Демонстрация](#watch-quantdinger-in-action) · [ИИ-агенты и MCP](#ai-agents-and-mcp) · [Документация](#documentation) · [Сообщество и поддержка](#community-and-support) · [Архитектура](#architecture)
+
+<a id="quick-start"></a>
+
+## Быстрый старт
+
+Выберите платформу в [обзоре установки](docs/getting-started/INSTALLATION.md).
+
+### Вариант A – Готовые образы
+
+Установите Docker с Compose v2. В Linux или macOS выполните команду.
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/OpenByteInc/QuantDinger/main/install.sh | bash
+```
+
+В Windows PowerShell используйте этот вариант.
+
+```powershell
+irm https://raw.githubusercontent.com/OpenByteInc/QuantDinger/main/install.ps1 | iex
+```
+
+Установщик настроит администратора и запустит образы GHCR. Затем откройте [локальный клиент](#local-endpoints).
+
+### Администратор и настройки Docker
+
+В новой базе начальный администратор создаётся из `ADMIN_USER`, `ADMIN_PASSWORD` и необязательного `ADMIN_EMAIL`. Задайте надёжный пароль. База хранит хеши и сохраняет существующие аккаунты. Синхронизация касается только неизменённого начального администратора с поддерживаемым хешем.
+
+Настройки записываются в `/app/.env`. Проверьте доступ от UID 10001. Продакшен монтирует файл для чтения. Меняйте его на хосте и пересоздавайте службы. См. руководства [на английском](docs/deployment/ADMIN_AND_SETTINGS_TROUBLESHOOTING_EN.md) и [на китайском](docs/deployment/ADMIN_AND_SETTINGS_TROUBLESHOOTING_CN.md).
+
+```bash
+docker compose exec -u 10001:10001 -T backend \
+  sh -c 'test -w /app/.env && echo writable=yes || echo writable=no'
+```
+
+### Вариант B – Запуск из исходников
+
+```bash
+git clone https://github.com/OpenByteInc/QuantDinger.git
+cd QuantDinger
+python scripts/bootstrap_env.py
+```
+
+Задайте администратора в `.env`. Инициализация создаёт независимые секреты базы, подписи сеансов и шифрования. Сохраните копии базы и конфигурации перед обновлением. `env-sync` добавляет отсутствующие параметры. См. [обновление и откат](docs/deployment/UPGRADE_ROLLBACK.md).
+
+```bash
+python scripts/sync_env.py --env-file .env --template .env.example --backup
+```
+
+Запустите и проверьте службы.
+
+```bash
+docker compose up -d --build
+docker compose ps
+```
+
+Инструкции для [Windows](docs/deployment/WINDOWS_INSTALLATION.md), [Linux и macOS](docs/deployment/LINUX_MACOS_INSTALLATION.md), [облака](docs/deployment/CLOUD_DEPLOYMENT_EN.md), [SaaS](docs/deployment/SAAS_DEPLOYMENT.md), [мобильного клиента](docs/deployment/MOBILE_CLIENT_DEPLOYMENT.md). Далее см. [первичную настройку](docs/getting-started/POST_INSTALL_SETUP.md), [FAQ](docs/deployment/INSTALLATION_FAQ.md), [устранение ошибок](docs/deployment/INSTALL_TROUBLESHOOTING.md) и [старт за 30 минут](docs/getting-started/QUICKSTART_30_MINUTES.md). Для эксплуатации используйте [справочник настроек](docs/deployment/CONFIGURATION_REFERENCE.md), [резервное копирование и восстановление](docs/deployment/BACKUP_RESTORE_MIGRATION.md), [обновление и откат](docs/deployment/UPGRADE_ROLLBACK.md).
+
+### Развёртывание на AWS Marketplace
+
+<p align="center">
+  <a href="https://aws.amazon.com/marketplace/pp/prodview-ywy4zb5wnsari"><img src="https://img.shields.io/badge/AWS%20Marketplace-Deploy%20QuantDinger-FF9900?style=for-the-badge&logo=amazonaws&logoColor=white" alt="Deploy QuantDinger from AWS Marketplace"></a>
+</p>
+
+CloudFormation поднимает стек на одном узле. Вход, затраты, резервные копии и откат описаны в [руководстве AWS](docs/deployment/AWS_MARKETPLACE_DEPLOYMENT.md).
 
 <a id="watch-quantdinger-in-action"></a>
 
@@ -129,70 +193,6 @@ flowchart TB
 | `celery-beat` | Планирует периодические задания Celery. |
 
 См. [роли процессов](docs/architecture/PROCESS_ROLES_AND_TASKS.md), [архитектуру](docs/architecture/ARCHITECTURE.md), [модель параллелизма](docs/architecture/CONCURRENCY_MODEL.md) и [масштабирование](docs/deployment/DISTRIBUTED_RUNTIME_SCALING.md).
-
-<a id="quick-start"></a>
-
-## Быстрый старт
-
-Выберите платформу в [обзоре установки](docs/getting-started/INSTALLATION.md).
-
-### Развёртывание на AWS Marketplace
-
-<p align="center">
-  <a href="https://aws.amazon.com/marketplace/pp/prodview-ywy4zb5wnsari"><img src="https://img.shields.io/badge/AWS%20Marketplace-Deploy%20QuantDinger-FF9900?style=for-the-badge&logo=amazonaws&logoColor=white" alt="Deploy QuantDinger from AWS Marketplace"></a>
-</p>
-
-CloudFormation поднимает стек на одном узле. Вход, затраты, резервные копии и откат описаны в [руководстве AWS](docs/deployment/AWS_MARKETPLACE_DEPLOYMENT.md).
-
-### Вариант A – Готовые образы
-
-Установите Docker с Compose v2. В Linux или macOS выполните команду.
-
-```bash
-curl -fsSL https://raw.githubusercontent.com/OpenByteInc/QuantDinger/main/install.sh | bash
-```
-
-В Windows PowerShell используйте этот вариант.
-
-```powershell
-irm https://raw.githubusercontent.com/OpenByteInc/QuantDinger/main/install.ps1 | iex
-```
-
-Установщик настроит администратора и запустит образы GHCR. Затем откройте [локальный клиент](#local-endpoints).
-
-### Администратор и настройки Docker
-
-В новой базе начальный администратор создаётся из `ADMIN_USER`, `ADMIN_PASSWORD` и необязательного `ADMIN_EMAIL`. Задайте надёжный пароль. База хранит хеши и сохраняет существующие аккаунты. Синхронизация касается только неизменённого начального администратора с поддерживаемым хешем.
-
-Настройки записываются в `/app/.env`. Проверьте доступ от UID 10001. Продакшен монтирует файл для чтения. Меняйте его на хосте и пересоздавайте службы. См. руководства [на английском](docs/deployment/ADMIN_AND_SETTINGS_TROUBLESHOOTING_EN.md) и [на китайском](docs/deployment/ADMIN_AND_SETTINGS_TROUBLESHOOTING_CN.md).
-
-```bash
-docker compose exec -u 10001:10001 -T backend \
-  sh -c 'test -w /app/.env && echo writable=yes || echo writable=no'
-```
-
-### Вариант B – Запуск из исходников
-
-```bash
-git clone https://github.com/OpenByteInc/QuantDinger.git
-cd QuantDinger
-python scripts/bootstrap_env.py
-```
-
-Задайте администратора в `.env`. Инициализация создаёт независимые секреты базы, подписи сеансов и шифрования. Сохраните копии базы и конфигурации перед обновлением. `env-sync` добавляет отсутствующие параметры. См. [обновление и откат](docs/deployment/UPGRADE_ROLLBACK.md).
-
-```bash
-python scripts/sync_env.py --env-file .env --template .env.example --backup
-```
-
-Запустите и проверьте службы.
-
-```bash
-docker compose up -d --build
-docker compose ps
-```
-
-Инструкции для [Windows](docs/deployment/WINDOWS_INSTALLATION.md), [Linux и macOS](docs/deployment/LINUX_MACOS_INSTALLATION.md), [облака](docs/deployment/CLOUD_DEPLOYMENT_EN.md), [SaaS](docs/deployment/SAAS_DEPLOYMENT.md), [мобильного клиента](docs/deployment/MOBILE_CLIENT_DEPLOYMENT.md). Далее см. [первичную настройку](docs/getting-started/POST_INSTALL_SETUP.md), [FAQ](docs/deployment/INSTALLATION_FAQ.md), [устранение ошибок](docs/deployment/INSTALL_TROUBLESHOOTING.md) и [старт за 30 минут](docs/getting-started/QUICKSTART_30_MINUTES.md). Для эксплуатации используйте [справочник настроек](docs/deployment/CONFIGURATION_REFERENCE.md), [резервное копирование и восстановление](docs/deployment/BACKUP_RESTORE_MIGRATION.md), [обновление и откат](docs/deployment/UPGRADE_ROLLBACK.md).
 
 ## Продакшен
 

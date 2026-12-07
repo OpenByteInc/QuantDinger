@@ -1,4 +1,4 @@
-<!-- README source: sha256:c0430d47493415ab0e02af52abc5f09f35be14d9afeaf87224b75ad7b773d4ea -->
+<!-- README source: sha256:390a9766a5740b7bc71786580f19c1adc6ba03762c7d0eac4741d7bfcef44021 -->
 
 <div align="center">
   <a href="https://github.com/OpenByteInc/QuantDinger">
@@ -26,7 +26,7 @@
   <strong><a href="README_VI.md">Tiếng Việt</a></strong>
   </p>
 
-  <p><strong><a href="https://ai.quantdinger.com">Trải nghiệm trực tuyến</a> · <a href="https://youtu.be/y9EiCZSaIt0">Xem demo</a> · <a href="#quick-start">Tự triển khai</a></strong></p>
+  <p><strong><a href="https://ai.quantdinger.com">Trải nghiệm trực tuyến</a> · <a href="https://youtu.be/y9EiCZSaIt0">Xem demo</a> · <a href="#quick-start">Cài đặt nhanh</a></strong></p>
   <p>
     <strong>Xem mã nguồn trên GitHub</strong><br>
     <a href="https://github.com/OpenByteInc/QuantDinger-Vue"><img src="https://img.shields.io/badge/Desktop%20Frontend-2563eb?style=for-the-badge&amp;logo=github&amp;logoColor=white" alt="Mã nguồn giao diện máy tính"></a>
@@ -53,7 +53,71 @@
   </p>
 </div>
 
-[Tổng quan](#overview) · [Giới thiệu sản phẩm](#watch-quantdinger-in-action) · [Bắt đầu nhanh](#quick-start) · [AI Agent và MCP](#ai-agents-and-mcp) · [Tài liệu](#documentation) · [Cộng đồng và hỗ trợ](#community-and-support) · [Kiến trúc](#architecture)
+[Bắt đầu nhanh](#quick-start) · [Tổng quan](#overview) · [Giới thiệu sản phẩm](#watch-quantdinger-in-action) · [AI Agent và MCP](#ai-agents-and-mcp) · [Tài liệu](#documentation) · [Cộng đồng và hỗ trợ](#community-and-support) · [Kiến trúc](#architecture)
+
+<a id="quick-start"></a>
+
+## Bắt đầu nhanh
+
+Chọn nền tảng trong [hướng dẫn cài đặt](docs/getting-started/INSTALLATION.md).
+
+### Cách A – Image dựng sẵn
+
+Cài Docker có Compose v2. Với Linux hoặc macOS, chạy lệnh sau.
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/OpenByteInc/QuantDinger/main/install.sh | bash
+```
+
+Với Windows PowerShell, chạy lệnh này.
+
+```powershell
+irm https://raw.githubusercontent.com/OpenByteInc/QuantDinger/main/install.ps1 | iex
+```
+
+Trình cài đặt cấu hình quản trị viên và khởi động image GHCR. Sau đó mở [ứng dụng cục bộ](#local-endpoints).
+
+### Quản trị viên và cài đặt Docker
+
+Cơ sở dữ liệu mới dùng `ADMIN_USER`, `ADMIN_PASSWORD` và tùy chọn `ADMIN_EMAIL` để tạo quản trị viên đầu tiên. Dùng mật khẩu mạnh. Hệ thống lưu mã băm và giữ các tài khoản hiện có. Đồng bộ chỉ áp dụng cho tài khoản quản trị mặc định chưa thay đổi, với mã băm được hỗ trợ.
+
+Trang cài đặt ghi vào `/app/.env`. Kiểm tra quyền của UID 10001. Bản triển khai production gắn tệp ở chế độ chỉ đọc. Sửa trên máy chủ rồi tạo lại dịch vụ. Xem hướng dẫn [tiếng Anh](docs/deployment/ADMIN_AND_SETTINGS_TROUBLESHOOTING_EN.md) và [tiếng Trung](docs/deployment/ADMIN_AND_SETTINGS_TROUBLESHOOTING_CN.md).
+
+```bash
+docker compose exec -u 10001:10001 -T backend \
+  sh -c 'test -w /app/.env && echo writable=yes || echo writable=no'
+```
+
+### Cách B – Từ mã nguồn
+
+```bash
+git clone https://github.com/OpenByteInc/QuantDinger.git
+cd QuantDinger
+python scripts/bootstrap_env.py
+```
+
+Kiểm tra thông tin quản trị trong `.env`. Khởi tạo sinh bí mật riêng cho cơ sở dữ liệu, chữ ký phiên và mã hóa. Sao lưu cấu hình và dữ liệu trước khi nâng cấp. `env-sync` bổ sung cấu hình còn thiếu. Xem [nâng cấp và quay lui](docs/deployment/UPGRADE_ROLLBACK.md).
+
+```bash
+python scripts/sync_env.py --env-file .env --template .env.example --backup
+```
+
+Khởi động và kiểm tra dịch vụ.
+
+```bash
+docker compose up -d --build
+docker compose ps
+```
+
+Hướng dẫn cho [Windows](docs/deployment/WINDOWS_INSTALLATION.md), [Linux và macOS](docs/deployment/LINUX_MACOS_INSTALLATION.md), [đám mây](docs/deployment/CLOUD_DEPLOYMENT_EN.md), [SaaS](docs/deployment/SAAS_DEPLOYMENT.md) và [di động](docs/deployment/MOBILE_CLIENT_DEPLOYMENT.md). Tiếp tục với [thiết lập ban đầu](docs/getting-started/POST_INSTALL_SETUP.md), [FAQ](docs/deployment/INSTALLATION_FAQ.md), [khắc phục lỗi](docs/deployment/INSTALL_TROUBLESHOOTING.md), [bắt đầu trong 30 phút](docs/getting-started/QUICKSTART_30_MINUTES.md), [cấu hình](docs/deployment/CONFIGURATION_REFERENCE.md), [sao lưu và khôi phục](docs/deployment/BACKUP_RESTORE_MIGRATION.md), [nâng cấp và quay lui](docs/deployment/UPGRADE_ROLLBACK.md).
+
+### Triển khai qua AWS Marketplace
+
+<p align="center">
+  <a href="https://aws.amazon.com/marketplace/pp/prodview-ywy4zb5wnsari"><img src="https://img.shields.io/badge/AWS%20Marketplace-Deploy%20QuantDinger-FF9900?style=for-the-badge&logo=amazonaws&logoColor=white" alt="Deploy QuantDinger from AWS Marketplace"></a>
+</p>
+
+CloudFormation tạo hệ thống một nút. Xem [hướng dẫn AWS](docs/deployment/AWS_MARKETPLACE_DEPLOYMENT.md) về đăng nhập, chi phí, sao lưu và quay lui.
 
 <a id="watch-quantdinger-in-action"></a>
 
@@ -129,70 +193,6 @@ flowchart TB
 | `celery-beat` | Lập lịch tác vụ Celery định kỳ. |
 
 Xem [vai trò tiến trình](docs/architecture/PROCESS_ROLES_AND_TASKS.md), [kiến trúc](docs/architecture/ARCHITECTURE.md), [mô hình đồng thời](docs/architecture/CONCURRENCY_MODEL.md) và [triển khai và mở rộng](docs/deployment/DISTRIBUTED_RUNTIME_SCALING.md).
-
-<a id="quick-start"></a>
-
-## Bắt đầu nhanh
-
-Chọn nền tảng trong [hướng dẫn cài đặt](docs/getting-started/INSTALLATION.md).
-
-### Triển khai qua AWS Marketplace
-
-<p align="center">
-  <a href="https://aws.amazon.com/marketplace/pp/prodview-ywy4zb5wnsari"><img src="https://img.shields.io/badge/AWS%20Marketplace-Deploy%20QuantDinger-FF9900?style=for-the-badge&logo=amazonaws&logoColor=white" alt="Deploy QuantDinger from AWS Marketplace"></a>
-</p>
-
-CloudFormation tạo hệ thống một nút. Xem [hướng dẫn AWS](docs/deployment/AWS_MARKETPLACE_DEPLOYMENT.md) về đăng nhập, chi phí, sao lưu và quay lui.
-
-### Cách A – Image dựng sẵn
-
-Cài Docker có Compose v2. Với Linux hoặc macOS, chạy lệnh sau.
-
-```bash
-curl -fsSL https://raw.githubusercontent.com/OpenByteInc/QuantDinger/main/install.sh | bash
-```
-
-Với Windows PowerShell, chạy lệnh này.
-
-```powershell
-irm https://raw.githubusercontent.com/OpenByteInc/QuantDinger/main/install.ps1 | iex
-```
-
-Trình cài đặt cấu hình quản trị viên và khởi động image GHCR. Sau đó mở [ứng dụng cục bộ](#local-endpoints).
-
-### Quản trị viên và cài đặt Docker
-
-Cơ sở dữ liệu mới dùng `ADMIN_USER`, `ADMIN_PASSWORD` và tùy chọn `ADMIN_EMAIL` để tạo quản trị viên đầu tiên. Dùng mật khẩu mạnh. Hệ thống lưu mã băm và giữ các tài khoản hiện có. Đồng bộ chỉ áp dụng cho tài khoản quản trị mặc định chưa thay đổi, với mã băm được hỗ trợ.
-
-Trang cài đặt ghi vào `/app/.env`. Kiểm tra quyền của UID 10001. Bản triển khai production gắn tệp ở chế độ chỉ đọc. Sửa trên máy chủ rồi tạo lại dịch vụ. Xem hướng dẫn [tiếng Anh](docs/deployment/ADMIN_AND_SETTINGS_TROUBLESHOOTING_EN.md) và [tiếng Trung](docs/deployment/ADMIN_AND_SETTINGS_TROUBLESHOOTING_CN.md).
-
-```bash
-docker compose exec -u 10001:10001 -T backend \
-  sh -c 'test -w /app/.env && echo writable=yes || echo writable=no'
-```
-
-### Cách B – Từ mã nguồn
-
-```bash
-git clone https://github.com/OpenByteInc/QuantDinger.git
-cd QuantDinger
-python scripts/bootstrap_env.py
-```
-
-Kiểm tra thông tin quản trị trong `.env`. Khởi tạo sinh bí mật riêng cho cơ sở dữ liệu, chữ ký phiên và mã hóa. Sao lưu cấu hình và dữ liệu trước khi nâng cấp. `env-sync` bổ sung cấu hình còn thiếu. Xem [nâng cấp và quay lui](docs/deployment/UPGRADE_ROLLBACK.md).
-
-```bash
-python scripts/sync_env.py --env-file .env --template .env.example --backup
-```
-
-Khởi động và kiểm tra dịch vụ.
-
-```bash
-docker compose up -d --build
-docker compose ps
-```
-
-Hướng dẫn cho [Windows](docs/deployment/WINDOWS_INSTALLATION.md), [Linux và macOS](docs/deployment/LINUX_MACOS_INSTALLATION.md), [đám mây](docs/deployment/CLOUD_DEPLOYMENT_EN.md), [SaaS](docs/deployment/SAAS_DEPLOYMENT.md) và [di động](docs/deployment/MOBILE_CLIENT_DEPLOYMENT.md). Tiếp tục với [thiết lập ban đầu](docs/getting-started/POST_INSTALL_SETUP.md), [FAQ](docs/deployment/INSTALLATION_FAQ.md), [khắc phục lỗi](docs/deployment/INSTALL_TROUBLESHOOTING.md), [bắt đầu trong 30 phút](docs/getting-started/QUICKSTART_30_MINUTES.md), [cấu hình](docs/deployment/CONFIGURATION_REFERENCE.md), [sao lưu và khôi phục](docs/deployment/BACKUP_RESTORE_MIGRATION.md), [nâng cấp và quay lui](docs/deployment/UPGRADE_ROLLBACK.md).
 
 ## Triển khai production
 

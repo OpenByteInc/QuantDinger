@@ -1,4 +1,4 @@
-<!-- README source: sha256:c0430d47493415ab0e02af52abc5f09f35be14d9afeaf87224b75ad7b773d4ea -->
+<!-- README source: sha256:390a9766a5740b7bc71786580f19c1adc6ba03762c7d0eac4741d7bfcef44021 -->
 
 <div align="center">
   <a href="https://github.com/OpenByteInc/QuantDinger">
@@ -26,7 +26,7 @@
   <a href="README_VI.md">Tiếng Việt</a>
   </p>
 
-  <p><strong><a href="https://ai.quantdinger.com">Online ausprobieren</a> · <a href="https://youtu.be/y9EiCZSaIt0">Demo ansehen</a> · <a href="#quick-start">Selbst hosten</a></strong></p>
+  <p><strong><a href="https://ai.quantdinger.com">Online ausprobieren</a> · <a href="https://youtu.be/y9EiCZSaIt0">Demo ansehen</a> · <a href="#quick-start">Schnellinstallation</a></strong></p>
   <p>
     <strong>Quellcode auf GitHub</strong><br>
     <a href="https://github.com/OpenByteInc/QuantDinger-Vue"><img src="https://img.shields.io/badge/Desktop%20Frontend-2563eb?style=for-the-badge&amp;logo=github&amp;logoColor=white" alt="Quellcode des Desktop-Frontends"></a>
@@ -53,7 +53,71 @@
   </p>
 </div>
 
-[Überblick](#overview) · [Produktdemo](#watch-quantdinger-in-action) · [Schnellstart](#quick-start) · [KI-Agenten und MCP](#ai-agents-and-mcp) · [Dokumentation](#documentation) · [Community und Support](#community-and-support) · [Architektur](#architecture)
+[Schnellstart](#quick-start) · [Überblick](#overview) · [Produktdemo](#watch-quantdinger-in-action) · [KI-Agenten und MCP](#ai-agents-and-mcp) · [Dokumentation](#documentation) · [Community und Support](#community-and-support) · [Architektur](#architecture)
+
+<a id="quick-start"></a>
+
+## Schnellstart
+
+Wählen Sie eine Plattform in der [Installationsübersicht](docs/getting-started/INSTALLATION.md).
+
+### Option A – Fertige Images
+
+Installieren Sie Docker mit Compose v2. Unter Linux oder macOS führen Sie Folgendes aus.
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/OpenByteInc/QuantDinger/main/install.sh | bash
+```
+
+Unter Windows PowerShell führen Sie Folgendes aus.
+
+```powershell
+irm https://raw.githubusercontent.com/OpenByteInc/QuantDinger/main/install.ps1 | iex
+```
+
+Der Installer fragt Administrator-Zugangsdaten ab, erzeugt Geheimnisse und startet die Container aus GHCR. Öffnen Sie danach den [lokalen Client](#local-endpoints).
+
+### Docker-Administrator und Einstellungen
+
+Für eine neue Datenbank legen `ADMIN_USER`, `ADMIN_PASSWORD` und optional `ADMIN_EMAIL` den ersten Administrator fest. Setzen Sie ein starkes Kennwort. Das System speichert Passwort-Hashes und behält bestehende Konten. Die Bootstrap-Synchronisierung gilt nur für den unveränderten Standardadministrator mit unterstütztem Hash.
+
+Die Einstellungen schreiben in die eingebundene `/app/.env`. Prüfen Sie den Zugriff als UID 10001. Die Produktionskonfiguration bindet die Datei schreibgeschützt ein. Ändern Sie sie auf dem Host und starten Sie die Dienste neu. Siehe [englische Anleitung](docs/deployment/ADMIN_AND_SETTINGS_TROUBLESHOOTING_EN.md) oder [chinesische Anleitung](docs/deployment/ADMIN_AND_SETTINGS_TROUBLESHOOTING_CN.md).
+
+```bash
+docker compose exec -u 10001:10001 -T backend \
+  sh -c 'test -w /app/.env && echo writable=yes || echo writable=no'
+```
+
+### Option B – Quellcode
+
+```bash
+git clone https://github.com/OpenByteInc/QuantDinger.git
+cd QuantDinger
+python scripts/bootstrap_env.py
+```
+
+Überprüfen Sie die Administratorwerte in `.env`. Bootstrap erzeugt getrennte Geheimnisse für Datenbank, Sitzungssignatur und Verschlüsselung. Sichern Sie Konfiguration und Datenbank vor dem Upgrade. Siehe [Upgrade und Rollback](docs/deployment/UPGRADE_ROLLBACK.md). `env-sync` ergänzt fehlende Werte.
+
+```bash
+python scripts/sync_env.py --env-file .env --template .env.example --backup
+```
+
+Starten Sie die Dienste und prüfen Sie ihren Zustand.
+
+```bash
+docker compose up -d --build
+docker compose ps
+```
+
+Installationspfade für [Windows](docs/deployment/WINDOWS_INSTALLATION.md), [Linux und macOS](docs/deployment/LINUX_MACOS_INSTALLATION.md), [Cloud](docs/deployment/CLOUD_DEPLOYMENT_EN.md), [SaaS](docs/deployment/SAAS_DEPLOYMENT.md) und [Mobilgeräte](docs/deployment/MOBILE_CLIENT_DEPLOYMENT.md). Lesen Sie die [Einrichtung](docs/getting-started/POST_INSTALL_SETUP.md), die [FAQ](docs/deployment/INSTALLATION_FAQ.md), die [Fehlerbehebung](docs/deployment/INSTALL_TROUBLESHOOTING.md) und den [30-Minuten-Schnellstart](docs/getting-started/QUICKSTART_30_MINUTES.md). Für den Betrieb stehen [Konfiguration](docs/deployment/CONFIGURATION_REFERENCE.md), [Backup und Wiederherstellung](docs/deployment/BACKUP_RESTORE_MIGRATION.md) sowie [Upgrade und Rollback](docs/deployment/UPGRADE_ROLLBACK.md) bereit.
+
+### Cloud-Bereitstellung auf AWS Marketplace
+
+<p align="center">
+  <a href="https://aws.amazon.com/marketplace/pp/prodview-ywy4zb5wnsari"><img src="https://img.shields.io/badge/AWS%20Marketplace-Deploy%20QuantDinger-FF9900?style=for-the-badge&logo=amazonaws&logoColor=white" alt="Deploy QuantDinger from AWS Marketplace"></a>
+</p>
+
+CloudFormation stellt den Einzelknoten bereit. Hinweise zu Kosten, Erstanmeldung, Backups und Rollback finden Sie im [Bereitstellungsleitfaden](docs/deployment/AWS_MARKETPLACE_DEPLOYMENT.md).
 
 <a id="watch-quantdinger-in-action"></a>
 
@@ -129,70 +193,6 @@ flowchart TB
 | `celery-beat` | Plant periodische Celery-Aufgaben. |
 
 Siehe [Prozessrollen](docs/architecture/PROCESS_ROLES_AND_TASKS.md), [Architektur](docs/architecture/ARCHITECTURE.md), [Parallelitätsmodell](docs/architecture/CONCURRENCY_MODEL.md) und [Skalierung](docs/deployment/DISTRIBUTED_RUNTIME_SCALING.md).
-
-<a id="quick-start"></a>
-
-## Schnellstart
-
-Wählen Sie eine Plattform in der [Installationsübersicht](docs/getting-started/INSTALLATION.md).
-
-### Cloud-Bereitstellung auf AWS Marketplace
-
-<p align="center">
-  <a href="https://aws.amazon.com/marketplace/pp/prodview-ywy4zb5wnsari"><img src="https://img.shields.io/badge/AWS%20Marketplace-Deploy%20QuantDinger-FF9900?style=for-the-badge&logo=amazonaws&logoColor=white" alt="Deploy QuantDinger from AWS Marketplace"></a>
-</p>
-
-CloudFormation stellt den Einzelknoten bereit. Hinweise zu Kosten, Erstanmeldung, Backups und Rollback finden Sie im [Bereitstellungsleitfaden](docs/deployment/AWS_MARKETPLACE_DEPLOYMENT.md).
-
-### Option A – Fertige Images
-
-Installieren Sie Docker mit Compose v2. Unter Linux oder macOS führen Sie Folgendes aus.
-
-```bash
-curl -fsSL https://raw.githubusercontent.com/OpenByteInc/QuantDinger/main/install.sh | bash
-```
-
-Unter Windows PowerShell führen Sie Folgendes aus.
-
-```powershell
-irm https://raw.githubusercontent.com/OpenByteInc/QuantDinger/main/install.ps1 | iex
-```
-
-Der Installer fragt Administrator-Zugangsdaten ab, erzeugt Geheimnisse und startet die Container aus GHCR. Öffnen Sie danach den [lokalen Client](#local-endpoints).
-
-### Docker-Administrator und Einstellungen
-
-Für eine neue Datenbank legen `ADMIN_USER`, `ADMIN_PASSWORD` und optional `ADMIN_EMAIL` den ersten Administrator fest. Setzen Sie ein starkes Kennwort. Das System speichert Passwort-Hashes und behält bestehende Konten. Die Bootstrap-Synchronisierung gilt nur für den unveränderten Standardadministrator mit unterstütztem Hash.
-
-Die Einstellungen schreiben in die eingebundene `/app/.env`. Prüfen Sie den Zugriff als UID 10001. Die Produktionskonfiguration bindet die Datei schreibgeschützt ein. Ändern Sie sie auf dem Host und starten Sie die Dienste neu. Siehe [englische Anleitung](docs/deployment/ADMIN_AND_SETTINGS_TROUBLESHOOTING_EN.md) oder [chinesische Anleitung](docs/deployment/ADMIN_AND_SETTINGS_TROUBLESHOOTING_CN.md).
-
-```bash
-docker compose exec -u 10001:10001 -T backend \
-  sh -c 'test -w /app/.env && echo writable=yes || echo writable=no'
-```
-
-### Option B – Quellcode
-
-```bash
-git clone https://github.com/OpenByteInc/QuantDinger.git
-cd QuantDinger
-python scripts/bootstrap_env.py
-```
-
-Überprüfen Sie die Administratorwerte in `.env`. Bootstrap erzeugt getrennte Geheimnisse für Datenbank, Sitzungssignatur und Verschlüsselung. Sichern Sie Konfiguration und Datenbank vor dem Upgrade. Siehe [Upgrade und Rollback](docs/deployment/UPGRADE_ROLLBACK.md). `env-sync` ergänzt fehlende Werte.
-
-```bash
-python scripts/sync_env.py --env-file .env --template .env.example --backup
-```
-
-Starten Sie die Dienste und prüfen Sie ihren Zustand.
-
-```bash
-docker compose up -d --build
-docker compose ps
-```
-
-Installationspfade für [Windows](docs/deployment/WINDOWS_INSTALLATION.md), [Linux und macOS](docs/deployment/LINUX_MACOS_INSTALLATION.md), [Cloud](docs/deployment/CLOUD_DEPLOYMENT_EN.md), [SaaS](docs/deployment/SAAS_DEPLOYMENT.md) und [Mobilgeräte](docs/deployment/MOBILE_CLIENT_DEPLOYMENT.md). Lesen Sie die [Einrichtung](docs/getting-started/POST_INSTALL_SETUP.md), die [FAQ](docs/deployment/INSTALLATION_FAQ.md), die [Fehlerbehebung](docs/deployment/INSTALL_TROUBLESHOOTING.md) und den [30-Minuten-Schnellstart](docs/getting-started/QUICKSTART_30_MINUTES.md). Für den Betrieb stehen [Konfiguration](docs/deployment/CONFIGURATION_REFERENCE.md), [Backup und Wiederherstellung](docs/deployment/BACKUP_RESTORE_MIGRATION.md) sowie [Upgrade und Rollback](docs/deployment/UPGRADE_ROLLBACK.md) bereit.
 
 ## Produktionsbetrieb
 

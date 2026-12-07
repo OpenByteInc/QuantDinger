@@ -1,4 +1,4 @@
-<!-- README source: sha256:c0430d47493415ab0e02af52abc5f09f35be14d9afeaf87224b75ad7b773d4ea -->
+<!-- README source: sha256:390a9766a5740b7bc71786580f19c1adc6ba03762c7d0eac4741d7bfcef44021 -->
 
 <div align="center">
   <a href="https://github.com/OpenByteInc/QuantDinger">
@@ -26,7 +26,7 @@
   <a href="README_VI.md">Tiếng Việt</a>
   </p>
 
-  <p><strong><a href="https://ai.quantdinger.com">オンラインで試す</a> · <a href="https://youtu.be/y9EiCZSaIt0">デモを見る</a> · <a href="#quick-start">セルフホスト</a></strong></p>
+  <p><strong><a href="https://ai.quantdinger.com">オンラインで試す</a> · <a href="https://youtu.be/y9EiCZSaIt0">デモを見る</a> · <a href="#quick-start">クイックインストール</a></strong></p>
   <p>
     <strong>GitHub でソースコードを見る</strong><br>
     <a href="https://github.com/OpenByteInc/QuantDinger-Vue"><img src="https://img.shields.io/badge/Desktop%20Frontend-2563eb?style=for-the-badge&amp;logo=github&amp;logoColor=white" alt="デスクトップ版のソースコード"></a>
@@ -53,7 +53,71 @@
   </p>
 </div>
 
-[概要](#overview) · [製品デモ](#watch-quantdinger-in-action) · [クイックスタート](#quick-start) · [AI エージェントと MCP](#ai-agents-and-mcp) · [ドキュメント](#documentation) · [コミュニティとサポート](#community-and-support) · [アーキテクチャ](#architecture)
+[クイックスタート](#quick-start) · [概要](#overview) · [製品デモ](#watch-quantdinger-in-action) · [AI エージェントと MCP](#ai-agents-and-mcp) · [ドキュメント](#documentation) · [コミュニティとサポート](#community-and-support) · [アーキテクチャ](#architecture)
+
+<a id="quick-start"></a>
+
+## クイックスタート
+
+環境に合った方法を[インストールガイド](docs/getting-started/INSTALLATION.md)から選びます。
+
+### 方法 A – ビルド済みイメージ
+
+Docker と Compose v2 を準備します。Linux または macOS では以下を実行します。
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/OpenByteInc/QuantDinger/main/install.sh | bash
+```
+
+Windows PowerShell では以下を実行します。
+
+```powershell
+irm https://raw.githubusercontent.com/OpenByteInc/QuantDinger/main/install.ps1 | iex
+```
+
+インストーラーは管理者設定と GHCR イメージの起動を行います。次に[ローカルクライアント](#local-endpoints)を開きます。
+
+### Docker の管理者と設定
+
+新規データベースの初期管理者には `ADMIN_USER`、`ADMIN_PASSWORD`、任意の `ADMIN_EMAIL` を設定します。推測されにくいパスワードを使用してください。既存アカウントは保持されます。初期設定との同期対象は、対応するハッシュを持つ未変更の既定管理者だけです。
+
+設定画面は `/app/.env` に書き込みます。UID 10001 で権限を確認してください。本番オーバーレイでは読み取り専用のため、ホストで設定を編集してサービスを再作成します。[英語ガイド](docs/deployment/ADMIN_AND_SETTINGS_TROUBLESHOOTING_EN.md)と[中国語ガイド](docs/deployment/ADMIN_AND_SETTINGS_TROUBLESHOOTING_CN.md)を参照してください。
+
+```bash
+docker compose exec -u 10001:10001 -T backend \
+  sh -c 'test -w /app/.env && echo writable=yes || echo writable=no'
+```
+
+### 方法 B – ソースからの起動
+
+```bash
+git clone https://github.com/OpenByteInc/QuantDinger.git
+cd QuantDinger
+python scripts/bootstrap_env.py
+```
+
+`.env` の管理者設定を確認します。初期化はデータベース、セッション署名、認証情報暗号化に別々の秘密を生成します。更新前に環境ファイルと DB をバックアップしてください。`env-sync` は不足項目を補います。[更新と復元](docs/deployment/UPGRADE_ROLLBACK.md)を参照してください。
+
+```bash
+python scripts/sync_env.py --env-file .env --template .env.example --backup
+```
+
+サービスを起動し、状態を確認します。
+
+```bash
+docker compose up -d --build
+docker compose ps
+```
+
+[Windows](docs/deployment/WINDOWS_INSTALLATION.md)、[Linux と macOS](docs/deployment/LINUX_MACOS_INSTALLATION.md)、[クラウド](docs/deployment/CLOUD_DEPLOYMENT_EN.md)、[SaaS](docs/deployment/SAAS_DEPLOYMENT.md)、[モバイル](docs/deployment/MOBILE_CLIENT_DEPLOYMENT.md)の手順があります。[初期設定](docs/getting-started/POST_INSTALL_SETUP.md)、[FAQ](docs/deployment/INSTALLATION_FAQ.md)、[トラブル対処](docs/deployment/INSTALL_TROUBLESHOOTING.md)、[30 分クイックスタート](docs/getting-started/QUICKSTART_30_MINUTES.md)へ進めます。運用には[設定リファレンス](docs/deployment/CONFIGURATION_REFERENCE.md)、[バックアップと復元](docs/deployment/BACKUP_RESTORE_MIGRATION.md)、[更新とロールバック](docs/deployment/UPGRADE_ROLLBACK.md)を参照してください。
+
+### AWS Marketplace へのデプロイ
+
+<p align="center">
+  <a href="https://aws.amazon.com/marketplace/pp/prodview-ywy4zb5wnsari"><img src="https://img.shields.io/badge/AWS%20Marketplace-Deploy%20QuantDinger-FF9900?style=for-the-badge&logo=amazonaws&logoColor=white" alt="Deploy QuantDinger from AWS Marketplace"></a>
+</p>
+
+CloudFormation で単一ノードの構成を作成します。初回ログイン、費用、バックアップ、ロールバックは[デプロイガイド](docs/deployment/AWS_MARKETPLACE_DEPLOYMENT.md)を参照してください。
 
 <a id="watch-quantdinger-in-action"></a>
 
@@ -129,70 +193,6 @@ flowchart TB
 | `celery-beat` | 定期 Celery タスクを配布します。 |
 
 [プロセスの役割](docs/architecture/PROCESS_ROLES_AND_TASKS.md)、[アーキテクチャ](docs/architecture/ARCHITECTURE.md)、[並行処理モデル](docs/architecture/CONCURRENCY_MODEL.md)、[構成とスケーリング](docs/deployment/DISTRIBUTED_RUNTIME_SCALING.md)を参照してください。
-
-<a id="quick-start"></a>
-
-## クイックスタート
-
-環境に合った方法を[インストールガイド](docs/getting-started/INSTALLATION.md)から選びます。
-
-### AWS Marketplace へのデプロイ
-
-<p align="center">
-  <a href="https://aws.amazon.com/marketplace/pp/prodview-ywy4zb5wnsari"><img src="https://img.shields.io/badge/AWS%20Marketplace-Deploy%20QuantDinger-FF9900?style=for-the-badge&logo=amazonaws&logoColor=white" alt="Deploy QuantDinger from AWS Marketplace"></a>
-</p>
-
-CloudFormation で単一ノードの構成を作成します。初回ログイン、費用、バックアップ、ロールバックは[デプロイガイド](docs/deployment/AWS_MARKETPLACE_DEPLOYMENT.md)を参照してください。
-
-### 方法 A – ビルド済みイメージ
-
-Docker と Compose v2 を準備します。Linux または macOS では以下を実行します。
-
-```bash
-curl -fsSL https://raw.githubusercontent.com/OpenByteInc/QuantDinger/main/install.sh | bash
-```
-
-Windows PowerShell では以下を実行します。
-
-```powershell
-irm https://raw.githubusercontent.com/OpenByteInc/QuantDinger/main/install.ps1 | iex
-```
-
-インストーラーは管理者設定と GHCR イメージの起動を行います。次に[ローカルクライアント](#local-endpoints)を開きます。
-
-### Docker の管理者と設定
-
-新規データベースの初期管理者には `ADMIN_USER`、`ADMIN_PASSWORD`、任意の `ADMIN_EMAIL` を設定します。推測されにくいパスワードを使用してください。既存アカウントは保持されます。初期設定との同期対象は、対応するハッシュを持つ未変更の既定管理者だけです。
-
-設定画面は `/app/.env` に書き込みます。UID 10001 で権限を確認してください。本番オーバーレイでは読み取り専用のため、ホストで設定を編集してサービスを再作成します。[英語ガイド](docs/deployment/ADMIN_AND_SETTINGS_TROUBLESHOOTING_EN.md)と[中国語ガイド](docs/deployment/ADMIN_AND_SETTINGS_TROUBLESHOOTING_CN.md)を参照してください。
-
-```bash
-docker compose exec -u 10001:10001 -T backend \
-  sh -c 'test -w /app/.env && echo writable=yes || echo writable=no'
-```
-
-### 方法 B – ソースからの起動
-
-```bash
-git clone https://github.com/OpenByteInc/QuantDinger.git
-cd QuantDinger
-python scripts/bootstrap_env.py
-```
-
-`.env` の管理者設定を確認します。初期化はデータベース、セッション署名、認証情報暗号化に別々の秘密を生成します。更新前に環境ファイルと DB をバックアップしてください。`env-sync` は不足項目を補います。[更新と復元](docs/deployment/UPGRADE_ROLLBACK.md)を参照してください。
-
-```bash
-python scripts/sync_env.py --env-file .env --template .env.example --backup
-```
-
-サービスを起動し、状態を確認します。
-
-```bash
-docker compose up -d --build
-docker compose ps
-```
-
-[Windows](docs/deployment/WINDOWS_INSTALLATION.md)、[Linux と macOS](docs/deployment/LINUX_MACOS_INSTALLATION.md)、[クラウド](docs/deployment/CLOUD_DEPLOYMENT_EN.md)、[SaaS](docs/deployment/SAAS_DEPLOYMENT.md)、[モバイル](docs/deployment/MOBILE_CLIENT_DEPLOYMENT.md)の手順があります。[初期設定](docs/getting-started/POST_INSTALL_SETUP.md)、[FAQ](docs/deployment/INSTALLATION_FAQ.md)、[トラブル対処](docs/deployment/INSTALL_TROUBLESHOOTING.md)、[30 分クイックスタート](docs/getting-started/QUICKSTART_30_MINUTES.md)へ進めます。運用には[設定リファレンス](docs/deployment/CONFIGURATION_REFERENCE.md)、[バックアップと復元](docs/deployment/BACKUP_RESTORE_MIGRATION.md)、[更新とロールバック](docs/deployment/UPGRADE_ROLLBACK.md)を参照してください。
 
 ## 本番デプロイ
 

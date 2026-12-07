@@ -24,7 +24,7 @@
   <a href="README_VI.md">Tiếng Việt</a>
   </p>
 
-  <p><strong><a href="https://ai.quantdinger.com">Try QuantDinger</a> · <a href="https://youtu.be/y9EiCZSaIt0">Watch the demo</a> · <a href="#quick-start">Self-host</a></strong></p>
+  <p><strong><a href="https://ai.quantdinger.com">Try QuantDinger</a> · <a href="https://youtu.be/y9EiCZSaIt0">Watch the demo</a> · <a href="#quick-start">Quick install</a></strong></p>
   <p>
     <strong>Browse the source code on GitHub</strong><br>
     <a href="https://github.com/OpenByteInc/QuantDinger-Vue"><img src="https://img.shields.io/badge/Desktop%20Frontend-2563eb?style=for-the-badge&amp;logo=github&amp;logoColor=white" alt="Desktop frontend"></a>
@@ -51,7 +51,113 @@
   </p>
 </div>
 
-[Overview](#overview) · [Product tour](#watch-quantdinger-in-action) · [Quick start](#quick-start) · [AI agents and MCP](#ai-agents-and-mcp) · [Documentation](#documentation) · [Community and support](#community-and-support) · [Architecture](#architecture)
+[Quick start](#quick-start) · [Overview](#overview) · [Product tour](#watch-quantdinger-in-action) · [AI agents and MCP](#ai-agents-and-mcp) · [Documentation](#documentation) · [Community and support](#community-and-support) · [Architecture](#architecture)
+
+<a id="quick-start"></a>
+
+## Quick start
+
+If you are unsure whether to choose Windows, Linux/macOS, a cloud server, SaaS,
+or a mobile client, start with the
+[installation and deployment overview](docs/getting-started/INSTALLATION.md).
+Each path covers installation, verification, upgrades, post-install setup, and troubleshooting.
+
+### Option A: prebuilt images
+
+Prerequisites: Docker with Compose v2. Node.js and a local Python environment are
+not required.
+
+Linux or macOS:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/OpenByteInc/QuantDinger/main/install.sh | bash
+```
+
+Windows PowerShell:
+
+```powershell
+irm https://raw.githubusercontent.com/OpenByteInc/QuantDinger/main/install.ps1 | iex
+```
+
+The installer asks for the initial administrator credentials, generates the
+required secrets, downloads the GHCR Compose stack, and starts it.
+
+Open the [local web or mobile client](#local-endpoints) after installation.
+
+### Docker administrator and settings notes
+
+On a fresh database, the backend creates the first administrator from `ADMIN_USER`, `ADMIN_PASSWORD` and optional `ADMIN_EMAIL`. Set a strong password before deployment. Passwords are stored as hashes. An existing PostgreSQL volume retains its accounts. The limited bootstrap credential sync applies only to the initial, untouched default administrator with a supported password hash.
+
+The Settings UI writes runtime configuration to `/app/.env`, which is the
+project-root `.env` on the host for both GHCR and source deployments. Current backend images automatically give runtime UID
+`10001` ownership and keep mode `600`. Do not use `chmod 755` or recursive `777`:
+these files contain passwords and API keys, and `755` still does not grant write
+access to UID `10001` when root owns the file.
+
+Verify write access with:
+
+```bash
+docker compose exec -u 10001:10001 -T backend \
+  sh -c 'test -w /app/.env && echo writable=yes || echo writable=no'
+```
+
+The hardened production override intentionally mounts `/app/.env` read-only.
+When using `docker-compose.production.yml`, manage configuration on the host and
+recreate the services instead of saving it from the Settings UI. See the
+[English guide](docs/deployment/ADMIN_AND_SETTINGS_TROUBLESHOOTING_EN.md) or
+[中文指南](docs/deployment/ADMIN_AND_SETTINGS_TROUBLESHOOTING_CN.md) for
+legacy-image recovery and rootless/NFS notes.
+
+### Option B: source checkout
+
+```bash
+git clone https://github.com/OpenByteInc/QuantDinger.git
+cd QuantDinger
+python scripts/bootstrap_env.py
+```
+
+Before the first start, set the administrator credentials in `.env` and review deployment-specific settings. Bootstrap creates independent database, session-signing, and credential-encryption secrets and preserves existing values. Back up the environment file and database before upgrades. The [upgrade and rollback guide](docs/deployment/UPGRADE_ROLLBACK.md) covers legacy environment migration and recovery.
+
+After bootstrap, Compose runs `env-sync` to add missing settings while preserving existing values and comments. For manual maintenance:
+
+```bash
+python scripts/sync_env.py --env-file .env --template .env.example --backup
+```
+
+Start the core stack from local backend source:
+
+```bash
+docker compose up -d --build
+docker compose ps
+```
+
+The base stack does not start Prometheus, Grafana, or Alertmanager. This keeps
+the default open-source installation smaller.
+
+For complete platform instructions, see [Windows](docs/deployment/WINDOWS_INSTALLATION.md),
+[Linux and macOS](docs/deployment/LINUX_MACOS_INSTALLATION.md),
+[cloud](docs/deployment/CLOUD_DEPLOYMENT_EN.md),
+[SaaS](docs/deployment/SAAS_DEPLOYMENT.md), and
+[mobile client deployment](docs/deployment/MOBILE_CLIENT_DEPLOYMENT.md). Continue with
+[post-installation setup](docs/getting-started/POST_INSTALL_SETUP.md); use the
+[installation FAQ](docs/deployment/INSTALLATION_FAQ.md) and
+[installation troubleshooting](docs/deployment/INSTALL_TROUBLESHOOTING.md) when needed.
+
+After the first login, follow the
+[30-minute quickstart](docs/getting-started/QUICKSTART_30_MINUTES.md) to configure
+the core system and produce a first research result and backtest. Production
+administrators should also read the
+[configuration reference](docs/deployment/CONFIGURATION_REFERENCE.md),
+[backup, restore, and migration guide](docs/deployment/BACKUP_RESTORE_MIGRATION.md),
+and [upgrade and rollback guide](docs/deployment/UPGRADE_ROLLBACK.md).
+
+### Cloud deployment on AWS Marketplace
+
+<p align="center">
+  <a href="https://aws.amazon.com/marketplace/pp/prodview-ywy4zb5wnsari"><img src="https://img.shields.io/badge/AWS%20Marketplace-Deploy%20QuantDinger-FF9900?style=for-the-badge&logo=amazonaws&logoColor=white" alt="Deploy QuantDinger from AWS Marketplace"></a>
+</p>
+
+The Marketplace deployment uses CloudFormation to provision a single-node stack. See the [deployment and upgrade guide](docs/deployment/AWS_MARKETPLACE_DEPLOYMENT.md) for setup, first login, backups, rollback, and costs.
 
 <a id="watch-quantdinger-in-action"></a>
 
@@ -164,112 +270,6 @@ See [Backend process roles](docs/architecture/PROCESS_ROLES_AND_TASKS.md),
 [concurrency model](docs/architecture/CONCURRENCY_MODEL.md) for the ownership rules.
 Use the [distributed runtime deployment and scaling guide](docs/deployment/DISTRIBUTED_RUNTIME_SCALING.md)
 before changing replica counts or moving the stack to multiple hosts.
-
-<a id="quick-start"></a>
-
-## Quick start
-
-If you are unsure whether to choose Windows, Linux/macOS, a cloud server, SaaS,
-or a mobile client, start with the
-[installation and deployment overview](docs/getting-started/INSTALLATION.md).
-Each path covers installation, verification, upgrades, post-install setup, and troubleshooting.
-
-### Cloud deployment on AWS Marketplace
-
-<p align="center">
-  <a href="https://aws.amazon.com/marketplace/pp/prodview-ywy4zb5wnsari"><img src="https://img.shields.io/badge/AWS%20Marketplace-Deploy%20QuantDinger-FF9900?style=for-the-badge&logo=amazonaws&logoColor=white" alt="Deploy QuantDinger from AWS Marketplace"></a>
-</p>
-
-The Marketplace deployment uses CloudFormation to provision a single-node stack. See the [deployment and upgrade guide](docs/deployment/AWS_MARKETPLACE_DEPLOYMENT.md) for setup, first login, backups, rollback, and costs.
-
-### Option A: prebuilt images
-
-Prerequisites: Docker with Compose v2. Node.js and a local Python environment are
-not required.
-
-Linux or macOS:
-
-```bash
-curl -fsSL https://raw.githubusercontent.com/OpenByteInc/QuantDinger/main/install.sh | bash
-```
-
-Windows PowerShell:
-
-```powershell
-irm https://raw.githubusercontent.com/OpenByteInc/QuantDinger/main/install.ps1 | iex
-```
-
-The installer asks for the initial administrator credentials, generates the
-required secrets, downloads the GHCR Compose stack, and starts it.
-
-Open the [local web or mobile client](#local-endpoints) after installation.
-
-### Docker administrator and settings notes
-
-On a fresh database, the backend creates the first administrator from `ADMIN_USER`, `ADMIN_PASSWORD` and optional `ADMIN_EMAIL`. Set a strong password before deployment. Passwords are stored as hashes. An existing PostgreSQL volume retains its accounts. The limited bootstrap credential sync applies only to the initial, untouched default administrator with a supported password hash.
-
-The Settings UI writes runtime configuration to `/app/.env`, which is the
-project-root `.env` on the host for both GHCR and source deployments. Current backend images automatically give runtime UID
-`10001` ownership and keep mode `600`. Do not use `chmod 755` or recursive `777`:
-these files contain passwords and API keys, and `755` still does not grant write
-access to UID `10001` when root owns the file.
-
-Verify write access with:
-
-```bash
-docker compose exec -u 10001:10001 -T backend \
-  sh -c 'test -w /app/.env && echo writable=yes || echo writable=no'
-```
-
-The hardened production override intentionally mounts `/app/.env` read-only.
-When using `docker-compose.production.yml`, manage configuration on the host and
-recreate the services instead of saving it from the Settings UI. See the
-[English guide](docs/deployment/ADMIN_AND_SETTINGS_TROUBLESHOOTING_EN.md) or
-[中文指南](docs/deployment/ADMIN_AND_SETTINGS_TROUBLESHOOTING_CN.md) for
-legacy-image recovery and rootless/NFS notes.
-
-### Option B: source checkout
-
-```bash
-git clone https://github.com/OpenByteInc/QuantDinger.git
-cd QuantDinger
-python scripts/bootstrap_env.py
-```
-
-Before the first start, set the administrator credentials in `.env` and review deployment-specific settings. Bootstrap creates independent database, session-signing, and credential-encryption secrets and preserves existing values. Back up the environment file and database before upgrades. The [upgrade and rollback guide](docs/deployment/UPGRADE_ROLLBACK.md) covers legacy environment migration and recovery.
-
-After bootstrap, Compose runs `env-sync` to add missing settings while preserving existing values and comments. For manual maintenance:
-
-```bash
-python scripts/sync_env.py --env-file .env --template .env.example --backup
-```
-
-Start the core stack from local backend source:
-
-```bash
-docker compose up -d --build
-docker compose ps
-```
-
-The base stack does not start Prometheus, Grafana, or Alertmanager. This keeps
-the default open-source installation smaller.
-
-For complete platform instructions, see [Windows](docs/deployment/WINDOWS_INSTALLATION.md),
-[Linux and macOS](docs/deployment/LINUX_MACOS_INSTALLATION.md),
-[cloud](docs/deployment/CLOUD_DEPLOYMENT_EN.md),
-[SaaS](docs/deployment/SAAS_DEPLOYMENT.md), and
-[mobile client deployment](docs/deployment/MOBILE_CLIENT_DEPLOYMENT.md). Continue with
-[post-installation setup](docs/getting-started/POST_INSTALL_SETUP.md); use the
-[installation FAQ](docs/deployment/INSTALLATION_FAQ.md) and
-[installation troubleshooting](docs/deployment/INSTALL_TROUBLESHOOTING.md) when needed.
-
-After the first login, follow the
-[30-minute quickstart](docs/getting-started/QUICKSTART_30_MINUTES.md) to configure
-the core system and produce a first research result and backtest. Production
-administrators should also read the
-[configuration reference](docs/deployment/CONFIGURATION_REFERENCE.md),
-[backup, restore, and migration guide](docs/deployment/BACKUP_RESTORE_MIGRATION.md),
-and [upgrade and rollback guide](docs/deployment/UPGRADE_ROLLBACK.md).
 
 ## Production deployment
 

@@ -1,4 +1,4 @@
-<!-- README source: sha256:c0430d47493415ab0e02af52abc5f09f35be14d9afeaf87224b75ad7b773d4ea -->
+<!-- README source: sha256:390a9766a5740b7bc71786580f19c1adc6ba03762c7d0eac4741d7bfcef44021 -->
 
 <div align="center">
   <a href="https://github.com/OpenByteInc/QuantDinger">
@@ -26,7 +26,7 @@
   <a href="README_VI.md">Tiếng Việt</a>
   </p>
 
-  <p><strong><a href="https://ai.quantdinger.com">在线体验</a> · <a href="https://youtu.be/y9EiCZSaIt0">观看演示</a> · <a href="#quick-start">自行部署</a></strong></p>
+  <p><strong><a href="https://ai.quantdinger.com">在线体验</a> · <a href="https://youtu.be/y9EiCZSaIt0">观看演示</a> · <a href="#quick-start">快速安装</a></strong></p>
   <p>
     <strong>桌面端、手机端和 Codex 插件源码均公开</strong><br>
     <a href="https://github.com/OpenByteInc/QuantDinger-Vue"><img src="https://img.shields.io/badge/Desktop%20Frontend-2563eb?style=for-the-badge&amp;logo=github&amp;logoColor=white" alt="PC 桌面端源码"></a>
@@ -53,7 +53,103 @@
   </p>
 </div>
 
-[产品概览](#overview) · [产品演示](#watch-quantdinger-in-action) · [快速开始](#quick-start) · [AI Agent 与 MCP](#ai-agents-and-mcp) · [文档](#documentation) · [社区与支持](#community-and-support) · [系统架构](#architecture)
+[快速开始](#quick-start) · [产品概览](#overview) · [产品演示](#watch-quantdinger-in-action) · [AI Agent 与 MCP](#ai-agents-and-mcp) · [文档](#documentation) · [社区与支持](#community-and-support) · [系统架构](#architecture)
+
+<a id="quick-start"></a>
+
+## 快速开始
+
+不确定该选择 Windows、Linux/macOS、云服务器、SaaS 还是移动端？先阅读
+[安装与部署总览](docs/getting-started/INSTALLATION_CN.md)。每条路径都包含安装、验证、升级、
+部署后设置和常见问题。
+
+### 方案 A：预构建镜像
+
+前置要求：安装支持 Compose v2 的 Docker。无需安装 Node.js 或本地 Python 环境。
+
+Linux 或 macOS：
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/OpenByteInc/QuantDinger/main/install.sh | bash
+```
+
+Windows PowerShell：
+
+```powershell
+irm https://raw.githubusercontent.com/OpenByteInc/QuantDinger/main/install.ps1 | iex
+```
+
+安装程序会要求设置初始管理员凭据，生成所需密钥，下载 GHCR Compose 服务栈并启动。
+
+安装完成后，打开[本地 Web 或移动端](#local-endpoints)。
+
+### Docker 管理员与设置说明
+
+对于全新数据库，后端会根据 `ADMIN_USER`、`ADMIN_PASSWORD` 和可选的 `ADMIN_EMAIL` 创建初始管理员。部署前请设置强密码。密码以哈希形式存储，已存在的 PostgreSQL 数据卷会保留原有账户。初始化凭据同步仅适用于仍未修改过、且使用受支持的密码哈希的初始默认管理员。
+
+设置页面会将运行时配置写入 `/app/.env`；无论 GHCR 还是源码部署，它都对应宿主机项目根目录的
+`.env`。当前后端镜像会自动把文件所有者设置为运行时
+UID `10001`，并保持权限模式 `600`。请勿使用 `chmod 755` 或递归 `777`：这些文件包含密码和
+API Key，而且当文件归 root 所有时，`755` 仍不会赋予 UID `10001` 写入权限。
+
+使用以下命令验证写入权限：
+
+```bash
+docker compose exec -u 10001:10001 -T backend \
+  sh -c 'test -w /app/.env && echo writable=yes || echo writable=no'
+```
+
+加固后的生产环境叠加配置会有意以只读方式挂载 `/app/.env`。使用
+`docker-compose.production.yml` 时，请在宿主机上管理配置并重新创建服务，不要从设置页面保存。
+有关旧镜像恢复和 rootless/NFS 说明，请参阅[英文指南](docs/deployment/ADMIN_AND_SETTINGS_TROUBLESHOOTING_EN.md)
+或[中文指南](docs/deployment/ADMIN_AND_SETTINGS_TROUBLESHOOTING_CN.md)。
+
+### 方案 B：检出源码
+
+```bash
+git clone https://github.com/OpenByteInc/QuantDinger.git
+cd QuantDinger
+python scripts/bootstrap_env.py
+```
+
+首次启动前，在 `.env` 中设置管理员凭据并检查部署所需配置。初始化脚本会分别生成数据库、会话签名和凭据加密密钥，并保留现有值。升级前请备份环境配置和数据库。旧版环境迁移和恢复方法请参阅[升级与回滚指南](docs/deployment/UPGRADE_ROLLBACK_CN.md)。
+
+初始化后，Compose 通过 `env-sync` 补充缺失配置，并保留已有值和注释。需要手动维护时可运行：
+
+```bash
+python scripts/sync_env.py --env-file .env --template .env.example --backup
+```
+
+使用本地后端源码启动核心服务栈：
+
+```bash
+docker compose up -d --build
+docker compose ps
+```
+
+基础服务栈不会启动 Prometheus、Grafana 或 Alertmanager，从而保持默认开源安装的轻量化。
+
+有关完整平台步骤，请参阅 [Windows 安装](docs/deployment/WINDOWS_INSTALLATION_CN.md)、
+[Linux 与 macOS 安装](docs/deployment/LINUX_MACOS_INSTALLATION_CN.md)、
+[云部署指南](docs/deployment/CLOUD_DEPLOYMENT_CN.md)、
+[SaaS 部署](docs/deployment/SAAS_DEPLOYMENT_CN.md)和
+[移动端部署](docs/deployment/MOBILE_CLIENT_DEPLOYMENT_CN.md)。安装成功后继续完成
+[部署后首次设置](docs/getting-started/POST_INSTALL_SETUP_CN.md)；异常处理见
+[安装 FAQ](docs/deployment/INSTALLATION_FAQ_CN.md)和
+[安装故障排查](docs/deployment/INSTALL_TROUBLESHOOTING_CN.md)。
+
+首次登录后可直接按[30 分钟上手](docs/getting-started/QUICKSTART_30_MINUTES_CN.md)完成基础配置、AI
+接入、首份研究和回测。生产管理员还应阅读[配置参考](docs/deployment/CONFIGURATION_REFERENCE_CN.md)、
+[备份、恢复与迁移](docs/deployment/BACKUP_RESTORE_MIGRATION_CN.md)以及
+[升级与回滚](docs/deployment/UPGRADE_ROLLBACK_CN.md)。
+
+### 通过 AWS Marketplace 部署到云端
+
+<p align="center">
+  <a href="https://aws.amazon.com/marketplace/pp/prodview-ywy4zb5wnsari"><img src="https://img.shields.io/badge/AWS%20Marketplace-Deploy%20QuantDinger-FF9900?style=for-the-badge&logo=amazonaws&logoColor=white" alt="通过 AWS Marketplace 部署 QuantDinger"></a>
+</p>
+
+Marketplace 使用 CloudFormation 配置单节点服务栈。首次登录、备份、回滚和费用请见[部署与升级指南](docs/deployment/AWS_MARKETPLACE_DEPLOYMENT_CN.md)。
 
 <a id="watch-quantdinger-in-action"></a>
 
@@ -155,102 +251,6 @@ flowchart TB
 [系统架构](docs/architecture/ARCHITECTURE.md)和[并发模型](docs/architecture/CONCURRENCY_MODEL.md)。
 调整副本数或迁移到多台服务器前，请先阅读
 [分布式运行时部署与扩容指南](docs/deployment/DISTRIBUTED_RUNTIME_SCALING_CN.md)。
-
-<a id="quick-start"></a>
-
-## 快速开始
-
-不确定该选择 Windows、Linux/macOS、云服务器、SaaS 还是移动端？先阅读
-[安装与部署总览](docs/getting-started/INSTALLATION_CN.md)。每条路径都包含安装、验证、升级、
-部署后设置和常见问题。
-
-### 通过 AWS Marketplace 部署到云端
-
-<p align="center">
-  <a href="https://aws.amazon.com/marketplace/pp/prodview-ywy4zb5wnsari"><img src="https://img.shields.io/badge/AWS%20Marketplace-Deploy%20QuantDinger-FF9900?style=for-the-badge&logo=amazonaws&logoColor=white" alt="通过 AWS Marketplace 部署 QuantDinger"></a>
-</p>
-
-Marketplace 使用 CloudFormation 配置单节点服务栈。首次登录、备份、回滚和费用请见[部署与升级指南](docs/deployment/AWS_MARKETPLACE_DEPLOYMENT_CN.md)。
-
-### 方案 A：预构建镜像
-
-前置要求：安装支持 Compose v2 的 Docker。无需安装 Node.js 或本地 Python 环境。
-
-Linux 或 macOS：
-
-```bash
-curl -fsSL https://raw.githubusercontent.com/OpenByteInc/QuantDinger/main/install.sh | bash
-```
-
-Windows PowerShell：
-
-```powershell
-irm https://raw.githubusercontent.com/OpenByteInc/QuantDinger/main/install.ps1 | iex
-```
-
-安装程序会要求设置初始管理员凭据，生成所需密钥，下载 GHCR Compose 服务栈并启动。
-
-安装完成后，打开[本地 Web 或移动端](#local-endpoints)。
-
-### Docker 管理员与设置说明
-
-对于全新数据库，后端会根据 `ADMIN_USER`、`ADMIN_PASSWORD` 和可选的 `ADMIN_EMAIL` 创建初始管理员。部署前请设置强密码。密码以哈希形式存储，已存在的 PostgreSQL 数据卷会保留原有账户。初始化凭据同步仅适用于仍未修改过、且使用受支持的密码哈希的初始默认管理员。
-
-设置页面会将运行时配置写入 `/app/.env`；无论 GHCR 还是源码部署，它都对应宿主机项目根目录的
-`.env`。当前后端镜像会自动把文件所有者设置为运行时
-UID `10001`，并保持权限模式 `600`。请勿使用 `chmod 755` 或递归 `777`：这些文件包含密码和
-API Key，而且当文件归 root 所有时，`755` 仍不会赋予 UID `10001` 写入权限。
-
-使用以下命令验证写入权限：
-
-```bash
-docker compose exec -u 10001:10001 -T backend \
-  sh -c 'test -w /app/.env && echo writable=yes || echo writable=no'
-```
-
-加固后的生产环境叠加配置会有意以只读方式挂载 `/app/.env`。使用
-`docker-compose.production.yml` 时，请在宿主机上管理配置并重新创建服务，不要从设置页面保存。
-有关旧镜像恢复和 rootless/NFS 说明，请参阅[英文指南](docs/deployment/ADMIN_AND_SETTINGS_TROUBLESHOOTING_EN.md)
-或[中文指南](docs/deployment/ADMIN_AND_SETTINGS_TROUBLESHOOTING_CN.md)。
-
-### 方案 B：检出源码
-
-```bash
-git clone https://github.com/OpenByteInc/QuantDinger.git
-cd QuantDinger
-python scripts/bootstrap_env.py
-```
-
-首次启动前，在 `.env` 中设置管理员凭据并检查部署所需配置。初始化脚本会分别生成数据库、会话签名和凭据加密密钥，并保留现有值。升级前请备份环境配置和数据库。旧版环境迁移和恢复方法请参阅[升级与回滚指南](docs/deployment/UPGRADE_ROLLBACK_CN.md)。
-
-初始化后，Compose 通过 `env-sync` 补充缺失配置，并保留已有值和注释。需要手动维护时可运行：
-
-```bash
-python scripts/sync_env.py --env-file .env --template .env.example --backup
-```
-
-使用本地后端源码启动核心服务栈：
-
-```bash
-docker compose up -d --build
-docker compose ps
-```
-
-基础服务栈不会启动 Prometheus、Grafana 或 Alertmanager，从而保持默认开源安装的轻量化。
-
-有关完整平台步骤，请参阅 [Windows 安装](docs/deployment/WINDOWS_INSTALLATION_CN.md)、
-[Linux 与 macOS 安装](docs/deployment/LINUX_MACOS_INSTALLATION_CN.md)、
-[云部署指南](docs/deployment/CLOUD_DEPLOYMENT_CN.md)、
-[SaaS 部署](docs/deployment/SAAS_DEPLOYMENT_CN.md)和
-[移动端部署](docs/deployment/MOBILE_CLIENT_DEPLOYMENT_CN.md)。安装成功后继续完成
-[部署后首次设置](docs/getting-started/POST_INSTALL_SETUP_CN.md)；异常处理见
-[安装 FAQ](docs/deployment/INSTALLATION_FAQ_CN.md)和
-[安装故障排查](docs/deployment/INSTALL_TROUBLESHOOTING_CN.md)。
-
-首次登录后可直接按[30 分钟上手](docs/getting-started/QUICKSTART_30_MINUTES_CN.md)完成基础配置、AI
-接入、首份研究和回测。生产管理员还应阅读[配置参考](docs/deployment/CONFIGURATION_REFERENCE_CN.md)、
-[备份、恢复与迁移](docs/deployment/BACKUP_RESTORE_MIGRATION_CN.md)以及
-[升级与回滚](docs/deployment/UPGRADE_ROLLBACK_CN.md)。
 
 ## 生产环境部署
 

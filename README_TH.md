@@ -1,4 +1,4 @@
-<!-- README source: sha256:c0430d47493415ab0e02af52abc5f09f35be14d9afeaf87224b75ad7b773d4ea -->
+<!-- README source: sha256:390a9766a5740b7bc71786580f19c1adc6ba03762c7d0eac4741d7bfcef44021 -->
 
 <div align="center">
   <a href="https://github.com/OpenByteInc/QuantDinger">
@@ -26,7 +26,7 @@
   <a href="README_VI.md">Tiếng Việt</a>
   </p>
 
-  <p><strong><a href="https://ai.quantdinger.com">ลองใช้ออนไลน์</a> · <a href="https://youtu.be/y9EiCZSaIt0">ดูการสาธิต</a> · <a href="#quick-start">โฮสต์เอง</a></strong></p>
+  <p><strong><a href="https://ai.quantdinger.com">ลองใช้ออนไลน์</a> · <a href="https://youtu.be/y9EiCZSaIt0">ดูการสาธิต</a> · <a href="#quick-start">ติดตั้งอย่างรวดเร็ว</a></strong></p>
   <p>
     <strong>ดูซอร์สโค้ดบน GitHub</strong><br>
     <a href="https://github.com/OpenByteInc/QuantDinger-Vue"><img src="https://img.shields.io/badge/Desktop%20Frontend-2563eb?style=for-the-badge&amp;logo=github&amp;logoColor=white" alt="ซอร์สโค้ดส่วนหน้าเดสก์ท็อป"></a>
@@ -53,7 +53,71 @@
   </p>
 </div>
 
-[ภาพรวม](#overview) · [สาธิตผลิตภัณฑ์](#watch-quantdinger-in-action) · [เริ่มต้น](#quick-start) · [AI Agent และ MCP](#ai-agents-and-mcp) · [เอกสาร](#documentation) · [ชุมชนและการสนับสนุน](#community-and-support) · [สถาปัตยกรรม](#architecture)
+[เริ่มต้น](#quick-start) · [ภาพรวม](#overview) · [สาธิตผลิตภัณฑ์](#watch-quantdinger-in-action) · [AI Agent และ MCP](#ai-agents-and-mcp) · [เอกสาร](#documentation) · [ชุมชนและการสนับสนุน](#community-and-support) · [สถาปัตยกรรม](#architecture)
+
+<a id="quick-start"></a>
+
+## เริ่มต้นอย่างรวดเร็ว
+
+เลือกแพลตฟอร์มจาก[คู่มือติดตั้ง](docs/getting-started/INSTALLATION.md)
+
+### ทางเลือก A – อิมเมจสำเร็จรูป
+
+ติดตั้ง Docker พร้อม Compose v2 แล้วรันคำสั่งนี้บน Linux หรือ macOS
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/OpenByteInc/QuantDinger/main/install.sh | bash
+```
+
+บน Windows PowerShell ใช้คำสั่งนี้
+
+```powershell
+irm https://raw.githubusercontent.com/OpenByteInc/QuantDinger/main/install.ps1 | iex
+```
+
+ตัวติดตั้งตั้งค่าผู้ดูแลและเริ่มอิมเมจ GHCR จากนั้นเปิด[ไคลเอนต์ในเครื่อง](#local-endpoints)
+
+### ผู้ดูแลและการตั้งค่า Docker
+
+ฐานข้อมูลใหม่สร้างผู้ดูแลคนแรกจาก `ADMIN_USER`, `ADMIN_PASSWORD` และ `ADMIN_EMAIL` หากระบุ รหัสผ่านควรคาดเดายาก ระบบจัดเก็บแฮชและคงบัญชีเดิมไว้ การซิงก์ใช้กับผู้ดูแลเริ่มต้นที่ยังไม่ถูกแก้ไขและใช้แฮชที่รองรับเท่านั้น
+
+หน้าตั้งค่าเขียนลง `/app/.env` ตรวจสอบสิทธิ์ UID 10001 สำหรับ production ไฟล์จะถูกเมานต์แบบอ่านอย่างเดียว ให้แก้ไขบนโฮสต์แล้วสร้างบริการใหม่ ดูคู่มือ[ภาษาอังกฤษ](docs/deployment/ADMIN_AND_SETTINGS_TROUBLESHOOTING_EN.md)หรือ[ภาษาจีน](docs/deployment/ADMIN_AND_SETTINGS_TROUBLESHOOTING_CN.md)
+
+```bash
+docker compose exec -u 10001:10001 -T backend \
+  sh -c 'test -w /app/.env && echo writable=yes || echo writable=no'
+```
+
+### ทางเลือก B – ติดตั้งจากซอร์ส
+
+```bash
+git clone https://github.com/OpenByteInc/QuantDinger.git
+cd QuantDinger
+python scripts/bootstrap_env.py
+```
+
+ตรวจค่าผู้ดูแลใน `.env` ขั้นตอนเตรียมระบบสร้างคีย์แยกสำหรับฐานข้อมูล ลายเซ็นเซสชัน และการเข้ารหัส สำรองฐานข้อมูลและค่าตั้งก่อนอัปเกรด `env-sync` เติมค่าที่ขาด ดู[อัปเกรดและย้อนกลับ](docs/deployment/UPGRADE_ROLLBACK.md)
+
+```bash
+python scripts/sync_env.py --env-file .env --template .env.example --backup
+```
+
+เริ่มระบบและตรวจสอบสถานะ
+
+```bash
+docker compose up -d --build
+docker compose ps
+```
+
+ดูคู่มือ [Windows](docs/deployment/WINDOWS_INSTALLATION.md) [Linux และ macOS](docs/deployment/LINUX_MACOS_INSTALLATION.md) [คลาวด์](docs/deployment/CLOUD_DEPLOYMENT_EN.md) [SaaS](docs/deployment/SAAS_DEPLOYMENT.md) และ[มือถือ](docs/deployment/MOBILE_CLIENT_DEPLOYMENT.md) จากนั้นอ่าน[การตั้งค่าเริ่มต้น](docs/getting-started/POST_INSTALL_SETUP.md) [คำถามที่พบบ่อย](docs/deployment/INSTALLATION_FAQ.md) [การแก้ปัญหา](docs/deployment/INSTALL_TROUBLESHOOTING.md) [เริ่มต้นใน 30 นาที](docs/getting-started/QUICKSTART_30_MINUTES.md) [ค่าตั้งระบบ](docs/deployment/CONFIGURATION_REFERENCE.md) [การสำรองและกู้คืน](docs/deployment/BACKUP_RESTORE_MIGRATION.md) และ[การอัปเกรดและย้อนกลับ](docs/deployment/UPGRADE_ROLLBACK.md)
+
+### ติดตั้งผ่าน AWS Marketplace
+
+<p align="center">
+  <a href="https://aws.amazon.com/marketplace/pp/prodview-ywy4zb5wnsari"><img src="https://img.shields.io/badge/AWS%20Marketplace-Deploy%20QuantDinger-FF9900?style=for-the-badge&logo=amazonaws&logoColor=white" alt="Deploy QuantDinger from AWS Marketplace"></a>
+</p>
+
+CloudFormation จัดเตรียมระบบโหนดเดียว ดู[คู่มือการติดตั้ง](docs/deployment/AWS_MARKETPLACE_DEPLOYMENT.md)สำหรับการเข้าสู่ระบบ ค่าใช้จ่าย การสำรอง และการย้อนกลับ
 
 <a id="watch-quantdinger-in-action"></a>
 
@@ -129,70 +193,6 @@ flowchart TB
 | `celery-beat` | จัดตารางงาน Celery ที่ทำซ้ำ |
 
 ดู[บทบาทโพรเซส](docs/architecture/PROCESS_ROLES_AND_TASKS.md) [สถาปัตยกรรม](docs/architecture/ARCHITECTURE.md) [การทำงานพร้อมกัน](docs/architecture/CONCURRENCY_MODEL.md) และ[การขยายระบบ](docs/deployment/DISTRIBUTED_RUNTIME_SCALING.md)
-
-<a id="quick-start"></a>
-
-## เริ่มต้นอย่างรวดเร็ว
-
-เลือกแพลตฟอร์มจาก[คู่มือติดตั้ง](docs/getting-started/INSTALLATION.md)
-
-### ติดตั้งผ่าน AWS Marketplace
-
-<p align="center">
-  <a href="https://aws.amazon.com/marketplace/pp/prodview-ywy4zb5wnsari"><img src="https://img.shields.io/badge/AWS%20Marketplace-Deploy%20QuantDinger-FF9900?style=for-the-badge&logo=amazonaws&logoColor=white" alt="Deploy QuantDinger from AWS Marketplace"></a>
-</p>
-
-CloudFormation จัดเตรียมระบบโหนดเดียว ดู[คู่มือการติดตั้ง](docs/deployment/AWS_MARKETPLACE_DEPLOYMENT.md)สำหรับการเข้าสู่ระบบ ค่าใช้จ่าย การสำรอง และการย้อนกลับ
-
-### ทางเลือก A – อิมเมจสำเร็จรูป
-
-ติดตั้ง Docker พร้อม Compose v2 แล้วรันคำสั่งนี้บน Linux หรือ macOS
-
-```bash
-curl -fsSL https://raw.githubusercontent.com/OpenByteInc/QuantDinger/main/install.sh | bash
-```
-
-บน Windows PowerShell ใช้คำสั่งนี้
-
-```powershell
-irm https://raw.githubusercontent.com/OpenByteInc/QuantDinger/main/install.ps1 | iex
-```
-
-ตัวติดตั้งตั้งค่าผู้ดูแลและเริ่มอิมเมจ GHCR จากนั้นเปิด[ไคลเอนต์ในเครื่อง](#local-endpoints)
-
-### ผู้ดูแลและการตั้งค่า Docker
-
-ฐานข้อมูลใหม่สร้างผู้ดูแลคนแรกจาก `ADMIN_USER`, `ADMIN_PASSWORD` และ `ADMIN_EMAIL` หากระบุ รหัสผ่านควรคาดเดายาก ระบบจัดเก็บแฮชและคงบัญชีเดิมไว้ การซิงก์ใช้กับผู้ดูแลเริ่มต้นที่ยังไม่ถูกแก้ไขและใช้แฮชที่รองรับเท่านั้น
-
-หน้าตั้งค่าเขียนลง `/app/.env` ตรวจสอบสิทธิ์ UID 10001 สำหรับ production ไฟล์จะถูกเมานต์แบบอ่านอย่างเดียว ให้แก้ไขบนโฮสต์แล้วสร้างบริการใหม่ ดูคู่มือ[ภาษาอังกฤษ](docs/deployment/ADMIN_AND_SETTINGS_TROUBLESHOOTING_EN.md)หรือ[ภาษาจีน](docs/deployment/ADMIN_AND_SETTINGS_TROUBLESHOOTING_CN.md)
-
-```bash
-docker compose exec -u 10001:10001 -T backend \
-  sh -c 'test -w /app/.env && echo writable=yes || echo writable=no'
-```
-
-### ทางเลือก B – ติดตั้งจากซอร์ส
-
-```bash
-git clone https://github.com/OpenByteInc/QuantDinger.git
-cd QuantDinger
-python scripts/bootstrap_env.py
-```
-
-ตรวจค่าผู้ดูแลใน `.env` ขั้นตอนเตรียมระบบสร้างคีย์แยกสำหรับฐานข้อมูล ลายเซ็นเซสชัน และการเข้ารหัส สำรองฐานข้อมูลและค่าตั้งก่อนอัปเกรด `env-sync` เติมค่าที่ขาด ดู[อัปเกรดและย้อนกลับ](docs/deployment/UPGRADE_ROLLBACK.md)
-
-```bash
-python scripts/sync_env.py --env-file .env --template .env.example --backup
-```
-
-เริ่มระบบและตรวจสอบสถานะ
-
-```bash
-docker compose up -d --build
-docker compose ps
-```
-
-ดูคู่มือ [Windows](docs/deployment/WINDOWS_INSTALLATION.md) [Linux และ macOS](docs/deployment/LINUX_MACOS_INSTALLATION.md) [คลาวด์](docs/deployment/CLOUD_DEPLOYMENT_EN.md) [SaaS](docs/deployment/SAAS_DEPLOYMENT.md) และ[มือถือ](docs/deployment/MOBILE_CLIENT_DEPLOYMENT.md) จากนั้นอ่าน[การตั้งค่าเริ่มต้น](docs/getting-started/POST_INSTALL_SETUP.md) [คำถามที่พบบ่อย](docs/deployment/INSTALLATION_FAQ.md) [การแก้ปัญหา](docs/deployment/INSTALL_TROUBLESHOOTING.md) [เริ่มต้นใน 30 นาที](docs/getting-started/QUICKSTART_30_MINUTES.md) [ค่าตั้งระบบ](docs/deployment/CONFIGURATION_REFERENCE.md) [การสำรองและกู้คืน](docs/deployment/BACKUP_RESTORE_MIGRATION.md) และ[การอัปเกรดและย้อนกลับ](docs/deployment/UPGRADE_ROLLBACK.md)
 
 ## นำขึ้น production
 

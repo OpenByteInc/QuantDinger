@@ -1,4 +1,4 @@
-<!-- README source: sha256:c0430d47493415ab0e02af52abc5f09f35be14d9afeaf87224b75ad7b773d4ea -->
+<!-- README source: sha256:390a9766a5740b7bc71786580f19c1adc6ba03762c7d0eac4741d7bfcef44021 -->
 
 <div align="center">
   <a href="https://github.com/OpenByteInc/QuantDinger">
@@ -26,7 +26,7 @@
   <a href="README_VI.md">Tiếng Việt</a>
   </p>
 
-  <p><strong><a href="https://ai.quantdinger.com">온라인 체험</a> · <a href="https://youtu.be/y9EiCZSaIt0">데모 보기</a> · <a href="#quick-start">직접 호스팅</a></strong></p>
+  <p><strong><a href="https://ai.quantdinger.com">온라인 체험</a> · <a href="https://youtu.be/y9EiCZSaIt0">데모 보기</a> · <a href="#quick-start">빠른 설치</a></strong></p>
   <p>
     <strong>GitHub에서 소스 코드 보기</strong><br>
     <a href="https://github.com/OpenByteInc/QuantDinger-Vue"><img src="https://img.shields.io/badge/Desktop%20Frontend-2563eb?style=for-the-badge&amp;logo=github&amp;logoColor=white" alt="데스크톱 프런트엔드 소스"></a>
@@ -53,7 +53,71 @@
   </p>
 </div>
 
-[개요](#overview) · [제품 데모](#watch-quantdinger-in-action) · [빠른 시작](#quick-start) · [AI 에이전트와 MCP](#ai-agents-and-mcp) · [문서](#documentation) · [커뮤니티와 지원](#community-and-support) · [아키텍처](#architecture)
+[빠른 시작](#quick-start) · [개요](#overview) · [제품 데모](#watch-quantdinger-in-action) · [AI 에이전트와 MCP](#ai-agents-and-mcp) · [문서](#documentation) · [커뮤니티와 지원](#community-and-support) · [아키텍처](#architecture)
+
+<a id="quick-start"></a>
+
+## 빠른 시작
+
+[설치 개요](docs/getting-started/INSTALLATION.md)에서 사용할 플랫폼을 선택하세요.
+
+### 옵션 A – 사전 빌드 이미지
+
+Docker와 Compose v2를 설치합니다. Linux 또는 macOS에서 다음을 실행합니다.
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/OpenByteInc/QuantDinger/main/install.sh | bash
+```
+
+Windows PowerShell에서는 다음을 실행합니다.
+
+```powershell
+irm https://raw.githubusercontent.com/OpenByteInc/QuantDinger/main/install.ps1 | iex
+```
+
+설치 프로그램이 관리자 설정을 받고 GHCR 이미지를 실행합니다. [로컬 클라이언트](#local-endpoints)를 여세요.
+
+### Docker 관리자와 설정
+
+새 DB의 초기 관리자는 `ADMIN_USER`, `ADMIN_PASSWORD` 및 선택 항목 `ADMIN_EMAIL`로 설정합니다. 강한 비밀번호를 사용하세요. 저장 시 해시를 사용하며 기존 계정은 유지됩니다. 초기 동기화는 지원 해시를 쓰는 변경되지 않은 기본 관리자에게만 적용됩니다.
+
+설정 UI는 `/app/.env`에 쓰므로 UID 10001 권한을 확인하세요. 운영 구성은 읽기 전용으로 마운트합니다. 호스트에서 파일을 수정한 뒤 서비스를 다시 만드세요. [영문 가이드](docs/deployment/ADMIN_AND_SETTINGS_TROUBLESHOOTING_EN.md)와 [중문 가이드](docs/deployment/ADMIN_AND_SETTINGS_TROUBLESHOOTING_CN.md)를 참고하세요.
+
+```bash
+docker compose exec -u 10001:10001 -T backend \
+  sh -c 'test -w /app/.env && echo writable=yes || echo writable=no'
+```
+
+### 옵션 B – 소스에서 시작
+
+```bash
+git clone https://github.com/OpenByteInc/QuantDinger.git
+cd QuantDinger
+python scripts/bootstrap_env.py
+```
+
+`.env`의 관리자 값을 확인합니다. 초기화 스크립트가 DB, 세션 서명, 자격 증명 암호화에 서로 다른 비밀을 생성합니다. 업데이트 전에 환경 파일과 DB를 백업합니다. `env-sync`이 누락된 값을 채웁니다. [업그레이드와 롤백](docs/deployment/UPGRADE_ROLLBACK.md)을 참고하세요.
+
+```bash
+python scripts/sync_env.py --env-file .env --template .env.example --backup
+```
+
+서비스를 시작하고 상태를 확인합니다.
+
+```bash
+docker compose up -d --build
+docker compose ps
+```
+
+[Windows](docs/deployment/WINDOWS_INSTALLATION.md), [Linux와 macOS](docs/deployment/LINUX_MACOS_INSTALLATION.md), [클라우드](docs/deployment/CLOUD_DEPLOYMENT_EN.md), [SaaS](docs/deployment/SAAS_DEPLOYMENT.md), [모바일](docs/deployment/MOBILE_CLIENT_DEPLOYMENT.md) 가이드가 있습니다. [초기 설정](docs/getting-started/POST_INSTALL_SETUP.md), [FAQ](docs/deployment/INSTALLATION_FAQ.md), [문제 해결](docs/deployment/INSTALL_TROUBLESHOOTING.md), [30분 빠른 시작](docs/getting-started/QUICKSTART_30_MINUTES.md)으로 진행하세요. 운영에는 [구성](docs/deployment/CONFIGURATION_REFERENCE.md), [백업과 복구](docs/deployment/BACKUP_RESTORE_MIGRATION.md), [업그레이드와 롤백](docs/deployment/UPGRADE_ROLLBACK.md)을 참고하세요.
+
+### AWS Marketplace 배포
+
+<p align="center">
+  <a href="https://aws.amazon.com/marketplace/pp/prodview-ywy4zb5wnsari"><img src="https://img.shields.io/badge/AWS%20Marketplace-Deploy%20QuantDinger-FF9900?style=for-the-badge&logo=amazonaws&logoColor=white" alt="Deploy QuantDinger from AWS Marketplace"></a>
+</p>
+
+CloudFormation으로 단일 노드를 구성합니다. 로그인, 비용, 백업, 롤백은 [배포 가이드](docs/deployment/AWS_MARKETPLACE_DEPLOYMENT.md)를 확인하세요.
 
 <a id="watch-quantdinger-in-action"></a>
 
@@ -129,70 +193,6 @@ flowchart TB
 | `celery-beat` | 주기적인 Celery 작업을 발행합니다. |
 
 [프로세스 역할](docs/architecture/PROCESS_ROLES_AND_TASKS.md), [아키텍처](docs/architecture/ARCHITECTURE.md), [동시성 모델](docs/architecture/CONCURRENCY_MODEL.md), [배포와 확장](docs/deployment/DISTRIBUTED_RUNTIME_SCALING.md)을 참고하세요.
-
-<a id="quick-start"></a>
-
-## 빠른 시작
-
-[설치 개요](docs/getting-started/INSTALLATION.md)에서 사용할 플랫폼을 선택하세요.
-
-### AWS Marketplace 배포
-
-<p align="center">
-  <a href="https://aws.amazon.com/marketplace/pp/prodview-ywy4zb5wnsari"><img src="https://img.shields.io/badge/AWS%20Marketplace-Deploy%20QuantDinger-FF9900?style=for-the-badge&logo=amazonaws&logoColor=white" alt="Deploy QuantDinger from AWS Marketplace"></a>
-</p>
-
-CloudFormation으로 단일 노드를 구성합니다. 로그인, 비용, 백업, 롤백은 [배포 가이드](docs/deployment/AWS_MARKETPLACE_DEPLOYMENT.md)를 확인하세요.
-
-### 옵션 A – 사전 빌드 이미지
-
-Docker와 Compose v2를 설치합니다. Linux 또는 macOS에서 다음을 실행합니다.
-
-```bash
-curl -fsSL https://raw.githubusercontent.com/OpenByteInc/QuantDinger/main/install.sh | bash
-```
-
-Windows PowerShell에서는 다음을 실행합니다.
-
-```powershell
-irm https://raw.githubusercontent.com/OpenByteInc/QuantDinger/main/install.ps1 | iex
-```
-
-설치 프로그램이 관리자 설정을 받고 GHCR 이미지를 실행합니다. [로컬 클라이언트](#local-endpoints)를 여세요.
-
-### Docker 관리자와 설정
-
-새 DB의 초기 관리자는 `ADMIN_USER`, `ADMIN_PASSWORD` 및 선택 항목 `ADMIN_EMAIL`로 설정합니다. 강한 비밀번호를 사용하세요. 저장 시 해시를 사용하며 기존 계정은 유지됩니다. 초기 동기화는 지원 해시를 쓰는 변경되지 않은 기본 관리자에게만 적용됩니다.
-
-설정 UI는 `/app/.env`에 쓰므로 UID 10001 권한을 확인하세요. 운영 구성은 읽기 전용으로 마운트합니다. 호스트에서 파일을 수정한 뒤 서비스를 다시 만드세요. [영문 가이드](docs/deployment/ADMIN_AND_SETTINGS_TROUBLESHOOTING_EN.md)와 [중문 가이드](docs/deployment/ADMIN_AND_SETTINGS_TROUBLESHOOTING_CN.md)를 참고하세요.
-
-```bash
-docker compose exec -u 10001:10001 -T backend \
-  sh -c 'test -w /app/.env && echo writable=yes || echo writable=no'
-```
-
-### 옵션 B – 소스에서 시작
-
-```bash
-git clone https://github.com/OpenByteInc/QuantDinger.git
-cd QuantDinger
-python scripts/bootstrap_env.py
-```
-
-`.env`의 관리자 값을 확인합니다. 초기화 스크립트가 DB, 세션 서명, 자격 증명 암호화에 서로 다른 비밀을 생성합니다. 업데이트 전에 환경 파일과 DB를 백업합니다. `env-sync`이 누락된 값을 채웁니다. [업그레이드와 롤백](docs/deployment/UPGRADE_ROLLBACK.md)을 참고하세요.
-
-```bash
-python scripts/sync_env.py --env-file .env --template .env.example --backup
-```
-
-서비스를 시작하고 상태를 확인합니다.
-
-```bash
-docker compose up -d --build
-docker compose ps
-```
-
-[Windows](docs/deployment/WINDOWS_INSTALLATION.md), [Linux와 macOS](docs/deployment/LINUX_MACOS_INSTALLATION.md), [클라우드](docs/deployment/CLOUD_DEPLOYMENT_EN.md), [SaaS](docs/deployment/SAAS_DEPLOYMENT.md), [모바일](docs/deployment/MOBILE_CLIENT_DEPLOYMENT.md) 가이드가 있습니다. [초기 설정](docs/getting-started/POST_INSTALL_SETUP.md), [FAQ](docs/deployment/INSTALLATION_FAQ.md), [문제 해결](docs/deployment/INSTALL_TROUBLESHOOTING.md), [30분 빠른 시작](docs/getting-started/QUICKSTART_30_MINUTES.md)으로 진행하세요. 운영에는 [구성](docs/deployment/CONFIGURATION_REFERENCE.md), [백업과 복구](docs/deployment/BACKUP_RESTORE_MIGRATION.md), [업그레이드와 롤백](docs/deployment/UPGRADE_ROLLBACK.md)을 참고하세요.
 
 ## 운영 배포
 
