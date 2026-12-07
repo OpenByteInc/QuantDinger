@@ -1,4 +1,4 @@
-<!-- README source: sha256:390a9766a5740b7bc71786580f19c1adc6ba03762c7d0eac4741d7bfcef44021 -->
+<!-- README source: sha256:bb842521d9b20cdcff9f4204fff017f48f4dc214f381148866a5d21f3be71f18 -->
 
 <div align="center">
   <a href="https://github.com/OpenByteInc/QuantDinger">
@@ -52,6 +52,66 @@
     <img src="docs/badges/docker-compose.svg" alt="Docker Compose">
   </p>
 </div>
+
+<a id="sponsors"></a>
+
+## 후원사
+
+<table>
+  <tr>
+    <td align="center" width="33.33%">
+      <a href="https://www.atlascloud.ai/?utm_source=github&utm_medium=link&utm_campaign=quantdinger">
+        <picture>
+          <source media="(prefers-color-scheme: dark)" srcset="https://www.atlascloud.ai/logo-white.svg">
+          <img src="https://www.atlascloud.ai/logo.svg" alt="Atlas Cloud" width="176" align="middle">
+        </picture>
+      </a>
+      <br><br>
+      <strong>Atlas Cloud</strong>
+      <br>
+      <sub>AI 추론</sub>
+    </td>
+    <td align="center" width="33.33%">
+      <a href="https://aws.amazon.com/marketplace/pp/prodview-ywy4zb5wnsari">
+        <picture>
+          <source media="(prefers-color-scheme: dark)" srcset="https://a0.awsstatic.com/libra-css/images/logos/aws_smile-header-desktop-en-white_59x35.png">
+          <img src="https://upload.wikimedia.org/wikipedia/commons/9/93/Amazon_Web_Services_Logo.svg" alt="Amazon Web Services" width="72" align="middle">
+        </picture>
+      </a>
+      <br><br>
+      <strong>Amazon Web Services</strong>
+      <br>
+      <sub>클라우드 인프라</sub>
+    </td>
+    <td align="center" width="33.33%">
+      <a href="https://openai.com/">
+        <picture>
+          <source media="(prefers-color-scheme: dark)" srcset="docs/badges/openai-wordmark-white.svg">
+          <img src="docs/badges/openai-wordmark-black.svg" alt="OpenAI" width="220" align="middle">
+        </picture>
+      </a>
+      <br><br>
+      <strong>OpenAI</strong>
+      <br>
+      <sub>오픈 소스 개발 도구</sub>
+    </td>
+  </tr>
+</table>
+
+<p>
+  <a href="https://www.nvidia.com/en-us/startups/" title="Open Byte Inc. has joined NVIDIA Inception">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="docs/badges/nvidia-inception-member-dark.png">
+      <img src="docs/badges/nvidia-inception-member.png" alt="NVIDIA Inception Program" width="64" align="middle">
+    </picture>
+  </a>
+  &nbsp;&nbsp;
+  <strong>NVIDIA Inception</strong>
+</p>
+
+[Atlas Cloud](https://www.atlascloud.ai/?utm_source=github&utm_medium=link&utm_campaign=quantdinger), [Amazon Web Services](https://aws.amazon.com/), [OpenAI](https://openai.com/)에 감사드립니다.
+
+<sub>OpenAI와 그 로고는 OpenAI의 상표입니다. 지원에 대한 감사 표시이며 제품 인증이나 보증을 의미하지 않습니다.</sub>
 
 [빠른 시작](#quick-start) · [개요](#overview) · [제품 데모](#watch-quantdinger-in-action) · [AI 에이전트와 MCP](#ai-agents-and-mcp) · [문서](#documentation) · [커뮤니티와 지원](#community-and-support) · [아키텍처](#architecture)
 
@@ -436,66 +496,6 @@ HTTP 라우트는 입력을 검증하고 서비스에 위임합니다. 명령은
 </p>
 
 [웹사이트](https://www.quantdinger.com) · [기여](CONTRIBUTING.md) · [로드맵](ROADMAP.md) · [기여자](CONTRIBUTORS.md) · [버그와 제안](https://github.com/OpenByteInc/QuantDinger/issues) · [문의](mailto:support@quantdinger.com)
-
-<a id="sponsors"></a>
-
-## 후원사
-
-<table>
-  <tr>
-    <td align="center" width="33.33%">
-      <a href="https://www.atlascloud.ai/?utm_source=github&utm_medium=link&utm_campaign=quantdinger">
-        <picture>
-          <source media="(prefers-color-scheme: dark)" srcset="https://www.atlascloud.ai/logo-white.svg">
-          <img src="https://www.atlascloud.ai/logo.svg" alt="Atlas Cloud" width="176" align="middle">
-        </picture>
-      </a>
-      <br><br>
-      <strong>Atlas Cloud</strong>
-      <br>
-      <sub>AI 추론</sub>
-    </td>
-    <td align="center" width="33.33%">
-      <a href="https://aws.amazon.com/marketplace/pp/prodview-ywy4zb5wnsari">
-        <picture>
-          <source media="(prefers-color-scheme: dark)" srcset="https://a0.awsstatic.com/libra-css/images/logos/aws_smile-header-desktop-en-white_59x35.png">
-          <img src="https://upload.wikimedia.org/wikipedia/commons/9/93/Amazon_Web_Services_Logo.svg" alt="Amazon Web Services" width="72" align="middle">
-        </picture>
-      </a>
-      <br><br>
-      <strong>Amazon Web Services</strong>
-      <br>
-      <sub>클라우드 인프라</sub>
-    </td>
-    <td align="center" width="33.33%">
-      <a href="https://openai.com/">
-        <picture>
-          <source media="(prefers-color-scheme: dark)" srcset="docs/badges/openai-wordmark-white.svg">
-          <img src="docs/badges/openai-wordmark-black.svg" alt="OpenAI" width="220" align="middle">
-        </picture>
-      </a>
-      <br><br>
-      <strong>OpenAI</strong>
-      <br>
-      <sub>오픈 소스 개발 도구</sub>
-    </td>
-  </tr>
-</table>
-
-<p>
-  <a href="https://www.nvidia.com/en-us/startups/" title="Open Byte Inc. has joined NVIDIA Inception">
-    <picture>
-      <source media="(prefers-color-scheme: dark)" srcset="docs/badges/nvidia-inception-member-dark.png">
-      <img src="docs/badges/nvidia-inception-member.png" alt="NVIDIA Inception Program" width="64" align="middle">
-    </picture>
-  </a>
-  &nbsp;&nbsp;
-  <strong>NVIDIA Inception</strong>
-</p>
-
-[Atlas Cloud](https://www.atlascloud.ai/?utm_source=github&utm_medium=link&utm_campaign=quantdinger), [Amazon Web Services](https://aws.amazon.com/), [OpenAI](https://openai.com/)에 감사드립니다.
-
-<sub>OpenAI와 그 로고는 OpenAI의 상표입니다. 지원에 대한 감사 표시이며 제품 인증이나 보증을 의미하지 않습니다.</sub>
 
 <a id="acknowledgements"></a>
 

@@ -1,4 +1,4 @@
-<!-- README source: sha256:390a9766a5740b7bc71786580f19c1adc6ba03762c7d0eac4741d7bfcef44021 -->
+<!-- README source: sha256:bb842521d9b20cdcff9f4204fff017f48f4dc214f381148866a5d21f3be71f18 -->
 
 <div align="center">
   <a href="https://github.com/OpenByteInc/QuantDinger">
@@ -52,6 +52,66 @@
     <img src="docs/badges/docker-compose.svg" alt="Docker Compose">
   </p>
 </div>
+
+<a id="sponsors"></a>
+
+## Sponsors
+
+<table>
+  <tr>
+    <td align="center" width="33.33%">
+      <a href="https://www.atlascloud.ai/?utm_source=github&utm_medium=link&utm_campaign=quantdinger">
+        <picture>
+          <source media="(prefers-color-scheme: dark)" srcset="https://www.atlascloud.ai/logo-white.svg">
+          <img src="https://www.atlascloud.ai/logo.svg" alt="Atlas Cloud" width="176" align="middle">
+        </picture>
+      </a>
+      <br><br>
+      <strong>Atlas Cloud</strong>
+      <br>
+      <sub>Inférence IA</sub>
+    </td>
+    <td align="center" width="33.33%">
+      <a href="https://aws.amazon.com/marketplace/pp/prodview-ywy4zb5wnsari">
+        <picture>
+          <source media="(prefers-color-scheme: dark)" srcset="https://a0.awsstatic.com/libra-css/images/logos/aws_smile-header-desktop-en-white_59x35.png">
+          <img src="https://upload.wikimedia.org/wikipedia/commons/9/93/Amazon_Web_Services_Logo.svg" alt="Amazon Web Services" width="72" align="middle">
+        </picture>
+      </a>
+      <br><br>
+      <strong>Amazon Web Services</strong>
+      <br>
+      <sub>Infrastructure cloud</sub>
+    </td>
+    <td align="center" width="33.33%">
+      <a href="https://openai.com/">
+        <picture>
+          <source media="(prefers-color-scheme: dark)" srcset="docs/badges/openai-wordmark-white.svg">
+          <img src="docs/badges/openai-wordmark-black.svg" alt="OpenAI" width="220" align="middle">
+        </picture>
+      </a>
+      <br><br>
+      <strong>OpenAI</strong>
+      <br>
+      <sub>Outils de développement open source</sub>
+    </td>
+  </tr>
+</table>
+
+<p>
+  <a href="https://www.nvidia.com/en-us/startups/" title="Open Byte Inc. has joined NVIDIA Inception">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="docs/badges/nvidia-inception-member-dark.png">
+      <img src="docs/badges/nvidia-inception-member.png" alt="NVIDIA Inception Program" width="64" align="middle">
+    </picture>
+  </a>
+  &nbsp;&nbsp;
+  <strong>NVIDIA Inception</strong>
+</p>
+
+Merci à [Atlas Cloud](https://www.atlascloud.ai/?utm_source=github&utm_medium=link&utm_campaign=quantdinger), [Amazon Web Services](https://aws.amazon.com/) et [OpenAI](https://openai.com/).
+
+<sub>OpenAI et son logo sont des marques d’OpenAI. Leur présence remercie le soutien reçu, sans certification ni approbation du produit.</sub>
 
 [Démarrage rapide](#quick-start) · [Présentation](#overview) · [Démonstration](#watch-quantdinger-in-action) · [Agents IA et MCP](#ai-agents-and-mcp) · [Documentation](#documentation) · [Communauté et assistance](#community-and-support) · [Architecture](#architecture)
 
@@ -436,66 +496,6 @@ QuantDinger vise la recherche, l’enseignement et le trading conformes à la lo
 </p>
 
 [Site](https://www.quantdinger.com) · [Contribuer](CONTRIBUTING.md) · [Feuille de route](ROADMAP.md) · [Contributeurs](CONTRIBUTORS.md) · [Signaler un problème](https://github.com/OpenByteInc/QuantDinger/issues) · [Contacter le support](mailto:support@quantdinger.com)
-
-<a id="sponsors"></a>
-
-## Sponsors
-
-<table>
-  <tr>
-    <td align="center" width="33.33%">
-      <a href="https://www.atlascloud.ai/?utm_source=github&utm_medium=link&utm_campaign=quantdinger">
-        <picture>
-          <source media="(prefers-color-scheme: dark)" srcset="https://www.atlascloud.ai/logo-white.svg">
-          <img src="https://www.atlascloud.ai/logo.svg" alt="Atlas Cloud" width="176" align="middle">
-        </picture>
-      </a>
-      <br><br>
-      <strong>Atlas Cloud</strong>
-      <br>
-      <sub>Inférence IA</sub>
-    </td>
-    <td align="center" width="33.33%">
-      <a href="https://aws.amazon.com/marketplace/pp/prodview-ywy4zb5wnsari">
-        <picture>
-          <source media="(prefers-color-scheme: dark)" srcset="https://a0.awsstatic.com/libra-css/images/logos/aws_smile-header-desktop-en-white_59x35.png">
-          <img src="https://upload.wikimedia.org/wikipedia/commons/9/93/Amazon_Web_Services_Logo.svg" alt="Amazon Web Services" width="72" align="middle">
-        </picture>
-      </a>
-      <br><br>
-      <strong>Amazon Web Services</strong>
-      <br>
-      <sub>Infrastructure cloud</sub>
-    </td>
-    <td align="center" width="33.33%">
-      <a href="https://openai.com/">
-        <picture>
-          <source media="(prefers-color-scheme: dark)" srcset="docs/badges/openai-wordmark-white.svg">
-          <img src="docs/badges/openai-wordmark-black.svg" alt="OpenAI" width="220" align="middle">
-        </picture>
-      </a>
-      <br><br>
-      <strong>OpenAI</strong>
-      <br>
-      <sub>Outils de développement open source</sub>
-    </td>
-  </tr>
-</table>
-
-<p>
-  <a href="https://www.nvidia.com/en-us/startups/" title="Open Byte Inc. has joined NVIDIA Inception">
-    <picture>
-      <source media="(prefers-color-scheme: dark)" srcset="docs/badges/nvidia-inception-member-dark.png">
-      <img src="docs/badges/nvidia-inception-member.png" alt="NVIDIA Inception Program" width="64" align="middle">
-    </picture>
-  </a>
-  &nbsp;&nbsp;
-  <strong>NVIDIA Inception</strong>
-</p>
-
-Merci à [Atlas Cloud](https://www.atlascloud.ai/?utm_source=github&utm_medium=link&utm_campaign=quantdinger), [Amazon Web Services](https://aws.amazon.com/) et [OpenAI](https://openai.com/).
-
-<sub>OpenAI et son logo sont des marques d’OpenAI. Leur présence remercie le soutien reçu, sans certification ni approbation du produit.</sub>
 
 <a id="acknowledgements"></a>
 
