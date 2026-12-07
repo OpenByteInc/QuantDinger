@@ -1,4 +1,4 @@
-<!-- README source: sha256:0798bbae1a9a7ebd3bf154cc016eaaa2ff93cfe87ec65ab15aafd988425273d3 -->
+<!-- README source: sha256:807350319444f29155e3ce7ee143402cfe0a484c83d92e28b168f4f0dca04db3 -->
 
 <div align="center">
   <a href="https://github.com/OpenByteInc/QuantDinger">
@@ -111,10 +111,6 @@
   <strong>NVIDIA Inception</strong>
 </p>
 
-<p align="center"><a href="https://www.atlascloud.ai/?utm_source=github&utm_medium=link&utm_campaign=quantdinger">Atlas Cloud</a>, <a href="https://aws.amazon.com/">Amazon Web Services</a>, <a href="https://openai.com/">OpenAI</a>에 감사드립니다.</p>
-
-<p align="center"><sub>OpenAI와 그 로고는 OpenAI의 상표입니다. 지원에 대한 감사 표시이며 제품 인증이나 보증을 의미하지 않습니다.</sub></p>
-
 </div>
 
 [빠른 시작](#quick-start) · [개요](#overview) · [제품 데모](#watch-quantdinger-in-action) · [AI 에이전트와 MCP](#ai-agents-and-mcp) · [문서](#documentation) · [커뮤니티와 지원](#community-and-support) · [아키텍처](#architecture)
@@ -125,7 +121,7 @@
 
 [설치 개요](docs/getting-started/INSTALLATION.md)에서 사용할 플랫폼을 선택하세요.
 
-### 옵션 A – 사전 빌드 이미지
+### 옵션 1: 사전 빌드 이미지
 
 Docker와 Compose v2를 설치합니다. Linux 또는 macOS에서 다음을 실행합니다.
 
@@ -152,7 +148,7 @@ docker compose exec -u 10001:10001 -T backend \
   sh -c 'test -w /app/.env && echo writable=yes || echo writable=no'
 ```
 
-### 옵션 B – 소스에서 시작
+### 옵션 2: 소스에서 배포
 
 ```bash
 git clone https://github.com/OpenByteInc/QuantDinger.git
@@ -175,7 +171,7 @@ docker compose ps
 
 [Windows](docs/deployment/WINDOWS_INSTALLATION.md), [Linux와 macOS](docs/deployment/LINUX_MACOS_INSTALLATION.md), [클라우드](docs/deployment/CLOUD_DEPLOYMENT_EN.md), [SaaS](docs/deployment/SAAS_DEPLOYMENT.md), [모바일](docs/deployment/MOBILE_CLIENT_DEPLOYMENT.md) 가이드가 있습니다. [초기 설정](docs/getting-started/POST_INSTALL_SETUP.md), [FAQ](docs/deployment/INSTALLATION_FAQ.md), [문제 해결](docs/deployment/INSTALL_TROUBLESHOOTING.md), [30분 빠른 시작](docs/getting-started/QUICKSTART_30_MINUTES.md)으로 진행하세요. 운영에는 [구성](docs/deployment/CONFIGURATION_REFERENCE.md), [백업과 복구](docs/deployment/BACKUP_RESTORE_MIGRATION.md), [업그레이드와 롤백](docs/deployment/UPGRADE_ROLLBACK.md)을 참고하세요.
 
-### AWS Marketplace 배포
+### 옵션 3: AWS Marketplace 배포
 
 <p align="center">
   <a href="https://aws.amazon.com/marketplace/pp/prodview-ywy4zb5wnsari"><img src="https://img.shields.io/badge/AWS%20Marketplace-Deploy%20QuantDinger-FF9900?style=for-the-badge&logo=amazonaws&logoColor=white" alt="Deploy QuantDinger from AWS Marketplace"></a>

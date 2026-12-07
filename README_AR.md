@@ -1,4 +1,4 @@
-<!-- README source: sha256:0798bbae1a9a7ebd3bf154cc016eaaa2ff93cfe87ec65ab15aafd988425273d3 -->
+<!-- README source: sha256:807350319444f29155e3ce7ee143402cfe0a484c83d92e28b168f4f0dca04db3 -->
 
 <div align="center">
   <a href="https://github.com/OpenByteInc/QuantDinger">
@@ -111,10 +111,6 @@
   <strong>NVIDIA Inception</strong>
 </p>
 
-<p align="center">شكرًا لـ <a href="https://www.atlascloud.ai/?utm_source=github&utm_medium=link&utm_campaign=quantdinger">Atlas Cloud</a> و<a href="https://aws.amazon.com/">Amazon Web Services</a> و<a href="https://openai.com/">OpenAI</a>.</p>
-
-<p align="center"><sub>OpenAI وشعارها علامتان تجاريتان لـ OpenAI. الإشارة تقدير للدعم وليست شهادة أو تزكية للمنتج.</sub></p>
-
 </div>
 
 [البدء السريع](#quick-start) · [نظرة عامة](#overview) · [عرض المنتج](#watch-quantdinger-in-action) · [وكلاء الذكاء الاصطناعي وMCP](#ai-agents-and-mcp) · [التوثيق](#documentation) · [المجتمع والدعم](#community-and-support) · [البنية](#architecture)
@@ -125,7 +121,7 @@
 
 اختر المنصة من [نظرة عامة على التثبيت](docs/getting-started/INSTALLATION.md).
 
-### الخيار أ – صور جاهزة
+### الخيار 1: صور جاهزة
 
 ثبّت Docker مع Compose v2. على Linux أو macOS شغّل الأمر التالي.
 
@@ -152,7 +148,7 @@ docker compose exec -u 10001:10001 -T backend \
   sh -c 'test -w /app/.env && echo writable=yes || echo writable=no'
 ```
 
-### الخيار ب – التشغيل من المصدر
+### الخيار 2: النشر من الشيفرة المصدرية
 
 ```bash
 git clone https://github.com/OpenByteInc/QuantDinger.git
@@ -175,7 +171,7 @@ docker compose ps
 
 أدلة [Windows](docs/deployment/WINDOWS_INSTALLATION.md) و[Linux وmacOS](docs/deployment/LINUX_MACOS_INSTALLATION.md) و[السحابة](docs/deployment/CLOUD_DEPLOYMENT_EN.md) و[SaaS](docs/deployment/SAAS_DEPLOYMENT.md) و[الهاتف](docs/deployment/MOBILE_CLIENT_DEPLOYMENT.md). راجع [الإعداد الأولي](docs/getting-started/POST_INSTALL_SETUP.md) و[الأسئلة الشائعة](docs/deployment/INSTALLATION_FAQ.md) و[حل المشكلات](docs/deployment/INSTALL_TROUBLESHOOTING.md) و[بداية في 30 دقيقة](docs/getting-started/QUICKSTART_30_MINUTES.md) و[مرجع الإعدادات](docs/deployment/CONFIGURATION_REFERENCE.md) و[النسخ والاستعادة](docs/deployment/BACKUP_RESTORE_MIGRATION.md) و[الترقية والتراجع](docs/deployment/UPGRADE_ROLLBACK.md).
 
-### النشر عبر AWS Marketplace
+### الخيار 3: النشر عبر AWS Marketplace
 
 <p align="center">
   <a href="https://aws.amazon.com/marketplace/pp/prodview-ywy4zb5wnsari"><img src="https://img.shields.io/badge/AWS%20Marketplace-Deploy%20QuantDinger-FF9900?style=for-the-badge&logo=amazonaws&logoColor=white" alt="Deploy QuantDinger from AWS Marketplace"></a>

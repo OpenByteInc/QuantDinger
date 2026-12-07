@@ -1,4 +1,4 @@
-<!-- README source: sha256:0798bbae1a9a7ebd3bf154cc016eaaa2ff93cfe87ec65ab15aafd988425273d3 -->
+<!-- README source: sha256:807350319444f29155e3ce7ee143402cfe0a484c83d92e28b168f4f0dca04db3 -->
 
 <div align="center">
   <a href="https://github.com/OpenByteInc/QuantDinger">
@@ -111,10 +111,6 @@
   <strong>NVIDIA Inception</strong>
 </p>
 
-<p align="center"><a href="https://www.atlascloud.ai/?utm_source=github&utm_medium=link&utm_campaign=quantdinger">Atlas Cloud</a>、<a href="https://aws.amazon.com/">Amazon Web Services</a>、<a href="https://openai.com/">OpenAI</a> に感謝します。</p>
-
-<p align="center"><sub>OpenAI とそのロゴは OpenAI の商標です。支援への謝辞であり、製品の認証や推奨を意味しません。</sub></p>
-
 </div>
 
 [クイックスタート](#quick-start) · [概要](#overview) · [製品デモ](#watch-quantdinger-in-action) · [AI エージェントと MCP](#ai-agents-and-mcp) · [ドキュメント](#documentation) · [コミュニティとサポート](#community-and-support) · [アーキテクチャ](#architecture)
@@ -125,7 +121,7 @@
 
 環境に合った方法を[インストールガイド](docs/getting-started/INSTALLATION.md)から選びます。
 
-### 方法 A – ビルド済みイメージ
+### 方法 1：ビルド済みイメージ
 
 Docker と Compose v2 を準備します。Linux または macOS では以下を実行します。
 
@@ -152,7 +148,7 @@ docker compose exec -u 10001:10001 -T backend \
   sh -c 'test -w /app/.env && echo writable=yes || echo writable=no'
 ```
 
-### 方法 B – ソースからの起動
+### 方法 2：ソースからのデプロイ
 
 ```bash
 git clone https://github.com/OpenByteInc/QuantDinger.git
@@ -175,7 +171,7 @@ docker compose ps
 
 [Windows](docs/deployment/WINDOWS_INSTALLATION.md)、[Linux と macOS](docs/deployment/LINUX_MACOS_INSTALLATION.md)、[クラウド](docs/deployment/CLOUD_DEPLOYMENT_EN.md)、[SaaS](docs/deployment/SAAS_DEPLOYMENT.md)、[モバイル](docs/deployment/MOBILE_CLIENT_DEPLOYMENT.md)の手順があります。[初期設定](docs/getting-started/POST_INSTALL_SETUP.md)、[FAQ](docs/deployment/INSTALLATION_FAQ.md)、[トラブル対処](docs/deployment/INSTALL_TROUBLESHOOTING.md)、[30 分クイックスタート](docs/getting-started/QUICKSTART_30_MINUTES.md)へ進めます。運用には[設定リファレンス](docs/deployment/CONFIGURATION_REFERENCE.md)、[バックアップと復元](docs/deployment/BACKUP_RESTORE_MIGRATION.md)、[更新とロールバック](docs/deployment/UPGRADE_ROLLBACK.md)を参照してください。
 
-### AWS Marketplace へのデプロイ
+### 方法 3：AWS Marketplace へのデプロイ
 
 <p align="center">
   <a href="https://aws.amazon.com/marketplace/pp/prodview-ywy4zb5wnsari"><img src="https://img.shields.io/badge/AWS%20Marketplace-Deploy%20QuantDinger-FF9900?style=for-the-badge&logo=amazonaws&logoColor=white" alt="Deploy QuantDinger from AWS Marketplace"></a>

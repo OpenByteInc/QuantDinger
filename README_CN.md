@@ -1,4 +1,4 @@
-<!-- README source: sha256:0798bbae1a9a7ebd3bf154cc016eaaa2ff93cfe87ec65ab15aafd988425273d3 -->
+<!-- README source: sha256:807350319444f29155e3ce7ee143402cfe0a484c83d92e28b168f4f0dca04db3 -->
 
 <div align="center">
   <a href="https://github.com/OpenByteInc/QuantDinger">
@@ -111,12 +111,6 @@
   <strong>NVIDIA Inception</strong>
 </p>
 
-<p align="center">感谢 <a href="https://www.atlascloud.ai/?utm_source=github&utm_medium=link&utm_campaign=quantdinger">Atlas Cloud</a>
-支持 AI 模型推理，感谢 <a href="https://aws.amazon.com/">Amazon Web Services</a> 提供云基础设施支持，
-也感谢 <a href="https://openai.com/">OpenAI</a> 提供开源开发工具支持，帮助 QuantDinger 服务社区。</p>
-
-<p align="center"><sub>OpenAI 与 OpenAI Logo 是 OpenAI 的商标。此处展示用于说明项目与工具支持，不代表 OpenAI 对 QuantDinger 的产品认证或背书。</sub></p>
-
 </div>
 
 [快速开始](#quick-start) · [产品概览](#overview) · [产品演示](#watch-quantdinger-in-action) · [AI Agent 与 MCP](#ai-agents-and-mcp) · [文档](#documentation) · [社区与支持](#community-and-support) · [系统架构](#architecture)
@@ -129,7 +123,7 @@
 [安装与部署总览](docs/getting-started/INSTALLATION_CN.md)。每条路径都包含安装、验证、升级、
 部署后设置和常见问题。
 
-### 方案 A：预构建镜像
+### 方式 1：使用预构建镜像
 
 前置要求：安装支持 Compose v2 的 Docker。无需安装 Node.js 或本地 Python 环境。
 
@@ -170,7 +164,7 @@ docker compose exec -u 10001:10001 -T backend \
 有关旧镜像恢复和 rootless/NFS 说明，请参阅[英文指南](docs/deployment/ADMIN_AND_SETTINGS_TROUBLESHOOTING_EN.md)
 或[中文指南](docs/deployment/ADMIN_AND_SETTINGS_TROUBLESHOOTING_CN.md)。
 
-### 方案 B：检出源码
+### 方式 2：从源码部署
 
 ```bash
 git clone https://github.com/OpenByteInc/QuantDinger.git
@@ -209,7 +203,7 @@ docker compose ps
 [备份、恢复与迁移](docs/deployment/BACKUP_RESTORE_MIGRATION_CN.md)以及
 [升级与回滚](docs/deployment/UPGRADE_ROLLBACK_CN.md)。
 
-### 通过 AWS Marketplace 部署到云端
+### 方式 3：通过 AWS Marketplace 部署
 
 <p align="center">
   <a href="https://aws.amazon.com/marketplace/pp/prodview-ywy4zb5wnsari"><img src="https://img.shields.io/badge/AWS%20Marketplace-Deploy%20QuantDinger-FF9900?style=for-the-badge&logo=amazonaws&logoColor=white" alt="通过 AWS Marketplace 部署 QuantDinger"></a>

@@ -109,13 +109,6 @@
   <strong>NVIDIA Inception</strong>
 </p>
 
-<p align="center">We are grateful to <a href="https://www.atlascloud.ai/?utm_source=github&utm_medium=link&utm_campaign=quantdinger">Atlas Cloud</a> for supporting AI
-model inference, to <a href="https://aws.amazon.com/">Amazon Web Services</a> for cloud
-infrastructure support, and to <a href="https://openai.com/">OpenAI</a> for open-source
-development tooling support that helps QuantDinger serve its community.</p>
-
-<p align="center"><sub>OpenAI and the OpenAI logo are trademarks of OpenAI. Their inclusion acknowledges program and tooling support and does not imply product certification or endorsement.</sub></p>
-
 </div>
 
 [Quick start](#quick-start) · [Overview](#overview) · [Product tour](#watch-quantdinger-in-action) · [AI agents and MCP](#ai-agents-and-mcp) · [Documentation](#documentation) · [Community and support](#community-and-support) · [Architecture](#architecture)
@@ -129,7 +122,7 @@ or a mobile client, start with the
 [installation and deployment overview](docs/getting-started/INSTALLATION.md).
 Each path covers installation, verification, upgrades, post-install setup, and troubleshooting.
 
-### Option A: prebuilt images
+### Option 1: Prebuilt images
 
 Prerequisites: Docker with Compose v2. Node.js and a local Python environment are
 not required.
@@ -175,7 +168,7 @@ recreate the services instead of saving it from the Settings UI. See the
 [中文指南](docs/deployment/ADMIN_AND_SETTINGS_TROUBLESHOOTING_CN.md) for
 legacy-image recovery and rootless/NFS notes.
 
-### Option B: source checkout
+### Option 2: Deploy from source
 
 ```bash
 git clone https://github.com/OpenByteInc/QuantDinger.git
@@ -218,7 +211,7 @@ administrators should also read the
 [backup, restore, and migration guide](docs/deployment/BACKUP_RESTORE_MIGRATION.md),
 and [upgrade and rollback guide](docs/deployment/UPGRADE_ROLLBACK.md).
 
-### Cloud deployment on AWS Marketplace
+### Option 3: Deploy on AWS Marketplace
 
 <p align="center">
   <a href="https://aws.amazon.com/marketplace/pp/prodview-ywy4zb5wnsari"><img src="https://img.shields.io/badge/AWS%20Marketplace-Deploy%20QuantDinger-FF9900?style=for-the-badge&logo=amazonaws&logoColor=white" alt="Deploy QuantDinger from AWS Marketplace"></a>

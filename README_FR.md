@@ -1,4 +1,4 @@
-<!-- README source: sha256:0798bbae1a9a7ebd3bf154cc016eaaa2ff93cfe87ec65ab15aafd988425273d3 -->
+<!-- README source: sha256:807350319444f29155e3ce7ee143402cfe0a484c83d92e28b168f4f0dca04db3 -->
 
 <div align="center">
   <a href="https://github.com/OpenByteInc/QuantDinger">
@@ -111,10 +111,6 @@
   <strong>NVIDIA Inception</strong>
 </p>
 
-<p align="center">Merci à <a href="https://www.atlascloud.ai/?utm_source=github&utm_medium=link&utm_campaign=quantdinger">Atlas Cloud</a>, <a href="https://aws.amazon.com/">Amazon Web Services</a> et <a href="https://openai.com/">OpenAI</a>.</p>
-
-<p align="center"><sub>OpenAI et son logo sont des marques d’OpenAI. Leur présence remercie le soutien reçu, sans certification ni approbation du produit.</sub></p>
-
 </div>
 
 [Démarrage rapide](#quick-start) · [Présentation](#overview) · [Démonstration](#watch-quantdinger-in-action) · [Agents IA et MCP](#ai-agents-and-mcp) · [Documentation](#documentation) · [Communauté et assistance](#community-and-support) · [Architecture](#architecture)
@@ -125,7 +121,7 @@
 
 Choisissez votre plateforme dans le [guide d’installation](docs/getting-started/INSTALLATION.md).
 
-### Option A – Images prêtes à l’emploi
+### Option 1 : Images prêtes à l’emploi
 
 Installez Docker avec Compose v2. Pour Linux ou macOS, exécutez cette commande.
 
@@ -152,7 +148,7 @@ docker compose exec -u 10001:10001 -T backend \
   sh -c 'test -w /app/.env && echo writable=yes || echo writable=no'
 ```
 
-### Option B – Installation depuis les sources
+### Option 2 : Déploiement depuis les sources
 
 ```bash
 git clone https://github.com/OpenByteInc/QuantDinger.git
@@ -175,7 +171,7 @@ docker compose ps
 
 Voir [Windows](docs/deployment/WINDOWS_INSTALLATION.md), [Linux et macOS](docs/deployment/LINUX_MACOS_INSTALLATION.md), [cloud](docs/deployment/CLOUD_DEPLOYMENT_EN.md), [SaaS](docs/deployment/SAAS_DEPLOYMENT.md) et [mobile](docs/deployment/MOBILE_CLIENT_DEPLOYMENT.md), puis la [configuration initiale](docs/getting-started/POST_INSTALL_SETUP.md), la [FAQ](docs/deployment/INSTALLATION_FAQ.md), le [dépannage](docs/deployment/INSTALL_TROUBLESHOOTING.md) et le [guide en 30 minutes](docs/getting-started/QUICKSTART_30_MINUTES.md). Pour l’exploitation, consultez la [référence de configuration](docs/deployment/CONFIGURATION_REFERENCE.md), les [sauvegardes et restaurations](docs/deployment/BACKUP_RESTORE_MIGRATION.md) et la [procédure de mise à niveau](docs/deployment/UPGRADE_ROLLBACK.md).
 
-### Déploiement sur AWS Marketplace
+### Option 3 : Déploiement sur AWS Marketplace
 
 <p align="center">
   <a href="https://aws.amazon.com/marketplace/pp/prodview-ywy4zb5wnsari"><img src="https://img.shields.io/badge/AWS%20Marketplace-Deploy%20QuantDinger-FF9900?style=for-the-badge&logo=amazonaws&logoColor=white" alt="Deploy QuantDinger from AWS Marketplace"></a>

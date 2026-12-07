@@ -1,4 +1,4 @@
-<!-- README source: sha256:0798bbae1a9a7ebd3bf154cc016eaaa2ff93cfe87ec65ab15aafd988425273d3 -->
+<!-- README source: sha256:807350319444f29155e3ce7ee143402cfe0a484c83d92e28b168f4f0dca04db3 -->
 
 <div align="center">
   <a href="https://github.com/OpenByteInc/QuantDinger">
@@ -111,12 +111,6 @@
   <strong>NVIDIA Inception</strong>
 </p>
 
-<p align="center">感謝 <a href="https://www.atlascloud.ai/?utm_source=github&utm_medium=link&utm_campaign=quantdinger">Atlas Cloud</a>
-支持 AI 模型推理，感謝 <a href="https://aws.amazon.com/">Amazon Web Services</a> 提供云基礎設施支持，
-也感謝 <a href="https://openai.com/">OpenAI</a> 提供開源開發工具支持，幫助 QuantDinger 服務社區。</p>
-
-<p align="center"><sub>OpenAI 與 OpenAI Logo 是 OpenAI 的商標。此處展示用于說明專案與工具支持，不代表 OpenAI 對 QuantDinger 的產品認證或背書。</sub></p>
-
 </div>
 
 [快速開始](#quick-start) · [產品概覽](#overview) · [產品演示](#watch-quantdinger-in-action) · [AI Agent 與 MCP](#ai-agents-and-mcp) · [文件](#documentation) · [社區與支持](#community-and-support) · [系統架構](#architecture)
@@ -129,7 +123,7 @@
 [安裝與部署總覽](docs/getting-started/INSTALLATION_CN.md)。每條路徑都包含安裝、驗證、升級、
 部署后設置和常見問題。
 
-### 方案 A：預構建鏡像
+### 方式 1：使用預先建置的映像檔
 
 前置要求：安裝支持 Compose v2 的 Docker。無需安裝 Node.js 或本地 Python 環境。
 
@@ -170,7 +164,7 @@ docker compose exec -u 10001:10001 -T backend \
 有關舊鏡像恢復和 rootless/NFS 說明，請參閱[英文指南](docs/deployment/ADMIN_AND_SETTINGS_TROUBLESHOOTING_EN.md)
 或[中文指南](docs/deployment/ADMIN_AND_SETTINGS_TROUBLESHOOTING_CN.md)。
 
-### 方案 B：檢出源碼
+### 方式 2：從原始碼部署
 
 ```bash
 git clone https://github.com/OpenByteInc/QuantDinger.git
@@ -209,7 +203,7 @@ docker compose ps
 [備份、恢復與遷移](docs/deployment/BACKUP_RESTORE_MIGRATION_CN.md)以及
 [升級與回滾](docs/deployment/UPGRADE_ROLLBACK_CN.md)。
 
-### 通過 AWS Marketplace 部署到云端
+### 方式 3：透過 AWS Marketplace 部署
 
 <p align="center">
   <a href="https://aws.amazon.com/marketplace/pp/prodview-ywy4zb5wnsari"><img src="https://img.shields.io/badge/AWS%20Marketplace-Deploy%20QuantDinger-FF9900?style=for-the-badge&logo=amazonaws&logoColor=white" alt="通過 AWS Marketplace 部署 QuantDinger"></a>
