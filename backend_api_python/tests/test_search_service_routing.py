@@ -1,5 +1,4 @@
 from types import SimpleNamespace
-from pathlib import Path
 
 from app.services import search as search_module
 from app.services.search_models import SearchResponse, SearchResult
@@ -25,9 +24,13 @@ def _set_search_env(monkeypatch, **overrides):
 
 
 def test_settings_schema_exposes_only_supported_search_providers():
-    source = (Path(__file__).resolve().parents[1] / "app" / "routes" / "settings.py").read_text(encoding="utf-8")
-    assert "'options': ['tavily', 'searxng', 'gdelt', 'serpapi', 'google', 'duckduckgo', 'none']" in source
-    assert "SEARCH_BING_API_KEY" not in source
+    from app.services.settings.schema import CONFIG_SCHEMA
+
+    fields = {item['key']: item for group in CONFIG_SCHEMA.values() for item in group['items']}
+    assert fields['SEARCH_PROVIDER']['options'] == [
+        'tavily', 'searxng', 'gdelt', 'serpapi', 'google', 'duckduckgo', 'none',
+    ]
+    assert 'SEARCH_BING_API_KEY' not in fields
 
 
 def test_selected_provider_runs_first_then_registered_fallbacks(monkeypatch):

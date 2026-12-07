@@ -101,26 +101,40 @@ def test_json_fences_are_accepted(opening):
     assert service.parse_factor_candidate(opening + '\n' + candidate() + '\n```')["name"]
 
 
-def test_billing_uses_strategy_tariff_once_and_configured_model(compact_prompt):
+def test_model_calls_own_billing_and_use_configured_model(compact_prompt):
     llm, billing = LLM(), Billing()
     result = service.generate_factor_candidate(7, {"prompt": "momentum", "locale": "ja-JP", "user_id": 99, "feature": "free"}, llm=llm, billing=billing)
-    assert len(billing.calls) == 1
-    assert billing.calls[0]["user_id"] == 7
-    assert billing.calls[0]["feature"] == "ai_code_gen"
-    assert billing.calls[0]["reference_id"].startswith("factor_generate_7_")
+    assert not billing.calls
     assert llm.calls[0]["model"] == "configured-code-model"
     assert llm.calls[0]["use_json_mode"] is True
     assert json.loads(llm.calls[0]["messages"][1]["content"])["locale"] == "ja-JP"
-    assert result["billing"] == {"feature": "ai_code_gen", "credits_charged": 30, "remaining_credits": 70}
+    assert result["billing"] == {"feature": "ai_code_gen", "unit": "million_tokens", "remaining_credits": 70}
     assert "id" not in result["candidate"]
 
 
-def test_one_repair_is_not_billed_again(compact_prompt):
+def test_repair_uses_second_model_call_without_fixed_fee(compact_prompt):
     llm, billing = LLM(candidate(expression="momentum(20)"), candidate()), Billing()
     result = service.generate_factor_candidate(7, {"prompt": "momentum"}, llm=llm, billing=billing)
     assert result["candidate"]["validation"]["warmupBars"] == 21
     assert len(llm.calls) == 2
-    assert len(billing.calls) == 1
+    assert not billing.calls
+
+
+@pytest.mark.parametrize('fail', [False, True])
+def test_balance_is_refreshed_after_all_model_calls(compact_prompt, fail):
+    model = LLM(RuntimeError('unavailable')) if fail else LLM()
+    billing = Billing()
+    def balance(user_id):
+        assert model.calls
+        return 68.123456
+    billing.get_user_credits = balance
+    if fail:
+        with pytest.raises(service.FactorGenerationError) as error:
+            service.generate_factor_candidate(7, {'prompt': 'idea'}, llm=model, billing=billing)
+        result = error.value.data
+    else:
+        result = service.generate_factor_candidate(7, {'prompt': 'idea'}, llm=model, billing=billing)
+    assert result['billing']['remaining_credits'] == 68.123456
 
 
 @pytest.mark.parametrize("responses,code,attempts", [
@@ -128,14 +142,14 @@ def test_one_repair_is_not_billed_again(compact_prompt):
     (('{"unsupported":true}',), "factor.aiUnsupported", 1),
     ((RuntimeError("private provider secret"),), "factor.aiFailed", 1),
 ])
-def test_failure_keeps_strategy_charge_semantics_and_returns_balance(compact_prompt, responses, code, attempts):
+def test_failure_has_no_fixed_fee_and_returns_billing_mode(compact_prompt, responses, code, attempts):
     llm, billing = LLM(*responses), Billing()
     with pytest.raises(service.FactorGenerationError) as error:
         service.generate_factor_candidate(7, {"prompt": "idea"}, llm=llm, billing=billing)
     assert error.value.code == code
-    assert error.value.data["billing"]["credits_charged"] == 30
+    assert error.value.data["billing"]["unit"] == "million_tokens"
     assert len(llm.calls) == attempts
-    assert len(billing.calls) == 1
+    assert not billing.calls
     assert "secret" not in str(error.value)
 
 
@@ -157,16 +171,17 @@ def test_unconfigured_ai_not_billed(compact_prompt):
 
 @pytest.mark.parametrize("status,code", [("insufficient_credits:2:30", "factor.aiInsufficientCredits"), ("error:database", "factor.aiBillingUnavailable")])
 def test_failed_billing_never_calls_model(compact_prompt, status, code):
-    llm = LLM()
+    from app.services.ai_token_pricing import MeteringError
+    llm = LLM(MeteringError("insufficient_credits" if status.startswith("insufficient") else "meter_unavailable"))
     with pytest.raises(service.FactorGenerationError, match=code):
         service.generate_factor_candidate(7, {"prompt": "idea"}, llm=llm, billing=Billing(status))
-    assert not llm.calls
+    assert len(llm.calls) == 1
 
 
 @pytest.mark.parametrize("status", ["billing_disabled", "free_feature"])
 def test_free_billing_configuration_reports_zero(compact_prompt, status):
     result = service.generate_factor_candidate(7, {"prompt": "idea"}, llm=LLM(), billing=Billing(status))
-    assert result["billing"]["credits_charged"] == 0
+    assert result["billing"]["unit"] == "million_tokens"
 
 
 def test_generation_endpoint_requires_auth_and_uses_authenticated_user(monkeypatch):

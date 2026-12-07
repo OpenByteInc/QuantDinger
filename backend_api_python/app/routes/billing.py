@@ -22,6 +22,37 @@ logger = get_logger(__name__)
 billing_blp = Blueprint("billing", __name__)
 
 
+@billing_blp.route('/ai-models', methods=['GET'])
+@login_required
+def personal_ai_models():
+    from app.services.ai_model_selection import available_models
+    from app.services.ai_reasoning import normalize_reasoning
+    config, channel = available_models()
+    return jsonify({'code': 1, 'msg': 'success', 'data': {
+        'default_model': channel.get('default_model', ''),
+        'billing_enabled': get_billing_service().is_billing_enabled(),
+        'revision': config['revision'],
+        'models': [{'id': m['id'], 'rates': m['rates'],
+                    'reasoning': normalize_reasoning(m.get('reasoning'), channel.get('provider'))}
+                   for m in channel.get('models', [])
+                   if m.get('enabled') and m.get('usage_verified')],
+    }})
+
+
+@billing_blp.route('/ai-usage', methods=['GET'])
+@billing_blp.doc(parameters=[
+    {'in': 'query', 'name': 'page', 'schema': {'type': 'integer', 'minimum': 1, 'default': 1},
+     'description': 'Page number. Supplying either pagination parameter returns items, total, page and page_size; omitting both preserves the legacy latest-50 array.'},
+    {'in': 'query', 'name': 'page_size', 'schema': {'type': 'integer', 'minimum': 1, 'maximum': 100, 'default': 10},
+     'description': 'Records per page, capped at 100. Out-of-range pages resolve to the last available page.'},
+])
+@login_required
+def personal_ai_usage():
+    """List the signed-in user's AI calls; page/page_size opt into full-history pagination."""
+    from app.services.ai_token_admin import usage_statement, usage_pagination_options
+    return jsonify({'code': 1, 'msg': 'success', 'data': usage_statement(int(g.user_id), **usage_pagination_options(request.args))})
+
+
 @billing_blp.route("/plans", methods=["GET"])
 @login_required
 def get_membership_plans():

@@ -62,6 +62,7 @@ class IBKRConfig:
     readonly: bool = False
     account: str = ""  # Leave empty to auto-select first account
     timeout: float = 20.0  # Connection timeout in seconds
+    owner_user_id: Optional[int] = None  # Trusted principal, never loaded from broker JSON.
 
 
 @dataclass
@@ -81,7 +82,7 @@ class IBKRClient:
     Interactive Brokers Trading Client
     
     Usage:
-        config = IBKRConfig(port=7497)  # IB default for TWS Paper
+        config = IBKRConfig(port=7497, owner_user_id=authenticated_user_id)
         client = IBKRClient(config)
         
         if client.connect():
@@ -116,7 +117,7 @@ class IBKRClient:
             True if connected successfully
         """
         try:
-            require_local_desktop_brokers_allowed()
+            self.config.owner_user_id = require_local_desktop_brokers_allowed(self.config.owner_user_id)
         except PermissionError as exc:
             logger.warning("IBKR connection blocked by deployment policy: %s", exc)
             return False
@@ -175,7 +176,7 @@ class IBKRClient:
     
     def _ensure_connected(self):
         """Ensure connection is established."""
-        require_local_desktop_brokers_allowed()
+        require_local_desktop_brokers_allowed(self.config.owner_user_id)
         # Ensure event loop exists (may be called from different threads)
         _ensure_event_loop()
         if not self.connected:
@@ -822,6 +823,7 @@ class IBKRClient:
     
     def get_connection_status(self) -> Dict[str, Any]:
         """Get connection status."""
+        require_local_desktop_brokers_allowed(self.config.owner_user_id)
         return {
             "connected": self.connected,
             "host": self.config.host,

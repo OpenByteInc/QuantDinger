@@ -653,6 +653,12 @@ def disable_mfa():
 
 
 @user_blp.route('/my-credits-log', methods=['GET'])
+@user_blp.doc(parameters=[
+    {'in': 'query', 'name': 'view', 'schema': {'type': 'string', 'enum': ['raw', 'statement'], 'default': 'raw'},
+     'description': 'Statement consolidates complete AI reservations and refunds per call without changing the ledger.'},
+    {'in': 'query', 'name': 'page', 'schema': {'type': 'integer', 'minimum': 1, 'default': 1}},
+    {'in': 'query', 'name': 'page_size', 'schema': {'type': 'integer', 'minimum': 1, 'maximum': 100, 'default': 20}},
+])
 @login_required
 def get_my_credits_log():
     """
@@ -673,12 +679,19 @@ def get_my_credits_log():
         page_size = request.args.get('page_size', 20, type=int)
         page_size = min(100, max(1, page_size))
         
-        result = get_billing_service().get_credits_log(user_id, page, page_size)
+        view = request.args.get('view', 'raw')
+        if view not in ('raw', 'statement'):
+            return jsonify({'code': 0, 'msg': 'invalid_credits_view', 'data': None}), 400
+        if view == 'statement':
+            from app.services.ai_credit_statement import credit_statement
+            result = credit_statement(user_id, page, page_size)
+        else:
+            result = get_billing_service().get_credits_log(user_id, max(1, page), page_size)
         
         return jsonify({'code': 1, 'msg': 'success', 'data': result})
-    except Exception as e:
-        logger.error(f"get_my_credits_log failed: {e}")
-        return jsonify({'code': 0, 'msg': str(e), 'data': None}), 500
+    except Exception:
+        logger.exception('get_my_credits_log failed')
+        return jsonify({'code': 0, 'msg': 'credits_log_unavailable', 'data': None}), 500
 
 
 @user_blp.route('/my-referrals', methods=['GET'])

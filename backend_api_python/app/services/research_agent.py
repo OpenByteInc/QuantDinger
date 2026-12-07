@@ -9,6 +9,7 @@ import json
 import math
 import re
 from concurrent.futures import ThreadPoolExecutor, wait
+from contextvars import copy_context
 from threading import BoundedSemaphore
 from time import monotonic
 from typing import Callable
@@ -76,7 +77,7 @@ def _submit(fn):
         finally:
             _SLOTS.release()
     try:
-        return _POOL.submit(invoke)
+        return _POOL.submit(copy_context().run, invoke)
     except Exception:
         _SLOTS.release()
         raise

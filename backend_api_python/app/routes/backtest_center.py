@@ -6,7 +6,6 @@ import json
 from copy import deepcopy
 from datetime import datetime
 from typing import Any
-from uuid import uuid4
 
 from flask import g, jsonify, request
 
@@ -20,6 +19,7 @@ from app.services.backtest_execution import (
 from app.services.backtest_limits import BacktestRangeLimitError
 from app.services.billing_service import BillingError
 from app.services.backtest_jobs import run_backtest_job
+from app.services.market.record_names import enrich_backtest_names
 from app.services.script_source import get_script_source_service
 from app.services.strategy_v2 import (
     FactorResearchRepository,
@@ -173,6 +173,8 @@ def _public_backtest_job(row: dict[str, Any] | None) -> dict[str, Any] | None:
     progress = row.get("progress")
     if isinstance(result, str):
         result = json.loads(result)
+    if row.get("kind") == "backtest":
+        result = enrich_backtest_names(result)
     if isinstance(progress, str):
         progress = json.loads(progress)
     request_payload = row.get("request") or {}
@@ -322,76 +324,13 @@ def _prepare_factor_research_job(payload: dict[str, Any], user_id: int) -> dict[
     return prepared
 
 
-def _run_factor_research_job(payload: dict[str, Any], on_progress=None) -> dict[str, Any]:
-    user_id = int(payload["__user_id"])
-    start_raw = str(payload.get("startDate") or "").strip()
-    end_raw = str(payload.get("endDate") or "").strip()
-    factor_id = str(payload.get("factorId") or "momentum_20")
-    factor_params = payload.get("factorParams") if isinstance(payload.get("factorParams"), dict) else {}
-    groups = max(2, min(10, int(payload.get("groups") or 5)))
-    holding_period = max(1, int(payload.get("holdingPeriod") or 5))
-    commission = parse_rate(payload.get("commission"), default=default_commission_if_missing(None))
-    slippage = parse_rate(payload.get("slippage"), default=default_slippage_if_missing(None))
-    neutralize_industry = bool(payload.get("neutralizeIndustry", False))
-    universe_id = _positive_int(payload.get("universeId"))
-    source_id = _positive_int(payload.get("sourceId"))
-    source_name = str(payload.get("sourceName") or "")
-    code = str(payload.get("code") or "")
-    if on_progress:
-        on_progress({"phase": "factor_research"})
-    if universe_id:
-        result = get_strategy_backtest_service().research_universe_factor(
-            user_id=user_id,
-            universe_id=universe_id,
-            frequency=str(payload.get("frequency") or "1d"),
-            start_date=datetime.strptime(start_raw, "%Y-%m-%d"),
-            end_date=datetime.strptime(end_raw, "%Y-%m-%d").replace(hour=23, minute=59, second=59),
-            factor_id=factor_id,
-            factor_params=factor_params,
-            groups=groups,
-            holding_period=holding_period,
-            commission=commission,
-            slippage=slippage,
-            neutralize_industry=neutralize_industry,
-        )
-    else:
-        result = get_strategy_backtest_service().research_factor(
-            user_id=user_id,
-            code=code,
-            start_date=datetime.strptime(start_raw, "%Y-%m-%d"),
-            end_date=datetime.strptime(end_raw, "%Y-%m-%d").replace(hour=23, minute=59, second=59),
-            factor_id=factor_id,
-            factor_params=factor_params,
-            groups=groups,
-            holding_period=holding_period,
-            commission=commission,
-            slippage=slippage,
-            neutralize_industry=neutralize_industry,
-        )
-    manifest = dict(result.get("manifest") or {})
-    universe = dict(result.get("universe") or {})
-    run_id = get_factor_research_repository().persist_run(
-        user_id=user_id,
-        source_id=source_id,
-        source_name=source_name,
-        universe_id=universe_id,
-        universe_name=str(universe.get("name") or universe.get("code") or ""),
-        research_mode="universe" if universe_id else "strategy",
-        market=",".join(manifest.get("markets") or []),
-        timeframe=str(manifest.get("drivingFrequency") or manifest.get("primaryFrequency") or ""),
-        start_date=start_raw,
-        end_date=end_raw,
-        factor_id=factor_id,
-        groups=int(result.get("effectiveGroups") or groups),
-        holding_period=holding_period,
-        commission=commission,
-        slippage=slippage,
-        neutralize_industry=neutralize_industry,
-        manifest=manifest,
-        result=result,
-        code=code,
+def _run_factor_research_job(payload: dict, on_progress=None):
+    from app.services.factor_research_jobs import run_factor_research_job
+
+    return run_factor_research_job(
+        payload, on_progress, service=get_strategy_backtest_service(),
+        repository=get_factor_research_repository(),
     )
-    return {**result, "runId": run_id}
 
 
 @backtest_center_blp.route("/factor-research", methods=["POST"])
@@ -458,93 +397,13 @@ def _prepare_factor_benchmark_job(payload: dict[str, Any], user_id: int) -> dict
     return prepared
 
 
-def _run_factor_benchmark_job(payload: dict[str, Any], on_progress=None) -> dict[str, Any]:
-    user_id = int(payload["__user_id"])
-    start_raw = str(payload.get("startDate") or "").strip()
-    end_raw = str(payload.get("endDate") or "").strip()
-    universe_id = int(payload["universeId"])
-    factors = list(payload.get("factors") or [])
-    groups = max(2, min(10, int(payload.get("groups") or 5)))
-    holding_period = max(1, int(payload.get("holdingPeriod") or 5))
-    commission = parse_rate(payload.get("commission"), default=default_commission_if_missing(None))
-    slippage = parse_rate(payload.get("slippage"), default=default_slippage_if_missing(None))
-    neutralize_industry = bool(payload.get("neutralizeIndustry", False))
-    if on_progress:
-        on_progress({"phase": "factor_benchmark"})
-    result = get_strategy_backtest_service().benchmark_universe_factors(
-        user_id=user_id,
-        universe_id=universe_id,
-        frequency=str(payload.get("frequency") or "1d"),
-        start_date=datetime.strptime(start_raw, "%Y-%m-%d"),
-        end_date=datetime.strptime(end_raw, "%Y-%m-%d").replace(hour=23, minute=59, second=59),
-        factors=factors,
-        groups=groups,
-        holding_period=holding_period,
-        commission=commission,
-        slippage=slippage,
-        neutralize_industry=neutralize_industry,
-        train_fraction=float(payload.get("trainFraction") or 0.6),
-        false_discovery_rate=float(payload.get("falseDiscoveryRate") or 0.1),
-        minimum_oos_observations=int(payload.get("minimumOosObservations") or 12),
-        minimum_abs_oos_ic=float(payload.get("minimumAbsOosIc") or 0.02),
-        minimum_coverage=float(payload.get("minimumCoverage") or 0.5),
+def _run_factor_benchmark_job(payload: dict, on_progress=None):
+    from app.services.factor_research_jobs import run_factor_benchmark_job
+
+    return run_factor_benchmark_job(
+        payload, on_progress, service=get_strategy_backtest_service(),
+        repository=get_factor_research_repository(),
     )
-    benchmark_id = uuid4().hex
-    result["benchmarkId"] = benchmark_id
-    benchmark_snapshot = deepcopy(result)
-    benchmark_snapshot.pop("factorResults", None)
-    manifest = dict(result.get("manifest") or {})
-    universe = dict(result.get("universe") or {})
-    ranking_by_factor = {
-        str(item.get("factorId") or ""): item
-        for item in result.get("rankings") or []
-    }
-    run_ids: dict[str, int | None] = {}
-    for factor_result in result.get("factorResults") or []:
-        factor_id = str(factor_result.get("factorId") or "")
-        ranking = ranking_by_factor.get(factor_id, {})
-        factor_result.update({
-            "benchmarkId": benchmark_id,
-            "benchmarkSnapshot": benchmark_snapshot,
-            "benchmarkRank": ranking.get("rank"),
-            "benchmarkClassification": ranking.get("classification"),
-            "benchmarkScore": ranking.get("score"),
-            "benchmarkPValue": ranking.get("pValue"),
-            "benchmarkQValue": ranking.get("qValue"),
-            "manifest": manifest,
-            "universeId": universe_id,
-            "universe": universe,
-            "frequency": result.get("frequency"),
-            "symbolsRequested": result.get("symbolsRequested"),
-            "symbolsUsed": result.get("symbolsUsed"),
-            "symbolsSkipped": result.get("symbolsSkipped"),
-        })
-        run_id = get_factor_research_repository().persist_run(
-            user_id=user_id,
-            source_id=None,
-            source_name="",
-            universe_id=universe_id,
-            universe_name=str(universe.get("name") or universe.get("code") or ""),
-            research_mode="benchmark",
-            market=",".join(manifest.get("markets") or []),
-            timeframe=str(result.get("frequency") or ""),
-            start_date=start_raw,
-            end_date=end_raw,
-            factor_id=factor_id,
-            groups=int(factor_result.get("effectiveGroups") or groups),
-            holding_period=holding_period,
-            commission=commission,
-            slippage=slippage,
-            neutralize_industry=neutralize_industry,
-            manifest=manifest,
-            result=factor_result,
-            code="",
-        )
-        run_ids[factor_id] = run_id
-    for ranking in result.get("rankings") or []:
-        ranking["runId"] = run_ids.get(str(ranking.get("factorId") or ""))
-    result.pop("factorResults", None)
-    return result
 
 
 @backtest_center_blp.route("/factor-benchmark", methods=["POST"])
@@ -578,6 +437,10 @@ def _benchmark_snapshot_from_runs(
     benchmark_id: str,
     runs: list[dict[str, Any]],
 ) -> dict[str, Any]:
+    run_ids = {
+        str(run.get("factor_id") or (run.get("result") or {}).get("factorId") or ""): run.get("id")
+        for run in runs
+    }
     for run in runs:
         result = dict(run.get("result") or {})
         snapshot = result.get("benchmarkSnapshot")
@@ -585,6 +448,8 @@ def _benchmark_snapshot_from_runs(
             output = deepcopy(snapshot)
             output["benchmarkId"] = benchmark_id
             output["researchMode"] = "benchmark"
+            for ranking in output.get("rankings") or []:
+                ranking["runId"] = run_ids.get(str(ranking.get("factorId") or ""))
             return output
 
     factor_results = [
@@ -612,6 +477,8 @@ def _benchmark_snapshot_from_runs(
         "errors": [],
     })
     benchmark["summary"]["requestedFactorCount"] = len(factor_results)
+    for ranking in benchmark.get("rankings") or []:
+        ranking["runId"] = run_ids.get(str(ranking.get("factorId") or ""))
     return benchmark
 
 
@@ -638,12 +505,12 @@ def _factor_benchmark_history_items(runs: list[dict[str, Any]]) -> list[dict[str
             (
                 row for row in rankings
                 if row.get("factorId") == best_factor_id
-                and row.get("classification") in {"alive", "reversed", "candidate"}
             ),
             None,
         )
-        if best_row is None:
-            best_factor_id = None
+        if best_row is None and rankings:
+            best_row = rankings[0]
+            best_factor_id = best_row.get("factorId")
         items.append({
             "id": benchmark_id,
             "benchmark_id": benchmark_id,
@@ -660,6 +527,8 @@ def _factor_benchmark_history_items(runs: list[dict[str, Any]]) -> list[dict[str
             "validated_count": validated_count,
             "best_factor_id": best_factor_id,
             "best_score": best_row.get("score") if best_row else None,
+            "best_return": next((item.get("portfolio", {}).get("netReturn") for item in snapshot.get("portfolios", []) if item.get("factorId") == best_factor_id), None),
+            "evaluation_mode": snapshot.get("evaluationMode", "segmented"),
             "failed_count": len(snapshot.get("errors") or []),
         })
     return sorted(items, key=lambda item: str(item.get("created_at") or ""), reverse=True)
@@ -781,6 +650,7 @@ def get_strategy_backtest():
         row = get_strategy_backtest_repository().get_run(user_id=int(g.user_id), run_id=run_id)
         if not row:
             return jsonify({"code": 0, "msg": "strategyV2.runNotFound", "data": None}), 404
+        row = {**row, "result": enrich_backtest_names(row.get("result"))}
         return jsonify({"code": 1, "msg": "success", "data": row})
     except ValueError as exc:
         return jsonify({"code": 0, "msg": _public_request_error(exc), "data": None}), 400

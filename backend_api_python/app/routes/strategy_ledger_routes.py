@@ -7,6 +7,7 @@ from flask import g, jsonify, request
 
 from app.routes.strategy_blueprint import strategy_blp
 from app.routes.strategy_services import get_strategy_service
+from app.services.market.record_names import enrich_record_names
 from app.utils.auth import login_required
 from app.utils.db import get_db_connection
 from app.utils.logger import get_logger
@@ -30,10 +31,11 @@ def _trade_page(rows: list[dict]) -> tuple[list[dict], dict]:
     return rows[start:start + page_size], {'total': len(rows), 'page': page, 'page_size': page_size}
 
 
-def _trade_payload(rows: list[dict], *, leverage: float, market_type: str, **extra) -> dict:
+def _trade_payload(rows: list[dict], *, leverage: float, market_type: str, strategy=None, **extra) -> dict:
     rows = _trade_display_rows(rows)
     page_rows, pagination = _trade_page(rows)
     items = [_normalize_trade_row_for_api(row, leverage=leverage, market_type=market_type) for row in page_rows]
+    enrich_record_names(items, strategy or {})
     payload = {'items': items, **pagination, **extra}
     if not pagination:
         payload['trades'] = items
@@ -140,7 +142,7 @@ def _normalize_trade_row_for_api(trade: dict, *, leverage: float = 1.0, market_t
     return out
 
 
-def _virtual_trades_payload(strategy_id: int, *, leverage: float, market_type: str) -> dict:
+def _virtual_trades_payload(strategy_id: int, *, leverage: float, market_type: str, strategy=None) -> dict:
     from app.services.virtual_trading import list_virtual_trades
     from app.utils.trade_net_pnl import enrich_trades_net_pnl
     from app.utils.trade_close_reason import is_exit_trade_type
@@ -195,7 +197,7 @@ def _virtual_trades_payload(strategy_id: int, *, leverage: float, market_type: s
     trading_fees = opening_commission + closing_commission
     funding = load_strategy_funding_summary(strategy_id, exchange_id="virtual")
     return _trade_payload(
-        ledger_rows, leverage=leverage, market_type=market_type, ledger_mode="virtual",
+        ledger_rows, leverage=leverage, market_type=market_type, strategy=strategy, ledger_mode="virtual",
         cost_summary={
             "gross_realized_pnl": round(gross_realized, 8),
             "opening_commission": round(opening_commission, 8),
@@ -251,14 +253,11 @@ def get_trades():
             market_type = "swap"
 
         if str(st.get("execution_mode") or "").strip().lower() == "signal":
+            payload = _virtual_trades_payload(strategy_id, leverage=leverage, market_type=market_type, strategy=st)
             return jsonify({
                 "code": 1,
                 "msg": "success",
-                "data": _virtual_trades_payload(
-                    strategy_id,
-                    leverage=leverage,
-                    market_type=market_type,
-                ),
+                "data": payload,
             })
 
         from app.services.live_trading.funding_reconciliation import (
@@ -394,7 +393,7 @@ def get_trades():
         }
 
         return jsonify({'code': 1, 'msg': 'success', 'data': _trade_payload(
-            processed_rows, leverage=leverage, market_type=market_type, cost_summary=cost_summary,
+            processed_rows, leverage=leverage, market_type=market_type, strategy=st, cost_summary=cost_summary,
         )})
     except Exception as e:
         logger.error(f"get_trades failed: {str(e)}")

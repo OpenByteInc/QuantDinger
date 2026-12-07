@@ -640,7 +640,7 @@ class PendingOrderPositionSyncMixin:
 
                     # Try to create the client; skip strategies with invalid exchange config.
                     try:
-                        client = create_client(exchange_config, market_type=market_type)
+                        client = create_client(exchange_config, market_type=market_type, user_id=sync_user_id)
                     except Exception as e:
                         msg = str(e)
                         if is_fatal_exchange_error(msg):
@@ -1147,7 +1147,7 @@ class PendingOrderPositionSyncMixin:
 
                 if client is None:
                     try:
-                        client = create_client(exchange_config, market_type=market_type)
+                        client = create_client(exchange_config, market_type=market_type, user_id=sync_user_id)
                     except Exception as client_err:
                         logger.debug(
                             "[PositionSync] Strategy %s could not create client for flat-close reconcile: %s",

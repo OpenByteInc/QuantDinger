@@ -13,7 +13,9 @@ from app.services.strategy_v2 import market_data
 
 
 @pytest.fixture(autouse=True)
-def _clear_shared_frame_cache():
+def _clear_shared_frame_cache(monkeypatch):
+    monkeypatch.setenv("CACHE_ENABLED", "false")
+    monkeypatch.setattr(market_data, "_cache", market_data.KlineCache())
     market_data.clear_shared_strategy_frame_cache()
     yield
     market_data.clear_shared_strategy_frame_cache()

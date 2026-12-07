@@ -58,6 +58,10 @@ class StrategyBacktestRepository:
         code: str,
     ) -> int | None:
         compact_result = compact_backtest_result(result)
+        from app.services.strategy_review_evidence import source_context
+        compact_result['aiSourceContext'] = source_context(str(code).strip(), params)
+        compact_result['aiSourceContext']['scope'] = 'frozen_backtest'
+        compact_result['sourceSnapshot'] = {"code": str(code).strip(), "codeHash": strategy_source_code_hash(code)}
         with get_db_connection() as db:
             cur = db.cursor()
             cur.execute(
@@ -129,19 +133,43 @@ class StrategyBacktestRepository:
         symbol: str = "",
         market: str = "",
         timeframe: str = "",
+        start_date: str = "",
+        end_date: str = "",
+        created_from: str = "",
+        created_to: str = "",
     ) -> list[dict[str, Any]]:
         where = ["user_id = ?"]
         params: list[Any] = [int(user_id)]
         for clause, value in (
             ("strategy_id = ?", strategy_id),
             ("source_id = ?", source_id),
-            ("symbol = ?", symbol),
-            ("market = ?", market),
+            ("? = ANY(string_to_array(market, ','))", market),
             ("timeframe = ?", timeframe),
+            ("end_date >= ?", start_date),
+            ("start_date <= ?", end_date),
+            ("created_at >= ?::date", created_from),
+            ("created_at < (?::date + INTERVAL '1 day')", created_to),
         ):
             if value not in (None, ""):
                 where.append(clause)
                 params.append(value)
+        if symbol:
+            where.append("""(
+                UPPER(symbol) = UPPER(?)
+                OR EXISTS (
+                    SELECT 1 FROM jsonb_array_elements(COALESCE(
+                        NULLIF(manifest_json, '')::jsonb #> '{universe,instruments}', '[]'::jsonb
+                    )) AS member WHERE UPPER(member->>'symbol') = UPPER(?)
+                )
+                OR EXISTS (
+                    SELECT 1 FROM jsonb_array_elements(COALESCE(CASE WHEN result_compacted THEN
+                        NULLIF(result_json, '')::jsonb #> '{dataProvenance,symbols}'
+                        ELSE '[]'::jsonb END, '[]'::jsonb
+                    )) AS member WHERE UPPER(split_part(regexp_replace(
+                        member->>'instrument', '^[^:]*:', ''), '@', 1)) = UPPER(?)
+                )
+            )""")
+            params.extend([symbol, symbol, symbol])
         with get_db_connection() as db:
             cur = db.cursor()
             cur.execute(

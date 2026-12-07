@@ -6,6 +6,8 @@ The machine-readable contract is [agent-openapi.json](agent-openapi.json). MCP s
 
 ## Authenticate
 
+Both the token and its owner account must be active. Every request checks the current owner status before handling scopes, side effects or idempotent replays; disabled or deleted owners receive HTTP 401. Re-enabling an owner restores access only for tokens that remain valid, not revoked or expired tokens. This is request authorization, not cancellation of previously accepted jobs or broker orders.
+
 Create an Agent Token from the human admin UI, store the full token when it is shown once, and send it as a bearer token:
 
 ```bash
@@ -13,7 +15,7 @@ curl -H "Authorization: Bearer $QUANTDINGER_AGENT_TOKEN" \
   http://localhost:8888/api/agent/v1/whoami
 ```
 
-Scopes are `R` for reads, `W` for saved artifacts and deployment configuration, `B` for backtests, `N` for notification side effects, and `T` for runtime or order mutations. `C` is admin-only. Token permissions never bypass server-side live-trading controls.
+Scopes are `R` for reads, `W` for saved artifacts and deployment configuration, `B` for research/backtest submissions and cancellation, `N` for notification tasks (including reads), and `T` for runtime or order mutations. `C` is admin-only. Token permissions never bypass server-side live-trading controls.
 
 Every mutating W/B/N/T request requires a unique `Idempotency-Key` header. Reuse the same key only when retrying the exact same method, route, query, and body. The gateway atomically reserves the key, returns a stored completed response on replay, and rejects concurrent or mismatched reuse.
 
@@ -100,3 +102,13 @@ The emergency stop at `/quick-trade/kill-switch` requires `confirm=true`. It att
 Rate limiting is shared through Redis across API workers and enforces both token and tenant quotas. Responses include `X-RateLimit-Limit`, `X-RateLimit-Remaining`, and `X-RateLimit-Reset`; `429` responses also include `Retry-After`.
 
 Never log tokens or credential material. Treat redacted values as terminal and do not attempt to reconstruct them.
+
+## Research and result discovery
+
+Call `GET /capabilities` for supported modes and billing. `POST /research/factor-studies` accepts a single factor, multiple factors, or an optional weighted combination; full-period research is the default. Factor research produces saved records, not strategies. Validate expressions before saving owned custom factors.
+
+For strategy evolution, read `/research/evolution/parameter-space`, POST an estimate to `/research/evolution/estimate`, and submit to `/research/evolution` with the returned source hash. AI guidance requires explicit `allowAiBilling=true` and uses actual model billing. TPE, random and grid evolution do not consume AI credits. Segmented validation remains optional.
+
+Use `/research/factor-runs`, `/backtest/runs` and `/jobs/{job_id}/result` for saved summaries and paginated result sections. Backtests may reference an owned source/version instead of inline code. Market queries accept exchange and market-type identity; `/fundamentals` reads stored snapshots with an optional as-of date.
+
+A stopped deployment is not a running strategy: the Agent Gateway does not expose startup. A stop response with HTTP 202 and `status=stopping` must be followed through `/strategies/{strategy_id}/commands/{command_id}` until the worker reports completion. `cancel_open_paper_orders` was removed because it invoked the tenant-wide emergency stop; use that explicitly named operation only when intended.

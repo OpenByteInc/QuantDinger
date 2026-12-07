@@ -187,7 +187,7 @@ def reconcile_quick_trade_fees(
                     user_id,
                     {"market_type": market_type},
                 )
-                client = create_exchange_client(config, market_type=market_type)
+                client = create_exchange_client(config, market_type=market_type, user_id=user_id)
                 missing_order_ids = ",".join(
                     str(row.get("exchange_order_id") or "") for row in missing_fee_rows[:12]
                 )

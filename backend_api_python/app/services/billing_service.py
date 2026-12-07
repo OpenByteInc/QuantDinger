@@ -14,6 +14,7 @@ from typing import Dict, Any, Optional, Tuple
 from app.utils.db import get_db_connection
 from app.utils.logger import get_logger
 from app.services.billing_config import FEATURE_NAMES, load_billing_config, load_membership_plans
+from app.services.ai_token_catalog import user_pricing
 
 logger = get_logger(__name__)
 
@@ -60,6 +61,8 @@ class BillingService:
     
     def get_feature_cost(self, feature: str) -> int:
         """Return feature credit cost; 0 means free."""
+        if feature.startswith('ai_'):
+            raise BillingError('ai_requires_token_meter')
         config = self.get_billing_config()
         cost_key = f'cost_{feature}'
         return config.get(cost_key, 0)
@@ -959,14 +962,9 @@ class BillingService:
             'is_lifetime': is_lifetime,
             'vip_expires_at': vip_expires_at.isoformat() if vip_expires_at else None,
             'billing_enabled': config.get('enabled', False),
+            'ai_billing': user_pricing(user_id),
             'feature_costs': {
                 'backtest': config.get('cost_backtest', 30),
-                'ai_review': config.get('cost_ai_review', 10),
-                'ai_analysis': config.get('cost_ai_analysis', 0),
-                'ai_code_gen': config.get('cost_ai_code_gen', 0),
-                'ai_copilot_chat': config.get('cost_ai_copilot_chat', 0),
-                'ai_copilot_image': config.get('cost_ai_copilot_image', 0),
-                'ai_decision_filter': config.get('cost_ai_decision_filter', 0),
             }
         }
 

@@ -111,6 +111,7 @@ def klines():
             timeframe=timeframe,
             limit=limit,
             before_time=before_time,
+            **_venue_options(),
         ) or []
     except Exception as exc:
         logger.error(f"agent_v1/klines failed: {exc}", exc_info=True)
@@ -138,7 +139,7 @@ def price():
     if not instrument_allowed(symbol):
         return error(403, f"Instrument not allowed: {symbol}", http=403)
     try:
-        quote = _kline_service.get_realtime_price(market=market, symbol=symbol) or {}
+        quote = _kline_service.get_realtime_price(market=market, symbol=symbol, **_venue_options()) or {}
         close = float(quote.get("price") or 0)
         if not math.isfinite(close) or close <= 0:
             return error(503, "brokerAccounts.quoteUnavailable", retriable=True, http=503)
@@ -155,3 +156,40 @@ def price():
     except Exception as exc:
         logger.error(f"agent_v1/price failed: {exc}", exc_info=True)
         return error(500, "price fetch failed", details=str(exc), retriable=True, http=502)
+
+
+def _venue_options():
+    return {key: request.args[key].strip() for key in ("exchange_id", "market_type") if request.args.get(key)}
+
+
+@agent_v1_bp.route("/assets/<int:asset_id>/capabilities", methods=["GET"])
+@agent_required(SCOPE_R)
+def asset_capabilities(asset_id: int):
+    from app.services.market.assets import get_market_asset, get_asset_capabilities, AssetResolutionError
+    try:
+        asset = get_market_asset(asset_id=asset_id)
+        if not asset:
+            return error(404, "Asset not found", http=404)
+        if not market_allowed(asset["market"]) or not instrument_allowed(asset["symbol"]):
+            return error(403, "Asset not allowed", http=403)
+        return envelope(get_asset_capabilities(asset_id, exchange_id=request.args.get("exchange_id")))
+    except AssetResolutionError as exc:
+        return error(400, str(exc))
+
+
+@agent_v1_bp.route("/fundamentals", methods=["GET"])
+@agent_required(SCOPE_R)
+def fundamentals():
+    from datetime import date
+    from app.services.fundamental_data import get_fundamental_data_service
+    market, symbol = str(request.args.get("market") or ""), str(request.args.get("symbol") or "")
+    if market not in {"CNStock", "HKStock", "USStock"} or not symbol:
+        return error(400, "An equity market and symbol are required")
+    if not market_allowed(market) or not instrument_allowed(symbol):
+        return error(403, "Instrument not allowed", http=403)
+    try:
+        as_of = date.fromisoformat(request.args["as_of"]) if request.args.get("as_of") else None
+    except ValueError:
+        return error(400, "as_of must be YYYY-MM-DD")
+    data = get_fundamental_data_service().latest_for_analysis(market=market, symbol=symbol, as_of=as_of)
+    return envelope({"market": market, "symbol": symbol, "available": data is not None, "snapshot": data})

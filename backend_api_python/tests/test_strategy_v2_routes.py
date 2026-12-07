@@ -296,7 +296,7 @@ def test_factor_benchmark_history_groups_child_runs(app, monkeypatch):
     assert body["data"][0]["failed_count"] == 1
 
 
-def test_factor_benchmark_history_does_not_promote_failed_factor():
+def test_factor_benchmark_history_shows_ranked_factor_without_implying_validation():
     items = backtest_center._factor_benchmark_history_items([{
         "created_at": "2026-11-01T10:00:00",
         "result": {
@@ -315,8 +315,10 @@ def test_factor_benchmark_history_does_not_promote_failed_factor():
         },
     }])
 
-    assert items[0]["best_factor_id"] is None
-    assert items[0]["best_score"] is None
+    assert items[0]["best_factor_id"] == "momentum"
+    assert items[0]["best_score"] == 50.1
+    assert items[0]["validated_count"] == 0
+    assert items[0]["best_return"] is None
 
 
 def test_factor_benchmark_detail_restores_complete_snapshot(app, monkeypatch):
@@ -328,6 +330,8 @@ def test_factor_benchmark_detail_restores_complete_snapshot(app, monkeypatch):
         "summary": {"requestedFactorCount": 1},
     }
     run = {
+        "id": 101,
+        "factor_id": "quality",
         "universe_id": 9,
         "universe_name": "NASDAQ 100",
         "timeframe": "1d",
@@ -340,6 +344,7 @@ def test_factor_benchmark_detail_restores_complete_snapshot(app, monkeypatch):
         @staticmethod
         def list_benchmark_runs(**kwargs):
             assert kwargs["benchmark_id"] == benchmark_id
+            assert kwargs["user_id"] == 7
             return [run]
 
     monkeypatch.setattr(backtest_center, "get_factor_research_repository", lambda: ResearchRepository())
@@ -355,6 +360,19 @@ def test_factor_benchmark_detail_restores_complete_snapshot(app, monkeypatch):
     assert body["code"] == 1
     assert body["data"]["research_mode"] == "benchmark"
     assert body["data"]["result"]["rankings"][0]["factorId"] == "quality"
+    assert body["data"]["result"]["rankings"][0]["runId"] == 101
+    assert "runId" not in snapshot["rankings"][0]
+
+
+def test_factor_benchmark_snapshot_links_details_by_factor_not_rank():
+    snapshot = {"rankings": [{"factorId": "rsi"}, {"factorId": "momentum"}, {"factorId": "unavailable", "runId": 999}]}
+    runs = [
+        {"id": 10, "factor_id": "momentum", "result": {"benchmarkSnapshot": snapshot}},
+        {"id": 20, "result": {"factorId": "rsi"}},
+    ]
+    restored = backtest_center._benchmark_snapshot_from_runs("batch", runs)
+    assert [row["runId"] for row in restored["rankings"]] == [20, 10, None]
+    assert snapshot["rankings"] == [{"factorId": "rsi"}, {"factorId": "momentum"}, {"factorId": "unavailable", "runId": 999}]
 
 
 def test_factor_benchmark_rejects_exception_detail_exposure(app, monkeypatch):
@@ -447,3 +465,17 @@ def handle_data(context, data):
     assert captured["agent_token_id"] is None
     assert captured["request_payload"]["__user_id"] == 7
     assert captured["request_payload"]["initialCapital"] == 20000
+
+
+def test_full_period_history_keeps_actual_portfolio_return_separate_from_score():
+    items = backtest_center._factor_benchmark_history_items([{
+        "created_at": "2026-11-01T10:00:00",
+        "result": {"benchmarkId": "full-research", "benchmarkSnapshot": {
+            "evaluationMode": "full",
+            "rankings": [{"factorId": "momentum", "score": 11}],
+            "summary": {"bestFactorId": "momentum"},
+            "portfolios": [{"factorId": "momentum", "portfolio": {"netReturn": -0.05}}],
+        }},
+    }])
+    assert items[0]["evaluation_mode"] == "full"
+    assert items[0]["best_return"] == -0.05

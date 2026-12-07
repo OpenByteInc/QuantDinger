@@ -71,7 +71,7 @@ from app.services.quick_trade.sizing import (
 from app.services.quick_trade.external_closes import sync_exchange_close_fills as _sync_exchange_close_fills
 from app.services.quick_trade.transport import close_quick_trade_transport, open_quick_trade_transport
 from app.services.quick_trade.order_safety import (
-    matching_position_size as _matching_position_size,
+    matching_position_size,
     normalized_submission_quantity,
     serialized_quick_trade_close, serialized_quick_trade_order,
     verify_full_market_close,
@@ -85,6 +85,9 @@ from app.services.quick_trade.spot_positions import (
 from app.utils.request_guard import RequestGuardError, cache_key, guarded_cached
 
 logger = get_logger(__name__)
+
+# Compatibility entrypoint for callers of the former route-local helper.
+_matching_position_size = matching_position_size
 
 quick_trade_blp = Blueprint('quick_trade', __name__)
 quick_trade_blp.before_request(open_quick_trade_transport)

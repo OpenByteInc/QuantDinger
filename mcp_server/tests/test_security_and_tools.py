@@ -30,10 +30,57 @@ def fresh_module(monkeypatch):
 
 
 def test_mcp_tool_registry_complete(fresh_module):
-    assert len(fresh_module.MCP_TOOL_NAMES) == 59
+    assert len(fresh_module.MCP_TOOL_NAMES) == 80
     # Every exported name should correspond to a registered @mcp.tool function.
     for name in fresh_module.MCP_TOOL_NAMES:
         assert hasattr(fresh_module, name), f"missing tool function: {name}"
+
+
+def test_explicit_batch_filters_and_evidence_transport(fresh_module, monkeypatch):
+    calls = []
+    monkeypatch.setattr(fresh_module, '_post', lambda path, **kw: calls.append((path, kw)))
+    monkeypatch.setattr(fresh_module, '_get', lambda path, **kw: calls.append((path, kw)))
+    fresh_module.submit_backtest_batch([{'period': 5}, {'period': 10}], '2025-01-01', '2025-12-31',
+                                       'batch-key', source_id=8, version_id=9, commission=0, slippage=0)
+    assert calls[-1][0] == '/api/agent/v1/backtest/batch'
+    assert calls[-1][1]['headers']['Idempotency-Key'] == 'batch-key'
+    assert calls[-1][1]['json']['sourceId'] == 8
+    assert calls[-1][1]['json']['versionId'] == 9
+    assert calls[-1][1]['json']['commission'] == calls[-1][1]['json']['slippage'] == 0
+    assert 'code' not in calls[-1][1]['json']
+    fresh_module.list_backtest_runs(source_id=8, symbol='AAPL', start_date='2025-01-01', created_to='2026-01-01')
+    assert calls[-1][1]['params']['created_to'] == '2026-01-01'
+    fresh_module.get_backtest_evidence(3, True)
+    assert calls[-1] == ('/api/agent/v1/backtest/runs/3/evidence', {'params': {'include_source': 'true'}})
+    fresh_module.compare_backtest_runs([1, 3], baseline_id=3, sort_by='drawdown')
+    assert calls[-1][1]['params'] == {'run_ids': '1,3', 'baseline_id': 3, 'sort_by': 'drawdown'}
+    with pytest.raises(ValueError):
+        fresh_module.compare_backtest_runs([1, 1])
+    with pytest.raises(ValueError):
+        fresh_module.submit_backtest_batch([], '', '', 'key')
+
+
+def test_batch_is_write_and_evidence_comparison_are_reads(fresh_module):
+    tools = {tool.name: tool for tool in asyncio.run(fresh_module.mcp.list_tools())}
+    assert tools['submit_backtest_batch'].annotations.readOnlyHint is False
+    assert tools['get_backtest_evidence'].annotations.readOnlyHint is True
+    assert tools['compare_backtest_runs'].annotations.readOnlyHint is True
+
+
+def test_watchlist_supports_unified_asset_ids_and_old_clients(fresh_module, monkeypatch):
+    calls = []
+    monkeypatch.setattr(fresh_module, '_post', lambda path, **kw: calls.append(kw))
+    monkeypatch.setattr(fresh_module, '_delete', lambda path, **kw: calls.append(kw))
+    fresh_module.add_watchlist(asset_id=41, idempotency_key='add-id')
+    assert calls[-1]['json']['asset_id'] == 41
+    fresh_module.add_watchlist('USStock', 'AAPL', idempotency_key='legacy')
+    assert calls[-1]['json']['symbol'] == 'AAPL'
+    assert 'asset_id' not in calls[-1]['json']
+    fresh_module.remove_watchlist(asset_id=41, idempotency_key='remove', confirm_remove=True)
+    assert calls[-1]['json']['asset_id'] == 41
+    count = len(calls)
+    fresh_module.remove_watchlist(asset_id=41, idempotency_key='no-confirm')
+    assert len(calls) == count
 
 
 def test_gateway_tools_do_not_advertise_an_inferred_result_wrapper(fresh_module):
@@ -259,6 +306,42 @@ def test_place_quick_order_requires_confirmation(fresh_module):
     assert out.get("status") == 400
 
 
+@pytest.mark.parametrize("identity", [
+    {"error": True, "status": 403, "body": {"message": "R scope required"}},
+    {"error": True, "status": 504},
+    {"success": False, "paper_only": True},
+    {"ok": False, "paper_only": True},
+    {}, None, [], {"paper_only": "false"}, {"paper_only": 0},
+])
+def test_quick_order_never_submits_when_identity_is_unverified(fresh_module, monkeypatch, identity):
+    monkeypatch.setattr(fresh_module, "_get", lambda *args, **kwargs: identity)
+    posts = []
+    monkeypatch.setattr(fresh_module, "_post", lambda *args, **kwargs: posts.append(args))
+    result = fresh_module.place_quick_order(
+        "Crypto", "BTC/USDT", "buy", 0.001, idempotency_key="identity-check",
+        confirm_order=True, confirm_live_trading=True,
+    )
+    assert not posts
+    assert result.get("error") or result.get("success") is False or result.get("ok") is False
+
+
+@pytest.mark.parametrize("paper_only,confirm_live,submitted", [
+    (True, False, True), (False, False, False), (False, True, True),
+])
+def test_quick_order_confirmation_follows_verified_identity(
+    fresh_module, monkeypatch, paper_only, confirm_live, submitted,
+):
+    monkeypatch.setattr(fresh_module, "_get", lambda *args, **kwargs: {"paper_only": paper_only})
+    posts = []
+    monkeypatch.setattr(fresh_module, "_post", lambda *args, **kwargs: posts.append(args) or {"status": "accepted"})
+    result = fresh_module.place_quick_order(
+        "Crypto", "BTC/USDT", "buy", 0.001, idempotency_key="confirmed-order",
+        confirm_order=True, confirm_live_trading=confirm_live,
+    )
+    assert bool(posts) is submitted
+    assert result.get("error", False) is not submitted
+
+
 def test_indicator_code_size_rejected_in_mcp(monkeypatch, fresh_module):
     from quantdinger_mcp import security as sec
 
@@ -355,7 +438,8 @@ def test_strategy_source_workspace_payloads(monkeypatch, fresh_module):
 
 def test_source_restore_and_paper_cancel_require_confirmation(fresh_module):
     assert fresh_module.restore_strategy_source_version(1, 2)["error"] is True
-    assert fresh_module.cancel_open_paper_orders()["error"] is True
+    assert "cancel_open_paper_orders" not in fresh_module.MCP_TOOL_NAMES
+    assert fresh_module.archive_custom_factor(1, "archive-key")["error"] is True
 
 
 def test_parse_sse_chunk():
@@ -421,3 +505,32 @@ def test_redaction_masks_json_encoded_webhook_headers():
     assert "Bearer private" not in out["webhook_headers"]
     assert '"Authorization":"***"' in out["webhook_headers"]
     assert '"Content-Type":"application/json"' in out["webhook_headers"]
+
+
+def test_research_tools_preserve_budget_billing_and_zero_costs(fresh_module, monkeypatch):
+    calls = []
+    monkeypatch.setattr(fresh_module, "_post", lambda path, **kw: calls.append((path, kw)))
+    fresh_module.submit_factor_study(9, [{"factorId": "momentum_20"}], "2025-01-01", "2025-12-31", "study", commission=0, slippage=0)
+    path, request = calls[-1]
+    assert path.endswith("/factor-studies")
+    assert request["json"]["evaluationMode"] == "full"
+    assert request["json"]["commission"] == request["json"]["slippage"] == 0
+    assert request["headers"]["Idempotency-Key"] == "study"
+    fresh_module.submit_evolution(1, "2025-01-01", "2025-12-31", [{"name": "period", "min": 2, "max": 10}], "evolve", config={"method": "ai", "trials": 16}, source_hash="frozen")
+    assert calls[-1][1]["json"]["allowAiBilling"] is False
+    assert calls[-1][1]["json"]["config"]["trials"] == 16
+    assert calls[-1][1]["json"]["sourceHash"] == "frozen"
+    fresh_module.estimate_evolution(1, "2025-01-01", "2025-12-31", [])
+    assert "headers" not in calls[-1][1]
+
+
+def test_saved_source_backtest_payload_and_result_paging(fresh_module, monkeypatch):
+    calls = []
+    monkeypatch.setattr(fresh_module, "_post", lambda path, **kw: calls.append((path, kw)))
+    monkeypatch.setattr(fresh_module, "_get", lambda path, **kw: calls.append((path, kw)))
+    fresh_module.submit_backtest(source_id=4, version_id=2, start_date="2025-01-01", end_date="2025-12-31", idempotency_key="source-run")
+    payload = calls[-1][1]["json"]
+    assert payload["sourceId"] == 4 and payload["versionId"] == 2
+    assert not payload.get("code")
+    fresh_module.get_job_result("owned-job", section="candidates", limit=10, offset=20)
+    assert calls[-1] == ("/api/agent/v1/jobs/owned-job/result", {"params": {"section": "candidates", "limit": 10, "offset": 20}})

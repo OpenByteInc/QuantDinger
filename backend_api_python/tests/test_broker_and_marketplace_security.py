@@ -220,6 +220,7 @@ def test_ibkr_client_policy_blocks_before_loading_sdk(monkeypatch):
 
 
 def test_ibkr_policy_follows_supported_market_selection(monkeypatch):
+    monkeypatch.setattr(local_brokers, "_get_user_auth_state", lambda _uid: {"role": "admin", "status": "active"})
     monkeypatch.setattr(
         "app.services.settings.env_file.read_env_file",
         lambda: {"ENABLED_TRADING_VENUES": "alpaca,binance,okx"},
@@ -232,7 +233,7 @@ def test_ibkr_policy_follows_supported_market_selection(monkeypatch):
         lambda: {"ENABLED_TRADING_VENUES": "alpaca,ibkr,binance"},
     )
 
-    assert local_brokers.local_desktop_brokers_allowed() is True
+    assert local_brokers.local_desktop_brokers_allowed(user_id=1) is True
 
 
 def test_ibkr_existing_client_operations_obey_disabled_policy(monkeypatch):

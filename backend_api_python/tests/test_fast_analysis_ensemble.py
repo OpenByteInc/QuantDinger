@@ -19,6 +19,18 @@ def _service(decisions):
     return service
 
 
+def test_user_model_choice_does_not_trigger_extra_voting_calls(monkeypatch):
+    from app.services import ai_model_selection
+    monkeypatch.setattr(ai_model_selection, 'requested_model', lambda: 'chosen')
+    monkeypatch.setenv('ENABLE_AI_ENSEMBLE', 'true')
+    monkeypatch.setenv('AI_ENSEMBLE_MODELS', 'other-a,other-b')
+    monkeypatch.setattr(fast_analysis, 'build_evidence_snapshot', lambda _: {'observations': []})
+    monkeypatch.setattr(fast_analysis, 'validate_llm_analysis', lambda value, *_args, **_kwargs: value)
+    service = _service(['HOLD'])
+    service._call_analysis_models('system', 'user', {'decision': 'HOLD'}, 'chosen', {})
+    assert service.llm_service.models == ['chosen']
+
+
 def test_two_model_disagreement_falls_back_to_hold(monkeypatch):
     monkeypatch.setenv("ENABLE_AI_ENSEMBLE", "true")
     monkeypatch.setenv("AI_ENSEMBLE_MODELS", "model-a,model-b")

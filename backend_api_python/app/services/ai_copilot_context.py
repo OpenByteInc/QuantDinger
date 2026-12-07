@@ -22,6 +22,7 @@ SERVER_OWNED_CONTEXT_KEYS = {
     "referenced_report",
     "_routing_history",
     "_routing_target",
+    "_routing_reports",
     "agent_intent",
     "research_context",
     "intelligence_context",
@@ -158,8 +159,14 @@ def merge_session_summary(
 def compact_report_context(report_message: dict | None) -> dict:
     if not report_message:
         return {}
-    report = report_message.get("report") or {}
-    target = report_message.get("report_target") or {}
+    from app.services.ai_report_context import as_object, compact_v1_report, report_artifact
+    current = compact_v1_report(report_message)
+    if current is not None:
+        return current
+    report = report_artifact(report_message)
+    if not report:
+        return {}
+    target = as_object(report_message.get("report_target") or report_message.get("report_target_json"))
     market_data = report.get("market_data") or {}
     plan = report.get("trading_plan") or {}
     compact = {

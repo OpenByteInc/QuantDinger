@@ -29,13 +29,15 @@ def refresh_due(coverage, attempt, fields, mode, now):
 def due_members(members, fields, mode):
     from app.services.fundamental_coverage import member_coverage
     from app.services.fundamental_sync import query
+    from app.services.market.data_scope import canonical_equity_symbol
+    def key(item):
+        return item['market'], canonical_equity_symbol(item['market'],item['symbol'])
     now = datetime.now(timezone.utc)
     coverage = member_coverage(members, fields, now.date(), source='yfinance_quarterly' if mode == 'history' else None)
-    attempts = query('''SELECT DISTINCT ON (i.market,i.symbol) i.market,i.symbol,i.status,i.updated_at,j.fields_json
+    attempts = query('''SELECT DISTINCT ON (i.market,qd_equity_symbol(i.market,i.symbol)) i.market,i.symbol,i.status,i.updated_at,j.fields_json
         FROM qd_fundamental_sync_items i JOIN qd_fundamental_sync_jobs j ON j.id=i.job_id
-        WHERE i.symbol=ANY(%s) AND j.mode=%s AND i.status IN ('success','failed')
-        ORDER BY i.market,i.symbol,i.updated_at DESC,i.id DESC''', ([m['symbol'] for m in members], mode), True)
-    latest = {(a['market'], a['symbol']): a for a in attempts}
-    due = {(c['market'], c['symbol']) for c in coverage
-           if refresh_due(c, latest.get((c['market'], c['symbol'])), fields, mode, now)}
-    return [m for m in members if (m['market'], m['symbol']) in due]
+        WHERE qd_equity_symbol(i.market,i.symbol)=ANY(%s) AND j.mode=%s AND i.status IN ('success','failed')
+        ORDER BY i.market,qd_equity_symbol(i.market,i.symbol),i.updated_at DESC,i.id DESC''', ([key(m)[1] for m in members], mode), True)
+    latest = {key(a): a for a in attempts}
+    due = {key(c) for c in coverage if refresh_due(c, latest.get(key(c)), fields, mode, now)}
+    return [m for m in members if key(m) in due]

@@ -31,6 +31,37 @@ Validate in order:
 4. Broker connectivity, account queries, and paper execution.
 5. Queues, notifications, logs, disk usage, and error rate.
 
+## Debian 13 backend base upgrade
+
+Source builds now default to digest-pinned `python:3.12-slim-trixie` (Debian 13).
+The application interpreter remains Python 3.12. This does not upgrade the host
+OS or PostgreSQL and does not require a new database.
+
+Record the candidate image digest, architecture, dependency-lock hash, test
+results and scanner database date in the release or deployment record. A local
+acceptance result is not a security approval for a later image.
+
+- Existing `.env` values override Compose defaults. If `PYTHON_BASE_IMAGE` still
+  selects Bookworm, update only that setting to the reviewed value in
+  `.env.example`; retain the digest when choosing a registry mirror.
+- Keep the existing database URL, volumes, session key, and credential-encryption
+  key. Do not copy acceptance-environment credentials into the existing stack.
+- Validate with `docker compose config --quiet`. Build a separate candidate tag,
+  then test native indicators, broker SDKs, backtests, AI, queues, authentication
+  and persistence in isolation. Scan the actual resulting image.
+- A successful build does not replace running containers. Roll out the same
+  tested application image to API and all consuming workers during the reviewed
+  maintenance window; do not mix old and new worker images indefinitely.
+- Keep the previous image digest for rollback. Never delete database volumes
+  to perform a base-image upgrade. ARM64 requires its own acceptance run.
+
+For security rebuilds, refresh the reviewed base digest and pass a new
+`--build-arg OS_PATCH_LEVEL=...` to invalidate the cached OS-update layer.
+`--pull` alone does not refresh every cached package-install step. Run
+`pip check`, the dependency audit and an OS scan on the resulting image;
+retain unresolved findings for review under the
+[dependency policy](../security/DEPENDENCY_POLICY.md).
+
 ## When to roll back
 
 Stop expanding the change and evaluate rollback when health checks remain unhealthy, migrations fail, a core surface is unavailable, order or account state is inconsistent, error rate rises persistently, or critical queues accumulate.

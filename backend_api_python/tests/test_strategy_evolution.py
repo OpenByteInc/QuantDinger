@@ -21,7 +21,7 @@ from app.services.strategy_evolution.statistics import (
     monte_carlo_bootstrap,
     probability_of_backtest_overfitting,
 )
-from app.services.strategy_evolution.walk_forward import build_walk_forward_plan, walk_forward_requirements
+from app.services.strategy_evolution.walk_forward import build_evaluation_plan, build_walk_forward_plan, walk_forward_requirements
 from app.services.strategy_evolution import service as evolution_service_module
 from app.services.strategy_evolution.evaluator import PreparedEvolutionEvaluator
 from app.services.strategy_evolution.constraints import discover_parameter_constraints
@@ -74,9 +74,94 @@ def _parameters():
     ]
 
 
-@pytest.mark.parametrize("method", ["random", "grid", "tpe"])
-def test_engine_runs_all_search_methods_and_returns_v3_validation(method):
-    config = EvolutionConfig.from_payload({
+def test_full_period_is_default_and_does_not_require_segment_minimums():
+    config = EvolutionConfig.from_payload({"method": "grid", "autoPrune": True})
+    assert config.evaluation_mode == "full"
+    assert config.auto_prune is False
+    start, end = datetime(2024, 1, 1), datetime(2024, 1, 3)
+    plan = build_evaluation_plan(start, end, config=config, observations=[start, end], warmup_bars=260)
+    assert plan.folds == ()
+    assert plan.blind_start is None
+    assert plan.sample_count == plan.development_bars == 2
+    assert walk_forward_requirements(evaluation_mode="full", warmup_bars=260).minimum_required_bars == 2
+    with pytest.raises(ValueError, match="observationRangeTooShort"):
+        build_evaluation_plan(start, end, config=config, observations=[start])
+    with pytest.raises(ValueError, match="observationRangeTooShort"):
+        build_evaluation_plan(start, end, config=EvolutionConfig.from_payload({"evaluationMode": "segmented"}), observations=[start, end])
+    with pytest.raises(ValueError, match="evaluationModeInvalid"):
+        EvolutionConfig.from_payload({"evaluationMode": "unknown"})
+
+
+@pytest.mark.parametrize("method", ["grid", "random", "tpe", "ai"])
+def test_full_period_search_preserves_one_continuous_backtest_per_candidate(method):
+    calls, progress = [], []
+    start, end = datetime(2024, 1, 1), datetime(2025, 12, 31)
+
+    class Evaluator:
+        def __call__(self, params, first, last, commission, slippage):
+            calls.append((first, last, commission, slippage))
+            result = _evaluator(params, first, last, commission, slippage)
+            result["initialCapital"] = 10000
+            result["equityCurve"][0]["value"] = 9990
+            result["equityCurve"][-1] = {"time": last.isoformat(), "value": 10000 * (1 + result["totalReturn"] / 100)}
+            return result
+
+        def evaluate_plan(self, *args):
+            pytest.fail("Full-period evaluation must not split or reset the account")
+
+    result = StrategyEvolutionEngine(Evaluator()).run(
+        parameters=_parameters(), config=EvolutionConfig.from_payload({"method": method, "objective": "return", "trials": 24, "costMultipliers": [1], "monteCarloPaths": 100}),
+        start_date=start, end_date=end, commission=0.0005, slippage=0.0007, on_progress=progress.append,
+    )
+    assert result["evaluationMode"] == "full"
+    assert result["plan"]["folds"] == []
+    assert result["plan"]["blindStart"] is None
+    assert all(call == (start, end, 0.0005, 0.0007) for call in calls)
+    assert len(calls) == len(result["trials"]) + 2
+    assert result["summary"]["backtestReturn"] == max(row["backtestMetrics"]["return"] for row in result["trials"])
+    assert result["summary"]["backtestReturn"] > 0
+    assert "oosReturn" not in result["summary"] and "blindReturn" not in result["summary"]
+    assert result["selection"]["independentValidation"] is False
+    assert all(row["evaluationMode"] == "full" for row in progress)
+    assert len(result["comparisonCurves"]) == len(result["trials"]) + 1
+    by_number = {row["number"]: row for row in [result["baseline"], *result["trials"]]}
+    for curve in result["comparisonCurves"]:
+        assert curve["points"][0]["value"] == pytest.approx(-0.1)
+        assert curve["points"][-1]["value"] == pytest.approx(by_number[curve["number"]]["backtestMetrics"]["return"], abs=0.0001)
+    assert all("backtestResult" not in row and "trainingReturns" not in row for row in result["trials"])
+
+
+@pytest.mark.parametrize("objective,winner", [("return", True), ("drawdown", False), ("balanced", False)])
+def test_full_period_objective_selects_from_all_candidates(objective, winner):
+    def evaluator(params, start, end, commission, slippage):
+        aggressive = params["aggressive"]
+        profit = 20.0 if aggressive else 10.0
+        return {"initialCapital": 10000, "totalReturn": profit, "sharpeRatio": 0.2 if aggressive else 3.0,
+                "maxDrawdown": -40 if aggressive else -2, "winRate": 50, "totalTrades": 20,
+                "equityCurve": [{"time": start.isoformat(), "value": 10000}, {"time": end.isoformat(), "value": 10000 * (1 + profit / 100)}]}
+    result = StrategyEvolutionEngine(evaluator).run(
+        parameters=[SearchParameter("aggressive", "boolean", default=False)],
+        config=EvolutionConfig.from_payload({"method": "grid", "objective": objective, "trials": 2, "costMultipliers": [1], "monteCarloPaths": 100}),
+        start_date=datetime(2024, 1, 1), end_date=datetime(2024, 12, 31), commission=0, slippage=0,
+    )
+    assert result["bestParams"]["aggressive"] is winner
+    assert result["topCandidates"][0]["params"] == result["bestParams"]
+
+
+def test_full_period_estimate_excludes_holdout_runs():
+    payload = {"parameterSpace": [{"name": "period", "type": "integer", "min": 1, "max": 30, "step": 1}],
+               "config": {"method": "grid", "trials": 24}}
+    full = StrategyEvolutionService.estimate(payload)
+    segmented = StrategyEvolutionService.estimate({**payload, "config": {**payload["config"], "evaluationMode": "segmented"}})
+    assert full["evaluationMode"] == "full"
+    assert full["folds"] == 0
+    assert full["backtestRuns"] == 28
+    assert segmented["backtestRuns"] == 30
+
+
+@pytest.mark.parametrize("method", ["random", "grid", "tpe", "ai"])
+def test_engine_runs_all_search_methods_and_returns_v4_validation(method):
+    config = EvolutionConfig.from_payload({"evaluationMode": "segmented",
         "method": method,
         "trials": 10,
         "folds": 4,
@@ -96,8 +181,9 @@ def test_engine_runs_all_search_methods_and_returns_v3_validation(method):
     assert len(result["trials"]) == config.trials
     assert result["bestParams"]
     assert result["heatmap"]["points"]
-    assert result["validation"]["pbo"]["available"] is False
-    assert result["validation"]["pbo"]["samples"] == 0
+    assert result["validation"]["pbo"]["available"] is True
+    assert result["baseline"]["params"] == {"fast": 12, "slow": 48}
+    assert result["summary"]["recommended"] is False
     assert result["validation"]["deflatedSharpe"]["observations"] > 0
     assert result["validation"]["monteCarlo"]["paths"] == 120
     assert [row["multiplier"] for row in result["validation"]["costStress"]] == [1.0, 2.0, 3.0]
@@ -122,8 +208,9 @@ def test_selection_ranks_candidates_by_compounded_validation_return():
 
     result = StrategyEvolutionEngine(evaluator).run(
         parameters=[SearchParameter("high_return", "boolean", default=False)],
-        config=EvolutionConfig.from_payload({
+        config=EvolutionConfig.from_payload({"evaluationMode": "segmented",
             "method": "grid",
+            "objective": "return",
             "trials": 2,
             "folds": 4,
             "blindRatio": 0,
@@ -138,12 +225,12 @@ def test_selection_ranks_candidates_by_compounded_validation_return():
     )
 
     assert result["bestParams"] == {"high_return": True}
-    assert result["resultVersion"] == 3
-    assert result["summary"]["selectionObjective"] == "trainingCompositeThenOosReturn"
+    assert result["resultVersion"] == 4
+    assert result["summary"]["selectionObjective"] == "trainingThenValidation:return"
     assert result["summary"]["candidateScoreMetric"] == "oosCompoundedReturn"
     assert result["summary"]["searchScoreMetric"] == "trainingCompositeScore"
     assert result["summary"]["oosReturn"] == pytest.approx(8.0)
-    assert result["summary"]["recommended"] is True
+    assert result["summary"]["recommended"] is False
 
 
 def test_equal_single_trade_validation_results_are_reported_as_an_indistinguishable_tie():
@@ -163,7 +250,7 @@ def test_equal_single_trade_validation_results_are_reported_as_an_indistinguisha
 
     result = StrategyEvolutionEngine(evaluator).run(
         parameters=[SearchParameter("enabled", "boolean", default=True)],
-        config=EvolutionConfig.from_payload({
+        config=EvolutionConfig.from_payload({"evaluationMode": "segmented",
             "method": "grid",
             "trials": 2,
             "folds": 1,
@@ -189,7 +276,7 @@ def test_equal_single_trade_validation_results_are_reported_as_an_indistinguisha
 def test_validation_without_trades_is_rejected_instead_of_using_training_return():
     start = datetime(2024, 1, 1)
     end = datetime(2025, 12, 31)
-    config = EvolutionConfig.from_payload({
+    config = EvolutionConfig.from_payload({"evaluationMode": "segmented",
         "method": "grid",
         "trials": 2,
         "folds": 4,
@@ -244,7 +331,7 @@ def test_validation_without_trades_is_rejected_instead_of_using_training_return(
 def test_blind_holdout_reports_failure_without_changing_the_selected_winner():
     start = datetime(2024, 1, 1)
     end = datetime(2025, 12, 31)
-    config = EvolutionConfig.from_payload({
+    config = EvolutionConfig.from_payload({"evaluationMode": "segmented",
         "method": "grid",
         "trials": 2,
         "folds": 4,
@@ -330,8 +417,8 @@ def test_walk_forward_uses_intraday_observations_instead_of_calendar_days():
     assert plan.sample_count == 43_200
     assert plan.effective_folds == 1
     assert plan.blind_bars == 6_480
-    assert plan.minimum_train_bars == 1
-    assert plan.minimum_validation_bars == 1
+    assert plan.minimum_train_bars == 120
+    assert plan.minimum_validation_bars == 30
     assert plan.folds[0].train_bars == 30_240
     assert plan.folds[0].validation_bars == 6_478
     assert plan.folds[-1].validation_end < plan.blind_start
@@ -354,8 +441,8 @@ def test_walk_forward_uses_one_split_for_the_selected_observations():
     assert plan.requested_folds == 1
     assert plan.effective_folds == 1
     assert len(plan.folds) == 1
-    assert plan.folds[0].train_bars == 70
-    assert plan.folds[0].validation_bars == 29
+    assert plan.folds[0].train_bars == 69
+    assert plan.folds[0].validation_bars == 30
 
 
 def test_walk_forward_rejects_only_when_market_observations_are_insufficient():
@@ -378,12 +465,12 @@ def test_walk_forward_requirements_match_runtime_thresholds():
     requirements = walk_forward_requirements(warmup_bars=260, embargo_bars=1)
 
     assert requirements.warmup_bars == 260
-    assert requirements.minimum_train_bars == 1
-    assert requirements.minimum_validation_bars == 1
-    assert requirements.minimum_required_bars == 5
+    assert requirements.minimum_train_bars == 120
+    assert requirements.minimum_validation_bars == 30
+    assert requirements.minimum_required_bars == 172
 
 
-def test_service_preflight_accepts_the_user_selected_range(monkeypatch):
+def test_service_preflight_blocks_insufficient_research_observations(monkeypatch):
     source = {
         "id": 31,
         "name": "HK CTA",
@@ -423,19 +510,15 @@ def test_service_preflight_accepts_the_user_selected_range(monkeypatch):
             "startDate": "2026-10-02",
             "endDate": "2026-11-02",
             "parameterSpace": source["param_schema"]["params"],
-            "config": {"method": "random", "folds": 4},
+            "config": {"evaluationMode": "segmented", "method": "random", "folds": 4},
         },
     )
 
-    assert result["sufficient"] is True
+    assert result["sufficient"] is False
     assert result["sampleCount"] == 147
-    assert result["minimumRequiredBars"] == 3
-    assert result["shortageBars"] == 0
-    assert result["plan"]["effectiveFolds"] == 1
-    assert result["plan"]["folds"][0]["trainBars"] == 102
-    assert result["plan"]["folds"][0]["validationBars"] == 23
-    assert result["plan"]["blindBars"] == 22
-    assert result["suggestedStartDate"] is None
+    assert result["minimumRequiredBars"] == 170
+    assert result["shortageBars"] == 23
+    assert result["suggestedStartDate"] is not None
 
 
 def test_service_preflight_blocks_incomplete_static_portfolio_data(monkeypatch):
@@ -482,7 +565,7 @@ def test_service_preflight_blocks_incomplete_static_portfolio_data(monkeypatch):
             "startDate": "2026-10-02",
             "endDate": "2026-11-02",
             "parameterSpace": source["param_schema"]["params"],
-            "config": {"method": "random"},
+            "config": {"evaluationMode": "segmented", "method": "random"},
         },
     )
 
@@ -603,7 +686,7 @@ def handle_data(context, data):
             SearchParameter("fast", "integer", 10, 20, 1, default=12),
             SearchParameter("slow", "integer", 15, 30, 1, default=24),
         ],
-        config=EvolutionConfig.from_payload({
+        config=EvolutionConfig.from_payload({"evaluationMode": "segmented",
             "method": "tpe",
             "trials": 24,
             "folds": 4,
@@ -708,7 +791,7 @@ def handle_data(context, data):
     )
     result = StrategyEvolutionEngine(evaluator).run(
         parameters=parameters,
-        config=EvolutionConfig.from_payload({
+        config=EvolutionConfig.from_payload({"evaluationMode": "segmented",
             "method": "grid",
             "trials": 8,
             "folds": 4,
@@ -746,7 +829,7 @@ def test_non_finite_candidate_metrics_are_pruned_before_ranking():
 
     result = StrategyEvolutionEngine(evaluator).run(
         parameters=[SearchParameter("enabled", "boolean", default=True)],
-        config=EvolutionConfig.from_payload({
+        config=EvolutionConfig.from_payload({"evaluationMode": "segmented",
             "method": "grid",
             "trials": 2,
             "folds": 4,
@@ -783,7 +866,7 @@ def test_all_inactive_candidates_report_structured_failure_diagnostics():
     with pytest.raises(StrategyEvolutionFailure) as captured:
         StrategyEvolutionEngine(evaluator).run(
             parameters=[SearchParameter("enabled", "boolean", default=True)],
-            config=EvolutionConfig.from_payload({
+            config=EvolutionConfig.from_payload({"evaluationMode": "segmented",
                 "method": "grid",
                 "trials": 2,
                 "folds": 4,
@@ -814,11 +897,11 @@ def test_all_inactive_candidates_report_structured_failure_diagnostics():
 def test_grid_estimate_uses_available_parameter_combinations():
     estimate = StrategyEvolutionService.estimate({
         "parameterSpace": [{"name": "enabled", "type": "boolean"}],
-        "config": {"method": "grid", "trials": 40, "folds": 4, "autoPrune": False, "costMultipliers": [1]},
+        "config": {"evaluationMode": "segmented", "method": "grid", "trials": 40, "folds": 4, "autoPrune": False, "costMultipliers": [1]},
     })
     assert estimate["trials"] == 2
     assert estimate["requestedTrials"] == 40
-    assert estimate["backtestRuns"] == 3
+    assert estimate["backtestRuns"] == 5
     assert estimate["searchSpaceSize"] == 2
     assert estimate["coveragePercent"] == 100.0
     assert estimate["isUpperBound"] is False
@@ -828,7 +911,7 @@ def test_estimate_counts_portfolio_symbols_in_relative_workload():
     estimate = StrategyEvolutionService.estimate({
         "parameterSpace": [{"name": "enabled", "type": "boolean"}],
         "universeSize": 120,
-        "config": {"method": "grid", "trials": 2, "costMultipliers": [1]},
+        "config": {"evaluationMode": "segmented", "method": "grid", "trials": 2, "costMultipliers": [1]},
     })
 
     assert estimate["universeSize"] == 120
@@ -842,7 +925,7 @@ def test_estimate_multiplies_three_or_more_parameter_domains_consistently():
             {"name": "slow", "type": "integer", "min": 30, "max": 150, "step": 100},
             {"name": "enabled", "type": "boolean"},
         ],
-        "config": {"method": "tpe", "trials": 64, "folds": 5, "autoPrune": False},
+        "config": {"evaluationMode": "segmented", "method": "tpe", "trials": 64, "folds": 5, "autoPrune": False},
     })
 
     assert estimate["parameterCount"] == 3
@@ -850,7 +933,7 @@ def test_estimate_multiplies_three_or_more_parameter_domains_consistently():
     assert estimate["requestedTrials"] == 64
     assert estimate["trials"] == 12
     assert estimate["coveragePercent"] == 100.0
-    assert estimate["backtestRuns"] == 16
+    assert estimate["backtestRuns"] == 18
 
 
 def test_random_standard_budget_meets_the_three_parameter_sample_floor():
@@ -860,7 +943,7 @@ def test_random_standard_budget_meets_the_three_parameter_sample_floor():
             {"name": "slow", "type": "integer", "min": 1, "max": 100, "step": 1},
             {"name": "exit", "type": "integer", "min": 1, "max": 20, "step": 1},
         ],
-        "config": {"method": "random", "trials": 64},
+        "config": {"evaluationMode": "segmented", "method": "random", "trials": 64},
     })
 
     assert estimate["minimumRecommendedTrials"] == 64
@@ -870,10 +953,10 @@ def test_random_standard_budget_meets_the_three_parameter_sample_floor():
 def test_tpe_estimate_keeps_requested_trials_when_range_changes():
     estimate = StrategyEvolutionService.estimate({
         "parameterSpace": [{"name": "period", "type": "integer", "min": 5, "max": 30, "step": 1}],
-        "config": {"method": "tpe", "trials": 24, "folds": 4, "autoPrune": True},
+        "config": {"evaluationMode": "segmented", "method": "tpe", "trials": 24, "folds": 4, "autoPrune": True},
     })
     assert estimate["trials"] == 24
-    assert estimate["backtestRuns"] == 28
+    assert estimate["backtestRuns"] == 30
     assert estimate["minimumRecommendedTrials"] == 26
     assert estimate["sampleSufficient"] is False
     assert estimate["isUpperBound"] is False
@@ -882,10 +965,10 @@ def test_tpe_estimate_keeps_requested_trials_when_range_changes():
 def test_default_estimate_uses_interactive_trial_budget():
     estimate = StrategyEvolutionService.estimate({
         "parameterSpace": [{"name": "period", "type": "integer", "min": 5, "max": 30, "step": 1}],
-        "config": {"method": "tpe", "folds": 4, "autoPrune": True},
+        "config": {"evaluationMode": "segmented", "method": "tpe", "folds": 4, "autoPrune": True},
     })
     assert estimate["trials"] == 26
-    assert estimate["backtestRuns"] == 30
+    assert estimate["backtestRuns"] == 32
     assert estimate["searchSpaceSize"] == 26
     assert estimate["sampleSufficient"] is True
 
@@ -1055,6 +1138,35 @@ def test_parameter_contract_accepts_canonical_text_values():
     assert parameter.choices == ("trend", "mean_reversion")
 
 
+def test_parameter_space_exposes_later_parameters_and_limits_selected_dimensions():
+    source = {"param_schema": {"params": [
+        {"name": f"period_{index}", "type": "integer", "default": 20, "min": 5, "max": 100, "step": 1}
+        for index in range(12)
+    ]}}
+    contract = build_parameter_space(source)
+    assert contract["totalParameters"] == len(contract["parameters"]) == 12
+    assert contract["maxSelectedParameters"] == 8
+    selected = StrategyEvolutionService._parameters(source, contract["parameters"][4:])
+    assert [item.name for item in selected] == [f"period_{index}" for index in range(4, 12)]
+    with pytest.raises(ValueError, match="strategyEvolution.parameterLimitExceeded"):
+        StrategyEvolutionService._parameters(source, contract["parameters"][:9])
+
+
+def test_robot_parameter_space_keeps_controls_after_the_eighth_definition():
+    constants = {
+        "DCA_INTERVAL_MINUTES": 1440, "DCA_MAX_ORDERS": 12, "DCA_TOTAL_BUDGET_PCT": 0.8,
+        "DCA_ORDER_PCT": 0.1, "DCA_PRICE_FILTER_ENABLED": True, "DCA_MAX_ADVERSE_PRICE_PCT": 0.1,
+        "TAKE_PROFIT": 0.05, "HARD_STOP": 0.1, "TRAILING_TAKE_PROFIT_ENABLED": True,
+        "TRAILING_ACTIVATION": 0.06, "TRAILING_CALLBACK": 0.02,
+    }
+    source = {"template_key": "robot_v2_dca", "code": "\n".join(f"{name} = {value!r}" for name, value in constants.items())}
+    contract = build_parameter_space(source)
+    assert contract["totalParameters"] == len(contract["parameters"]) == 11
+    selected = StrategyEvolutionService._parameters(source, [{"name": "trailing_callback_pct"}])
+    assert selected[0].default == 0.02
+    assert selected[0].name == "trailing_callback_pct"
+
+
 def test_parameter_space_recovers_declared_ranges_and_infers_missing_bounds():
     contract = build_parameter_space({
         "asset_type": "script",
@@ -1213,7 +1325,8 @@ def test_parameter_contract_compacts_regular_numeric_values_but_preserves_irregu
     assert "values" not in irregular
 
 
-def test_service_runs_single_asset_cta_through_strategy_v2_backtester(monkeypatch):
+@pytest.mark.parametrize("evaluation_mode", ["full", "segmented"])
+def test_service_runs_single_asset_cta_through_strategy_v2_backtester(monkeypatch, evaluation_mode):
     source = {
         "id": 31,
         "name": "BTC CTA",
@@ -1221,8 +1334,8 @@ def test_service_runs_single_asset_cta_through_strategy_v2_backtester(monkeypatc
         "code": "def initialize(context):\n    context.set_universe(['Crypto:BTC/USDT@swap'])",
         "param_schema": {
             "params": [
-                {"name": "fast", "type": "integer", "min": 6, "max": 18, "step": 6},
-                {"name": "slow", "type": "integer", "min": 30, "max": 60, "step": 15},
+                {"name": "fast", "type": "integer", "min": 6, "max": 18, "step": 6, "default": 12},
+                {"name": "slow", "type": "integer", "min": 30, "max": 60, "step": 15, "default": 45},
             ],
         },
     }
@@ -1258,7 +1371,7 @@ def test_service_runs_single_asset_cta_through_strategy_v2_backtester(monkeypatc
             "commission": 0.0005,
             "slippage": 0.0005,
             "parameterSpace": source["param_schema"]["params"],
-            "config": {
+            "config": {"evaluationMode": evaluation_mode,
                 "method": "grid",
                 "trials": 4,
                 "folds": 4,
@@ -1270,17 +1383,23 @@ def test_service_runs_single_asset_cta_through_strategy_v2_backtester(monkeypatc
     )
 
     assert result["status"] == "complete"
-    assert result["source"] == {"id": 31, "name": "BTC CTA"}
+    import hashlib
+    assert result["source"] == {"id": 31, "name": "BTC CTA", "codeHash": hashlib.sha256(source["code"].encode()).hexdigest()}
     assert calls
     assert all(call["source_id"] == 31 for call in calls)
     assert all(call["code"] == source["code"] for call in calls)
     assert all(set(call["params"]) == {"fast", "slow"} for call in calls)
+    assert all(call["persist"] is False for call in calls)
+    if evaluation_mode == "full":
+        assert result["evaluationMode"] == "full"
+        assert all(call["start_date"].date().isoformat() == "2024-01-01" for call in calls)
+        assert all(call["end_date"].date().isoformat() == "2025-12-31" for call in calls)
 
 
 def test_grid_engine_does_not_repeat_exhausted_combinations():
     result = StrategyEvolutionEngine(lambda params, start, end, commission, slippage: _evaluator({"fast": 12, "slow": 48}, start, end, commission, slippage)).run(
         parameters=[SearchParameter("enabled", "boolean", default=True)],
-        config=EvolutionConfig.from_payload({"method": "grid", "trials": 40, "folds": 4, "autoPrune": False, "monteCarloPaths": 100}),
+        config=EvolutionConfig.from_payload({"evaluationMode": "segmented", "method": "grid", "trials": 40, "folds": 4, "autoPrune": False, "monteCarloPaths": 100}),
         start_date=datetime(2024, 1, 1),
         end_date=datetime(2025, 12, 31),
         commission=0.0005,

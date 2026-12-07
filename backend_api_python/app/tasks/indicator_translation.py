@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 
 from app.celery_app import celery_app
+from app.services.ai_token_meter import billable_task
 
 
 @celery_app.task(
@@ -13,6 +14,7 @@ from app.celery_app import celery_app
     retry_backoff=True,
     retry_kwargs={"max_retries": 3},
 )
+@billable_task('ai_translation')
 def translate_indicator_metadata(
     indicator_id: int,
     user_id: int,

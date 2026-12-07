@@ -1181,22 +1181,10 @@ If the question actually requests a code modification, explain what should chang
 
     # Capture user_id before generator runs (generator executes outside request context)
     user_id = g.user_id
+    from flask import stream_with_context
+    @stream_with_context
     def stream():
         nonlocal workspace_context
-        from app.services.billing_service import get_billing_service
-        billing = get_billing_service()
-        billing_feature = "ai_copilot_chat" if resolved_interaction_mode == "discussion" else "ai_code_gen"
-        ok, msg = billing.check_and_consume(
-            user_id=user_id,
-            feature=billing_feature,
-            reference_id=f"{billing_feature}_{user_id}_{int(time.time())}"
-        )
-        if not ok:
-            error_msg = f"Insufficient credits: {msg}" if msg else _indicator_ai_text("insufficient_credits", lang)
-            yield "data: " + _sse_json({"error": error_msg}) + "\n\n"
-            yield "data: [DONE]\n\n"
-            return
-
         if source == "indicator_ide" and indicator_id not in (None, ""):
             try:
                 workspace_context = begin_indicator_ai_turn(

@@ -1,5 +1,13 @@
 # Live-trading safety guide
 
+## IBKR shared gateway access
+
+TWS/IB Gateway authenticates broker accounts at the server session, not by a QuantDinger user's client ID, host, port or account string. IBKR access is therefore restricted to active administrators and must also be enabled in the supported-venue policy. This includes connection/status, account reads, orders, credential creation/testing, Agent/Quick Trade calls and background execution. Workers pass the persisted owner separately from broker configuration; requests cannot override their authenticated identity. Cached clients re-check the owner's current role and status before broker operations.
+
+This is an administrator-only boundary, not a per-tenant IBKR account integration. Non-admin IBKR credentials and existing non-admin strategies can no longer access the gateway. Administrators retain access to the server's gateway; do not grant admin merely to enable IBKR for a tenant. Multi-user IBKR service requires a separate broker-authenticated account/gateway assignment design. Other broker adapters are unchanged.
+
+Deploy/restart the API and all trading/strategy workers together to discard old clients and enforce the policy everywhere. No database migration is required. The fix does not cancel existing broker orders or close positions; inspect/manage those through the authorized broker account before deployment if needed.
+
 ## Signal account maintenance
 
 Signal mode maintains a simulated account, including positions from earlier runtime runs. The trading worker refreshes open positions and recently closed accounts independently of live-account position synchronization. Stopping a strategy stops new signals; it does not freeze its existing virtual exposure. This maintenance never submits real broker orders.

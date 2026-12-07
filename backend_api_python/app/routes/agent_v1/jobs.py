@@ -38,6 +38,16 @@ def get_user_job(job_id: str):
     return envelope(row)
 
 
+@agent_v1_bp.route("/jobs/<job_id>/result", methods=["GET"])
+@agent_required(SCOPE_R)
+def get_job_result(job_id: str):
+    from .research_results import result_page
+    row = get_job(job_id, user_id=current_user_id())
+    if not row:
+        return error(404, "Job not found", http=404)
+    return result_page({key: value for key, value in row.items() if key != "request"})
+
+
 @agent_v1_bp.route("/jobs/<job_id>/cancel", methods=["POST"])
 @agent_required(SCOPE_B)
 def cancel_user_job(job_id: str):

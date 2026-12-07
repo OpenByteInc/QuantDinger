@@ -10,14 +10,14 @@ def test_settings_values_masks_password_fields(client, monkeypatch):
         "_verified_user_role": "admin",
     })
     monkeypatch.setattr(settings_route, "read_env_file", lambda: {
-        "CUSTOM_API_KEY": "real-secret",
-        "LLM_PROVIDER": "custom",
+        "JEV_API_KEY": "real-secret",
+        "AI_ANALYSIS_CONSENSUS_TIMEFRAMES": "custom",
     })
     monkeypatch.setattr(settings_route, "CONFIG_SCHEMA", {
         "ai": {
             "items": [
-                {"key": "CUSTOM_API_KEY", "type": "password"},
-                {"key": "LLM_PROVIDER", "type": "select"},
+                {"key": "JEV_API_KEY", "type": "password"},
+                {"key": "AI_ANALYSIS_CONSENSUS_TIMEFRAMES", "type": "select"},
             ]
         }
     })
@@ -25,9 +25,9 @@ def test_settings_values_masks_password_fields(client, monkeypatch):
     resp = client.get("/api/settings/values", headers={"Authorization": "Bearer token"})
     assert resp.status_code == 200
     data = resp.get_json()["data"]["ai"]
-    assert data["CUSTOM_API_KEY"] == ""
-    assert data["CUSTOM_API_KEY_configured"] is True
-    assert data["LLM_PROVIDER"] == "custom"
+    assert data["JEV_API_KEY"] == ""
+    assert data["JEV_API_KEY_configured"] is True
+    assert data["AI_ANALYSIS_CONSENSUS_TIMEFRAMES"] == "custom"
 
 
 def test_settings_values_does_not_treat_password_default_as_configured(client, monkeypatch):
@@ -232,14 +232,14 @@ def test_ai_setting_save_hot_reloads_without_restarting(client, monkeypatch):
     monkeypatch.setattr(settings_route, "CONFIG_SCHEMA", {
         "ai": {
             "items": [
-                {"key": "LLM_PROVIDER", "type": "select"},
+                {"key": "AI_ANALYSIS_CONSENSUS_TIMEFRAMES", "type": "select"},
             ]
         }
     })
     monkeypatch.setattr(
         settings_route,
         "read_env_file",
-        lambda: {"LLM_PROVIDER": "openrouter"},
+        lambda: {"AI_ANALYSIS_CONSENSUS_TIMEFRAMES": "openrouter"},
     )
     monkeypatch.setattr(settings_route, "write_env_file", lambda values: True)
 
@@ -263,7 +263,7 @@ def test_ai_setting_save_hot_reloads_without_restarting(client, monkeypatch):
     resp = client.post(
         "/api/settings/save",
         headers={"Authorization": "Bearer token"},
-        json={"ai": {"LLM_PROVIDER": "deepseek"}},
+        json={"ai": {"AI_ANALYSIS_CONSENSUS_TIMEFRAMES": "deepseek"}},
     )
 
     assert resp.status_code == 200
@@ -271,7 +271,7 @@ def test_ai_setting_save_hot_reloads_without_restarting(client, monkeypatch):
     assert payload["code"] == 1
     assert payload["data"]["requires_restart"] is False
     assert payload["data"]["restart_required_keys"] == []
-    assert payload["data"]["hot_reloaded_keys"] == ["LLM_PROVIDER"]
+    assert payload["data"]["hot_reloaded_keys"] == ["AI_ANALYSIS_CONSENSUS_TIMEFRAMES"]
     assert payload["data"]["hot_reloaded"] is True
     assert payload["data"]["services_refreshed"] is True
     assert runtime_calls == ["clear", "reload", "refresh"]

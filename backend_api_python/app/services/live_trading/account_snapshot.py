@@ -685,11 +685,11 @@ def _fetch_alpaca_snapshot(exchange_config: Dict[str, Any], errors: List[str]) -
     return [], positions, orders
 
 
-def _fetch_equity_broker_snapshot(exchange_config, errors):
+def _fetch_equity_broker_snapshot(exchange_config, errors, *, user_id=None):
     from app.services.live_trading.broker_snapshot import broker_position_maps
     positions, orders = [], []
     try:
-        client = create_client(exchange_config, market_type="spot")
+        client = create_client(exchange_config, market_type="spot", user_id=user_id)
         if getattr(client, "is_futures", False):
             raise ValueError("Futures require the dedicated account endpoint")
     except Exception:
@@ -773,7 +773,7 @@ def fetch_account_snapshot(*, user_id: int, credential_id: int) -> Dict[str, Any
         spot_all.extend(st)
         orders_all.extend(od)
     elif exchange_id in {"tiger", "webull", "forthright", "ibkr"}:
-        sp, st, od = _fetch_equity_broker_snapshot(exchange_config, errors)
+        sp, st, od = _fetch_equity_broker_snapshot(exchange_config, errors, user_id=int(user_id))
         swap_all.extend(sp)
         spot_all.extend(st)
         orders_all.extend(od)

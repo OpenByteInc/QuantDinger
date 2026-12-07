@@ -7,12 +7,6 @@ BILLING_CONFIG_PREFIX = "BILLING_"
 DEFAULT_BILLING_CONFIG = {
     "enabled": False,
     "cost_backtest": 30,
-    "cost_ai_review": 10,
-    "cost_ai_analysis": 10,
-    "cost_ai_code_gen": 30,
-    "cost_ai_copilot_chat": 5,
-    "cost_ai_copilot_image": 15,
-    "cost_ai_decision_filter": 1,
 }
 
 FEATURE_NAMES = {

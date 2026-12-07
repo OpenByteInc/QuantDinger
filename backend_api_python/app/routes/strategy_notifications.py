@@ -111,7 +111,7 @@ def get_unread_notification_count():
     try:
         user_id = g.user_id
 
-        def _compute_unread_count() -> int:
+        def _compute_unread_count() -> dict:
             where, args = _user_notification_scope(user_id)
             where.insert(0, "is_read = 0")
             where_sql = "WHERE " + " AND ".join(where)
@@ -119,15 +119,20 @@ def get_unread_notification_count():
             with get_db_connection() as db:
                 cur = db.cursor()
                 cur.execute(
-                    f"SELECT COUNT(1) AS cnt FROM qd_strategy_notifications {where_sql}",
+                    f"""SELECT COUNT(1) AS cnt,
+                               MAX(CASE WHEN signal_type = 'indicator_signal' THEN id END) AS latest_indicator_signal_id
+                        FROM qd_strategy_notifications {where_sql}""",
                     tuple(args),
                 )
-                cnt = int((cur.fetchone() or {}).get("cnt") or 0)
+                row = cur.fetchone() or {}
                 cur.close()
-            return cnt
+            return {
+                'unread': int(row.get('cnt') or 0),
+                'latest_indicator_signal_id': int(row.get('latest_indicator_signal_id') or 0),
+            }
 
-        cnt = guarded_cached(
-            cache_key("unread_count", user_id),
+        summary = guarded_cached(
+            cache_key("unread_summary", user_id),
             _compute_unread_count,
             ttl_sec=5,
             stale_ttl_sec=60,
@@ -136,7 +141,7 @@ def get_unread_notification_count():
             max_concurrent=8,
         )
 
-        return jsonify({'code': 1, 'msg': 'success', 'data': {'unread': cnt}})
+        return jsonify({'code': 1, 'msg': 'success', 'data': summary})
     except RequestGuardError as e:
         return jsonify({'code': 0, 'msg': str(e), 'data': {'unread': 0}}), e.status_code
     except Exception as e:

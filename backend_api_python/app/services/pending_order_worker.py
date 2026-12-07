@@ -298,7 +298,7 @@ class PendingOrderWorker(
             user_id,
             {"market_type": market_type, "margin_mode": margin_mode, "td_mode": margin_mode},
         )
-        client = create_exchange_client(exchange_config, market_type=market_type)
+        client = create_exchange_client(exchange_config, market_type=market_type, user_id=user_id)
         enrich = enrich_fill(
             client,
             order_id=str(row.get("exchange_order_id") or ""),
@@ -824,7 +824,7 @@ class PendingOrderWorker(
                 exchange_config, sc.get("trading_config") if isinstance(sc.get("trading_config"), dict) else {}, symbol=symbol,
                 exchange_id=exchange_id or str(exchange_config.get("exchange_id") or ""),
                 market_type=market_type)
-            client = create_client(exchange_config, market_type=market_type)
+            client = create_client(exchange_config, market_type=market_type, user_id=int(sc.get("user_id") or 0))
             dispatch_requested_cancel(client, row, payload, exchange_config)
             sync_raw: Dict[str, Any] = {}
             if exchange_id == "ibkr" and hasattr(client, "get_order_status"):
@@ -1703,7 +1703,7 @@ class PendingOrderWorker(
 
         client = None
         try:
-            client = create_client(exchange_config, market_type=market_type)
+            client = create_client(exchange_config, market_type=market_type, user_id=ctx.strategy_user_id)
         except Exception as e:
             self._mark_failed(order_id=order_id, error=f"create_client_failed:{e}")
             _console_print(f"[worker] create_client_failed: strategy_id={strategy_id} pending_id={order_id} err={e}")

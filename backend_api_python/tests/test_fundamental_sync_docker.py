@@ -3,6 +3,7 @@ import os
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, timedelta
+from threading import Event
 from types import SimpleNamespace
 
 import pandas as pd
@@ -102,6 +103,77 @@ def test_expired_claim_recovers_and_concurrent_ticks_do_not_duplicate(pool, monk
     assert sync.status_for(uid, universe)['job']['status'] == 'complete'
 
 
+@pytest.mark.parametrize('provider_fails', [False, True])
+def test_cancelled_market_job_ignores_late_provider_completion(pool, monkeypatch, provider_fails):
+    uid, _, symbols = pool
+    monkeypatch.setattr(sync, 'scope_members', lambda *a, **kw: [dict(market='USStock', symbol=s) for s in symbols])
+    entered, resume = Event(), Event()
+
+    def provider(**kwargs):
+        entered.set()
+        assert resume.wait(10)
+        if provider_fails:
+            raise TimeoutError('late response after cancellation')
+
+    monkeypatch.setattr(sync, 'get_fundamental_data_service', lambda: SimpleNamespace(sync_history=provider))
+    job = sync.start_job(uid, market='USStock', incremental=False, auto_update=True)
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        running = executor.submit(sync.run_one)
+        try:
+            assert entered.wait(10)
+            sync.cancel_market('USStock')
+        finally:
+            resume.set()
+        assert running.result(timeout=10)
+    state = sync.query('SELECT status FROM qd_fundamental_sync_jobs WHERE id=%s', (job['job_id'],))
+    items = sync.query('SELECT status,token,lease_until FROM qd_fundamental_sync_items WHERE job_id=%s', (job['job_id'],), True)
+    assert state['status'] == 'cancelled'
+    assert all(row['status'] == 'cancelled' and row['token'] is None and row['lease_until'] is None for row in items)
+    assert sync.query('SELECT enabled FROM qd_fundamental_sync_schedules WHERE user_id=%s', (uid,))['enabled']
+    assert not sync.run_one()
+
+
+def test_expired_worker_cannot_overwrite_new_claim(pool, monkeypatch):
+    uid, universe, _ = pool
+    job = sync.start_job(uid, universe)
+
+    def provider(**kwargs):
+        sync.query("UPDATE qd_fundamental_sync_items SET token='new-owner',attempts=2 WHERE job_id=%s AND symbol=%s", (job['job_id'], kwargs['symbol']))
+        raise TimeoutError('stale worker result')
+
+    monkeypatch.setattr(sync, 'get_fundamental_data_service', lambda: SimpleNamespace(sync_history=provider))
+    assert sync.run_one()
+    row = sync.query("SELECT status,attempts,token FROM qd_fundamental_sync_items WHERE job_id=%s AND token='new-owner'", (job['job_id'],))
+    assert row == dict(status='running', attempts=2, token='new-owner')
+
+
+def test_provider_gate_serializes_workers_and_preserves_cooldown():
+    from app.services.market import provider_gate as gate
+
+    sync.query("DELETE FROM qd_market_provider_gates WHERE provider='equity_bulk'")
+    try:
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            claims = list(executor.map(lambda _: gate.acquire_batch(), range(2)))
+        tokens = [token for token in claims if token]
+        assert len(tokens) == 1
+        old = tokens[0]
+        sync.query("UPDATE qd_market_provider_gates SET lease_until=NOW()-INTERVAL '1 second' WHERE provider='equity_bulk'")
+        new = gate.acquire_batch()
+        assert new and new != old
+        gate.release_batch(old)
+        assert gate.acquire_batch() is None
+        assert gate.admit()
+        assert not gate.admit()
+        gate.defer()
+        gate.release_batch(new)
+        assert gate.acquire_batch() is None
+        assert not gate.admit()
+        sync.query("UPDATE qd_market_provider_gates SET next_at=NOW()-INTERVAL '1 second' WHERE provider='equity_bulk'")
+        assert gate.acquire_batch()
+    finally:
+        sync.query("DELETE FROM qd_market_provider_gates WHERE provider='equity_bulk'")
+
+
 def test_current_snapshot_does_not_backfill_and_missing_is_not_profit_zero(pool):
     uid, universe, symbols = pool
     write_snapshot('USStock', symbols[0], available=date.today(), net_income=0)
@@ -113,7 +185,7 @@ def test_current_snapshot_does_not_backfill_and_missing_is_not_profit_zero(pool)
     assert next(row for row in result['items'] if row['symbol'] == symbols[1])['missing'] == ['net_income']
 
 
-def test_same_day_provider_correction_replaces_older_coverage_row(pool):
+def test_older_report_does_not_hide_missing_fields_in_latest_period(pool):
     _, universe, symbols = pool
     symbol = symbols[0]
     today = date.today()
@@ -129,9 +201,10 @@ def test_same_day_provider_correction_replaces_older_coverage_row(pool):
     result = coverage_for(pool[0], universe, ['market_cap', 'net_income'])
     corrected = next(row for row in result['items'] if row['symbol'] == symbol)
 
-    assert corrected['ready'] is True
-    assert corrected['source'] == 'corrected-provider'
-    assert corrected['period_end'] == today-timedelta(days=60)
+    assert corrected['ready'] is False
+    assert corrected['missing'] == ['net_income']
+    assert corrected['source'] == 'old-incomplete'
+    assert corrected['period_end'] == today
 
 
 def test_successful_provider_collection_is_not_failed_by_optional_field_coverage(pool, monkeypatch):
@@ -146,26 +219,35 @@ def test_successful_provider_collection_is_not_failed_by_optional_field_coverage
     assert coverage_for(uid, universe)['ready'] == 0
 
 
-def test_schedule_persists_and_permission_does_not_cross_private_universes(pool):
-    uid, universe, _ = pool
-    sync.set_schedule(uid, universe, True)
+def test_market_schedule_runs_when_due_and_private_universe_stays_private(pool, monkeypatch):
+    from app.services.market import data_scope
+    uid, universe, symbols = pool
+    monkeypatch.setattr(data_scope, 'market_members', lambda market: [dict(market=market,symbol=s) for s in symbols])
+    sync.set_schedule(uid, None, True, market='USStock', include_new=True)
+    assert sync.market_status(uid, 'USStock')['schedule']['include_new'] is True
+    assert sync.market_status(uid, 'USStock')['job'] is None
+    sync.query("UPDATE qd_fundamental_sync_schedules SET next_at=NOW()-INTERVAL '1 minute' WHERE scope_market='USStock'")
     sync.enqueue_scheduled()
-    assert sync.status_for(uid, universe)['job']['status'] == 'queued'
+    assert sync.market_status(uid, 'USStock')['job']['status'] == 'queued'
     sync.enqueue_scheduled()
-    assert sync.query('SELECT COUNT(*) AS n FROM qd_fundamental_sync_jobs WHERE universe_id=%s', (universe,))['n'] == 1
-    sync.set_schedule(uid, universe, False)
-    assert not sync.status_for(uid, universe)['schedule']['enabled']
+    assert sync.query("SELECT COUNT(*) AS n FROM qd_fundamental_sync_jobs WHERE scope_market='USStock' AND user_id=%s", (uid,))['n'] == 1
+    sync.set_schedule(uid, None, False, market='USStock')
+    assert not sync.market_status(uid, 'USStock')['schedule']['enabled']
+    sync.cancel_market('USStock')
     with pytest.raises(ValueError):
         sync.status_for(uid + 10000, universe)
 
 
-def test_admin_routes_enforce_role_and_use_real_database(pool, app):
+def test_admin_routes_enforce_role_and_use_real_database(pool, app, monkeypatch):
     from app.utils.auth import generate_token
-    uid, universe, _ = pool
+    from app.services.market import data_scope
+    uid, universe, symbols = pool
+    monkeypatch.setattr(data_scope, 'market_members', lambda market: [dict(market=market,symbol=s) for s in symbols])
+    sync.query("INSERT INTO qd_user_client_sessions(user_id,client_type,token_version) VALUES(%s,'pc',1)", (uid,))
     user = sync.query('SELECT username,token_version FROM qd_users WHERE id=%s', (uid,))
     headers = {'Authorization': 'Bearer ' + generate_token(uid, user['username'], 'user', user['token_version'])}
     client = app.test_client()
-    url = f'/api/factors/fundamentals/universe/{universe}'
+    url = '/api/factors/fundamentals/market/USStock'
     assert client.get(url).status_code == 401
     assert client.get(url, headers=headers).status_code == 403
     sync.query("UPDATE qd_users SET role='admin' WHERE id=%s", (uid,))
@@ -189,8 +271,7 @@ def test_incremental_skips_fresh_reports_and_fetches_only_new_member(pool, monke
     sync.start_job(uid, universe)
     assert sync.run_one() and sync.run_one()
     calls.clear()
-    sync.set_schedule(uid, universe, True)
-    sync.enqueue_scheduled()
+    sync.start_job(uid, universe)
     job = sync.status_for(uid, universe)['job']
     assert job['status'] == 'complete' and job['skipped_count'] == 2
     assert not sync.run_one() and not calls
@@ -290,5 +371,8 @@ def test_ai_fundamentals_write_through_and_reuse_rich_snapshot(pool, monkeypatch
     second = reader._get_fundamental('USStock', symbol)
     assert provider_calls == []
     assert second['data_quality']['storage']['served_from'] == 'database'
-    assert second['financial_statements'] == provider_payload['financial_statements']
+    statement = second['financial_statements']['latest_quarter']
+    original = provider_payload['financial_statements']['latest_quarter']
+    assert {key: statement[key] for key in original} == original
+    assert statement['derived']['profit_margin'] == pytest.approx(125_000_000 / 450_000_000 * 100)
     assert second['earnings'] == provider_payload['earnings']

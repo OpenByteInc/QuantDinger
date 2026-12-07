@@ -270,6 +270,8 @@ def get_universe_members(universe_id: int):
             universe_id,
             as_of=request.args.get("as_of") or request.args.get("asOf"),
         )
+        from app.services.market.names import request_localized_names
+        members = request_localized_names(members)
         return _success({"universe_id": universe_id, "members": members, "count": len(members)})
     except UniverseError as exc:
         return _failure(exc)

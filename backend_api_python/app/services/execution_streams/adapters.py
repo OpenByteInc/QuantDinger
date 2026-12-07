@@ -886,7 +886,7 @@ class IBKRExecutionAdapter:
         **_: Any,
     ) -> None:
         self.credential_id = int(credential_id or 0)
-        self.user_id = int(user_id or 1)
+        self.user_id = int(user_id or 0)
         self.config = dict(config or {})
         self.on_event = on_event
         self.on_state = on_state
@@ -929,21 +929,42 @@ class IBKRExecutionAdapter:
         try:
             from app.services.live_trading.factory import create_ibkr_client
 
-            self._client = create_ibkr_client(self.config)
+            self._client = create_ibkr_client(self.config, user_id=self.user_id)
             if not self._client.connected and not self._client.connect():
                 raise RuntimeError("IBKR connection failed")
             ib = self._client._ib
             ib.execDetailsEvent += self._on_exec_details
             ib.commissionReportEvent += self._on_commission
             self.on_state("connected", "", False)
+            next_access_check = 0.0
             while not self._stop.is_set() and self._client.connected:
+                now = time.monotonic()
+                if now >= next_access_check:
+                    if not self._authorized():
+                        break
+                    next_access_check = now + 5.0
                 ib.sleep(0.25)
         except Exception as exc:
             self.on_state("error", str(exc), False)
         finally:
+            if self._client is not None:
+                self._client.disconnect()
             self.on_state("disconnected", "", False)
 
+    def _authorized(self) -> bool:
+        from app.utils.local_brokers import require_local_desktop_brokers_allowed
+
+        try:
+            require_local_desktop_brokers_allowed(self.user_id)
+            return True
+        except PermissionError as exc:
+            self._stop.set()
+            self.on_state("error", str(exc), False)
+            return False
+
     def _on_exec_details(self, trade: Any, fill: Any) -> None:
+        if not self._authorized():
+            return
         execution = getattr(fill, "execution", None)
         contract = getattr(fill, "contract", None) or getattr(trade, "contract", None)
         if execution is None:
@@ -956,6 +977,8 @@ class IBKRExecutionAdapter:
         self.on_event(event)
 
     def _on_commission(self, trade: Any, fill: Any, report: Any) -> None:
+        if not self._authorized():
+            return
         exec_id = str(getattr(report, "execId", "") or "")
         base_event = self._events.get(exec_id)
         if base_event is None:

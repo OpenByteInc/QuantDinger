@@ -90,10 +90,23 @@ class StrategyReviewService:
         lookback_days: int = 30,
         include_ai: bool = True,
         language: str = "zh-CN",
+        message: Optional[str] = None,
+        parent_report_id: Optional[int] = None,
     ) -> Dict[str, Any]:
         strategy = self.strategy_service.get_strategy(strategy_id, user_id=user_id)
         if not strategy:
             raise ValueError("Strategy not found")
+
+        parent = None
+        if message is not None:
+            if not isinstance(message, str) or not message.strip() or len(message) > 6000:
+                raise ValueError("review_invalid_message")
+            if parent_report_id:
+                parent = self.get_history_report(report_id=parent_report_id, strategy_id=strategy_id, user_id=user_id)
+                if not parent:
+                    raise ValueError("review_history_not_found")
+                if len(parent.get("conversation") or []) >= 40:
+                    raise ValueError("review_conversation_limit")
 
         lookback_days = max(1, min(int(lookback_days or 30), 365))
         now_ts = int(time.time())
@@ -171,13 +184,24 @@ class StrategyReviewService:
             },
         }
 
-        if include_ai:
+        if message is not None:
+            from app.services.strategy_review_chat import build_chat_review
+            base_report.update(build_chat_review(
+                report=base_report, context=context, message=message.strip(), parent=parent, language=language,
+            ))
+        elif include_ai:
             base_report["ai"] = self._build_ai_review(
                 base_report={**base_report, "source_context": context},
                 language=language,
             )
 
         base_report["history_id"] = None
+        from app.services.ai_token_meter import current_receipt
+        receipt = current_receipt()
+        if receipt:
+            base_report['ai_usage'] = receipt
+            if base_report.get('conversation'):
+                base_report['conversation'][-1]['ai_usage'] = receipt
         base_report["history_saved"] = False
         history_id = self._save_report(
             strategy_id=int(strategy_id),

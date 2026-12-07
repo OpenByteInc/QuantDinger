@@ -18,7 +18,7 @@ def expected_bar(member, frequency, now=None, frame=None):
         current = current.replace(tzinfo=timezone.utc)
     market = equity_data_market(str(member.get("market") or "Crypto"), member)
     seconds = timeframe_seconds(frequency)
-    if market in {"USStock", "HKStock"}:
+    if market in {"USStock", "HKStock", "CNStock", "AStock"}:
         if seconds == 86400:
             return equity_daily_bar_cutoff(market, current)
         if seconds == 604800:
@@ -47,7 +47,7 @@ def frame_covers_bar(frame, member, frequency, expected):
     if latest.tzinfo is not None:
         latest = latest.tz_convert("UTC").tz_localize(None)
     market = equity_data_market(str(member.get("market") or "Crypto"), member)
-    if market in {"USStock", "HKStock"} and timeframe_seconds(frequency) >= 86400:
+    if market in {"USStock", "HKStock", "CNStock", "AStock"} and timeframe_seconds(frequency) >= 86400:
         actual_day = equity_bar_session_date(latest, market)
         expected_day = equity_bar_session_date(expected, market)
         if timeframe_seconds(frequency) == 604800:

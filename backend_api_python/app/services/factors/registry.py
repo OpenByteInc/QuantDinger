@@ -259,6 +259,17 @@ _FACTORS = {
         _fundamental("revenue_growth", "growth", ("revenue_growth",), "higher_is_bullish", lambda f, p: _last_value(f, "revenue_growth")),
         _fundamental("debt_to_equity", "quality", ("total_debt", "shareholder_equity"), "lower_is_bullish", lambda f, p: _ratio_last(f, "total_debt", "shareholder_equity")),
         _fundamental("free_cash_flow_yield", "cashflow", ("free_cash_flow", "market_cap"), "higher_is_bullish", lambda f, p: _ratio_last(f, "free_cash_flow", "market_cap")),
+        _fundamental("return_on_assets", "quality", ("net_income", "total_assets"), "higher_is_bullish", lambda f, p: _ratio_last(f, "net_income", "total_assets")),
+        _fundamental("gross_margin", "quality", ("gross_profit", "revenue"), "higher_is_bullish", lambda f, p: _ratio_last(f, "gross_profit", "revenue")),
+        _fundamental("operating_margin", "quality", ("operating_income", "revenue"), "higher_is_bullish", lambda f, p: _ratio_last(f, "operating_income", "revenue")),
+        _fundamental("net_margin", "quality", ("net_income", "revenue"), "higher_is_bullish", lambda f, p: _ratio_last(f, "net_income", "revenue")),
+        _fundamental("current_ratio", "quality", ("current_assets", "current_liabilities"), "neutral", lambda f, p: _ratio_last(f, "current_assets", "current_liabilities")),
+        _fundamental("cash_ratio", "quality", ("cash_and_equivalents", "current_liabilities"), "neutral", lambda f, p: _ratio_last(f, "cash_and_equivalents", "current_liabilities")),
+        _fundamental("liabilities_to_assets", "quality", ("total_liabilities", "total_assets"), "lower_is_bullish", lambda f, p: _ratio_last(f, "total_liabilities", "total_assets")),
+        _fundamental("asset_turnover", "quality", ("revenue", "total_assets"), "higher_is_bullish", lambda f, p: _ratio_last(f, "revenue", "total_assets")),
+        _fundamental("operating_cash_flow_yield", "cashflow", ("operating_cash_flow", "market_cap"), "higher_is_bullish", lambda f, p: _ratio_last(f, "operating_cash_flow", "market_cap")),
+        _fundamental("sales_yield", "valuation", ("revenue", "market_cap"), "higher_is_bullish", lambda f, p: _ratio_last(f, "revenue", "market_cap")),
+        _fundamental("earnings_per_share", "quality", ("earnings_per_share",), "neutral", lambda f, p: _last_value(f, "earnings_per_share")),
     )
 }
 

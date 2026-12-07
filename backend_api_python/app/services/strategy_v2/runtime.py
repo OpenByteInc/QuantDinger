@@ -35,9 +35,11 @@ from app.services.instrument_rules import (
     InstrumentRulesSnapshot,
     default_rules_for_symbol,
 )
+from app.services.market_schedule import is_equity_market_open
 from .contract import PLATFORM_MAX_LEVERAGE, CompiledStrategyV2, StrategyV2ContractError, compile_strategy_v2
 from .data import MultiAssetDataPortal
-from .frequencies import normalize_frequency, periods_per_year
+from .equity import fees as equity_fees, session_date, market_of
+from .frequencies import frequency_seconds, normalize_frequency, periods_per_year
 from .protection import ProtectionDecision, ProtectionEngine, ProtectionSpec, ProtectionState
 
 
@@ -108,6 +110,8 @@ class Position:
     avg_cost: float = 0.0
     last_price: float = 0.0
     position_side: str = ""
+    available_amount: float = 0.0
+    protection_income: float = 0.0
 
     @property
     def market_value(self) -> float:
@@ -816,6 +820,11 @@ class MultiAssetSimulationBroker:
         self.commission = max(0.0, float(commission or 0.0))
         self.slippage = max(0.0, float(slippage or 0.0))
         self.instrument_rules = instrument_rules
+        self.corporate_actions: list[dict[str, Any]] = []
+        self.dividend_receivable = 0.0
+        self._dividends: list[dict[str, Any]] = []
+        self._equity_action_keys: set[tuple[str, pd.Timestamp]] = set()
+        self._unsettled: dict[str, tuple[Any, float]] = {}
         self.executions: list[dict[str, Any]] = []
         self.closed_trades: list[dict[str, Any]] = []
         self._entries: dict[str, dict[str, Any]] = {}
@@ -834,6 +843,84 @@ class MultiAssetSimulationBroker:
         self.bankrupt = False
         self.liquidation_events: list[dict[str, Any]] = []
         self.liquidation_adjustment = 0.0
+
+    def apply_equity_actions(self, portal, timestamp):
+        """Apply ex-date entitlements before orders; pay cash only on pay date."""
+        changed = set()
+        ts = pd.Timestamp(timestamp)
+        for symbol in portal.frames:
+            bar = portal.bar_at(symbol, timestamp)
+            if not bar or not bar.get("equity_model"):
+                continue
+            for key, position in self.portfolio.positions.items():
+                if position.symbol == symbol:
+                    day, locked = self._unsettled.get(key, (None, 0.0))
+                    position.available_amount = max(0.0, position.amount - (locked if day == session_date(symbol, ts) else 0.0))
+            identity = (symbol, ts)
+            if identity in self._equity_action_keys:
+                continue
+            self._equity_action_keys.add(identity)
+            ratio = float(bar.get("split_ratio") or 1.0)
+            dividend = float(bar.get("cash_dividend") or 0.0)
+            if ratio == 1 and dividend == 0:
+                continue
+            changed.add(symbol)
+            for key, position in list(self.portfolio.positions.items()):
+                if position.symbol != symbol:
+                    continue
+                old_quantity = position.amount
+                entitlement = old_quantity * dividend
+                position.amount *= ratio
+                position.available_amount *= ratio
+                position.avg_cost /= ratio
+                position.protection_income = (position.protection_income + dividend) / ratio
+                position.last_price = max(0.0, position.last_price - dividend) / ratio
+                day, locked = self._unsettled.get(key, (None, 0.0))
+                self._unsettled[key] = (day, locked * ratio)
+                entry = self._entries.get(key)
+                if entry:
+                    entry["quantity"] *= ratio
+                    entry["price"] /= ratio
+                for grid_entry in self._grid_entries.values():
+                    if grid_entry.get("position_key") == key:
+                        grid_entry["quantity"] *= ratio
+                        grid_entry["entry_price"] /= ratio
+                protection = self._protections.get(key)
+                if protection:
+                    for name in ("entry_price", "highest_price", "lowest_price"):
+                        setattr(protection, name, max(0.0, getattr(protection, name) - dividend) / ratio)
+                    spec = protection.spec
+                    protection.spec = replace(spec,
+                        stop_loss_price=max(0.0, spec.stop_loss_price - dividend) / ratio if spec.stop_loss_price else 0.0,
+                        take_profit_price=max(0.0, spec.take_profit_price - dividend) / ratio if spec.take_profit_price else 0.0,
+                        trailing_stop_points=spec.trailing_stop_points / ratio,
+                        trailing_activation_points=spec.trailing_activation_points / ratio)
+                self.dividend_receivable += entitlement
+                if entitlement:
+                    self._dividends.append({"symbol": symbol, "amount": entitlement,
+                                           "pay_time": float(bar.get("dividend_pay_time") or 0)})
+                self.corporate_actions.append({
+                    "time": _backtest_time_iso(ts), "symbol": symbol, "position_key": key,
+                    "kind": "ex_date", "split_ratio": ratio, "dividend_per_share": dividend,
+                    "quantity_before": old_quantity, "quantity_delta": position.amount - old_quantity,
+                    "receivable_delta": entitlement, "cash_delta": 0.0,
+                    "execution_index": len(self.executions),
+                })
+        for item in list(self._dividends):
+            pay_time = item["pay_time"]
+            if pay_time <= 0 or ts < pd.Timestamp(pay_time, unit="s"):
+                continue
+            amount = item["amount"]
+            self.portfolio.available_cash += amount
+            self.dividend_receivable -= amount
+            self.corporate_actions.append({
+                "time": _backtest_time_iso(ts), "symbol": item["symbol"],
+                "kind": "dividend_payment", "cash_delta": amount,
+                "receivable_delta": -amount, "quantity_delta": 0.0,
+                "execution_index": len(self.executions),
+            })
+            self._dividends.remove(item)
+        return changed
 
     def execute(
         self,
@@ -865,6 +952,13 @@ class MultiAssetSimulationBroker:
             if override is None:
                 override = (price_overrides or {}).get(order.symbol)
             bar = portal.bar_at(order.symbol, timestamp)
+            if ((bar or {}).get("equity_model") and frequency_seconds(portal.driving_frequency) < 86400
+                    and not is_equity_market_open(market_of(order.symbol), pd.Timestamp(timestamp).to_pydatetime())):
+                batch_event_indexes.append(self._append_order_event(self._order_event(
+                    order_id, order, timestamp, "deferred", "equity_market_closed",
+                ), coalesce_resting=True))
+                deferred.append(order)
+                continue
             open_price = float(override) if override is not None else (float(bar["open"]) if bar else None)
             blocked_reason = "" if forced_liquidation else self._execution_block_reason(order, bar, open_price)
             if blocked_reason:
@@ -977,8 +1071,38 @@ class MultiAssetSimulationBroker:
             requested_delta = delta
             rules = self._rules_for(order.symbol)
             lot_size = self._lot_size(order.symbol, rules)
+            equity_model = bool((bar or {}).get("equity_model"))
+            minimum_buy = 0.0
+            if equity_model:
+                lot_size = float(bar.get("board_lot") or 0)
+                minimum_buy = float(bar.get("minimum_buy") or lot_size)
+                if lot_size <= 0 or not math.isfinite(lot_size):
+                    raise StrategyV2ContractError(f"strategyV2.equityBoardLotMissing:{order.symbol}")
+                if target_qty < -1e-12:
+                    batch_event_indexes.append(self._append_order_event(self._order_event(
+                        order_id, order, timestamp, "rejected", "equity_short_borrow_unavailable",
+                        requested_quantity=abs(delta),
+                    )))
+                    continue
+                if delta < 0 and bool(bar.get("t_plus_one")):
+                    day, locked = self._unsettled.get(position_key, (None, 0.0))
+                    available = max(0.0, current.amount - (locked if day == session_date(order.symbol, timestamp) else 0.0))
+                    if available <= 1e-12:
+                        batch_event_indexes.append(self._append_order_event(self._order_event(
+                            order_id, order, timestamp, "deferred", "t_plus_one",
+                            requested_quantity=abs(delta),
+                        ), coalesce_resting=True))
+                        deferred.append(order)
+                        continue
+                    delta = max(delta, -available)
             delta = self._round_to_lot(delta, lot_size)
             exact_close_remainder = False
+            if equity_model and closes_position:
+                day, locked = self._unsettled.get(position_key, (None, 0.0))
+                locked_today = locked if bool(bar.get("t_plus_one")) and day == session_date(order.symbol, timestamp) else 0.0
+                if locked_today <= 1e-12:
+                    delta = -current.amount
+                    exact_close_remainder = True
             if reconciles_swap_remainder and abs(delta) < lot_size - 1e-12 and abs(current.amount * fill_price) <= 10.0:
                 # A simulated position may contain a sub-lot numerical residue.
                 # A target-zero order reconciles that residue exactly instead of
@@ -1026,6 +1150,26 @@ class MultiAssetSimulationBroker:
                 )))
                 continue
             delta = feasible_delta
+            if equity_model and delta > 0:
+                budget = max(0.0, self.portfolio.available_cash + equity * (self.leverage - 1))
+                low, high = 0, int(round(delta / lot_size))
+                while low < high:
+                    units = (low + high + 1) // 2
+                    candidate = units * lot_size
+                    expense = candidate * fill_price + sum(equity_fees(
+                        order.symbol, candidate, fill_price, timestamp, self.commission,
+                        stamp_exempt=bool(bar.get("stamp_exempt"))).values())
+                    if expense <= budget + 1e-9:
+                        low = units
+                    else:
+                        high = units - 1
+                delta = low * lot_size
+            if equity_model and (abs(delta) <= 1e-12 or (not exact_close_remainder and abs(delta) < minimum_buy - 1e-12)):
+                batch_event_indexes.append(self._append_order_event(self._order_event(
+                    order_id, order, timestamp, "rejected", "minimum_trade_unit",
+                    requested_quantity=abs(requested_delta),
+                )))
+                continue
             min_amount = max(0.0, float(rules.min_amount or 0.0))
             min_notional = max(0.0, float(rules.min_notional or 0.0))
             pure_reduction = self._is_pure_reduction(current.amount, delta)
@@ -1066,12 +1210,33 @@ class MultiAssetSimulationBroker:
             execution_status = "partial" if has_tradable_remainder else "filled"
             notional = abs(delta * fill_price)
             fee = notional * self.commission
+            fee_parts = None
+            if equity_model:
+                fee_parts = equity_fees(order.symbol, delta, fill_price, timestamp, self.commission,
+                                       stamp_exempt=bool(bar.get("stamp_exempt")))
+                fee = sum(fee_parts.values())
+                if delta > 0 and delta * fill_price + fee > self.portfolio.available_cash + equity * (self.leverage - 1) + 1e-9:
+                    batch_event_indexes.append(self._append_order_event(self._order_event(
+                        order_id, order, timestamp, "rejected", "insufficient_cash_with_taxes",
+                        requested_quantity=abs(requested_delta),
+                    )))
+                    continue
             projected_cash = self.portfolio.available_cash - delta * fill_price - fee
             old_amount = current.amount
             old_cost = current.avg_cost
             current.amount = target_qty
             current.avg_cost = _next_average_cost(old_amount, current.avg_cost, delta, fill_price)
+            if equity_model and delta > 0 and target_qty > 0:
+                current.protection_income *= max(0.0, old_amount) / target_qty
             current.last_price = fill_price
+            if equity_model:
+                day = session_date(order.symbol, timestamp)
+                previous_day, locked = self._unsettled.get(position_key, (None, 0.0))
+                locked = locked if previous_day == day else 0.0
+                if bool(bar.get("t_plus_one")) and delta > 0:
+                    locked += delta
+                self._unsettled[position_key] = (day, locked)
+                current.available_amount = max(0.0, current.amount - locked)
             execution_price_overrides[position_key] = fill_price
             self.portfolio.available_cash = projected_cash
             if abs(current.amount) <= 1e-12:
@@ -1101,7 +1266,7 @@ class MultiAssetSimulationBroker:
                                 spec=spec,
                                 opened_at=timestamp,
                             )
-            self.portfolio.total_value = self.portfolio.available_cash + sum(
+            self.portfolio.total_value = self.portfolio.available_cash + self.dividend_receivable + sum(
                 position.market_value for position in self.portfolio.positions.values()
             )
             execution_type, inferred_position_side = _execution_identity(old_amount, target_qty, delta)
@@ -1118,6 +1283,9 @@ class MultiAssetSimulationBroker:
                 "price": fill_price,
                 "notional": notional,
                 "commission": fee,
+                "fee_components": fee_parts,
+                "equity_model": equity_model,
+                "stamp_exempt": bool((bar or {}).get("stamp_exempt")),
                 "balance": self.portfolio.total_value,
                 "reason": order.reason,
                 "client_order_id": str(order.client_order_id or ""),
@@ -1255,6 +1423,8 @@ class MultiAssetSimulationBroker:
             return "no_price"
         if _truthy(bar.get("suspended")) or _truthy(bar.get("is_suspended")):
             return "suspended"
+        if bar.get("equity_model") and (not math.isfinite(float(bar.get("volume") or 0)) or float(bar.get("volume") or 0) <= 0):
+            return "no_liquidity"
         position_key = _position_key(order.symbol, order.position_side)
         current = self.portfolio.positions.get(position_key) or Position(
             order.symbol,
@@ -1412,7 +1582,7 @@ class MultiAssetSimulationBroker:
                 existing = self.order_ledger[existing_index]
                 if (
                     existing.get("status") == "deferred"
-                    and existing.get("statusReason") == "limit_not_reached"
+                    and existing.get("statusReason") == event.get("statusReason")
                 ):
                     requested = float(event.get("requestedQuantity") or 0.0)
                     existing["lastEventTime"] = event.get("eventTime")
@@ -1517,7 +1687,7 @@ class MultiAssetSimulationBroker:
                 if position is None:
                     self._protections.pop(position_key, None)
                 continue
-            state.entry_price = float(position.avg_cost)
+            state.entry_price = max(0.0, float(position.avg_cost) - position.protection_income)
             decision = self.protection_engine.evaluate_bar(
                 state,
                 timestamp=timestamp,
@@ -1611,7 +1781,7 @@ class MultiAssetSimulationBroker:
         return decisions
 
     def mark_to_market(self, portal: MultiAssetDataPortal, timestamp: Any) -> float:
-        total = float(self.portfolio.available_cash)
+        total = float(self.portfolio.available_cash) + self.dividend_receivable
         for _, position in self.portfolio.positions.items():
             symbol = position.symbol
             price = portal.close_at(symbol, timestamp)
@@ -1637,7 +1807,7 @@ class MultiAssetSimulationBroker:
         visibility gate. Explicit execution prices cover intrabar protection
         fills and forced liquidations without exposing the bar close.
         """
-        total = float(self.portfolio.available_cash)
+        total = float(self.portfolio.available_cash) + self.dividend_receivable
         overrides = price_overrides or {}
         for position_key, position in self.portfolio.positions.items():
             raw_price = overrides.get(position_key)
@@ -1661,6 +1831,7 @@ class MultiAssetSimulationBroker:
         gross = sum(abs(item.market_value) for item in self.portfolio.positions.values())
         net = sum(item.market_value for item in self.portfolio.positions.values())
         snapshot = {
+            "dividendReceivable": self.dividend_receivable,
             "time": _backtest_time_iso(timestamp),
             "value": round(value, 8),
             "cash": round(float(self.portfolio.available_cash), 8),
@@ -1673,6 +1844,7 @@ class MultiAssetSimulationBroker:
             "positions": {
                 symbol: {
                     "quantity": position.amount,
+                    "availableQuantity": position.available_amount,
                     "averageCost": position.avg_cost,
                     "lastPrice": position.last_price,
                     "marketValue": position.market_value,
@@ -1827,6 +1999,7 @@ class MultiAssetSimulationBroker:
         if current is None:
             self._grid_entries[key] = {
                 "cell_index": identity[0],
+                "position_key": position_key,
                 "position_side": identity[1],
                 "cycle": identity[3],
                 "entry_time": str(execution.get("time") or ""),
@@ -1924,6 +2097,11 @@ class StrategyV2BacktestRunner:
             driving_frequency=self.program.manifest.driving_frequency,
             universe_resolver=universe_resolver,
         )
+        cash_markets = {market_of(key) for key, frame in self.portal.frames.items() if "equity_model" in frame}
+        if len(cash_markets) > 1 or (cash_markets and any(market_of(key) not in cash_markets for key in self.portal.frames)):
+            raise StrategyV2ContractError("strategyV2.equityMixedCurrencyUnsupported")
+        if cash_markets and requested_leverage > 1:
+            raise StrategyV2ContractError("strategyV2.equityBorrowUnsupported")
         self.broker = MultiAssetSimulationBroker(
             initial_capital=initial_capital,
             leverage=requested_leverage,
@@ -1966,6 +2144,18 @@ class StrategyV2BacktestRunner:
                 previous = pd.Timestamp(timestamp)
                 continue
             self.portal.set_clock(timestamp, include_current=False)
+            changed = self.broker.apply_equity_actions(self.portal, timestamp)
+            if changed:
+                for order in pending_orders:
+                    if order.symbol in changed:
+                        self.broker._append_order_event(self.broker._order_event(
+                            "corporate_action", order, timestamp, "rejected", "corporate_action_requote_required"))
+                pending_orders = [order for order in pending_orders if order.symbol not in changed]
+                self.broker._deferred_protection_orders = [
+                    order for order in self.broker._deferred_protection_orders if order.symbol not in changed]
+                self.broker._deferred_protection_decisions = {
+                    key: value for key, value in self.broker._deferred_protection_decisions.items()
+                    if key.split("::", 1)[0] not in changed}
             if pending_orders:
                 pending_orders = self.broker.execute(pending_orders, self.portal, timestamp)
                 self._sync_order_statuses()
@@ -2267,6 +2457,8 @@ class StrategyV2BacktestRunner:
         )
         return {
             "initialCapital": initial,
+            "corporateActions": list(self.broker.corporate_actions),
+            "dividendReceivable": self.broker.dividend_receivable,
             "instrumentRulesSnapshot": rules_snapshot,
             "totalReturn": total_return,
             "total_return": total_return,
@@ -2388,6 +2580,11 @@ class StrategyV2BacktestRunner:
                 realized_by_symbol.get(symbol, 0.0) + float(account_profit or 0.0)
             )
         rows = []
+        dividend_by_symbol: dict[str, float] = {}
+        for action in self.broker.corporate_actions:
+            if action["kind"] == "ex_date":
+                key = action["position_key"]
+                dividend_by_symbol[key] = dividend_by_symbol.get(key, 0.0) + action["receivable_delta"]
         for symbol in sorted(set(commission_by_symbol) | set(realized_by_symbol) | set(self.broker.portfolio.positions)):
             position = self.broker.portfolio.positions.get(symbol)
             unrealized = 0.0
@@ -2395,13 +2592,16 @@ class StrategyV2BacktestRunner:
                 unrealized = (position.last_price - position.avg_cost) * position.amount
             realized = realized_by_symbol.get(symbol, 0.0)
             fee = commission_by_symbol.get(symbol, 0.0)
+            open_fees = float((self.broker._entries.get(symbol) or {}).get("commission") or 0)
             rows.append({
                 "symbol": symbol,
                 "industry": "Unclassified",
                 "realizedProfit": realized,
                 "unrealizedProfit": unrealized,
+                "dividendIncome": dividend_by_symbol.get(symbol, 0.0),
+                "openPositionFees": open_fees,
                 "commission": fee,
-                "netContribution": (realized + unrealized) / initial if initial else 0.0,
+                "netContribution": (realized + unrealized + dividend_by_symbol.get(symbol, 0.0) - open_fees) / initial if initial else 0.0,
             })
         statuses = {
             name: sum(
@@ -2430,12 +2630,28 @@ class StrategyV2BacktestRunner:
         fee_mismatches: list[int] = []
         fill_mismatches: list[int] = []
         timing_mismatches: list[int] = []
+        receivable = 0.0
+        actions_by_index: dict[int, list[dict[str, Any]]] = {}
+        for action in self.broker.corporate_actions:
+            actions_by_index.setdefault(action["execution_index"], []).append(action)
         for index, execution in enumerate(self.broker.executions):
+            for action in actions_by_index.pop(index, []):
+                cash += action["cash_delta"]
+                receivable += action["receivable_delta"]
+                if action["kind"] == "ex_date":
+                    key = action["position_key"]
+                    quantities[key] = quantities.get(key, 0.0) * action["split_ratio"]
             side = str(execution.get("side") or "")
             quantity = float(execution.get("quantity") or 0.0)
             notional = float(execution.get("notional") or 0.0)
             fee = float(execution.get("commission") or 0.0)
             expected_fee = notional * self.broker.commission
+            if execution.get("equity_model"):
+                expected_fee = sum(equity_fees(
+                    execution["symbol"], quantity if side == "buy" else -quantity,
+                    execution["price"], execution["time"], self.broker.commission,
+                    stamp_exempt=execution.get("stamp_exempt", False),
+                ).values())
             if abs(fee - expected_fee) > max(1e-8, abs(expected_fee) * 1e-9):
                 fee_mismatches.append(index)
             signed_quantity = quantity if side == "buy" else -quantity
@@ -2458,9 +2674,20 @@ class StrategyV2BacktestRunner:
                 fill_mismatches.append(index)
             signal_time = pd.Timestamp(execution.get("signal_time"))
             fill_time = pd.Timestamp(execution.get("time"))
-            if fill_time < signal_time:
+            outside_session = (
+                execution.get("equity_model") and frequency_seconds(self.portal.driving_frequency) < 86400
+                and not is_equity_market_open(market_of(execution["symbol"]), fill_time.to_pydatetime())
+            )
+            if fill_time < signal_time or outside_session:
                 timing_mismatches.append(index)
 
+        for actions in actions_by_index.values():
+            for action in actions:
+                cash += action["cash_delta"]
+                receivable += action["receivable_delta"]
+                if action["kind"] == "ex_date":
+                    key = action["position_key"]
+                    quantities[key] = quantities.get(key, 0.0) * action["split_ratio"]
         position_mismatches = []
         for symbol in sorted(set(quantities) | set(self.broker.portfolio.positions)):
             actual = float((self.broker.portfolio.positions.get(symbol) or Position(symbol)).amount)
@@ -2468,7 +2695,7 @@ class StrategyV2BacktestRunner:
                 position_mismatches.append(symbol)
         cash_before_liquidation_adjustment = cash
         cash += self.broker.liquidation_adjustment
-        ledger_equity = cash + sum(position.market_value for position in self.broker.portfolio.positions.values())
+        ledger_equity = cash + receivable + sum(position.market_value for position in self.broker.portfolio.positions.values())
         final_equity = float(self.broker.portfolio.total_value)
         equity_difference = ledger_equity - final_equity
         passed = not (
@@ -2483,6 +2710,7 @@ class StrategyV2BacktestRunner:
             "executionCount": len(self.broker.executions),
             "closedTradeCount": len(self.broker.closed_trades),
             "cashLedger": cash,
+            "dividendReceivable": receivable,
             "cashLedgerBeforeLiquidationAdjustment": cash_before_liquidation_adjustment,
             "liquidationAdjustment": self.broker.liquidation_adjustment,
             "ledgerEquity": ledger_equity,

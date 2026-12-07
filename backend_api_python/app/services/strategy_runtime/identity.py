@@ -243,3 +243,43 @@ def finish_strategy_run(strategy_run_id: int, *, reason: str = "") -> None:
             )
     except Exception as exc:
         logger.warning("strategy run finish failed: %s", exc)
+
+
+def finish_active_strategy_runs(strategy_id: int, *, reason: str = "") -> list[int]:
+    """Close every active run owned by a strategy and emit one event per run.
+
+    A strategy can have more than one active row after a worker restart or a
+    failed handoff. Stopping only the newest row leaves stale leases visible to
+    health and recovery code, so strategy-level stops must fence all rows.
+    """
+    sid = int(strategy_id or 0)
+    if sid <= 0:
+        return []
+    stopped_ids: list[int] = []
+    try:
+        with get_db_connection() as db:
+            cur = db.cursor()
+            cur.execute(
+                """
+                UPDATE strategy_runs
+                SET runtime_status = 'stopped', stopped_at = NOW(), stop_reason = %s
+                WHERE strategy_id = %s
+                  AND runtime_status IN ('running', 'recovering', 'paused', 'needs_review')
+                RETURNING id
+                """,
+                (str(reason or ""), sid),
+            )
+            stopped_ids = [int(row.get("id") or 0) for row in (cur.fetchall() or [])]
+            db.commit()
+            cur.close()
+        for run_id in stopped_ids:
+            append_runtime_event(
+                strategy_id=sid,
+                strategy_run_id=run_id,
+                event_type="strategy_stopped",
+                message="Strategy run stopped",
+                payload={"reason": str(reason or "")},
+            )
+    except Exception as exc:
+        logger.warning("strategy runs finish failed: strategy=%s error=%s", sid, exc)
+    return stopped_ids

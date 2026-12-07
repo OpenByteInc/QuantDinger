@@ -12,7 +12,6 @@ import argparse
 import ast
 import json
 import re
-import sys
 from pathlib import Path
 from typing import Dict, Iterable, List, Tuple
 
@@ -97,6 +96,27 @@ def _compare_metric(name: str, actual: Dict[str, int], baseline: Dict[str, int])
     return errors
 
 
+def find_service_route_imports() -> List[str]:
+    """Services must be reusable without importing HTTP route registration."""
+    errors: List[str] = []
+    for path in sorted((ROOT / "app" / "services").rglob("*.py")):
+        tree = ast.parse(_read_text(path), filename=str(path))
+        for node in ast.walk(tree):
+            names = []
+            if isinstance(node, ast.Import):
+                names = [alias.name for alias in node.names]
+            elif isinstance(node, ast.ImportFrom):
+                module = node.module or ""
+                if node.level:
+                    package = path.relative_to(ROOT).parts[:-1]
+                    prefix = package[:len(package) - node.level + 1]
+                    module = ".".join((*prefix, module)).rstrip(".")
+                names = [module, *(f"{module}.{alias.name}" for alias in node.names)]
+            if any(name == "app.routes" or name.startswith("app.routes.") for name in names):
+                errors.append(f"service imports route: {_rel(path)}:{node.lineno}")
+    return errors
+
+
 def main(argv: List[str] | None = None) -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--baseline", type=Path, default=DEFAULT_BASELINE)
@@ -115,6 +135,7 @@ def main(argv: List[str] | None = None) -> int:
     errors.extend(_compare_metric("file_lines", file_lines, baseline.get("max_file_lines") or {}))
     errors.extend(_compare_metric("function_lines", function_lines, baseline.get("max_function_lines") or {}))
     errors.extend(f"banned token '{token}' found in {path}" for path, token in banned_hits)
+    errors.extend(find_service_route_imports())
 
     if args.json:
         print(json.dumps(

@@ -1,5 +1,31 @@
 from app.routes import strategy as strategy_routes
 from app.services.strategy_runtime import health
+import pytest
+
+
+@pytest.mark.parametrize("snapshot,status,expected", [
+    ({}, "stopped", "inactive"),
+    ({"runtime_lease_active": True}, "stopped", "stopping"),
+    ({"runtime_command_active": True}, "stopped", "stopping"),
+    ({"stop_pending": True}, "stopped", "stopping"),
+    ({"stop_pending": True}, "running", "stopping"),
+    ({"runtime_lease_active": False, "runtime_command_active": False, "stop_pending": False}, "stopped", "inactive"),
+])
+def test_stop_health_waits_for_actual_runtime_and_command_completion(snapshot, status, expected):
+    assert health._health_state(snapshot, strategy_status=status, now=100) == expected
+
+
+def test_health_loads_stop_commands_for_owned_strategy_snapshot(monkeypatch):
+    def query(sql, params):
+        if "FROM qd_strategy_commands AS command" in sql:
+            assert params == (20,)
+            return [{"strategy_id": 20, "stop_pending": True, "runtime_command_active": False}]
+        return []
+
+    monkeypatch.setattr(health, "_query", query)
+    snapshots = health.load_runtime_health([20], strategy_statuses={20: "stopped"})
+    assert snapshots[20]["health"] == "stopping"
+    assert snapshots[20]["stop_pending"] is True
 
 
 def test_strategy_rows_include_runtime_health(monkeypatch):

@@ -489,6 +489,7 @@ def import_history(
             """,
             (json.dumps(universe_metadata, ensure_ascii=False), universe_id),
         )
+        cur.execute("SELECT qd_reconcile_equity_identity()")
         db.commit()
         cur.close()
         return result

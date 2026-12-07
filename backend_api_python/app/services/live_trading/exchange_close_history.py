@@ -18,7 +18,6 @@ from app.services.alpaca_trading import AlpacaClient
 from app.services.ibkr_trading import IBKRClient
 from app.services.live_trading.symbols import (
     to_binance_futures_symbol,
-    to_bitget_um_symbol,
     to_gate_currency_pair,
     to_htx_contract_code,
     to_okx_spot_inst_id,

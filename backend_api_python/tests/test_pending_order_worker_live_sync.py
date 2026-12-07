@@ -65,7 +65,7 @@ def _worker(monkeypatch, row, *, exchange_fill):
         lambda strategy_id: {"user_id": 7, "exchange_config": {"exchange_id": "binance"}},
     )
     monkeypatch.setattr(worker_module, "resolve_exchange_config", lambda cfg, user_id: dict(cfg))
-    monkeypatch.setattr(worker_module, "create_client", lambda cfg, market_type: object())
+    monkeypatch.setattr(worker_module, "create_client", lambda cfg, market_type, user_id: object())
     monkeypatch.setattr(worker_module, "query_grid_order_fill", lambda *args, **kwargs: exchange_fill)
     monkeypatch.setattr(worker_module, "persist_strategy_fill", lambda **kwargs: persisted.append(kwargs))
     monkeypatch.setattr(worker_module, "append_strategy_log", lambda *args, **kwargs: None)
@@ -459,7 +459,7 @@ def test_bitget_precision_normalized_fill_releases_residual_sent_order(monkeypat
         lambda strategy_id: {"user_id": 7, "exchange_config": {"exchange_id": "bitget"}},
     )
     monkeypatch.setattr(worker_module, "resolve_exchange_config", lambda cfg, user_id: dict(cfg))
-    monkeypatch.setattr(worker_module, "create_client", lambda cfg, market_type: Client())
+    monkeypatch.setattr(worker_module, "create_client", lambda cfg, market_type, user_id: Client())
     monkeypatch.setattr(
         worker_module,
         "query_grid_order_fill",
@@ -722,7 +722,11 @@ def test_live_sent_sync_reconciles_ibkr_submitted_order(monkeypatch):
         lambda strategy_id: {"user_id": 7, "exchange_config": {"exchange_id": "ibkr"}},
     )
     monkeypatch.setattr(worker_module, "resolve_exchange_config", lambda cfg, user_id: dict(cfg))
-    monkeypatch.setattr(worker_module, "create_client", lambda cfg, market_type: Client())
+    def create_client(cfg, market_type, user_id):
+        assert user_id == 7
+        return Client()
+
+    monkeypatch.setattr(worker_module, "create_client", create_client)
     monkeypatch.setattr(
         worker_module,
         "query_grid_order_fill",

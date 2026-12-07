@@ -7,6 +7,7 @@ from typing import Dict, Any, Optional, List
 
 from app.utils.logger import get_logger
 from app.services.llm import LLMService
+from app.services.ai_token_meter import billable_task
 from app.services.market_data_collector import get_market_data_collector
 from app.services.fast_analysis_formatters import (
     build_crypto_factor_summary_code,
@@ -497,7 +498,8 @@ class FastAnalysisService(FastAnalysisScoringMixin):
             if item.get("evidence_id")
         }
         ensemble_models = []
-        if os.getenv("ENABLE_AI_ENSEMBLE", "false").lower() == "true":
+        from app.services.ai_model_selection import requested_model
+        if not requested_model() and os.getenv("ENABLE_AI_ENSEMBLE", "false").lower() == "true":
             for item in (os.getenv("AI_ENSEMBLE_MODELS") or "").split(","):
                 normalized = item.strip()
                 if normalized and normalized not in ensemble_models:
@@ -631,6 +633,7 @@ class FastAnalysisService(FastAnalysisScoringMixin):
         data["crypto_factors"] = crypto_factors
         return data
 
+    @billable_task('ai_analysis')
     def analyze(self, market: str, symbol: str, language: str = 'en-US',
                 model: str = None, timeframe: str = "1D", user_id: int = None,
                 research_mode: str = "research") -> Dict[str, Any]:
@@ -1618,6 +1621,10 @@ class FastAnalysisService(FastAnalysisScoringMixin):
         try:
             from app.services.analysis_memory import get_analysis_memory
             memory = get_analysis_memory()
+            from app.services.ai_token_meter import current_receipt
+            receipt = current_receipt()
+            if receipt:
+                result['ai_usage'] = receipt
             memory_id = memory.store(result, user_id=user_id)
             
             # Also save to qd_analysis_tasks for admin statistics

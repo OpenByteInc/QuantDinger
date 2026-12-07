@@ -32,7 +32,7 @@ from .instruments import (
     parse_instrument,
 )
 from .frequencies import (
-    FREQUENCY_SECONDS,
+    FREQUENCY_SECONDS as FREQUENCY_SECONDS,
     SUPPORTED_SUBSCRIPTION_FREQUENCIES,
     unique_frequencies,
 )

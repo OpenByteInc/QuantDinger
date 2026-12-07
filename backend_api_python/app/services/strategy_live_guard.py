@@ -1,6 +1,6 @@
 from typing import Any, Dict, Optional, Tuple
 
-from app.routes.strategy_services import get_strategy_service
+from app.services.strategy import get_strategy_service
 from app.services.strategy_direction import (
     direction_mode_allows,
     direction_mode_from_manifest,

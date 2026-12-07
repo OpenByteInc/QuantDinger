@@ -110,9 +110,9 @@ def get_indicator_authoring_contract() -> Dict[str, Any]:
 
 def validate_indicator_code(code: str, indicator_params: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """Run the same validation pipeline as ``/api/indicator/verifyCode``."""
-    from app.routes.indicator import _validate_indicator_code_internal
+    from app.services.indicator_validation import validate_indicator_code as validate
 
-    return _validate_indicator_code_internal(code, indicator_params)
+    return validate(code, indicator_params)
 
 
 def save_user_indicator(

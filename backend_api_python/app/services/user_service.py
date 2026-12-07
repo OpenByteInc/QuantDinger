@@ -29,32 +29,54 @@ _DEFAULT_WATCHLIST = [
     ("Crypto", "BTC/USDT", "Bitcoin"),
     ("Crypto", "ETH/USDT", "Ethereum"),
     ("Crypto", "SOL/USDT", "Solana"),
+    ("Crypto", "BNB/USDT", "BNB"),
     ("USStock", "AAPL", "Apple"),
     ("USStock", "NVDA", "NVIDIA"),
     ("USStock", "TSLA", "Tesla"),
     ("USStock", "MSFT", "Microsoft"),
+    ("USStock", "AMZN", "Amazon"),
+    ("USStock", "SPY", "SPDR S&P 500 ETF Trust"),
+    ("USStock", "QQQ", "Invesco QQQ Trust"),
+    ("HKStock", "00700", "Tencent"),
+    ("HKStock", "09988", "Alibaba"),
+    ("HKStock", "03690", "Meituan"),
+    ("HKStock", "01810", "Xiaomi"),
+    ("CNStock", "600519", "Kweichow Moutai"),
+    ("CNStock", "600036", "China Merchants Bank"),
+    ("CNStock", "300750", "CATL"),
+    ("Forex", "EURUSD", "Euro / US Dollar"),
+    ("Forex", "USDJPY", "US Dollar / Japanese Yen"),
+    ("Forex", "XAUUSD", "Gold / US Dollar"),
 ]
 
 
 def _seed_default_watchlist(db, user_id: int):
     """Insert a starter watchlist for brand-new users (FTUE)."""
     cur = db.cursor()
-    for market, symbol, _name in _DEFAULT_WATCHLIST:
-        cur.execute(
-            """
-            INSERT INTO qd_watchlist (user_id, asset_id, created_at, updated_at)
-            SELECT ?, a.id, NOW(), NOW()
-            FROM qd_market_assets a
-            WHERE a.market = ? AND UPPER(a.symbol) = UPPER(?) AND a.is_active = 1
-            ORDER BY CASE WHEN a.product_type = 'crypto' THEN 0 ELSE 1 END, a.id
-            LIMIT 1
-            ON CONFLICT (user_id, asset_id) DO NOTHING
-            """,
-            (user_id, market, symbol),
-        )
-    db.commit()
-    cur.close()
-    logger.info(f"Seeded {len(_DEFAULT_WATCHLIST)} default watchlist items for user {user_id}")
+    inserted = 0
+    try:
+        for market, symbol, _name in _DEFAULT_WATCHLIST:
+            cur.execute(
+                """
+                INSERT INTO qd_watchlist (user_id, asset_id, created_at, updated_at)
+                SELECT ?, a.id, NOW(), NOW()
+                FROM qd_market_assets a
+                WHERE a.market = ? AND UPPER(a.symbol) = UPPER(?) AND a.is_active = 1
+                  AND (a.market <> 'Crypto' OR a.product_type = 'crypto')
+                ORDER BY CASE WHEN a.product_type = 'crypto' THEN 0 ELSE 1 END, a.id
+                LIMIT 1
+                ON CONFLICT (user_id, asset_id) DO NOTHING
+                """,
+                (user_id, market, symbol),
+            )
+            inserted += max(0, cur.rowcount)
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
+    finally:
+        cur.close()
+    logger.info(f"Seeded {inserted} default watchlist items for user {user_id}")
 
 
 class UserService:

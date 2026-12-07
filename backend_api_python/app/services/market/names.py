@@ -87,9 +87,12 @@ def persist_chinese_names(rows):
                 WHERE a.market = 'HKStock' AND a.symbol = ? AND a.is_active = 1
                   AND EXISTS (SELECT 1 FROM qd_market_symbols s
                               WHERE s.asset_id = a.id AND s.exchange = 'HKEX' AND s.is_active = 1)
-                RETURNING a.symbol""", (name, row.symbol))
-            if not cur.fetchone():
+                RETURNING a.id,a.symbol""", (name, row.symbol))
+            asset = cur.fetchone()
+            if not asset:
                 continue
+            cur.execute("""INSERT INTO qd_asset_name_observations(asset_id,source,name,locale)
+                VALUES(?, 'akshare_hk_names', ?, 'zh') ON CONFLICT DO NOTHING""", (asset['id'],name))
             cur.execute("""INSERT INTO qd_market_symbol_aliases (market, symbol, alias, is_active, sort_order)
                 VALUES ('HKStock', ?, ?, 1, 50) ON CONFLICT (market, symbol, alias) DO NOTHING""", (row.symbol, name))
             count += 1

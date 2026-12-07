@@ -134,6 +134,11 @@ class AIDecisionFilter:
     """Evaluate entry orders with Jev first and an LLM fallback."""
 
     def evaluate(self, request: AIDecisionRequest, *, enabled: bool) -> AIDecisionResult:
+        from app.services.ai_token_meter import billing_actor
+        with billing_actor(request.user_id, 'ai_decision_filter'):
+            return self._evaluate(request, enabled=enabled)
+
+    def _evaluate(self, request: AIDecisionRequest, *, enabled: bool) -> AIDecisionResult:
         decision_id = str(uuid.uuid4())
         started = time.perf_counter()
         if not enabled:
@@ -158,7 +163,7 @@ class AIDecisionFilter:
         llm_configured = False
         if not jev_enabled or not jev_config["api_key"]:
             try:
-                llm = LLMService()
+                llm = LLMService(billing_user_id=request.user_id)
                 llm_configured = llm.is_configured()
             except Exception as exc:
                 failures.append(f"llm:{self._safe_error(exc)}")
@@ -177,28 +182,13 @@ class AIDecisionFilter:
                 self._persist(request, result)
                 return result
 
-        billing = self._consume_credits(request.user_id, decision_id)
-        if not billing.get("accepted"):
-            status = str(billing.get("message") or "")
-            reason = "billing_insufficient_credits" if status.startswith("insufficient_credits") else "billing_unavailable"
-            result = self._result(
-                True,
-                "skipped",
-                "none",
-                reason,
-                decision_id,
-                started,
-                fallback_reason=status,
-                billing=billing,
-            )
-            self._persist(request, result)
-            return result
+        billing = {"unit": "million_tokens", "status": "metered", "reference_id": decision_id}
 
         if jev_enabled and jev_config["api_key"]:
             try:
                 result = replace(
                     self._evaluate_jev(request, decision_id, started, jev_config),
-                    billing=billing,
+                    billing={**billing, "status": "usage_unavailable"},
                 )
                 self._persist(request, result)
                 return result
@@ -208,7 +198,7 @@ class AIDecisionFilter:
 
         if llm is None:
             try:
-                llm = LLMService()
+                llm = LLMService(billing_user_id=request.user_id)
                 llm_configured = llm.is_configured()
             except Exception as exc:
                 failures.append(f"llm:{self._safe_error(exc)}")
@@ -225,7 +215,6 @@ class AIDecisionFilter:
                 failures.append(f"llm:{self._safe_error(exc)}")
                 logger.warning("LLM decision failed open: %s", exc)
 
-        billing = self._refund_credits(request.user_id, billing)
         reason = "ai_not_configured" if not failures else "ai_provider_unavailable"
         result = self._result(
             True,
@@ -350,7 +339,7 @@ class AIDecisionFilter:
         *,
         service: LLMService | None = None,
     ) -> AIDecisionResult:
-        service = service or LLMService()
+        service = service or LLMService(billing_user_id=request.user_id)
         model = service.get_default_model()
         content = service.call_llm_api(
             [
@@ -526,72 +515,6 @@ class AIDecisionFilter:
         return " ".join(str(exc or exc.__class__.__name__).split())[:300]
 
     @staticmethod
-    def _consume_credits(user_id: int, decision_id: str) -> dict[str, Any]:
-        reference_id = f"ai-decision:{decision_id}"
-        receipt: dict[str, Any] = {
-            "feature": "ai_decision_filter",
-            "reference_id": reference_id,
-            "accepted": False,
-            "charged": 0,
-            "refunded": 0,
-            "status": "unavailable",
-            "message": "",
-        }
-        try:
-            from app.services.billing_service import get_billing_service
-
-            billing = get_billing_service()
-            cost = max(0, int(billing.get_feature_cost("ai_decision_filter") or 0))
-            accepted, message = billing.check_and_consume(
-                int(user_id or 0),
-                "ai_decision_filter",
-                reference_id,
-            )
-            status = "charged" if message == "consumed" else "free"
-            return {
-                **receipt,
-                "accepted": bool(accepted),
-                "cost": cost,
-                "charged": cost if accepted and message == "consumed" else 0,
-                "status": status if accepted else "rejected",
-                "message": str(message or ""),
-            }
-        except Exception as exc:
-            logger.warning("AI decision billing failed open: %s", exc)
-            return {**receipt, "message": AIDecisionFilter._safe_error(exc)}
-
-    @staticmethod
-    def _refund_credits(user_id: int, receipt: dict[str, Any]) -> dict[str, Any]:
-        charged = max(0, int(receipt.get("charged") or 0))
-        if charged <= 0:
-            return receipt
-        try:
-            from app.services.billing_service import get_billing_service
-
-            refunded, message = get_billing_service().add_credits(
-                user_id=int(user_id or 0),
-                amount=charged,
-                action="refund",
-                remark="ai_decision_provider_unavailable",
-                reference_id=str(receipt.get("reference_id") or ""),
-            )
-            if refunded:
-                return {
-                    **receipt,
-                    "refunded": charged,
-                    "status": "refunded",
-                    "refund_message": str(message or ""),
-                }
-            return {**receipt, "status": "refund_failed", "refund_message": str(message or "")}
-        except Exception as exc:
-            logger.warning("AI decision billing refund failed: %s", exc)
-            return {
-                **receipt,
-                "status": "refund_failed",
-                "refund_message": AIDecisionFilter._safe_error(exc),
-            }
-
-    @staticmethod
     def _result(
         allowed: bool,
         decision: str,
@@ -624,6 +547,10 @@ class AIDecisionFilter:
 
     @staticmethod
     def _persist(request: AIDecisionRequest, result: AIDecisionResult) -> None:
+        from app.services.ai_token_meter import current_receipt
+        receipt = current_receipt()
+        if receipt:
+            result.billing['ai_usage'] = receipt
         try:
             with get_db_connection() as db:
                 cur = db.cursor()

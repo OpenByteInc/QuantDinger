@@ -57,6 +57,83 @@ Browse the human spec locally: open [`docs/api/index.html`](../api/index.html) (
 
 HTTP status is often `400`, `401`, `403`, or `500` depending on the route.
 
+### AI usage receipts
+
+Admin model discovery (`POST /api/settings/ai-token-billing/discover`) is read-only
+and uses the saved channel connection. It returns `{items, truncated}` inside
+the success envelope. Unknown prices remain null. Empty credentials are omitted
+from request headers, allowing public catalogues without pretending all providers
+support anonymous discovery. Error `msg` values distinguish missing keys,
+401/403 authorization failures, 404/405 endpoints, 429 throttling, 5xx upstream
+failures, timeouts, network errors, redirects, and malformed or oversized lists.
+Only allowlisted error codes are exposed; provider bodies and credentials are not.
+The settings `has_key` flag indicates an encrypted key or a nonempty environment
+variable value, not merely the name of an environment variable.
+
+Blank or omitted `cache_read` / `cache_write` rates are optional and normalized
+to null on save (Not applicable in the settings UI). No separate capability
+checkbox is required. Input and output rates remain required for enabled
+models; nonblank rates must be finite and nonnegative. A blank cache rate
+does not assert provider capability or mean a zero price. The obsolete
+`cache_not_applicable` field is discarded; rates are the source of truth.
+Discovery fills available prices into blank fields without enabling models.
+Save errors `missing_model_rate` and
+`invalid_model_rate` include `{channel, model, field}` in `data`.
+Unexpected nonzero usage in an unpriced cache bucket is held as `unknown`,
+with its usage retained for audit. No estimated or zero-price settlement is
+invented; the existing stale-hold recovery releases the reservation after
+30 minutes and ignores late completions.
+
+`GET /api/billing/ai-models` (user JWT) lists only enabled, usage-verified
+models from the administrator's active channel, their credit rates, the default
+model and billing-enabled flag. It never exposes provider credentials or URLs.
+Interactive chat (`/api/ai/chat/message` and `/stream`), indicator generation,
+strategy AI workspace turns, fast analysis, custom factor generation,
+strategy review reports and marketplace share drafts accept an optional top-level
+`model` ID from this list. Unavailable IDs return HTTP 400 with
+`ai_model_unavailable` before inference. Selection is request-local, applies to
+internal planning/generation/repair calls, and disables cross-model fallback.
+Routing uses the same administrator channel whether global billing is enabled
+or disabled. Without an explicit choice, the channel default is used, including
+code generation and background tasks. Model output limits come from the catalogue;
+legacy provider/model overrides apply only before a catalogue channel is selected.
+Disabling billing stops credit debits, not model routing.
+
+The model list may include `reasoning: {mode, options}` from saved provider
+discovery metadata. No capability is inferred from a model name. OpenRouter
+effort choices come from `reasoning.supported_efforts` (mandatory reasoning
+excludes `none`); AtlasCloud boolean support is a thinking toggle, not an effort
+scale. Interactive model-selection routes also accept `reasoning_choice` with
+an explicit model. Empty/omitted leaves provider defaults unchanged. Unsupported
+choices fail with `ai_reasoning_unavailable` before inference. Valid choices are
+request-local and applied to both streaming and non-streaming calls on the same
+selected model; no cross-model fallback or pricing changes are introduced.
+
+Human AI responses may include an additive `ai_usage` object at the envelope
+level and inside object-shaped `data`. It summarizes all model calls in that
+request: `total_tokens`, disjoint `input_tokens`, `output_tokens`,
+`cache_read_tokens`, `cache_write_tokens`, `calls`, and decimal-string
+`charged_credits`. Charges are settled debits, not reserved credits.
+`usage_complete: false` means at least one provider did not return usable usage;
+`total_tokens` is then null and `known_tokens` contains only verified usage.
+`pending` identifies unresolved calls. Do not render unknown usage as zero.
+
+AI SSE streams emit `data: {"ai_usage": {...}}` before their terminal event.
+Clients should retain this receipt on the result, including error results.
+Stored chat/code-generation messages and analysis/review results retain the
+receipt for history reads. Disabling billing preserves reported usage while
+charging zero credits; old records without a receipt must not invent usage.
+
+Copilot intent classification accepts an optional owned `session_id` and returns
+an opaque `routing_ticket`. Both chat transports accept this ticket at the top
+level to reuse the server-authored route for the same user, session, message,
+attachments, model and language for five minutes. Invalid or expired tickets
+fall back to server classification; client-authored plans grant no authority.
+The original classification receipt is included in the chat receipt. Background
+conversation tasks persist that receipt and return combined routing/worker usage,
+deduplicated by attempt ID. Task failures expose an allowlisted `failure` object
+with `phase`, `code` and `meaning`, separately from completed tool events.
+
 OpenAPI schemas: `HumanSuccessEnvelope`, `HumanErrorEnvelope` in `docs/api/openapi.yaml`.
 
 ### Agent Gateway — success / error
@@ -74,6 +151,18 @@ Errors may include `details` and `retriable`. See `docs/agent/agent-openapi.json
 | `AgentToken` | `Authorization: Bearer qd_agent_...` | `/api/agent/v1/*` only |
 
 Obtain JWT via `POST /api/auth/login` (documented in a future migration phase).
+
+Agent token lookup requires the owner's current database status to be `active`,
+including for idempotent replays. Disabled, deleted or otherwise inactive owners
+receive HTTP 401 before the handler runs. Re-enabling an account does not restore
+revoked or expired tokens and disabling it does not cancel previously accepted jobs.
+
+IBKR's server-side TWS/Gateway access is administrator-only: all `/api/ibkr/*`
+operations require an administrator JWT, and credential probes, Agent calls and
+workers also enforce current active-admin ownership at the client boundary.
+Gateway policy denial uses `IBKR_GATEWAY_ACCESS_DENIED`; it is not proof of a
+broker connection failure. Ordinary users cannot establish account ownership by
+providing a host, port, client ID or account string. See the live-trading safety guide.
 
 ---
 
@@ -105,6 +194,15 @@ Tag or extension every operation when migrating to flask-smorest:
 
 ## 6. Pagination (lists)
 
+`GET /api/user/my-credits-log?view=statement` is an opt-in, read-only personal
+statement. Complete tenant-owned AI hold/release pairs are consolidated per
+attempt before counting and pagination. Pending holds remain explicitly pending;
+failed/released calls show zero net charge. Orphaned or inconsistent historical
+entries and non-AI transactions stay separate. Monetary values are decimal
+strings. Consolidated rows have no sequential wallet balance (`balance_after`
+is null), because reservations from concurrent calls may interleave. Omitting
+`view` keeps the original raw ledger response. No wallet or audit entries change.
+
 Common shape inside `data`:
 
 ```json
@@ -119,6 +217,96 @@ Common shape inside `data`:
 OpenAPI schema: `PaginationMeta` (fields may be inlined per route during migration).
 
 ### Strategy history reads
+
+`POST /api/backtest/review` accepts `run_id`, optional `comparison_run_id`,
+`message` (1–6000 characters), optional `parent_report_id`, `language`, `model`
+and `reasoning_choice`. Both successful saved runs must belong to the authenticated
+user. Client-supplied source, metrics and conversation are ignored. Each immutable
+answer is saved to `qd_backtest_ai_reviews`, with actual AI usage and per-run evidence
+coverage. History is scoped by owner and the exact ordered run pair:
+`GET /api/backtest/review/history?run_id=...&comparison_run_id=...`, optionally
+with `report_id`. Opening history never invokes inference. New conversations omit
+the parent; continuations are capped at 20 turns, with the latest four in model context.
+
+New saved runs retain a sanitized `aiSourceContext` derived from executed code.
+Legacy runs only use a tenant-owned historical source version whose hash matches
+the saved run, otherwise source is unavailable. Current editor code is never substituted.
+Analysis includes bounded samples and their coverage, along with comparison differences;
+large per-instrument data-provenance lists retain counts, bounded examples and a
+full-list digest rather than repeating the universe manifest in every request.
+Default backtest prompts use columnar closed-trade rows (without rounding money),
+16 equity samples, source, parameters, metrics and stored order-status counts.
+Duplicate quantity/balance fields and detailed executions, order ledger, holdings
+and rebalances are omitted by default. Execution/cost/stop or position/allocation
+questions attach bounded supplemental rows; recent user questions preserve detail
+for follow-ups. Coverage distinguishes omitted rows from an empty saved history.
+The canonical immutable evidence prefix is budgeted independently of conversation
+length. Supplemental rows, the latest four turns and the new question follow it;
+Request timestamps and usage receipts never enter that prefix. Cache hits and discounted usage
+remain provider-reported, not assumed or forced by unsupported cache parameters.
+Unavailable assistant messages include an allowlisted `error_code` when known
+(input limit, task budget, available credits, pending requests or model pricing);
+raw provider exceptions and credentials are never returned to the browser.
+Default evidence includes risk/tail statistics and the full scalar benchmark-relative metrics,
+with units and availability/sample counts. A model may request up to three saved-data pages
+(40 rows per page, bounded bytes) filtered by run, symbol, dates and offset. Only the current
+owned run pair is accessible. One additional metered inference may consume those pages;
+recursive retrieval is not allowed. The immutable prefix stays ahead of retrieval and history.
+
+Answers may include up to two server-validated `experiments` (at most three declared numeric
+parameters each). `POST /api/backtest/review/experiment` accepts only `run_id`, optional
+`comparison_run_id`, `report_id`, and `experiment_id`; it rechecks ownership, frozen code hash,
+parameter domains and constraints, and returns `data.jobId` (HTTP 202). Duplicate confirmations
+reuse the same job unless the latest attempt has failed; an explicit confirmation then creates
+one new attempt under the same proposal lock and retains the failed job history.
+`GET` with the same identifiers restores the latest job without starting work.
+The existing strategy-evolution job read/cancel endpoints track the offline experiment.
+The worker compares the original parameters with one candidate on shared prepared market data,
+performs chronological splits and cost stress, and creates a private independent source draft.
+The result is `kind: backtest_research` with `sourceId`, `originalRunId`, `comparison`, `summary`,
+`costStress` and `validationScope: retrospective`. This is not untouched out-of-sample evidence:
+the analyst already saw the original interval. No automatic acceptance or live deployment occurs.
+An optional `research_job_id` on the next review attaches only an owned, succeeded experiment
+for that run; later turns in that conversation retain the same experiment context.
+Rule/code rewrites are not executable experiments in this version.
+
+The analysis call itself cannot mutate strategies or run tests. Failed model
+calls retain actual usage; `history_saved: false` preserves the answer but blocks silent
+continuation in the client. Concurrent turns create independent immutable branches.
+
+`POST /api/strategies/review-report?id=...` additionally accepts `message`
+(1–6000 characters) and optional `parent_report_id` for conversational reviews.
+It returns `schema_version: 3`, `conversation`, and draft `proposals`, while calls
+without `message` preserve the legacy report contract. Parent history is loaded
+server-side with both user and strategy ownership filters; clients cannot supply
+assistant history or evidence. Each turn refreshes the sanitized evidence and
+retains its window, coverage, deployed source version/hash, model and actual
+usage receipt. Conversations are capped at 20 turns; the latest six turns are
+supplied as conversational context. Historical answers refer to their own snapshots.
+
+Each turn is an immutable snapshot in the existing PostgreSQL review-report
+history, not a runtime mutation. Concurrent continuations may create independent
+branches; they do not overwrite one another. No inference is triggered by opening
+the assistant or loading history. Failed inference has `ai.status: unavailable`
+and preserves any actual usage. `history_saved: false` must be shown explicitly.
+Parameter proposals bind current values and versions on the server, reject
+unknown parameter names/nonfinite values/unknown evidence references, and always
+set `executable: false`, `status: draft`, `validation_status: not_run` and
+`requires_human_review: true`. They are advisory hypotheses, not validated tuning
+or live commands. Future automation must add independent validation, version
+conflict checks, authorization and rollback controls before any application.
+
+Conversational review proposals support `kind: parameter` (existing numeric key,
+server-bound current value, candidate value and `value_basis`) or `kind: rule`
+(`location` and concrete `change`). Both retain the same draft-only boundary and
+carry `purpose`: `execution_repair`, `strategy_experiment`, or `risk_control`.
+New responses contain at most two proposals. Stored older proposals remain readable.
+Assistant `evidence_refs` are server-allowlisted and displayed separately from prose;
+the original saved Markdown is not rewritten when legacy citations are folded away.
+Evidence facts include observed close-fill outcome counts, average winners/losers,
+and the payoff-implied break-even win rate (not an optimized target or a forecast).
+These are close-fill statistics, not reconstructed round trips; missing PnL is counted
+explicitly and unsupported cost comparisons remain unavailable.
 
 - `GET /api/strategies/trades?id=...&page=1&page_size=10` returns `items`,
   `total`, `page`, `page_size`, and the strategy-wide `cost_summary`.

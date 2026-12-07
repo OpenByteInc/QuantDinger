@@ -1,4 +1,8 @@
 from pathlib import Path
+from contextlib import contextmanager
+from types import SimpleNamespace
+import os
+import threading
 
 import pytest
 
@@ -131,3 +135,184 @@ def test_schema_installs_strategy_delete_trigger_without_history_repair():
     assert "process_error = 'strategy_deleted'" in sql
     assert "Repair orphan rows created before deletion cleanup became transactional" not in sql
     assert not (migrations / "20261001_strategy_delete_cleanup.sql").exists()
+
+
+@pytest.fixture
+def deletion_database(monkeypatch):
+    dsn = os.getenv("QD_TEST_STRATEGY_DELETE_PG_DSN")
+    if not dsn:
+        pytest.skip("Set QD_TEST_STRATEGY_DELETE_PG_DSN for isolated temporary-table checks")
+    import psycopg2
+    from psycopg2.extras import RealDictCursor
+    from app.utils.db_postgres import PostgresCursor
+    from app.services import strategy_command_repository
+    from app.services.strategy_runtime import health
+
+    conn = psycopg2.connect(dsn, cursor_factory=RealDictCursor)
+    try:
+        with conn.cursor() as cur:
+            cur.execute("""
+                SET search_path TO pg_temp;
+                SET statement_timeout TO '5s';
+                CREATE TEMP TABLE qd_strategies_trading (
+                    id integer PRIMARY KEY, user_id integer, status text, desired_runtime_epoch integer);
+                CREATE TEMP TABLE qd_strategy_runtime_leases (
+                    strategy_id integer PRIMARY KEY, owner_id text, fencing_token integer,
+                    lease_expires_at timestamptz, heartbeat_at timestamptz, updated_at timestamptz);
+                CREATE TEMP TABLE qd_strategy_commands (
+                    id integer, strategy_id integer, command_type text, status text,
+                    payload_json jsonb DEFAULT '{}', lease_expires_at timestamptz,
+                    completed_at timestamptz, updated_at timestamptz, error_message text DEFAULT '');
+                CREATE TEMP TABLE qd_live_order_bindings (
+                    strategy_id integer, credential_id integer, exchange_id text,
+                    exchange_order_id text, client_order_id text);
+                CREATE TEMP TABLE qd_execution_events (
+                    credential_id integer, exchange_id text, exchange_order_id text, client_order_id text,
+                    processed_at timestamptz, process_error text, next_attempt_at timestamptz);
+                CREATE TEMP TABLE pending_orders (strategy_id integer, payload_json text);
+                CREATE TEMP TABLE strategy_runs (id integer, strategy_id integer);
+                CREATE TEMP TABLE strategy_runtime_locks (strategy_run_id integer);
+                CREATE TEMP TABLE qd_indicator_codes (source_strategy_id integer);
+                INSERT INTO qd_strategies_trading VALUES (42, 7, 'stopped', 2);
+                INSERT INTO qd_strategy_runtime_leases VALUES
+                    (42, 'worker', 3, NOW() + INTERVAL '30 seconds', NOW(), NOW());
+            """)
+            for table in ("strategy_order_fills", "strategy_order_intents", "strategy_runtime_state",
+                          "strategy_runtime_events", "qd_backtest_runs", "qd_backtest_trades"):
+                cur.execute(f"CREATE TEMP TABLE {table} (strategy_id integer)")
+        conn.commit()
+        wrapper = SimpleNamespace(
+            cursor=lambda: PostgresCursor(conn.cursor()), commit=conn.commit, rollback=conn.rollback,
+        )
+
+        @contextmanager
+        def connection():
+            yield wrapper
+
+        for module in (strategy_service_module, strategy_command_repository, health):
+            monkeypatch.setattr(module, "get_db_connection", connection)
+        yield conn
+    finally:
+        conn.close()
+
+
+def _database_worker():
+    from app.services.strategy_command_repository import StrategyCommandRepository
+    from app.workers.trading import TradingWorker
+
+    executor = SimpleNamespace(running_strategies={}, lock=threading.Lock(),
+                               clear_runtime_fencing_token=lambda sid: None)
+    worker = TradingWorker(executor, StrategyCommandRepository())
+    worker.worker_id = "worker"
+    worker._lease_heartbeat.watch_strategy(42)
+    return worker
+
+
+def test_postgres_exited_runtime_unblocks_transactional_delete(deletion_database):
+    from app.services.strategy_runtime import health
+
+    worker = _database_worker()
+    snapshot = {42: health._empty_snapshot()}
+    health._load_runtime_leases(snapshot, "%s", [42])
+    assert health._health_state(snapshot[42], strategy_status="stopped", now=100) == "stopping"
+    with pytest.raises(StrategyDeleteBlocked):
+        StrategyService().delete_strategy(42, user_id=7)
+
+    worker._renew_runtime_leases()
+    assert not worker.repository.has_active_strategy_lease(42)
+    assert StrategyService().delete_strategy(42, user_id=7)
+    with deletion_database.cursor() as cur:
+        cur.execute("SELECT * FROM qd_strategies_trading")
+        assert cur.fetchall() == []
+
+
+def test_postgres_cleanup_never_revokes_live_or_reassigned_runtime(deletion_database):
+    worker = _database_worker()
+    worker.executor.running_strategies[42] = object()
+    worker._renew_runtime_leases()
+    assert worker.repository.has_active_strategy_lease(42)
+    with pytest.raises(StrategyDeleteBlocked):
+        StrategyService().delete_strategy(42, user_id=7)
+    worker.executor.running_strategies.clear()
+    with deletion_database.cursor() as cur:
+        cur.execute("UPDATE qd_strategy_runtime_leases SET owner_id='replacement', fencing_token=4")
+    deletion_database.commit()
+    worker._renew_runtime_leases()
+    with deletion_database.cursor() as cur:
+        cur.execute("SELECT owner_id, fencing_token FROM qd_strategy_runtime_leases")
+        assert dict(cur.fetchone()) == {"owner_id": "replacement", "fencing_token": 4}
+    with pytest.raises(StrategyDeleteBlocked):
+        StrategyService().delete_strategy(42, user_id=7)
+
+
+def test_postgres_stop_command_health_and_delete_guard(deletion_database):
+    from app.services.strategy_runtime import health
+
+    worker = _database_worker()
+    worker._renew_runtime_leases()
+    with deletion_database.cursor() as cur:
+        cur.execute("""INSERT INTO qd_strategy_commands
+            (id, strategy_id, command_type, status, payload_json, lease_expires_at)
+            VALUES (1, 42, 'stop', 'processing', '{"requested_runtime_epoch": 2}', NOW() + INTERVAL '30 seconds')""")
+    deletion_database.commit()
+    snapshot = {42: health._empty_snapshot()}
+    health._load_active_commands(snapshot, "%s", [42])
+    assert snapshot[42]["stop_pending"] and snapshot[42]["runtime_command_active"]
+    with pytest.raises(StrategyDeleteBlocked):
+        StrategyService().delete_strategy(42, user_id=7)
+    with deletion_database.cursor() as cur:
+        cur.execute("UPDATE qd_strategy_commands SET lease_expires_at=NOW() - INTERVAL '1 second'")
+    deletion_database.commit()
+    assert StrategyService().delete_strategy(42, user_id=7)
+
+
+def test_postgres_old_pending_stop_does_not_hide_new_run(deletion_database):
+    from app.services.strategy_runtime import health
+
+    with deletion_database.cursor() as cur:
+        cur.execute("""INSERT INTO qd_strategy_commands
+            (id, strategy_id, command_type, status, payload_json)
+            VALUES (1, 42, 'stop', 'pending', '{"requested_runtime_epoch": 1}')""")
+    deletion_database.commit()
+    snapshot = {42: health._empty_snapshot()}
+    health._load_active_commands(snapshot, "%s", [42])
+    assert not snapshot[42]["stop_pending"] and not snapshot[42]["runtime_command_active"]
+
+
+@pytest.mark.parametrize("admin,stop_status,expected_status,deleted", [
+    (False, "stopped", 409, False),
+    (True, "stopped", 200, True),
+    (True, "stopping", 409, False),
+])
+def test_user_and_admin_delete_preserve_stop_confirmation(monkeypatch, admin, stop_status, expected_status, deleted):
+    import inspect
+    import app as app_module
+    from flask import Flask, g
+    from app.routes import strategy as routes, user as user_routes
+
+    calls = []
+
+    def stop(sid, *, close_positions):
+        assert not close_positions
+        calls.append("stop")
+        return {"status": stop_status, "success": True}
+
+    def delete(sid, **kwargs):
+        calls.append("delete")
+        return True
+
+    service = SimpleNamespace(get_strategy=lambda *a, **kw: {"id": 42, "user_id": 7, "status": "stopped"},
+                              delete_strategy=delete)
+    executor = SimpleNamespace(is_running=lambda sid: True, stop_strategy_with_policy=stop)
+    monkeypatch.setattr(routes, "get_strategy_service", lambda: service)
+    monkeypatch.setattr(routes, "get_trading_executor", lambda: executor)
+    monkeypatch.setattr(app_module, "get_trading_executor", lambda: executor)
+    application = Flask(__name__)
+    with application.test_request_context("/delete?id=42", method="DELETE"):
+        g.user_id = 1 if admin else 7
+        handler = user_routes.admin_delete_system_strategy if admin else routes.delete_strategy
+        response = inspect.unwrap(handler)(**({} if admin else {"strategy_id": 42}))
+        response = application.make_response(response)
+        assert response.status_code == expected_status
+        assert ("delete" in calls) is deleted
+        assert ("stop" in calls) is admin

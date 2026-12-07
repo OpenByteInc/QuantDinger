@@ -348,22 +348,9 @@ def auto_stop_live_strategy(
         logger.warning("auto_stop: DB update failed for strategy %s: %s", sid, e)
 
     try:
-        from app.services.strategy_runtime.identity import finish_strategy_run
+        from app.services.strategy_runtime.identity import finish_active_strategy_runs
 
-        with get_db_connection() as db:
-            cur = db.cursor()
-            cur.execute(
-                """
-                SELECT id FROM strategy_runs
-                WHERE strategy_id = %s
-                  AND runtime_status IN ('running', 'recovering', 'paused', 'needs_review')
-                ORDER BY id DESC LIMIT 1
-                """,
-                (sid,),
-            )
-            row = cur.fetchone() or {}
-            cur.close()
-        finish_strategy_run(int(row.get("id") or 0), reason=log_msg)
+        finish_active_strategy_runs(sid, reason=log_msg)
     except Exception as e:
         logger.debug("auto_stop: strategy run finalization failed for strategy %s: %s", sid, e)
 

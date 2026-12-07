@@ -79,6 +79,7 @@ def load_runtime_health(
 
     _load_latest_runs(snapshots, placeholders, ids)
     _load_runtime_leases(snapshots, placeholders, ids)
+    _load_active_commands(snapshots, placeholders, ids)
     _load_health_state(snapshots, placeholders, ids)
     _load_latest_events(snapshots, placeholders, ids)
     _load_pending_orders(snapshots, placeholders, ids)
@@ -204,6 +205,8 @@ def _empty_snapshot() -> Dict[str, Any]:
         "trigger_mode": "",
         "fill_transport": "",
         "runtime_lease_active": False,
+        "stop_pending": False,
+        "runtime_command_active": False,
         "runtime_owner_id": "",
         "runtime_lease_expires_at": None,
         "last_event_at": None,
@@ -300,6 +303,33 @@ def _load_runtime_leases(snapshots, placeholders, ids):
             "runtime_owner_id": str(row.get("owner_id") or ""),
             "runtime_lease_expires_at": row.get("lease_expires_at"),
         })
+
+
+def _load_active_commands(snapshots, placeholders, ids):
+    rows = _query(
+        f"""
+        SELECT command.strategy_id,
+               BOOL_OR(command.command_type = 'stop' AND (
+                   COALESCE(command.payload_json->>'requested_runtime_epoch', '0') = '0'
+                   OR command.payload_json->>'requested_runtime_epoch' = strategy.desired_runtime_epoch::text
+               )) AS stop_pending,
+               BOOL_OR(command.status = 'processing'
+                   AND COALESCE(command.lease_expires_at, NOW()) >= NOW()) AS runtime_command_active
+        FROM qd_strategy_commands AS command
+        JOIN qd_strategies_trading AS strategy ON strategy.id = command.strategy_id
+        WHERE command.strategy_id IN ({placeholders})
+          AND command.status IN ('pending', 'processing')
+        GROUP BY command.strategy_id
+        """,
+        tuple(ids),
+    )
+    for row in rows:
+        strategy_id = int(row.get("strategy_id") or 0)
+        if strategy_id in snapshots:
+            snapshots[strategy_id].update({
+                "stop_pending": bool(row.get("stop_pending")),
+                "runtime_command_active": bool(row.get("runtime_command_active")),
+            })
 
 
 def _load_health_state(snapshots, placeholders, ids):
@@ -572,7 +602,11 @@ def _load_position_ownership(snapshots: Dict[int, Dict[str, Any]]) -> None:
 
 
 def _health_state(snapshot: Dict[str, Any], *, strategy_status: str, now: int) -> str:
+    if snapshot.get("stop_pending"):
+        return "stopping"
     if strategy_status != "running":
+        if snapshot.get("runtime_lease_active") or snapshot.get("runtime_command_active"):
+            return "stopping"
         return "inactive"
     run_started_timestamp = _timestamp_seconds(snapshot.get("started_at"))
     runtime_requested_timestamp = _timestamp_seconds(snapshot.get("_runtime_requested_at"))

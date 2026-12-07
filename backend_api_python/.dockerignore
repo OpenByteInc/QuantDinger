@@ -25,10 +25,11 @@ logs/
 
 # Environment
 .env
-.env.local
+.env.*
+!.env.example
 
 # Data (mounted by docker-compose)
-data/memory/*.db
+/data/
 
 # Git
 .git/
@@ -41,7 +42,18 @@ pytest_cache/
 .pytest_tmp*/
 .pytest-tmp*/
 .coverage
+.coverage.*
+htmlcov/
+coverage*.xml
 
 # Documentation
 *.md
 !README.md
+
+# Local investigation and acceptance output
+/docs/
+/reports/
+/audits/
+/design-qa*
+/screenshots/
+/test-results/

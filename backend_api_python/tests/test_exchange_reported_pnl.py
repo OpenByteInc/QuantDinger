@@ -311,6 +311,7 @@ def test_ibkr_adapter_preserves_unset_vs_zero(value):
     from app.services.execution_streams.events import ExecutionEvent
     from app.services.execution_streams.adapters import IBKRExecutionAdapter
     adapter = object.__new__(IBKRExecutionAdapter)
+    adapter._authorized = lambda: True
     adapter._events = {"exec1": ExecutionEvent(exchange_id="ibkr", market_type="usstock", symbol="AAPL", quantity=1)}
     adapter.credential_id, adapter.user_id = 1, 1
     received = []

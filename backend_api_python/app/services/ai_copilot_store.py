@@ -287,6 +287,12 @@ def insert_message(
     referenced_report_id: int | None = None,
     intent: str | None = None,
 ) -> int:
+    if role == 'assistant':
+        from app.services.ai_token_meter import current_receipt
+        receipt = current_receipt()
+        if receipt:
+            actions = [a for a in (actions or []) if a.get('type') != 'ai_usage_receipt']
+            actions.append({'type': 'ai_usage_receipt', 'payload': receipt})
     cur.execute(
         """
         INSERT INTO qd_ai_copilot_messages
@@ -388,6 +394,18 @@ def clear_session_summary(cur, user_id: int, session_id: int) -> bool:
         (int(session_id), int(user_id)),
     )
     return int(getattr(cur, "rowcount", 0) or 0) > 0
+
+
+def load_report_messages(cur, user_id: int, session_id: int, before_message_id: int) -> list[dict]:
+    cur.execute(
+        """SELECT id, report_json, report_target_json, created_at
+        FROM qd_ai_copilot_messages
+        WHERE user_id = ? AND session_id = ? AND id < ?
+          AND role = 'assistant' AND report_json IS NOT NULL
+        ORDER BY id DESC LIMIT 12""",
+        (int(user_id), int(session_id), int(before_message_id)),
+    )
+    return [row_to_dict(row) for row in (cur.fetchall() or [])]
 
 
 def get_report_message(cur, user_id: int, session_id: int, message_id: int) -> dict | None:

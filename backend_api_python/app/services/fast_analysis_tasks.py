@@ -64,29 +64,6 @@ def _redis_inflight_key(key: str) -> str:
     return f"quantdinger:fast-analysis:inflight:{digest}"
 
 
-def try_refund_credits(
-    user_id: int,
-    amount: int,
-    remark: str,
-    reference_id: str = "",
-) -> None:
-    """Best-effort refund when analysis fails after a pre-charge."""
-    try:
-        if int(amount or 0) <= 0:
-            return
-        from app.services.billing_service import get_billing_service
-
-        get_billing_service().add_credits(
-            user_id=int(user_id),
-            amount=int(amount),
-            action="refund",
-            remark=remark,
-            reference_id=reference_id,
-        )
-    except Exception as exc:
-        logger.error("Async auto refund failed: %s", exc, exc_info=True)
-
-
 def run_async_analysis_task(
     task_memory_id: int,
     market: str,
@@ -96,7 +73,6 @@ def run_async_analysis_task(
     timeframe: str,
     user_id: int,
     inflight_key: str,
-    credits_charged: int = 0,
     research_mode: str = "research",
 ) -> None:
     """Execute analysis in a background worker and finalize pending history."""
@@ -106,23 +82,18 @@ def run_async_analysis_task(
 
         service = get_fast_analysis_service()
         memory = get_analysis_memory()
-        result = service.analyze(
-            market=market,
-            symbol=symbol,
-            language=language,
-            model=model,
-            timeframe=timeframe,
-            user_id=user_id,
-            research_mode=research_mode,
-        )
-        memory.finalize_pending_task(task_memory_id, result)
-        if result.get("error"):
-            try_refund_credits(
-                user_id=int(user_id),
-                amount=int(credits_charged or 0),
-                remark=f"Auto refund: async fast-analysis failed ({market}:{symbol}:{timeframe})",
-                reference_id=f"fast-analysis-refund:{int(task_memory_id)}",
+        from app.services.ai_token_meter import billing_actor
+        with billing_actor(user_id, "fast_analysis", f"fast-analysis:{task_memory_id}"):
+            result = service.analyze(
+                market=market,
+                symbol=symbol,
+                language=language,
+                model=model,
+                timeframe=timeframe,
+                user_id=user_id,
+                research_mode=research_mode,
             )
+        memory.finalize_pending_task(task_memory_id, result)
 
         auto_memory_id = result.get("memory_id")
         if auto_memory_id and int(auto_memory_id) != int(task_memory_id):
@@ -132,12 +103,6 @@ def run_async_analysis_task(
                 pass
     except Exception as exc:
         logger.error("Async analysis task failed: %s", exc, exc_info=True)
-        try_refund_credits(
-            user_id=int(user_id),
-            amount=int(credits_charged or 0),
-            remark=f"Auto refund: async fast-analysis exception ({market}:{symbol}:{timeframe})",
-            reference_id=f"fast-analysis-refund:{int(task_memory_id)}",
-        )
         try:
             from app.services.analysis_memory import get_analysis_memory
 

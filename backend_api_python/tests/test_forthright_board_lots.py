@@ -93,16 +93,51 @@ def test_official_sheet_lots_and_currency_are_not_guessed(monkeypatch):
     assert data["as_of"] == "2026-11-26"
 
 
-@pytest.mark.parametrize("updated", ["01/11/2026","27/11/2026"])
-def test_stale_or_future_source_is_rejected(monkeypatch, updated):
+@pytest.mark.parametrize("updated,reason,source_date", [
+    ("01/11/2026", "Stale", "2026-11-01"),
+    ("27/11/2026", "Future", "2026-11-27"),
+    ("not a date", "DateInvalid", ""),
+    ("31/11/2026", "DateInvalid", ""),
+])
+def test_unusable_source_dates_report_the_actual_cause(monkeypatch, updated, reason, source_date):
     monkeypatch.setattr(lots,"_today",lambda:date(2026,11,26))
-    with pytest.raises(ValueError, match="lotUnavailable"):
+    with pytest.raises(lots.HKEXDirectoryDateError) as exc:
         lots._parse(workbook(updated))
+    assert exc.value.error_code == f"settings.marketCatalog.hkSource{reason}"
+    assert exc.value.error_params == {"sourceDate": source_date, "currentDate": "2026-11-26"}
+
+
+@pytest.mark.parametrize("today", [date(2026,12,7), date(2026,12,14)])
+def test_file_is_accepted_on_its_date_through_freshness_boundary(monkeypatch, today):
+    monkeypatch.setattr(lots, "_today", lambda: today)
+    assert lots._parse(workbook("07/12/2026"))["securities"]["00700"] == 100
+
+
+def test_future_hk_directory_does_not_write_or_block_other_markets(monkeypatch):
+    from app.services import symbol_master_sync as sync
+
+    monkeypatch.setattr(lots, "_today", lambda: date(2026,12,6))
+    monkeypatch.setattr(lots, "_download", lambda: lots._parse(workbook("07/12/2026")))
+    us_rows = [sync.SymbolMasterRow(market="USStock", symbol="AAPL", name="Apple")]
+    monkeypatch.setattr(sync, "FETCHERS", {"HKStock": sync.fetch_hk_stock_symbols, "USStock": lambda: us_rows})
+    writes = []
+    monkeypatch.setattr(sync, "upsert_symbol_master", lambda rows: writes.append(rows) or len(rows))
+    monkeypatch.setattr(sync, "fetch_hk_stock_symbols_akshare", lambda: pytest.fail("Unverified fallback must not replace HKEX rules"))
+
+    result = sync.sync_symbol_master(["HKStock", "USStock"])
+
+    assert writes == [us_rows]
+    assert result["USStock"]["ok"] is True
+    assert result["HKStock"]["ok"] is False
+    assert result["HKStock"]["rows"] == 0
+    assert result["HKStock"]["error_code"] == "settings.marketCatalog.hkSourceFuture"
+    assert result["HKStock"]["error_params"] == {"sourceDate": "2026-12-07", "currentDate": "2026-12-06"}
 
 
 @pytest.mark.parametrize("row,expected", [
     ({"board_lot":500,"rules_as_of":"2026-11-26","rules_source":"HKEX"},500),
     ({"board_lot":100,"rules_as_of":"2026-10-01","rules_source":"HKEX"},None),
+    ({"board_lot":100,"rules_as_of":"2026-11-27","rules_source":"HKEX"},None),
     ({"board_lot":None,"rules_as_of":"2026-11-26","rules_source":"HKEX"},None),
     (None,None),
 ])

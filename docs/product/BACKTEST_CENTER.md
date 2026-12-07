@@ -2,6 +2,65 @@
 
 A backtest validates strategy behavior against specified historical data and execution assumptions. It is a research tool, not a promise of future returns or proof that live connectivity and venue rules are ready.
 
+## Choose a workspace
+
+| Workspace | Inputs | Results |
+| --- | --- | --- |
+| Strategy backtest | Strategy source/version, parameters, dates, capital and costs | Returns, equity curve, execution ledger and a saved run |
+| Factor research | One or more factors, a universe, dates, frequency and costs | Factor statistics, group returns, turnover and comparable research records |
+| Strategy evolution | A saved strategy, selected parameters, search method, objective and candidate budget | Ranked parameter candidates, comparison curves and robustness statistics |
+
+### Unified factor laboratory
+
+Use the factor library to select built-in or owned custom factors. One selection
+runs a single-factor study; multiple selections compare the individual factors
+on the same research inputs. Enable the weighted-combination option to study
+their specified weights and directions together. Configure the universe, date
+range, holding period, groups, commission and slippage before running.
+
+Results include IC, group returns, turnover, costs and data coverage. Research
+history restores the saved inputs and results. These are factor research records;
+the laboratory does not generate executable strategies or add stop-loss,
+take-profit or position-management rules.
+
+### Strategy evolution
+
+Choose the search method before configuring its inputs. AI-guided search proposes
+candidate parameters and can refine its proposals from observed results. TPE,
+random and grid search do not invoke a platform model. All four methods use the
+selected optimization objective; optional natural-language research instructions
+apply only to AI guidance. Every candidate is evaluated by the backtest engine.
+
+Full-period backtesting is the default: compare the original strategy and each
+candidate over the selected interval, with the same costs. Segmented validation
+is an optional advanced mode that separates parameter search, validation and a
+final holdout; its metrics describe those separate intervals rather than the full
+period. The candidate budget limits the search and does not require testing every
+possible combination.
+
+The result overview contains the comparison chart and paginated candidate ranking.
+Use the legend to show or hide curves and open a candidate to inspect its parameters
+and metrics. Robustness statistics and the research process have separate tabs.
+Applying a candidate to a backtest and saving its parameters are explicit actions;
+neither starts a deployment.
+
+### External AI and MCP
+
+MCP 0.8.0 supports `submit_backtest_batch` for 1–20 explicit parameter sets under
+shared source, dates and costs. Each candidate saves its own run; the first is
+the comparison baseline. `get_backtest_evidence` reads the executed source
+snapshot, parameters, data coverage, costs and execution rules. Missing evidence
+in older records remains unavailable. Filter saved history and compare 2–20 owned
+runs with `compare_backtest_runs`; different or unknown settings/data are reported
+instead of assuming the runs are directly comparable.
+
+Factor research and non-AI evolution do not charge research/evolution credits.
+AI-guided evolution charges actual model usage with explicit consent. Ordinary
+backtests, including each explicit batch candidate, use the configured backtest
+price. Reading saved history, evidence and comparisons does not invoke a platform
+model or start another backtest. See [MCP setup](../agent/MCP_SETUP.md) for scopes
+and connection details.
+
 ## Before running
 
 Verify these inputs:

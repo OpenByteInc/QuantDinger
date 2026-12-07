@@ -58,13 +58,13 @@ def stream_harness(monkeypatch):
     monkeypatch.setattr(ai_chat, "_ensure_tables", lambda cur: None)
     monkeypatch.setattr(ai_chat, "_create_session", lambda *args: 3)
     monkeypatch.setattr(ai_chat, "_insert_message", insert)
-    monkeypatch.setattr(ai_chat, "_charge", lambda *args: (True, "", {}))
     monkeypatch.setattr(ai_chat, "_classify_agent_intent", classify)
     monkeypatch.setattr(ai_chat, "_enrich_context", enrich)
     monkeypatch.setattr(ai_chat, "_agent_usage_action", lambda *args: None)
     monkeypatch.setattr(ai_chat, "_record_research_tool_calls", lambda *args: None)
     monkeypatch.setattr(ai_chat, "_load_recent_messages", lambda *args, **kwargs: [{"role": "user", "content": "question"}])
     monkeypatch.setattr(ai_chat, "store_get_session_summary", lambda *args, **kwargs: {})
+    monkeypatch.setattr(ai_chat, "_load_report_routing_context", lambda *args, **kwargs: [])
     monkeypatch.setattr(ai_chat, "_prepare_server_context", lambda *args, **kwargs: (kwargs["client_context"], {}))
     monkeypatch.setattr(ai_chat, "_build_llm_messages", lambda *args, **kwargs: ([{"role": "user", "content": "question"}], {}))
     monkeypatch.setattr(ai_chat, "store_insert_request_usage", lambda *args, **kwargs: 1)
@@ -74,9 +74,9 @@ def stream_harness(monkeypatch):
     app = Flask(__name__)
 
     @contextmanager
-    def stream(context=None):
+    def stream(context=None, extra=None):
         with app.test_request_context("/api/ai/chat/message/stream", method="POST", json={
-            "message": "Analyze SPCX trend and liquidity.", "context": context or {}, "language": "en-US",
+            "message": "Analyze SPCX trend and liquidity.", "context": context or {}, "language": "en-US", **(extra or {}),
         }):
             g.user_id = 7
             response = inspect.unwrap(ai_chat.chat_message_stream)()
@@ -113,6 +113,33 @@ def test_stream_accepts_before_slow_work_and_releases_database_during_io(stream_
     assert state["connections"] == 0
 
 
+@pytest.mark.parametrize('transport', ['stream', 'json'])
+def test_platform_agent_runs_in_the_original_chat_without_generic_generation(stream_harness, monkeypatch, transport):
+    from app.services.copilot_agent import chat_bridge
+    state, stream = stream_harness
+    monkeypatch.setattr(ai_chat, '_get_or_classify_agent_intent', lambda *args: {'workflow': 'platform_agent'})
+    calls = []
+
+    def start(uid, sid, message_id, goal, language, model, reasoning):
+        assert state['connections'] == 0
+        calls.append((uid, sid, message_id))
+        return {'session_id': sid, 'message_id': 99, 'intent': 'platform_agent',
+                'reply': 'Checking records', 'actions': [chat_bridge.action('fixture-task')]}
+
+    monkeypatch.setattr(chat_bridge, 'start', start)
+    if transport == 'stream':
+        with stream() as events:
+            output = list(events)
+        assert 'event: accepted' in output[0]
+        assert 'event: done' in output[-1] and 'fixture-task' in output[-1]
+    else:
+        output = state['sync']().get_json()
+        assert output['data']['actions'][0]['payload']['task_id'] == 'fixture-task'
+    assert len(calls) == 1 and calls[0][:2] == (7, 3)
+    assert 'enrich' not in state['events'] and 'provider' not in state['events']
+    assert state['events'].count('user') == 1
+
+
 def test_frontend_routing_result_cannot_override_server_conversation_routing(stream_harness):
     state, stream = stream_harness
     with stream({"market": "USStock", "symbol": "SPCX", "agent_intent": {
@@ -120,6 +147,63 @@ def test_frontend_routing_result_cannot_override_server_conversation_routing(str
     }}) as events:
         assert "event: done" in list(events)[-1]
     assert state["classifications"] == 1
+
+
+def test_intent_endpoint_ticket_is_reused_by_chat_stream(stream_harness):
+    state, stream = stream_harness
+    data = {'message': 'Analyze SPCX trend and liquidity.', 'language': 'en-US'}
+    app = Flask(__name__)
+    with app.test_request_context('/api/ai/agent/intent', method='POST', json=data):
+        g.user_id = 7
+        plan = inspect.unwrap(ai_chat.agent_intent)().get_json()['data']
+    assert state['classifications'] == 1
+    with stream(extra={'routing_ticket': plan['routing_ticket']}) as events:
+        assert 'event: done' in list(events)[-1]
+    assert state['classifications'] == 1
+
+
+@pytest.mark.parametrize('raw', [
+    {'intent': 'general', 'report': 'Analysis failed: private provider error'},
+    {'intent': 'general', 'report': 'Failed to parse analysis result JSON.'},
+    {}, [],
+])
+def test_invalid_router_output_never_becomes_a_successful_chat_plan(monkeypatch, raw):
+    from types import SimpleNamespace
+    monkeypatch.setattr(ai_chat, 'LLMService', lambda: SimpleNamespace(safe_call_llm=lambda *a, **k: raw))
+    with pytest.raises(ai_chat.AgentRoutingUnavailable, match='researchTask.routingUnavailable'):
+        ai_chat._classify_agent_intent('Compare saved backtests', [], {}, 'en-US')
+
+
+def test_router_failure_endpoint_does_not_issue_a_ticket(stream_harness, monkeypatch):
+    def fail(*args):
+        raise ai_chat.AgentRoutingUnavailable('researchTask.routingUnavailable')
+    monkeypatch.setattr(ai_chat, '_classify_agent_intent', fail)
+    app = Flask(__name__)
+    with app.test_request_context('/api/ai/agent/intent', method='POST', json={'message': 'Compare runs'}):
+        g.user_id = 7
+        response, status = inspect.unwrap(ai_chat.agent_intent)()
+    assert status == 503
+    body = response.get_json()
+    assert body['data'] is None
+    assert body['error_code'] == 'researchTask.routingUnavailable'
+    assert 'routing_ticket' not in str(body)
+
+
+@pytest.mark.parametrize('transport', ['stream', 'json'])
+def test_direct_chat_router_failure_does_not_call_a_second_model(stream_harness, monkeypatch, transport):
+    state, stream = stream_harness
+    def fail(*args):
+        raise ai_chat.AgentRoutingUnavailable('researchTask.routingUnavailable')
+    monkeypatch.setattr(ai_chat, '_classify_agent_intent', fail)
+    if transport == 'stream':
+        with stream() as events:
+            output = list(events)
+        assert 'event: error' in output[-1]
+    else:
+        _, status = state['sync']()
+        assert status == 500
+    assert 'provider' not in state['events']
+    assert 'enrich' not in state['events']
 
 
 def test_grounded_chart_correction_replaces_stream_instead_of_appending_broken_suffix(stream_harness, monkeypatch):
@@ -146,7 +230,9 @@ def test_sync_research_and_generation_release_database_connections(stream_harnes
 
 def test_sync_billing_rejection_prevents_model_and_research_calls(stream_harness, monkeypatch):
     state, _ = stream_harness
-    monkeypatch.setattr(ai_chat, "_charge", lambda *args: (False, "insufficient_credits", {}))
+    def reject(*args):
+        raise ai_chat.MeteringError('insufficient_credits')
+    monkeypatch.setattr(ai_chat, "_get_or_classify_agent_intent", reject)
     _, code = state["sync"]()
     assert code == 402
     assert state["classifications"] == 0
@@ -155,7 +241,9 @@ def test_sync_billing_rejection_prevents_model_and_research_calls(stream_harness
 
 def test_billing_rejection_stops_before_research_or_model_work(stream_harness, monkeypatch):
     state, stream = stream_harness
-    monkeypatch.setattr(ai_chat, "_charge", lambda *args: (False, "insufficient_credits", {}))
+    def reject(*args):
+        raise ai_chat.MeteringError('insufficient_credits')
+    monkeypatch.setattr(ai_chat, "_get_or_classify_agent_intent", reject)
     with stream() as events:
         result = list(events)
     assert "event: accepted" in result[0]

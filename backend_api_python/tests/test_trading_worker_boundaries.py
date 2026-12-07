@@ -433,6 +433,61 @@ def test_worker_shutdown_releases_watched_lease_after_runtime_already_exited():
     assert worker._lease_heartbeat.strategy_ids() == []
 
 
+def test_exited_runtime_releases_lease_without_worker_restart():
+    repository = FakeRepository()
+    executor = FakeExecutor()
+    worker = TradingWorker(executor, repository)
+    worker._lease_heartbeat.watch_strategy(55)
+    worker._renew_runtime_leases()
+
+    assert repository.released == [(55, worker.worker_id)]
+    assert worker._lease_heartbeat.strategy_ids() == []
+    assert repository.revoked == []
+    assert executor.stopped == []
+    worker._renew_runtime_leases()
+    assert len(repository.released) == 1
+
+
+def test_stop_timeout_retains_lease_until_runtime_actually_exits(monkeypatch):
+    executor = FakeExecutor(stop_result=False)
+    executor.running_strategies[55] = object()
+    worker = TradingWorker(executor, FakeRepository())
+    worker._lease_heartbeat.watch_strategy(55)
+    monkeypatch.setattr("app.workers.trading.append_strategy_log", lambda *args: None)
+
+    with pytest.raises(RuntimeError, match="stop"):
+        worker._stop_strategy(55)
+    worker._renew_runtime_leases()
+    assert worker.repository.released == []
+    assert worker._lease_heartbeat.strategy_valid(55)
+
+    executor.running_strategies.pop(55)
+    worker._renew_runtime_leases()
+    assert worker.repository.released == [(55, worker.worker_id)]
+    assert not worker._lease_heartbeat.strategy_valid(55)
+
+
+def test_dead_runtime_release_failure_retries_without_touching_live_runtime(monkeypatch):
+    executor = FakeExecutor()
+    executor.running_strategies[56] = object()
+    repository = FakeRepository()
+    worker = TradingWorker(executor, repository)
+    for sid in (55, 56):
+        worker._lease_heartbeat.watch_strategy(sid)
+    release = repository.release_strategy_lease
+
+    def unavailable(**kwargs):
+        raise RuntimeError("database temporarily unavailable")
+
+    monkeypatch.setattr(repository, "release_strategy_lease", unavailable)
+    worker._renew_runtime_leases()
+    assert set(worker._lease_heartbeat.strategy_ids()) == {55, 56}
+    monkeypatch.setattr(repository, "release_strategy_lease", release)
+    worker._renew_runtime_leases()
+    assert repository.released == [(55, worker.worker_id)]
+    assert worker._lease_heartbeat.strategy_ids() == [56]
+
+
 def test_distributed_bar_start_registers_routes_without_local_runtime(monkeypatch):
     from app.services.strategy import StrategyService
     from app.services.strategy_event_subscriptions import (

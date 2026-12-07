@@ -5,8 +5,6 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from typing import Any, Callable, Dict, Iterable, List
 
-from app.services.live_trading.binance import BinanceFuturesClient
-from app.services.live_trading.binance_spot import BinanceSpotClient
 from app.services.live_trading.bitget import BitgetMixClient
 from app.services.live_trading.bitget_classic import BitgetClassicMixClient
 from app.services.live_trading.bitget_spot import BitgetSpotClient
@@ -18,7 +16,6 @@ from app.services.live_trading.htx import HtxClient
 from app.services.live_trading.okx import OkxClient
 from app.services.live_trading.symbols import (
     to_bitget_um_symbol,
-    to_bybit_symbol,
     to_gate_currency_pair,
     to_htx_contract_code,
     to_okx_spot_inst_id,
@@ -641,7 +638,7 @@ def resolve_trade_history(
         return fallback
     try:
         config = build_exchange_config(credential_id, user_id, {"market_type": market_type})
-        client = create_exchange_client(config, market_type=market_type)
+        client = create_exchange_client(config, market_type=market_type, user_id=user_id)
         exchange_history = exchange_trade_history(
             client,
             symbol,

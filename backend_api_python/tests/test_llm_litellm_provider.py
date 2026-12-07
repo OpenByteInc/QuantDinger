@@ -2,6 +2,15 @@ import sys
 from types import SimpleNamespace
 
 import pytest
+
+
+@pytest.fixture(autouse=True)
+def empty_ai_catalog(monkeypatch):
+    from app.services import ai_token_catalog
+    from app.services import ai_token_meter
+    monkeypatch.setattr(ai_token_meter, 'runtime_catalog', lambda: None)
+    monkeypatch.setattr(ai_token_catalog, 'load_catalog', lambda: {'channels': [], 'selected_channel': ''})
+
 import requests
 
 from app.utils.redaction import redact_secrets
