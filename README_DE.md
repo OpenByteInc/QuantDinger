@@ -1,4 +1,4 @@
-<!-- README source: sha256:131167c997b98dc5384c71e2accbc81df6e0df0fb525086aeb0763b36f59717c -->
+<!-- README source: sha256:1f7aab47e39809814c87d9954d656999a06cde427d585acec1e88eac753a858c -->
 
 <div align="center">
   <a href="https://github.com/OpenByteInc/QuantDinger">
@@ -31,9 +31,23 @@
     <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache%202.0-blue.svg?style=flat-square" alt="Apache 2.0"></a>
     <a href="https://github.com/OpenByteInc/QuantDinger/releases/latest"><img src="docs/badges/latest-release.svg" alt="Latest release"></a>
   </p>
+  <p>
+    <a href="https://codecov.io/gh/OpenByteInc/QuantDinger"><img src="https://codecov.io/gh/OpenByteInc/QuantDinger/branch/main/graph/badge.svg" alt="Codecov"></a>
+    <a href="https://scorecard.dev/viewer/?uri=github.com/OpenByteInc/QuantDinger"><img src="https://api.scorecard.dev/projects/github.com/OpenByteInc/QuantDinger/badge" alt="OpenSSF Scorecard"></a>
+    <a href="https://www.bestpractices.dev/projects/15860"><img src="https://www.bestpractices.dev/projects/15860/baseline" alt="OpenSSF Baseline"></a>
+    <a href="https://www.bestpractices.dev/projects/15860"><img src="https://www.bestpractices.dev/projects/15860/badge" alt="OpenSSF Best Practices"></a>
+    <a href="https://sonarcloud.io/summary/new_code?id=OpenByteInc_QuantDinger"><img src="https://sonarcloud.io/api/project_badges/measure?project=OpenByteInc_QuantDinger&metric=alert_status" alt="SonarQube Cloud Quality Gate"></a>
+    <a href="https://api.reuse.software/info/github.com/OpenByteInc/QuantDinger"><img src="https://api.reuse.software/badge/github.com/OpenByteInc/QuantDinger" alt="REUSE status"></a>
+    <a href="docs/compliance/OPENCHAIN_ISO_5230_SELF_ASSESSMENT.md" title="Open Byte Inc. OpenChain ISO/IEC 5230 conformant program"><img src="https://img.shields.io/badge/OpenChain_ISO%2FIEC_5230-conformant-0B6B53?style=flat-square" alt="OpenChain ISO/IEC 5230 conformant"></a>
+    <a href="docs/compliance/OPENCHAIN_ISO_18974_SELF_ASSESSMENT.md" title="Open Byte Inc. OpenChain ISO/IEC 18974 conformant program"><img src="https://img.shields.io/badge/OpenChain_ISO%2FIEC_18974-conformant-0B6B53?style=flat-square" alt="OpenChain ISO/IEC 18974 conformant"></a>
+    <img src="docs/badges/python-3.12.svg" alt="Python 3.12">
+    <img src="https://img.shields.io/badge/PostgreSQL-18-4169E1?style=flat-square&logo=postgresql&logoColor=white" alt="PostgreSQL 18">
+    <img src="https://img.shields.io/badge/Redis-8-DC382D?style=flat-square&logo=redis&logoColor=white" alt="Redis 8">
+    <img src="docs/badges/docker-compose.svg" alt="Docker Compose">
+  </p>
 </div>
 
-[Überblick](#overview) · [Produktdemo](#watch-quantdinger-in-action) · [Schnellstart](#quick-start) · [KI-Agenten und MCP](#ai-agents-and-mcp) · [Dokumentation](#documentation) · [Community und Support](#community-and-support)
+[Überblick](#overview) · [Produktdemo](#watch-quantdinger-in-action) · [Schnellstart](#quick-start) · [KI-Agenten und MCP](#ai-agents-and-mcp) · [Dokumentation](#documentation) · [Community und Support](#community-and-support) · [Architektur](#architecture)
 
 <a id="watch-quantdinger-in-action"></a>
 
@@ -51,174 +65,356 @@
 
 QuantDinger verbindet KI-Research, Indikatoren, Strategy API V2, Backtests und Handelsbetrieb. Betreiber behalten die Kontrolle über Bereitstellung, Strategiecode, Datenverbindungen und Broker-Zugangsdaten.
 
-- **KI-Research:** Marktanalysen, Nachrichten, Fundamentaldaten und dialogbasierte Recherche mit konfigurierbaren Modellanbietern.
-- **Indikatoren und Strategien:** Python-Entwicklung, serverseitige Backtests, gespeicherte Ergebnisse und eine [Community-Bibliothek](library/) mit kopierbaren [Indikatoren](library/indicators/) und [Strategien](library/strategies/).
-- **Factor Lab:** zeitpunktgerechte Universumsdaten, Faktorvergleich, zeitlich getrennte Holdouts, Out-of-Sample-Diagnosen und kostenbezogene Bewertung.
-- **Strategieoptimierung:** Zufalls-, Raster- und TPE-Suche, Walk-forward-Validierung, abschließender blinder Holdout und Robustheitsdiagnosen. Verglichen wird die Parameterstabilität; Renditen werden nicht vorhergesagt.
-- **Ausführung:** Papier- und Live-Handel, Orderabgleich, Risikokontrollen, Benachrichtigungen und Monitoring. Verfügbarkeit hängt von Broker, Instrument, Kontorechten und Marktdatenberechtigungen ab.
-- **Virtuelle Signalkonten:** Erproben Sie Strategien mit virtuellen Orders, Ausführungen, Positionen, Gewinn/Verlust und Kapitalkurven, ohne Orders an einen Broker zu senden.
-- **Zugriff:** Desktop-Web, Mobile H5, Web API, Agent Gateway und MCP. Client-Quellcode liegt in separaten Repositories.
+Die Plattform verbindet Recherche mit mehreren KI-Anbietern, Python-Indikatoren, Strategy API V2, serverseitige Backtests und den Betrieb von Strategien im Papier- und Live-Handel. Sie ist über Web, Mobile H5, API und MCP zugänglich.
+
+### Community-Bibliothek
+
+Die [Community-Bibliothek](library/) enthält kopierbare [Python-Indikatoren](library/indicators/) und [Strategien für Strategy API V2](library/strategies/). Fügen Sie eine Quelldatei in den jeweiligen Editor ein. Beiträge können einen Chart oder ein Backtestergebnis als Nachweis enthalten. Siehe [Anforderungen der Bibliothek](library/README.md#contributing) und [Beitragsleitfaden](CONTRIBUTING.md).
+
+### Faktorforschung, Strategieoptimierung und virtuelle Konten
+
+**Factor Lab** vergleicht bis zu 40 technische oder fundamentale Faktoren einschließlich TA-Lib und Qlib in demselben zeitpunktgerechten Universum. Es prüft Out-of-Sample-IC, kontrolliert die Falschentdeckungsrate mit Benjamini–Hochberg und berücksichtigt Kosten, Lebenszyklus und IC-Korrelationen. Der Workflow ist über Web, API, Agent Gateway und MCP verfügbar.
+
+**Strategieoptimierung** nutzt Zufalls-, Raster- und TPE-Suche, Walk-forward-Validierung und eine abschließende Blindstichprobe. Pruning, PBO, Deflated Sharpe, Block-Bootstrap und Kostenstress prüfen die Robustheit.
+
+**Virtuelle Signalkonten** bilden Orders, Ausführungen, Positionen, PnL und Kapitalkurven intern ab. Je Ausführung gelten 0,05 % Provision auf den ausgeführten Nominalwert und 0,05 % ungünstige Slippage.
+
+<a id="architecture"></a>
+
+## Architektur
+
+HTTP, Handelsbetrieb, Auswertung und endliche Jobs haben getrennte Zuständigkeiten. PostgreSQL hält den dauerhaften Zustand, Kafka überträgt versionierte Ereignisse und zwei Redis-Instanzen trennen Cache und Aufgaben. Vertrauenswürdige Worker prüfen die Rückgaben der Sandboxes und verwalten die Orderausführung.
+
+```mermaid
+flowchart TB
+    Web["Desktop web / Mobile H5"] --> Nginx["Nginx"] --> API["Flask API"]
+    Clients["API clients / MCP"] --> API
+    API -->|Commands and queries| PG[("PostgreSQL · durable state")]
+    API --> Cache[("Redis · cache")]
+    API -->|Finite jobs| Jobs[("Redis · jobs")] --> Celery["Celery workers"]
+    Trade["Trading worker"] -->|Closed bars| Kafka[("Kafka")] --> Dispatch["Strategy dispatcher"]
+    Dispatch -->|Sharded events| Kafka
+    Kafka --> Evaluate["Strategy evaluator"]
+    Evaluate -->|Validated order intents and checkpoints| PG
+    PG -->|Owned commands and orders| Trade
+    Trade -->|Orders and reconciliation| Venues["Brokers / exchanges"]
+    Trade -->|Fills and runtime state| PG
+    Evaluate <-->|Snapshots / outputs| Sandbox["Credential-free sandbox children"]
+    Trade <-->|Snapshots / outputs| Sandbox
+    Celery <-->|Backtest inputs / results| Sandbox
+    Celery -->|Results| PG
+    Kafka --> Audit["Audit worker"] --> PG
+    Scheduler["Scheduler"] -->|Scheduled operations| PG
+```
+
+| Prozess | Aufgabe |
+| --- | --- |
+| `migration` | Wendet das Datenbankschema an. |
+| `kafka-init` | Erstellt versionierte Kafka-Topics. |
+| `backend` | Authentifiziert und verarbeitet Anfragen und Befehle. |
+| `trading-worker` | Verwaltet Broker-Sitzungen, Orderversand, Abgleich und Grid-Aktoren. |
+| `strategy-dispatcher-worker` | Verteilt Kerzenschlüsse auf Strategie-Shards. |
+| `strategy-evaluator-worker` | Wertet Ereignisse aus und speichert geprüfte Orderabsichten. |
+| Sandbox-Kindprozess | Führt Code ohne Zugangsdaten mit Linux-Isolation und Ressourcenlimits aus. |
+| `kafka-audit-worker` | Validiert und protokolliert Ereignisse. |
+| `scheduler-worker` | Führt Portfolio-, Deployment-, Zahlungs- und Signalpläne aus. |
+| `celery-worker` | Bearbeitet KI-, Bericht- und Wartungsaufgaben. |
+| `celery-backtest-worker` | Führt Backtests und Experimente aus und startet je Aufgabe einen neuen Kindprozess. |
+| `celery-beat` | Plant periodische Celery-Aufgaben. |
+
+Siehe [Prozessrollen](docs/architecture/PROCESS_ROLES_AND_TASKS.md), [Architektur](docs/architecture/ARCHITECTURE.md), [Parallelitätsmodell](docs/architecture/CONCURRENCY_MODEL.md) und [Skalierung](docs/deployment/DISTRIBUTED_RUNTIME_SCALING.md).
 
 <a id="quick-start"></a>
 
 ## Schnellstart
 
-### Installation mit fertigen Images
+Wählen Sie eine Plattform in der [Installationsübersicht](docs/getting-started/INSTALLATION.md).
 
-Docker mit Compose v2 vorausgesetzt. Node.js und eine lokale Python-Umgebung sind hierfür nicht nötig. Plattformanforderungen stehen in der [Installationsübersicht](docs/getting-started/INSTALLATION.md).
+### Cloud-Bereitstellung auf AWS Marketplace
 
-Linux / macOS:
+<p align="center">
+  <a href="https://aws.amazon.com/marketplace/pp/prodview-ywy4zb5wnsari"><img src="https://img.shields.io/badge/AWS%20Marketplace-Deploy%20QuantDinger-FF9900?style=for-the-badge&logo=amazonaws&logoColor=white" alt="Deploy QuantDinger from AWS Marketplace"></a>
+</p>
+
+CloudFormation stellt den Einzelknoten bereit. Hinweise zu Kosten, Erstanmeldung, Backups und Rollback finden Sie im [Bereitstellungsleitfaden](docs/deployment/AWS_MARKETPLACE_DEPLOYMENT.md).
+
+### Option A – Fertige Images
+
+Installieren Sie Docker mit Compose v2. Unter Linux oder macOS führen Sie Folgendes aus.
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/OpenByteInc/QuantDinger/main/install.sh | bash
 ```
 
-Windows PowerShell:
+Unter Windows PowerShell führen Sie Folgendes aus.
 
 ```powershell
 irm https://raw.githubusercontent.com/OpenByteInc/QuantDinger/main/install.ps1 | iex
 ```
 
-Der Installer fragt Administrator-Zugangsdaten ab, erzeugt Geheimnisse und startet die Container. Öffnen Sie den Webclient und folgen Sie dem [30-Minuten-Schnellstart](docs/getting-started/QUICKSTART_30_MINUTES.md).
+Der Installer fragt Administrator-Zugangsdaten ab, erzeugt Geheimnisse und startet die Container aus GHCR. Öffnen Sie danach den [lokalen Client](#local-endpoints).
 
-| Dienst | Lokale Adresse |
-| --- | --- |
-| Desktop-Web | <http://127.0.0.1:8888> |
-| Mobile H5 | <http://127.0.0.1:8889> |
-| API-Zustand | <http://127.0.0.1:5000/api/health> |
+### Docker-Administrator und Einstellungen
 
-**AWS Marketplace:** die [Marketplace-Bereitstellung](https://aws.amazon.com/marketplace/pp/prodview-ywy4zb5wnsari) richtet einen Einzelknoten ein. Die Software ist kostenlos; AWS-Infrastrukturkosten fallen an. Siehe [AWS-Anleitung](docs/deployment/AWS_MARKETPLACE_DEPLOYMENT.md).
+Für eine neue Datenbank legen `ADMIN_USER`, `ADMIN_PASSWORD` und optional `ADMIN_EMAIL` den ersten Administrator fest. Setzen Sie ein starkes Kennwort. Das System speichert Passwort-Hashes und behält bestehende Konten. Die Bootstrap-Synchronisierung gilt nur für den unveränderten Standardadministrator mit unterstütztem Hash.
 
-<details>
-<summary>Bereitstellung aus dem Quellcode</summary>
+Die Einstellungen schreiben in die eingebundene `/app/.env`. Prüfen Sie den Zugriff als UID 10001. Die Produktionskonfiguration bindet die Datei schreibgeschützt ein. Ändern Sie sie auf dem Host und starten Sie die Dienste neu. Siehe [englische Anleitung](docs/deployment/ADMIN_AND_SETTINGS_TROUBLESHOOTING_EN.md) oder [chinesische Anleitung](docs/deployment/ADMIN_AND_SETTINGS_TROUBLESHOOTING_CN.md).
 
-### Bereitstellung aus dem Quellcode
+```bash
+docker compose exec -u 10001:10001 -T backend \
+  sh -c 'test -w /app/.env && echo writable=yes || echo writable=no'
+```
 
-Die Umgebungseinrichtung benötigt Python 3; die Dienste laufen in Docker. Unter Windows verwenden Sie `python` statt `python3`.
+### Option B – Quellcode
 
 ```bash
 git clone https://github.com/OpenByteInc/QuantDinger.git
 cd QuantDinger
-python3 scripts/bootstrap_env.py
+python scripts/bootstrap_env.py
 ```
 
-Setzen Sie vor dem Start `ADMIN_USER`, `ADMIN_PASSWORD` und optional `ADMIN_EMAIL` in `.env`. Bootstrap erzeugt unabhängige Datenbank-, Signatur- und Verschlüsselungsgeheimnisse und bewahrt bestehende Werte.
+Überprüfen Sie die Administratorwerte in `.env`. Bootstrap erzeugt getrennte Geheimnisse für Datenbank, Sitzungssignatur und Verschlüsselung. Sichern Sie Konfiguration und Datenbank vor dem Upgrade. Siehe [Upgrade und Rollback](docs/deployment/UPGRADE_ROLLBACK.md). `env-sync` ergänzt fehlende Werte.
+
+```bash
+python scripts/sync_env.py --env-file .env --template .env.example --backup
+```
+
+Starten Sie die Dienste und prüfen Sie ihren Zustand.
 
 ```bash
 docker compose up -d --build
 docker compose ps
 ```
 
-</details>
+Installationspfade für [Windows](docs/deployment/WINDOWS_INSTALLATION.md), [Linux und macOS](docs/deployment/LINUX_MACOS_INSTALLATION.md), [Cloud](docs/deployment/CLOUD_DEPLOYMENT_EN.md), [SaaS](docs/deployment/SAAS_DEPLOYMENT.md) und [Mobilgeräte](docs/deployment/MOBILE_CLIENT_DEPLOYMENT.md). Lesen Sie die [Einrichtung](docs/getting-started/POST_INSTALL_SETUP.md), die [FAQ](docs/deployment/INSTALLATION_FAQ.md), die [Fehlerbehebung](docs/deployment/INSTALL_TROUBLESHOOTING.md) und den [30-Minuten-Schnellstart](docs/getting-started/QUICKSTART_30_MINUTES.md). Für den Betrieb stehen [Konfiguration](docs/deployment/CONFIGURATION_REFERENCE.md), [Backup und Wiederherstellung](docs/deployment/BACKUP_RESTORE_MIGRATION.md) sowie [Upgrade und Rollback](docs/deployment/UPGRADE_ROLLBACK.md) bereit.
+
+## Produktionsbetrieb
+
+Prüfen Sie zuerst die Konfiguration.
+
+```bash
+python backend_api_python/scripts/check_production_config.py \
+  --env-file .env
+```
+
+```bash
+docker compose \
+  -f docker-compose.yml \
+  -f docker-compose.production.yml \
+  -f docker-compose.observability.yml \
+  up -d --build
+```
+
+Die Monitoring-Erweiterung ist optional. Veröffentlichen Sie nur den TLS-Reverse-Proxy. Halten Sie Datenbanken, Redis und Monitoring intern. Sichern Sie PostgreSQL und `redis-jobs`, halten Sie Geheimnisse getrennt und prüfen Sie die Dienstbereitschaft nach jedem Deployment. Siehe [Produktionshärtung](docs/deployment/PRODUCTION_HARDENING.md).
+
+<a id="local-endpoints"></a>
+
+## Lokale Endpunkte
+
+Standardmäßig an Loopback gebunden.
+
+| Dienst | Adresse | Zweck |
+| --- | --- | --- |
+| Web | <http://127.0.0.1:8888> | Desktopclient mit API-Proxy |
+| Mobile H5 | <http://127.0.0.1:8889> | Mobilclient mit API-Proxy |
+| API | <http://127.0.0.1:5000> | HTTP-API und Statusprüfung |
+| Grafana | <http://127.0.0.1:3000> | Optionale Dashboards |
+| Prometheus | <http://127.0.0.1:9090> | Optionale Metriken |
+| Alertmanager | <http://127.0.0.1:9093> | Optionale Alarmverwaltung |
+
+## Monitoring
+
+Prometheus sammelt Metriken, Grafana visualisiert sie und Alertmanager liefert Alarme nach Empfängerkonfiguration aus. Administrieren Sie die lokalen Dienste aus der Ferne über VPN, SSH oder einen authentifizierten Reverse-Proxy. Siehe [Monitoring-Leitfaden](docs/deployment/OBSERVABILITY.md).
+
+```bash
+docker compose \
+  -f docker-compose.yml \
+  -f docker-compose.observability.yml \
+  up -d
+```
+
+## Sicherheitsmodell
+
+Broker- und MFA-Geheimnisse sind mit `CREDENTIAL_ENCRYPTION_KEY` verschlüsselt. Agent-Token sind gehasht, in ihren Berechtigungen begrenzt und werden auditiert. Paper Trading ist der Standard für Agenten. Laufzeit-Leases, Heartbeats und Fencing schützen die Zuständigkeit für Strategien. Sandbox-Kindprozesse laufen ohne Zugangsdaten und setzen seccomp und Landlock voraus. Produktionscontainer laufen ohne Root-Rechte. Melden Sie Schwachstellen privat gemäß [SECURITY.md](SECURITY.md).
+
+## Strategien und Integrationen
+
+Python-Indikatoren liefern Overlays und Signale. Strategy API V2 verbindet Handelsabsichten, Positionsgrößen, Risiko, Backtests und Ausführung. Unterstützte Schnittstellen umfassen Binance, OKX, Bitget, Bybit, Gate und HTX sowie IBKR, Alpaca, Tiger, Webull und Forthright. Der Broker bestimmt Märkte, Ordertypen und Berechtigungen. Modellanbieter umfassen OpenRouter, OpenAI-kompatible Endpunkte, Google, DeepSeek, Grok und MiniMax. Siehe [Indikatoren](docs/trading/INDICATOR_DEV_GUIDE.md), [Strategien](docs/trading/STRATEGY_DEV_GUIDE.md) und [Erweiterungen](docs/architecture/EXTENSION_GUIDE.md).
+
+## Optionaler Einstiegsfilter
+
+Reguläre Live-Strategien können neue Einstiege mit JEV oder dem eingerichteten LLM prüfen und das Ergebnis protokollieren. Deterministische Risikoprüfungen bleiben maßgeblich. Ausstiege, Stop Loss, Take Profit und Notfallaktionen überspringen den KI-Filter. Siehe [Sicherheit im Live-Handel](docs/trading/LIVE_TRADING_SAFETY.md).
 
 <a id="ai-agents-and-mcp"></a>
 
 ## KI-Agenten und MCP
 
-Verbinden Sie Ihren KI-Assistenten mit Ihrem Quant-Workflow. Über MCP nutzen Cursor, Claude Code oder Codex Marktrecherche, Strategieentwicklung, Backtests und Ergebnisvergleiche. Broker-Zugangsdaten bleiben auf Ihrem Server.
-
-[MCP-Server](mcp_server/README.md) · [MCP-Einrichtung](docs/agent/MCP_SETUP.md) · [Agent-Schnellstart](docs/agent/AGENT_QUICKSTART.md)
-
-<a id="documentation"></a>
-
-## Dokumentation
-
-Der [Dokumentationsindex](docs/README.md) enthält englische und chinesische Leitfäden für Installation, Konfiguration, Integrationen, Backup, Fehlerbehebung und Entwicklung.
-
-| Aufgabe | Leitfaden |
-| --- | --- |
-| Installieren und konfigurieren | [Installation](docs/getting-started/INSTALLATION.md) · [Konfiguration](docs/deployment/CONFIGURATION_REFERENCE.md) |
-| Indikatoren und Strategien entwickeln | [Indikatoren](docs/trading/INDICATOR_DEV_GUIDE.md) · [Strategy API V2](docs/trading/STRATEGY_DEV_GUIDE.md) |
-| APIs und Agenten verwenden | [Web API](docs/api/README.md) · [Agent Gateway](docs/agent/README.md) |
-| Betrieb und Wiederherstellung | [Backup und Wiederherstellung](docs/deployment/BACKUP_RESTORE_MIGRATION.md) · [Upgrade und Rollback](docs/deployment/UPGRADE_ROLLBACK.md) |
-| Sicher beitragen | [Architektur](docs/architecture/README.md) · [Sicherheitsrichtlinie](SECURITY.md) |
-
-<details>
-<summary>Für Entwickler: Architektur, Quellstruktur und Prüfungen</summary>
-
-<a id="architecture"></a>
-
-## Architektur
-
-HTTP, Handelssteuerung, Auswertung geschlossener Kerzen, Zeitplanung und endliche Hintergrundaufgaben haben getrennte Prozessverantwortliche. PostgreSQL hält dauerhaften Geschäftszustand, Kafka transportiert Laufzeitereignisse. Cache-Redis und Job-Redis erfüllen unterschiedliche Zuverlässigkeitsanforderungen.
-
-<p align="center"><img src="docs/screenshots/architecture-v5.png" alt="QuantDinger architecture" width="960"></p>
-
-Vertrauenswürdige Worker verwalten Zugangsdaten und Orderversand. Nicht vertrauenswürdiger Indikator- und Strategiecode läuft in Sandbox-Kindprozessen ohne Zugangsdaten; ohne erforderliche Linux-Isolation wird die Ausführung verweigert. Siehe [Architekturübersicht](docs/architecture/README.md), [Prozessrollen](docs/architecture/PROCESS_ROLES_AND_TASKS.md), [Skalierung](docs/deployment/DISTRIBUTED_RUNTIME_SCALING.md) und [editierbares Diagramm](docs/screenshots/architecture-v5.svg).
-
-<a id="repository-layout"></a>
-
-## Repository-Struktur
-
-Dieses Repository enthält Backend, Worker, Bereitstellungsdateien, Dokumentation, Bibliothek und MCP. [QuantDinger-Vue](https://github.com/OpenByteInc/QuantDinger-Vue) enthält den Desktopclient, [QuantDinger-Mobile](https://github.com/OpenByteInc/QuantDinger-Mobile) die H5- und nativen Mobilclients. Compose nutzt deren veröffentlichte Images.
-
-```text
-QuantDinger/
-├── backend_api_python/
-│   ├── app/
-│   │   ├── routes/
-│   │   ├── services/
-│   │   ├── openapi/
-│   │   ├── commands/
-│   │   ├── workers/
-│   │   ├── tasks/
-│   │   ├── data_sources/
-│   │   └── data_providers/
-│   ├── migrations/
-│   ├── scripts/
-│   └── tests/
-├── library/
-│   ├── indicators/
-│   └── strategies/
-├── mcp_server/
-├── docs/
-├── deploy/
-├── ops/
-├── scripts/
-├── .github/workflows/
-├── docker-compose*.yml
-├── install.sh / install.ps1
-└── VERSION
-```
-
-| Pfad | Zweck |
-| --- | --- |
-| `backend_api_python/app/` | HTTP-Routen, Fachlogik, Schemas, Datenadapter und Worker-Einstiegspunkte |
-| `backend_api_python/migrations/` | Versionierte Datenbankschemas und Startdaten |
-| `backend_api_python/tests/`, `backend_api_python/scripts/` | Backendtests, Wartung und Diagnose |
-| `library/` | Community-Indikatoren und Strategiebeispiele |
-| `mcp_server/` | MCP-Paket, Toolverträge und Tests |
-| `docs/` | Produkt-, Betriebs-, API-, Handels- und Architekturleitfäden |
-| `deploy/`, `ops/` | Bereitstellungsdateien, Dashboards und Alarmkonfiguration |
-| `scripts/` | Einrichtung sowie Versions-, Encoding- und Dokumentationsprüfungen |
-
-Details: [Backendleitfaden](backend_api_python/README.md), [Modulgrenzen](docs/architecture/MODULE_BOUNDARIES.md) und [Erweiterungsleitfaden](docs/architecture/EXTENSION_GUIDE.md).
+Cursor, Claude Code und Codex rufen über `/api/agent/v1` freigegebene Werkzeuge auf. Live-Handel setzt einen Token mit Handelsberechtigung und `paper_only=false`, serverseitig `AGENT_LIVE_TRADING_ENABLED=true` sowie Limits und Freigabelisten voraus. Siehe [MCP-Einrichtung](docs/agent/MCP_SETUP.md), [Agent-Schnellstart](docs/agent/AGENT_QUICKSTART.md), [Agent OpenAPI](docs/agent/agent-openapi.json) und [MCP-Paket](mcp_server/README.md).
 
 <a id="development"></a>
 
 ## Entwicklung
 
-Verwenden Sie Python 3.12 und richten Sie nach [DEVELOPMENT.md](DEVELOPMENT.md) eine virtuelle Umgebung mit Entwicklungsabhängigkeiten ein. Relevante Prüfungen aus dem Repository-Stamm:
+Richten Sie Python 3.12 und eine virtuelle Umgebung gemäß [DEVELOPMENT.md](DEVELOPMENT.md) ein. Für HTTP-Verträge gelten die [API-Konventionen](docs/architecture/API_CONVENTIONS.md).
+
+```bash
+cd backend_api_python
+python -m pip install -r requirements-dev.txt
+python -m pytest -m "not integration and not stress" --ignore=tests/release_gate -q
+ruff check app scripts tests
+```
 
 ```bash
 python scripts/check_docs.py
 python scripts/check_version.py
 python scripts/check_mojibake.py
-docker compose config --quiet
-cd backend_api_python
-python -m pytest -m "not integration and not stress" --ignore=tests/release_gate -q
-ruff check app scripts tests
+docker compose -f docker-compose.yml config -q
+docker compose -f docker-compose.yml -f docker-compose.production.yml -f docker-compose.observability.yml config -q
 ```
 
-Integrations- und Releaseprüfungen: [Testregeln](docs/getting-started/TESTING.md). HTTP-Änderungen müssen OpenAPI und Vertragstests gemäß den [API-Konventionen](docs/architecture/API_CONVENTIONS.md) aktualisieren.
+<a id="repository-layout"></a>
 
-</details>
+## Repository-Struktur
+
+Das Repository enthält Backend, Worker, Dokumentation, Beispiele und MCP. Die Clients werden in [QuantDinger-Vue](https://github.com/OpenByteInc/QuantDinger-Vue) und [QuantDinger-Mobile](https://github.com/OpenByteInc/QuantDinger-Mobile) gepflegt. Compose verwendet deren veröffentlichte Images.
+
+```text
+QuantDinger/
+|-- .github/workflows/                 CI, security, compatibility, and release checks
+|-- backend_api_python/                Backend application and all backend processes
+|   |-- app/
+|   |   |-- __init__.py                Flask application factory and core wiring
+|   |   |-- startup.py                 Process-aware startup hooks and service singletons
+|   |   |-- celery_app.py              Celery application and task registration
+|   |   |-- commands/                  Migration, scheduler, trading, and health entrypoints
+|   |   |-- config/                    Environment-backed database, Redis, and provider config
+|   |   |-- routes/                    Human HTTP API route facades
+|   |   |   `-- agent_v1/              Scoped Agent Gateway API under /api/agent/v1
+|   |   |-- openapi/                   OpenAPI schemas, tags, registration, and export support
+|   |   |-- services/                  Domain workflows and third-party integrations
+|   |   |   |-- backtest_engine/       Backtest execution components
+|   |   |   |-- copilot_agent/         Conversational AI research orchestration
+|   |   |   |-- openapi_brokers/       Tiger, Webull, and Forthright broker adapters
+|   |   |   |-- factors/               Point-in-time factor research and diagnostics
+|   |   |   |-- strategy_evolution/    Parameter search, walk-forward validation, and robustness tests
+|   |   |   |-- pending_orders/        Queued order submission, recovery, and reconciliation
+|   |   |   |-- live_trading/          Normalized crypto exchange adapters
+|   |   |   |-- alpaca_trading/        Alpaca broker integration
+|   |   |   |-- ibkr_trading/          Interactive Brokers integration
+|   |   |   |-- strategy_runtime/      Strategy signals, intents, execution, and state
+|   |   |   |-- strategy_v2/           Versioned strategy contracts and runtime services
+|   |   |   |   `-- sandbox.py         Trusted host and JSON transport for callback sandboxes
+|   |   |   `-- virtual_trading.py     Isolated signal-mode account, positions, and fills
+|   |   |-- data_sources/              Raw market-data source adapters
+|   |   |-- data_providers/            Aggregated market, macro, news, and sentiment providers
+|   |   |-- markets/                   Market and symbol normalization
+|   |   |-- tasks/                     Finite, retryable Celery jobs
+|   |   |-- workers/                   Long-lived worker process shells
+|   |   |-- runtime/                   Process-role and ownership helpers
+|   |   |-- observability/             Request context, metrics, and HTTP instrumentation
+|   |   `-- utils/                     Shared low-level infrastructure and sandbox workers
+|   |       |-- safe_exec.py           AST policy, restricted namespace, and sandbox launchers
+|   |       |-- safe_exec_worker.py    One-shot indicator and contract-discovery sandbox
+|   |       `-- strategy_runtime_worker.py  Credential-free backtest/live callback sandbox
+|   |-- migrations/                    PostgreSQL schema and seed migrations
+|   |-- scripts/                       Backend maintenance and validation commands
+|   |-- tests/                         Unit, contract, integration, and release-gate tests
+|   |-- run.py                         Local Flask and Gunicorn application entrypoint
+|   |-- Dockerfile                     Shared image for API and worker containers
+|   `-- docker-entrypoint.sh           Container command dispatcher
+|-- docs/
+|   |-- architecture/                  Boundaries, concurrency, API, and extension design
+|   |-- deployment/                    Installation, production, and observability operations
+|   |-- trading/                       Strategy and indicator development guides
+|   |-- strategies/                    Strategy authoring and validation references
+|   |-- api/                           Human API documentation
+|   |-- agent/                         Agent Gateway and MCP documentation
+|   |-- getting-started/               Onboarding and first-run guides
+|   |-- product/                       Product workflows and feature documentation
+|   `-- security/                      Security model and operational guidance
+|-- library/                           Community-maintained Python indicator and strategy library
+|   |-- indicators/                    Ready-to-copy indicator source files
+|   `-- strategies/                    Ready-to-copy Strategy API V2 source files and validation table
+|-- mcp_server/                        Standalone QuantDinger MCP server package
+|   |-- src/quantdinger_mcp/           MCP server and security implementation
+|   `-- tests/                         MCP contract and security tests
+|-- ops/                               Runtime operations configuration
+|   |-- prometheus/                    Scrape configuration and alert rules
+|   |-- grafana/                       Provisioned data sources and dashboards
+|   `-- alertmanager/                  Alert routing configuration
+|-- scripts/                           Repository-level version, encoding, and setup checks
+|-- docker-compose.yml                 Core local/source stack
+|-- docker-compose.ghcr.yml            Prebuilt-image installation stack
+|-- docker-compose.production.yml      Production hardening overlay
+|-- docker-compose.observability.yml   Optional monitoring overlay
+|-- install.sh / install.ps1           Linux/macOS and Windows installers
+`-- VERSION                            Canonical source version
+```
+
+### Wichtige Ausführungspfade
+
+HTTP-Routen prüfen Eingaben und delegieren an Dienste. Strategiebefehle werden in PostgreSQL gespeichert und vom Handelsworker verarbeitet. Vertrauenswürdige Worker übergeben Snapshots an die Sandbox und prüfen ihre Rückgaben. Endliche Aufgaben laufen über Redis und Celery. MCP nutzt das Agent Gateway, das an dieselbe Dienstschicht delegiert.
+
+### Zuständigkeiten für Änderungen
+
+Routen und API-Schemas liegen unter `app/routes/` und `app/openapi/`. Fachlogik gehört in `app/services/`, Datenadapter in `app/data_sources/`, endliche Aufgaben nach `app/tasks/` und dauerhafte Worker nach `app/workers/`. Datenbankmigrationen liegen unter `backend_api_python/migrations/`. Siehe [Architektur](docs/architecture/ARCHITECTURE.md), [Modulgrenzen](docs/architecture/MODULE_BOUNDARIES.md) und [Prozessrollen](docs/architecture/PROCESS_ROLES_AND_TASKS.md).
+
+<a id="documentation"></a>
+
+## Dokumentation
+
+Leitfäden für Entwicklung, Betrieb und Integration.
+
+- [Entwicklungsumgebung](DEVELOPMENT.md)
+- [Testregeln](docs/getting-started/TESTING.md)
+- [Architektur](docs/architecture/ARCHITECTURE.md)
+- [Projektorganisation](GOVERNANCE.md)
+- [Maintainer](MAINTAINERS.md)
+- [Sicherheitsrichtlinie](SECURITY.md)
+- [Sicherheitsbewertung](docs/security/SECURITY_ASSESSMENT.md)
+- [Sichere Entwicklung](docs/security/SECURE_DEVELOPMENT.md)
+- [Abhängigkeitsrichtlinie](docs/security/DEPENDENCY_POLICY.md)
+- [Open-Source-Compliance](docs/compliance/README.md)
+
+[Dokumentationsindex](docs/README.md)
+
+- [Installation](docs/getting-started/INSTALLATION.md)
+- [30-Minuten-Schnellstart](docs/getting-started/QUICKSTART_30_MINUTES.md)
+- [Konfiguration](docs/deployment/CONFIGURATION_REFERENCE.md)
+- [Integrationen](docs/deployment/INTEGRATION_GUIDE.md)
+- [Backup und Wiederherstellung](docs/deployment/BACKUP_RESTORE_MIGRATION.md)
+- [Upgrade und Rollback](docs/deployment/UPGRADE_ROLLBACK.md)
+- [Fehlerdatenbank](docs/deployment/ERROR_KNOWLEDGE_BASE.md)
+- [Architektur](docs/architecture/ARCHITECTURE.md)
+- [Modulgrenzen](docs/architecture/MODULE_BOUNDARIES.md)
+- [Prozessrollen](docs/architecture/PROCESS_ROLES_AND_TASKS.md)
+- [Produktionshärtung](docs/deployment/PRODUCTION_HARDENING.md)
+- [Monitoring](docs/deployment/OBSERVABILITY.md)
+- [API-Konventionen](docs/architecture/API_CONVENTIONS.md)
+- [OpenAPI-Dokumentation](docs/api/README.md)
+- [Strategien](docs/trading/STRATEGY_DEV_GUIDE.md)
+- [Indikatoren](docs/trading/INDICATOR_DEV_GUIDE.md)
+- [Agenten und MCP](docs/agent/README.md)
+- [Cloud-Deployment](docs/deployment/CLOUD_DEPLOYMENT_EN.md)
+- [AWS Marketplace](docs/deployment/AWS_MARKETPLACE_DEPLOYMENT.md)
+- [Fehlerbehebung](docs/deployment/INSTALL_TROUBLESHOOTING.md)
+- [Dokumentationsstandard](docs/architecture/DOCUMENTATION_MAINTENANCE.md)
 
 <a id="contributing"></a>
 
 ## Mitwirken
 
-Lesen Sie [CONTRIBUTING.md](CONTRIBUTING.md) und die [öffentliche Roadmap](ROADMAP.md). Änderungen sollen fokussiert und geprüft sein. Community-Indikatoren und Strategien gehören mit Chartvorschau oder Backtestnachweis nach `library/`. Siehe [Bibliotheksanforderungen](library/README.md#contributing).
+Lesen Sie [CONTRIBUTING.md](CONTRIBUTING.md) und [DEVELOPMENT.md](DEVELOPMENT.md). Beiträge zu [Indikatoren](library/indicators/) oder [Strategien](library/strategies/) sollten Charts oder Backtests als Nachweis enthalten. Die [Roadmap](ROADMAP.md) zeigt geeignete Aufgaben.
+
+<a id="license-and-responsible-use"></a>
+
+## Lizenz und kommerzielle Nutzung
+
+Das Backend nutzt die [Apache License 2.0](LICENSE). Die [OpenChain-Nachweise](docs/compliance/README.md) betreffen den definierten Umfang des Managementprogramms. [Desktopclient](https://github.com/OpenByteInc/QuantDinger-Vue) und [Mobilclient](https://github.com/OpenByteInc/QuantDinger-Mobile) stehen unter eigenen Source-available-Lizenzen. Für Namen und Branding gilt [TRADEMARKS.md](TRADEMARKS.md). Kommerzielle Anfragen erreichen uns über [Website](https://www.quantdinger.com), [Telegram](https://t.me/worldinbroker) oder [E-Mail](mailto:support@quantdinger.com).
+
+## Rechtliche Hinweise
+
+Die Software dient rechtmäßiger Forschung, Bildung und regelkonformem Handel. Betreiber halten geltendes Recht, Datenlizenzen und Brokerbedingungen ein und prüfen Risiken, Berechtigungen und Limits vor einer Live-Ausführung. Beispiele, KI-Ausgaben und Backtests sind keine Anlageberatung und garantieren keine Ergebnisse.
 
 <a id="community-and-support"></a>
 
@@ -228,16 +424,14 @@ Lesen Sie [CONTRIBUTING.md](CONTRIBUTING.md) und die [öffentliche Roadmap](ROAD
   <a href="https://t.me/quantdinger"><img src="docs/badges/telegram-group.svg" alt="Telegram"></a>
   <a href="https://discord.com/invite/tyx5B6TChr"><img src="https://img.shields.io/badge/Discord-Server-5865F2?style=for-the-badge&logo=discord" alt="Discord"></a>
   <a href="https://youtube.com/@quantdinger"><img src="https://img.shields.io/badge/YouTube-Channel-FF0000?style=for-the-badge&logo=youtube" alt="YouTube"></a>
-  <a href="https://x.com/QuantDinger_EN"><img src="docs/badges/x-quantdinger.svg" alt="X"></a>
+  <a href="https://x.com/QuantDinger_EN"><img src="https://img.shields.io/badge/X-Follow-000000?style=for-the-badge&logo=x" alt="X"></a>
 </p>
 
-Fehler und Wünsche: [GitHub Issue](https://github.com/OpenByteInc/QuantDinger/issues). Schwachstellen vertraulich nach [SECURITY.md](SECURITY.md) melden. Kommerzielle Lizenzen, Markenrechte und Bereitstellungshilfe: [support@quantdinger.com](mailto:support@quantdinger.com).
+[Website](https://www.quantdinger.com) · [Mitwirken](CONTRIBUTING.md) · [Roadmap](ROADMAP.md) · [Mitwirkende](CONTRIBUTORS.md) · [Fehler und Wünsche](https://github.com/OpenByteInc/QuantDinger/issues) · [Kontakt](mailto:support@quantdinger.com)
 
 <a id="sponsors"></a>
 
 ## Sponsoren
-
-Danke an Atlas Cloud für KI-Inferenz, Amazon Web Services für Cloud-Infrastruktur und OpenAI für Open-Source-Entwicklungswerkzeuge. Open Byte Inc. ist Mitglied von NVIDIA Inception.
 
 <table>
   <tr>
@@ -280,48 +474,20 @@ Danke an Atlas Cloud für KI-Inferenz, Amazon Web Services für Cloud-Infrastruk
   </tr>
 </table>
 
-  <p>
-    <a href="https://www.nvidia.com/en-us/startups/" title="Open Byte Inc. has joined NVIDIA Inception">
-      <picture>
-        <source media="(prefers-color-scheme: dark)" srcset="docs/badges/nvidia-inception-member-dark.png">
-        <img src="docs/badges/nvidia-inception-member.png" alt="NVIDIA Inception Program" width="64" align="middle">
-      </picture>
-    </a>
-    &nbsp;&nbsp;
-    <strong>NVIDIA Inception</strong>
-  </p>
-
-<sub>OpenAI und sein Logo sind Marken von OpenAI. Die Nennung würdigt Unterstützung und bedeutet keine Produktzertifizierung oder Empfehlung.</sub>
-
-<a id="license-and-responsible-use"></a>
-
-## Lizenz und verantwortliche Nutzung
-
-Das Backend steht unter [Apache License 2.0](LICENSE). Desktop- und Mobilrepositories haben eigene Source-available-Lizenzen. Name und Marke gehören Open Byte Inc.; es gilt [TRADEMARKS.md](TRADEMARKS.md). Drittkomponenten behalten ihre Lizenzen; siehe [Abhängigkeitsrichtlinie](docs/security/DEPENDENCY_POLICY.md).
-
-Open Byte Inc. pflegt [OpenChain-Konformitätsnachweise](docs/compliance/README.md) für den definierten Managementprogrammbereich; dies ist keine unabhängige Softwarezertifizierung. Nur für rechtmäßige Forschung und regelkonformen Handel verwenden. Betreiber verantworten Gesetze, Marktdatenbedingungen und Brokerregeln. Keine Anlage-, Rechts- oder Steuerberatung; Bereitstellung nach den geltenden Lizenzbedingungen.
-
-> Live-Handel kann echte Orders auslösen. Beginnen Sie mit Papierhandel und lesen Sie den [Sicherheitsleitfaden](docs/trading/LIVE_TRADING_SAFETY.md). KI-Ausgaben, Backtests und Beispiele garantieren keine künftigen Ergebnisse.
-
-<details>
-<summary>Qualität und Sicherheit</summary>
-
 <p>
-    <a href="https://codecov.io/gh/OpenByteInc/QuantDinger"><img src="https://codecov.io/gh/OpenByteInc/QuantDinger/branch/main/graph/badge.svg" alt="Codecov"></a>
-    <a href="https://scorecard.dev/viewer/?uri=github.com/OpenByteInc/QuantDinger"><img src="https://api.scorecard.dev/projects/github.com/OpenByteInc/QuantDinger/badge" alt="OpenSSF Scorecard"></a>
-    <a href="https://www.bestpractices.dev/projects/15860"><img src="https://www.bestpractices.dev/projects/15860/baseline" alt="OpenSSF Baseline"></a>
-    <a href="https://www.bestpractices.dev/projects/15860"><img src="https://www.bestpractices.dev/projects/15860/badge" alt="OpenSSF Best Practices"></a>
-    <a href="https://sonarcloud.io/summary/new_code?id=OpenByteInc_QuantDinger"><img src="https://sonarcloud.io/api/project_badges/measure?project=OpenByteInc_QuantDinger&metric=alert_status" alt="SonarQube Cloud Quality Gate"></a>
-    <a href="https://api.reuse.software/info/github.com/OpenByteInc/QuantDinger"><img src="https://api.reuse.software/badge/github.com/OpenByteInc/QuantDinger" alt="REUSE status"></a>
-    <a href="docs/compliance/OPENCHAIN_ISO_5230_SELF_ASSESSMENT.md" title="Open Byte Inc. OpenChain ISO/IEC 5230 conformant program"><img src="https://img.shields.io/badge/OpenChain_ISO%2FIEC_5230-conformant-0B6B53?style=flat-square" alt="OpenChain ISO/IEC 5230 conformant"></a>
-    <a href="docs/compliance/OPENCHAIN_ISO_18974_SELF_ASSESSMENT.md" title="Open Byte Inc. OpenChain ISO/IEC 18974 conformant program"><img src="https://img.shields.io/badge/OpenChain_ISO%2FIEC_18974-conformant-0B6B53?style=flat-square" alt="OpenChain ISO/IEC 18974 conformant"></a>
-    <img src="docs/badges/python-3.12.svg" alt="Python 3.12">
-    <img src="https://img.shields.io/badge/PostgreSQL-18-4169E1?style=flat-square&logo=postgresql&logoColor=white" alt="PostgreSQL 18">
-    <img src="https://img.shields.io/badge/Redis-8-DC382D?style=flat-square&logo=redis&logoColor=white" alt="Redis 8">
-    <img src="docs/badges/docker-compose.svg" alt="Docker Compose">
+  <a href="https://www.nvidia.com/en-us/startups/" title="Open Byte Inc. has joined NVIDIA Inception">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="docs/badges/nvidia-inception-member-dark.png">
+      <img src="docs/badges/nvidia-inception-member.png" alt="NVIDIA Inception Program" width="64" align="middle">
+    </picture>
+  </a>
+  &nbsp;&nbsp;
+  <strong>NVIDIA Inception</strong>
 </p>
 
-</details>
+Vielen Dank an [Atlas Cloud](https://www.atlascloud.ai/?utm_source=github&utm_medium=link&utm_campaign=quantdinger), [Amazon Web Services](https://aws.amazon.com/) und [OpenAI](https://openai.com/).
+
+<sub>OpenAI und sein Logo sind Marken von OpenAI. Die Nennung würdigt Unterstützung und bedeutet keine Produktzertifizierung oder Empfehlung.</sub>
 
 <a id="acknowledgements"></a>
 
@@ -329,6 +495,34 @@ Open Byte Inc. pflegt [OpenChain-Konformitätsnachweise](docs/compliance/README.
 
 Aufgebaut auf den folgenden Open-Source-Projekten und Communities. Keine vollständige Abhängigkeits- oder Lizenzliste; bei Weitergabe gelten Urheberrechts-, Lizenz-, NOTICE- und Quellcodebereitstellungspflichten.
 
-[Flask](https://flask.palletsprojects.com/) · [Gunicorn](https://gunicorn.org/) · [Celery](https://docs.celeryq.dev/) · [LangGraph](https://github.com/langchain-ai/langgraph) · [LangChain Core](https://github.com/langchain-ai/langchain) · [LangSmith SDK](https://github.com/langchain-ai/langsmith-sdk) · [LiteLLM](https://github.com/BerriAI/litellm) · [orjson](https://github.com/ijl/orjson) · [PostgreSQL](https://www.postgresql.org/) · [Redis](https://redis.io/) · [Pandas](https://pandas.pydata.org/) · [NumPy](https://numpy.org/) · [yfinance](https://github.com/ranaroussi/yfinance) · [AkShare](https://github.com/akfamily/akshare) · [Vue.js](https://vuejs.org/) · [Ant Design Vue](https://antdv.com/) · [KLineCharts](https://github.com/klinecharts/KLineChart) · [ECharts](https://echarts.apache.org/) · [PDF.js](https://github.com/mozilla/pdf.js) · [ExcelJS](https://github.com/exceljs/exceljs) · [Papa Parse](https://github.com/mholt/PapaParse) · [fast-xml-parser](https://github.com/NaturalIntelligence/fast-xml-parser) · [fflate](https://github.com/101arrowz/fflate) · [Capacitor](https://capacitorjs.com/) · [bip-utils](https://github.com/ebellocchia/bip_utils) · [Prometheus](https://prometheus.io/) · [Grafana](https://grafana.com/)
+- [Flask](https://flask.palletsprojects.com/)
+- [Gunicorn](https://gunicorn.org/)
+- [Celery](https://docs.celeryq.dev/)
+- [LangGraph](https://github.com/langchain-ai/langgraph)
+- [LangChain Core](https://github.com/langchain-ai/langchain)
+- [LangSmith SDK](https://github.com/langchain-ai/langsmith-sdk)
+- [LiteLLM](https://github.com/BerriAI/litellm)
+- [orjson](https://github.com/ijl/orjson)
+- [PostgreSQL](https://www.postgresql.org/)
+- [Redis](https://redis.io/)
+- [Pandas](https://pandas.pydata.org/)
+- [NumPy](https://numpy.org/)
+- [yfinance](https://github.com/ranaroussi/yfinance)
+- [AkShare](https://github.com/akfamily/akshare)
+- [Vue.js](https://vuejs.org/)
+- [Ant Design Vue](https://antdv.com/)
+- [KLineCharts](https://github.com/klinecharts/KLineChart)
+- [ECharts](https://echarts.apache.org/)
+- [PDF.js](https://github.com/mozilla/pdf.js)
+- [ExcelJS](https://github.com/exceljs/exceljs)
+- [Papa Parse](https://github.com/mholt/PapaParse)
+- [fast-xml-parser](https://github.com/NaturalIntelligence/fast-xml-parser)
+- [fflate](https://github.com/101arrowz/fflate)
+- [Capacitor](https://capacitorjs.com/)
+- [bip-utils](https://github.com/ebellocchia/bip_utils)
+- [Prometheus](https://prometheus.io/)
+- [Grafana](https://grafana.com/)
 
-Der Name QuantDinger würdigt [Erwin Schrödinger](https://en.wikipedia.org/wiki/Erwin_Schr%C3%B6dinger).
+## Zum Namen
+
+QuantDinger verweist auf [Erwin Schrödinger](https://en.wikipedia.org/wiki/Erwin_Schr%C3%B6dinger). Ein Backtest öffnet die Box. Ob sich eine Strategie in der Praxis bewährt, zeigt erst ihre Ausführung.

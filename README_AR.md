@@ -1,4 +1,4 @@
-<!-- README source: sha256:131167c997b98dc5384c71e2accbc81df6e0df0fb525086aeb0763b36f59717c -->
+<!-- README source: sha256:1f7aab47e39809814c87d9954d656999a06cde427d585acec1e88eac753a858c -->
 
 <div align="center">
   <a href="https://github.com/OpenByteInc/QuantDinger">
@@ -31,9 +31,23 @@
     <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache%202.0-blue.svg?style=flat-square" alt="Apache 2.0"></a>
     <a href="https://github.com/OpenByteInc/QuantDinger/releases/latest"><img src="docs/badges/latest-release.svg" alt="Latest release"></a>
   </p>
+  <p>
+    <a href="https://codecov.io/gh/OpenByteInc/QuantDinger"><img src="https://codecov.io/gh/OpenByteInc/QuantDinger/branch/main/graph/badge.svg" alt="Codecov"></a>
+    <a href="https://scorecard.dev/viewer/?uri=github.com/OpenByteInc/QuantDinger"><img src="https://api.scorecard.dev/projects/github.com/OpenByteInc/QuantDinger/badge" alt="OpenSSF Scorecard"></a>
+    <a href="https://www.bestpractices.dev/projects/15860"><img src="https://www.bestpractices.dev/projects/15860/baseline" alt="OpenSSF Baseline"></a>
+    <a href="https://www.bestpractices.dev/projects/15860"><img src="https://www.bestpractices.dev/projects/15860/badge" alt="OpenSSF Best Practices"></a>
+    <a href="https://sonarcloud.io/summary/new_code?id=OpenByteInc_QuantDinger"><img src="https://sonarcloud.io/api/project_badges/measure?project=OpenByteInc_QuantDinger&metric=alert_status" alt="SonarQube Cloud Quality Gate"></a>
+    <a href="https://api.reuse.software/info/github.com/OpenByteInc/QuantDinger"><img src="https://api.reuse.software/badge/github.com/OpenByteInc/QuantDinger" alt="REUSE status"></a>
+    <a href="docs/compliance/OPENCHAIN_ISO_5230_SELF_ASSESSMENT.md" title="Open Byte Inc. OpenChain ISO/IEC 5230 conformant program"><img src="https://img.shields.io/badge/OpenChain_ISO%2FIEC_5230-conformant-0B6B53?style=flat-square" alt="OpenChain ISO/IEC 5230 conformant"></a>
+    <a href="docs/compliance/OPENCHAIN_ISO_18974_SELF_ASSESSMENT.md" title="Open Byte Inc. OpenChain ISO/IEC 18974 conformant program"><img src="https://img.shields.io/badge/OpenChain_ISO%2FIEC_18974-conformant-0B6B53?style=flat-square" alt="OpenChain ISO/IEC 18974 conformant"></a>
+    <img src="docs/badges/python-3.12.svg" alt="Python 3.12">
+    <img src="https://img.shields.io/badge/PostgreSQL-18-4169E1?style=flat-square&logo=postgresql&logoColor=white" alt="PostgreSQL 18">
+    <img src="https://img.shields.io/badge/Redis-8-DC382D?style=flat-square&logo=redis&logoColor=white" alt="Redis 8">
+    <img src="docs/badges/docker-compose.svg" alt="Docker Compose">
+  </p>
 </div>
 
-[نظرة عامة](#overview) · [عرض المنتج](#watch-quantdinger-in-action) · [البدء السريع](#quick-start) · [وكلاء الذكاء الاصطناعي وMCP](#ai-agents-and-mcp) · [التوثيق](#documentation) · [المجتمع والدعم](#community-and-support)
+[نظرة عامة](#overview) · [عرض المنتج](#watch-quantdinger-in-action) · [البدء السريع](#quick-start) · [وكلاء الذكاء الاصطناعي وMCP](#ai-agents-and-mcp) · [التوثيق](#documentation) · [المجتمع والدعم](#community-and-support) · [البنية](#architecture)
 
 <a id="watch-quantdinger-in-action"></a>
 
@@ -51,174 +65,356 @@
 
 يجمع QuantDinger أبحاث الذكاء الاصطناعي والمؤشرات وStrategy API V2 والاختبارات التاريخية وعمليات التداول. يتحكم المشغّل في النشر وكود الاستراتيجيات واتصالات البيانات وبيانات اعتماد الوسطاء.
 
-- **الأبحاث بالذكاء الاصطناعي:** تحليل السوق والأخبار والبيانات الأساسية والبحث الحواري مع إمكانية إعداد مزوّدي النماذج.
-- **المؤشرات والاستراتيجيات:** تطوير Python واختبارات على الخادم ونتائج محفوظة و[مكتبة مجتمعية](library/) تضم [مؤشرات](library/indicators/) و[استراتيجيات](library/strategies/) جاهزة للنسخ.
-- **Factor Lab:** بيانات مجموعة الأدوات كما كانت في كل تاريخ، ومقارنة العوامل، وعينات تحقق زمنية، وتشخيص خارج العينة، وتقييم يراعي التكاليف.
-- **تطوير الاستراتيجيات:** بحث عشوائي وشبكي وTPE، وتحقق متقدم زمنياً، وعينة نهائية محجوبة، وتشخيص المتانة. يقارن استقرار المعلمات ولا يتنبأ بالعوائد.
-- **التنفيذ:** تداول تجريبي وفعلي وتسوية سجلات الأوامر وضوابط مخاطر وإشعارات ومراقبة. الإتاحة تعتمد على الوسيط والأداة وصلاحيات الحساب وحقوق بيانات السوق.
-- **حسابات افتراضية للإشارات فقط:** جرّب الاستراتيجيات بأوامر وتنفيذات ومراكز وأرباح وخسائر ومنحنيات رأس مال افتراضية دون إرسال أوامر إلى الوسيط.
-- **الوصول:** ويب مكتبي وH5 للهاتف وWeb API وAgent Gateway وMCP. شيفرة العملاء في مستودعات مستقلة.
+تجمع المنصة بين البحث عبر عدة موفري ذكاء اصطناعي ومؤشرات Python وStrategy API V2 والاختبار التاريخي على الخادم والتداول الورقي والفعلي. يمكن الوصول إليها عبر الويب وMobile H5 والواجهة البرمجية وMCP.
+
+### مكتبة المؤشرات والاستراتيجيات
+
+انسخ [مؤشر Python](library/indicators/) أو [استراتيجية API V2](library/strategies/) من [المكتبة المجتمعية](library/) إلى محررها. أرفق مخططًا أو نتيجة اختبار عند المساهمة. راجع [متطلبات المكتبة](library/README.md#contributing) و[دليل المساهمة](CONTRIBUTING.md).
+
+### دراسة العوامل والتحسين والحسابات الافتراضية
+
+يقارن **Factor Lab** حتى 40 عاملاً فنيًا وأساسيًا، منها TA-Lib وQlib، ضمن مجموعة أصول تراعي وقت توفر البيانات. يقيس الارتباط خارج العينة ويضبط الاكتشافات الزائفة ويحلل الارتباطات والتكاليف. يتوفر عبر الويب وAPI وAgent Gateway وMCP.
+
+يستخدم **تحسين الاستراتيجيات** البحث العشوائي والشبكي وTPE والتحقق المتدرج واختبارًا نهائيًا أعمى. تستخدم مقاييس PBO وSharpe المصحح وإعادة المعاينة الكتلية واختبار ضغط التكاليف لمقارنة المتانة.
+
+تسجل **حسابات الإشارات الافتراضية** الأوامر والتنفيذ والمراكز والأرباح والخسائر ومنحنى رأس المال داخليًا. لكل تنفيذ عمولة 0.05% على القيمة الاسمية المنفذة وانزلاق معاكس 0.05%.
+
+<a id="architecture"></a>
+
+## البنية
+
+يحتفظ PostgreSQL بالحالة الدائمة وينقل Kafka الأحداث ذات الإصدارات. يفصل Redis بين الذاكرة المؤقتة وطابور المهام في مثيلين. يتحقق العامل الموثوق من مخرجات العزل وتتولى عملية التداول جلسات الوسطاء وإرسال أوامر الاستراتيجيات.
+
+```mermaid
+flowchart TB
+    Web["Desktop web / Mobile H5"] --> Nginx["Nginx"] --> API["Flask API"]
+    Clients["API clients / MCP"] --> API
+    API -->|Commands and queries| PG[("PostgreSQL · durable state")]
+    API --> Cache[("Redis · cache")]
+    API -->|Finite jobs| Jobs[("Redis · jobs")] --> Celery["Celery workers"]
+    Trade["Trading worker"] -->|Closed bars| Kafka[("Kafka")] --> Dispatch["Strategy dispatcher"]
+    Dispatch -->|Sharded events| Kafka
+    Kafka --> Evaluate["Strategy evaluator"]
+    Evaluate -->|Validated order intents and checkpoints| PG
+    PG -->|Owned commands and orders| Trade
+    Trade -->|Orders and reconciliation| Venues["Brokers / exchanges"]
+    Trade -->|Fills and runtime state| PG
+    Evaluate <-->|Snapshots / outputs| Sandbox["Credential-free sandbox children"]
+    Trade <-->|Snapshots / outputs| Sandbox
+    Celery <-->|Backtest inputs / results| Sandbox
+    Celery -->|Results| PG
+    Kafka --> Audit["Audit worker"] --> PG
+    Scheduler["Scheduler"] -->|Scheduled operations| PG
+```
+
+| العملية | الدور |
+| --- | --- |
+| `migration` | تطبق مخطط قاعدة البيانات. |
+| `kafka-init` | تنشئ مواضيع Kafka ذات الإصدارات. |
+| `backend` | تتحقق من الهوية والمدخلات وتسجل الأوامر. |
+| `trading-worker` | تدير الجلسات وإرسال الأوامر والتسوية وحالة الشبكات. |
+| `strategy-dispatcher-worker` | توزع أحداث إغلاق الشموع على أقسام الاستراتيجيات. |
+| `strategy-evaluator-worker` | تقيّم الاستراتيجيات وتحفظ نوايا الأوامر المعتمدة. |
+| عملية العزل الفرعية | تشغل الشيفرة بلا بيانات اعتماد مع عزل Linux وحدود موارد. |
+| `kafka-audit-worker` | تتحقق من الأحداث وتسجلها للتدقيق. |
+| `scheduler-worker` | تنفذ جداول المحافظ والنشر والمدفوعات والإشارات. |
+| `celery-worker` | تنفذ مهام الذكاء الاصطناعي والتقارير والصيانة. |
+| `celery-backtest-worker` | تشغل الاختبارات وتعيد إنشاء العملية الفرعية بعد كل مهمة. |
+| `celery-beat` | تجدول مهام Celery الدورية. |
+
+راجع [أدوار العمليات](docs/architecture/PROCESS_ROLES_AND_TASKS.md) و[البنية](docs/architecture/ARCHITECTURE.md) و[نموذج التزامن](docs/architecture/CONCURRENCY_MODEL.md) و[النشر والتوسع](docs/deployment/DISTRIBUTED_RUNTIME_SCALING.md).
 
 <a id="quick-start"></a>
 
 ## البدء السريع
 
-### التثبيت بصور جاهزة
+اختر المنصة من [نظرة عامة على التثبيت](docs/getting-started/INSTALLATION.md).
 
-ثبّت Docker مع Compose v2 أولاً. لا يلزم Node.js أو Python محلي لهذه الطريقة. راجع [نظرة التثبيت العامة](docs/getting-started/INSTALLATION.md).
+### النشر عبر AWS Marketplace
 
-Linux / macOS:
+<p align="center">
+  <a href="https://aws.amazon.com/marketplace/pp/prodview-ywy4zb5wnsari"><img src="https://img.shields.io/badge/AWS%20Marketplace-Deploy%20QuantDinger-FF9900?style=for-the-badge&logo=amazonaws&logoColor=white" alt="Deploy QuantDinger from AWS Marketplace"></a>
+</p>
+
+ينشئ CloudFormation بيئة على عقدة واحدة. راجع [دليل النشر](docs/deployment/AWS_MARKETPLACE_DEPLOYMENT.md) للدخول والتكاليف والنسخ الاحتياطي والتراجع.
+
+### الخيار أ – صور جاهزة
+
+ثبّت Docker مع Compose v2. على Linux أو macOS شغّل الأمر التالي.
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/OpenByteInc/QuantDinger/main/install.sh | bash
 ```
 
-Windows PowerShell:
+استخدم Windows PowerShell للأمر التالي.
 
 ```powershell
 irm https://raw.githubusercontent.com/OpenByteInc/QuantDinger/main/install.ps1 | iex
 ```
 
-يطلب المثبّت بيانات اعتماد المسؤول ويولّد الأسرار ويشغّل الحاويات. افتح عميل الويب واتبع [دليل البدء في 30 دقيقة](docs/getting-started/QUICKSTART_30_MINUTES.md).
+يضبط المثبّت المدير ويشغّل صور GHCR. افتح [الواجهة المحلية](#local-endpoints) بعد التثبيت.
 
-| الخدمة | العنوان المحلي |
-| --- | --- |
-| ويب مكتبي | <http://127.0.0.1:8888> |
-| H5 للهاتف | <http://127.0.0.1:8889> |
-| فحص صحة API | <http://127.0.0.1:5000/api/health> |
+### المدير وإعدادات Docker
 
-**AWS Marketplace:** ينشر [خيار Marketplace](https://aws.amazon.com/marketplace/pp/prodview-ywy4zb5wnsari) بيئة بعقدة واحدة. البرنامج مجاني لكن تكاليف بنية AWS تنطبق. راجع [دليل AWS](docs/deployment/AWS_MARKETPLACE_DEPLOYMENT.md).
+ينشئ النظام أول مدير في قاعدة جديدة باستخدام `ADMIN_USER` و`ADMIN_PASSWORD` و`ADMIN_EMAIL` الاختياري. عيّن كلمة مرور قوية. تخزّن القاعدة تجزئات كلمات المرور وتحافظ على الحسابات القائمة. المزامنة تخص فقط المدير الافتراضي الذي لم يتغير ويستخدم صيغة تجزئة مدعومة.
 
-<details>
-<summary>النشر من المصدر</summary>
+واجهة الإعدادات تكتب في `/app/.env`. افحص إذن UID 10001. في الإنتاج يُركّب الملف للقراءة فقط. عدّله على المضيف ثم أعد إنشاء الخدمات. راجع الدليل [بالإنجليزية](docs/deployment/ADMIN_AND_SETTINGS_TROUBLESHOOTING_EN.md) أو [بالصينية](docs/deployment/ADMIN_AND_SETTINGS_TROUBLESHOOTING_CN.md).
 
-### النشر من المصدر
+```bash
+docker compose exec -u 10001:10001 -T backend \
+  sh -c 'test -w /app/.env && echo writable=yes || echo writable=no'
+```
 
-يلزم Python 3 لإعداد البيئة؛ تعمل الخدمات في Docker. في Windows استخدم `python` بدلاً من `python3`.
+### الخيار ب – التشغيل من المصدر
 
 ```bash
 git clone https://github.com/OpenByteInc/QuantDinger.git
 cd QuantDinger
-python3 scripts/bootstrap_env.py
+python scripts/bootstrap_env.py
 ```
 
-اضبط `ADMIN_USER` و`ADMIN_PASSWORD` و`ADMIN_EMAIL` الاختياري في `.env` قبل التشغيل. يولّد الإعداد أسراراً مستقلة لقاعدة البيانات والتوقيع وتشفير بيانات الاعتماد، ويحافظ على القيم الموجودة.
+راجع بيانات المدير في `.env`. ينشئ التمهيد أسرارًا منفصلة للقاعدة وتوقيع الجلسات والتشفير. انسخ الإعدادات والقاعدة قبل الترقية. يستكمل `env-sync` القيم الناقصة. راجع [الترقية والتراجع](docs/deployment/UPGRADE_ROLLBACK.md).
+
+```bash
+python scripts/sync_env.py --env-file .env --template .env.example --backup
+```
+
+شغّل الخدمات وافحص حالتها.
 
 ```bash
 docker compose up -d --build
 docker compose ps
 ```
 
-</details>
+أدلة [Windows](docs/deployment/WINDOWS_INSTALLATION.md) و[Linux وmacOS](docs/deployment/LINUX_MACOS_INSTALLATION.md) و[السحابة](docs/deployment/CLOUD_DEPLOYMENT_EN.md) و[SaaS](docs/deployment/SAAS_DEPLOYMENT.md) و[الهاتف](docs/deployment/MOBILE_CLIENT_DEPLOYMENT.md). راجع [الإعداد الأولي](docs/getting-started/POST_INSTALL_SETUP.md) و[الأسئلة الشائعة](docs/deployment/INSTALLATION_FAQ.md) و[حل المشكلات](docs/deployment/INSTALL_TROUBLESHOOTING.md) و[بداية في 30 دقيقة](docs/getting-started/QUICKSTART_30_MINUTES.md) و[مرجع الإعدادات](docs/deployment/CONFIGURATION_REFERENCE.md) و[النسخ والاستعادة](docs/deployment/BACKUP_RESTORE_MIGRATION.md) و[الترقية والتراجع](docs/deployment/UPGRADE_ROLLBACK.md).
+
+## النشر في الإنتاج
+
+تحقق من إعدادات الإنتاج وشغّل البيئة المحصّنة.
+
+```bash
+python backend_api_python/scripts/check_production_config.py \
+  --env-file .env
+```
+
+```bash
+docker compose \
+  -f docker-compose.yml \
+  -f docker-compose.production.yml \
+  -f docker-compose.observability.yml \
+  up -d --build
+```
+
+المراقبة اختيارية. انشر وكيل TLS وأبق القاعدة وRedis والمراقبة في الشبكة الخاصة. انسخ PostgreSQL و`redis-jobs` احتياطيًا وافحص جاهزية الخدمات بعد النشر. راجع [تحصين الإنتاج](docs/deployment/PRODUCTION_HARDENING.md).
+
+<a id="local-endpoints"></a>
+
+## العناوين المحلية
+
+الربط على واجهة الاسترجاع المحلية افتراضيًا.
+
+| الخدمة | العنوان | الاستخدام |
+| --- | --- | --- |
+| Web | <http://127.0.0.1:8888> | ويب سطح المكتب ووكيل API |
+| Mobile H5 | <http://127.0.0.1:8889> | ويب الهاتف ووكيل API |
+| API | <http://127.0.0.1:5000> | الواجهة وفحص الحالة |
+| Grafana | <http://127.0.0.1:3000> | لوحات اختيارية |
+| Prometheus | <http://127.0.0.1:9090> | مقاييس اختيارية |
+| Alertmanager | <http://127.0.0.1:9093> | إدارة تنبيهات اختيارية |
+
+## المراقبة
+
+يجمع Prometheus المقاييس ويعرضها Grafana ويرسل Alertmanager التنبيهات إلى المستلم المحدد. للإدارة عن بُعد استخدم VPN أو نفق SSH أو وكيلاً مصادقًا. راجع [دليل المراقبة](docs/deployment/OBSERVABILITY.md).
+
+```bash
+docker compose \
+  -f docker-compose.yml \
+  -f docker-compose.observability.yml \
+  up -d
+```
+
+## نموذج الأمان
+
+تُشفّر بيانات الوسطاء وأسرار MFA بمفتاح `CREDENTIAL_ENCRYPTION_KEY`. تُجزّأ رموز الوكيل وتُقيّد صلاحياتها وسرعتها وتُدقق. التداول الافتراضي للوكيل ورقي. تحمي عقود الإيجار ورموز السياج ملكية التشغيل. تتطلب البيئة المعزولة seccomp وLandlock. أبلغ عن الثغرات على انفراد وفق [SECURITY.md](SECURITY.md).
+
+## الاستراتيجيات والتكاملات
+
+تقدم مؤشرات Python رسومًا وإشارات. تدعم Strategy API V2 نوايا الأوامر وتحديد الحجم والمخاطر والاختبار والتنفيذ. الموصلات تشمل Binance وOKX وBitget وBybit وGate وHTX وIBKR وAlpaca وTiger وWebull وForthright بحسب السوق وصلاحيات الحساب. يمكن ضبط موفر الذكاء الاصطناعي. راجع [المؤشرات](docs/trading/INDICATOR_DEV_GUIDE.md) و[الاستراتيجيات](docs/trading/STRATEGY_DEV_GUIDE.md) و[التوسعة](docs/architecture/EXTENSION_GUIDE.md).
+
+## مرشح دخول اختياري
+
+يمكن للاستراتيجيات تقييم الدخول الجديد باستخدام JEV أو نموذج اللغة المضبوط وتسجيل النتيجة. تستمر ضوابط المخاطر الحتمية. تجاوز المرشح متاح للخروج وإيقاف الخسارة وجني الأرباح وخفض المخاطر الطارئ. راجع [سلامة التداول الفعلي](docs/trading/LIVE_TRADING_SAFETY.md).
 
 <a id="ai-agents-and-mcp"></a>
 
 ## وكلاء الذكاء الاصطناعي وMCP
 
-اربط مساعدك الذكي بسير العمل الكمي. استخدم Cursor أو Claude Code أو Codex عبر MCP لبحث الأسواق وتطوير الاستراتيجيات وإجراء الاختبارات ومقارنة النتائج. تبقى بيانات اعتماد الوسطاء على خادمك.
-
-[خدمة MCP](mcp_server/README.md) · [إعداد MCP](docs/agent/MCP_SETUP.md) · [بدء Agent](docs/agent/AGENT_QUICKSTART.md)
-
-<a id="documentation"></a>
-
-## التوثيق
-
-يوفر [فهرس التوثيق](docs/README.md) أدلة بالإنجليزية والصينية للتثبيت والإعداد والتكامل والنسخ الاحتياطي وحل المشكلات والتطوير.
-
-| المهمة | الدليل |
-| --- | --- |
-| التثبيت والإعداد | [التثبيت](docs/getting-started/INSTALLATION.md) · [الإعداد](docs/deployment/CONFIGURATION_REFERENCE.md) |
-| كتابة المؤشرات والاستراتيجيات | [المؤشرات](docs/trading/INDICATOR_DEV_GUIDE.md) · [Strategy API V2](docs/trading/STRATEGY_DEV_GUIDE.md) |
-| استخدام API والوكلاء | [Web API](docs/api/README.md) · [Agent Gateway](docs/agent/README.md) |
-| التشغيل والاستعادة | [النسخ والاستعادة](docs/deployment/BACKUP_RESTORE_MIGRATION.md) · [الترقية والتراجع](docs/deployment/UPGRADE_ROLLBACK.md) |
-| المساهمة بأمان | [البنية](docs/architecture/README.md) · [سياسة الأمن](SECURITY.md) |
-
-<details>
-<summary>للمطورين: البنية والمصدر والفحوص</summary>
-
-<a id="architecture"></a>
-
-## البنية
-
-تتولى عمليات منفصلة HTTP والتحكم بالتداول وتقييم الشموع المغلقة والجدولة والمهام الخلفية المحدودة. يحتفظ PostgreSQL بحالة الأعمال الدائمة وينقل Kafka أحداث التشغيل. تختلف متطلبات موثوقية Redis للتخزين المؤقت عن Redis للمهام.
-
-<p align="center"><img src="docs/screenshots/architecture-v5.png" alt="QuantDinger architecture" width="960"></p>
-
-تملك العمليات الموثوقة بيانات الاعتماد وإرسال الأوامر. يعمل كود المؤشرات والاستراتيجيات غير الموثوق في عمليات معزولة بلا بيانات اعتماد؛ يُرفض التنفيذ إذا تعذّر العزل المطلوب في Linux. راجع [البنية](docs/architecture/README.md) و[أدوار العمليات](docs/architecture/PROCESS_ROLES_AND_TASKS.md) و[التوسّع](docs/deployment/DISTRIBUTED_RUNTIME_SCALING.md) و[الرسم القابل للتحرير](docs/screenshots/architecture-v5.svg).
-
-<a id="repository-layout"></a>
-
-## هيكل المستودع
-
-يحتوي هذا المستودع على الخلفية والعمال وموارد النشر والتوثيق والمكتبة وحزمة MCP. يتولى [QuantDinger-Vue](https://github.com/OpenByteInc/QuantDinger-Vue) عميل سطح المكتب و[QuantDinger-Mobile](https://github.com/OpenByteInc/QuantDinger-Mobile) عملاء H5 والتطبيقات الأصلية. يستخدم Compose صورهم المنشورة.
-
-```text
-QuantDinger/
-├── backend_api_python/
-│   ├── app/
-│   │   ├── routes/
-│   │   ├── services/
-│   │   ├── openapi/
-│   │   ├── commands/
-│   │   ├── workers/
-│   │   ├── tasks/
-│   │   ├── data_sources/
-│   │   └── data_providers/
-│   ├── migrations/
-│   ├── scripts/
-│   └── tests/
-├── library/
-│   ├── indicators/
-│   └── strategies/
-├── mcp_server/
-├── docs/
-├── deploy/
-├── ops/
-├── scripts/
-├── .github/workflows/
-├── docker-compose*.yml
-├── install.sh / install.ps1
-└── VERSION
-```
-
-| الموقع | الغرض |
-| --- | --- |
-| `backend_api_python/app/` | مسارات HTTP وخدمات الأعمال والمخططات ومحولات البيانات ومداخل العمال |
-| `backend_api_python/migrations/` | مخططات قاعدة البيانات وبيانات التهيئة ذات الإصدارات |
-| `backend_api_python/tests/`, `backend_api_python/scripts/` | اختبارات الخلفية والصيانة والتشخيص |
-| `library/` | أمثلة المؤشرات والاستراتيجيات المجتمعية |
-| `mcp_server/` | حزمة MCP وعقود الأدوات واختباراتها |
-| `docs/` | أدلة المنتج والنشر وAPI والتداول والبنية |
-| `deploy/`, `ops/` | موارد النشر ولوحات المراقبة والتنبيهات |
-| `scripts/` | الإعداد وفحوص الإصدارات والترميز والتوثيق |
-
-التفاصيل في [دليل الخلفية](backend_api_python/README.md) و[حدود الوحدات](docs/architecture/MODULE_BOUNDARIES.md) و[دليل التوسعة](docs/architecture/EXTENSION_GUIDE.md).
+يستخدم Cursor وClaude Code وCodex الأدوات المعتمدة عبر `/api/agent/v1`. يتطلب التنفيذ الفعلي رمزًا بنطاق تداول و`paper_only=false` وتفعيل `AGENT_LIVE_TRADING_ENABLED=true` على الخادم وحدودًا وقوائم سماح. راجع [إعداد MCP](docs/agent/MCP_SETUP.md) و[بدء الوكيل](docs/agent/AGENT_QUICKSTART.md) و[Agent OpenAPI](docs/agent/agent-openapi.json) و[حزمة MCP](mcp_server/README.md).
 
 <a id="development"></a>
 
 ## التطوير
 
-استخدم Python 3.12 واتبع [DEVELOPMENT.md](DEVELOPMENT.md) لإنشاء بيئة افتراضية وتثبيت اعتماديات التطوير. شغّل الفحوص المناسبة من جذر المستودع:
+ثبّت Python 3.12 واضبط بيئة افتراضية وفق [DEVELOPMENT.md](DEVELOPMENT.md). اتبع [قواعد API](docs/architecture/API_CONVENTIONS.md) لتغييرات HTTP.
+
+```bash
+cd backend_api_python
+python -m pip install -r requirements-dev.txt
+python -m pytest -m "not integration and not stress" --ignore=tests/release_gate -q
+ruff check app scripts tests
+```
 
 ```bash
 python scripts/check_docs.py
 python scripts/check_version.py
 python scripts/check_mojibake.py
-docker compose config --quiet
-cd backend_api_python
-python -m pytest -m "not integration and not stress" --ignore=tests/release_gate -q
-ruff check app scripts tests
+docker compose -f docker-compose.yml config -q
+docker compose -f docker-compose.yml -f docker-compose.production.yml -f docker-compose.observability.yml config -q
 ```
 
-للتكامل والإصدارات راجع [سياسة الاختبار](docs/getting-started/TESTING.md). يجب تحديث OpenAPI واختبارات العقود عند تغيير HTTP وفق [اتفاقيات API](docs/architecture/API_CONVENTIONS.md).
+<a id="repository-layout"></a>
 
-</details>
+## بنية المستودع
+
+يضم المستودع الخادم والعمليات والمكتبة والوثائق وMCP. يستخدم Compose صور [QuantDinger-Vue](https://github.com/OpenByteInc/QuantDinger-Vue) و[QuantDinger-Mobile](https://github.com/OpenByteInc/QuantDinger-Mobile) المنشورة.
+
+```text
+QuantDinger/
+|-- .github/workflows/                 CI, security, compatibility, and release checks
+|-- backend_api_python/                Backend application and all backend processes
+|   |-- app/
+|   |   |-- __init__.py                Flask application factory and core wiring
+|   |   |-- startup.py                 Process-aware startup hooks and service singletons
+|   |   |-- celery_app.py              Celery application and task registration
+|   |   |-- commands/                  Migration, scheduler, trading, and health entrypoints
+|   |   |-- config/                    Environment-backed database, Redis, and provider config
+|   |   |-- routes/                    Human HTTP API route facades
+|   |   |   `-- agent_v1/              Scoped Agent Gateway API under /api/agent/v1
+|   |   |-- openapi/                   OpenAPI schemas, tags, registration, and export support
+|   |   |-- services/                  Domain workflows and third-party integrations
+|   |   |   |-- backtest_engine/       Backtest execution components
+|   |   |   |-- copilot_agent/         Conversational AI research orchestration
+|   |   |   |-- openapi_brokers/       Tiger, Webull, and Forthright broker adapters
+|   |   |   |-- factors/               Point-in-time factor research and diagnostics
+|   |   |   |-- strategy_evolution/    Parameter search, walk-forward validation, and robustness tests
+|   |   |   |-- pending_orders/        Queued order submission, recovery, and reconciliation
+|   |   |   |-- live_trading/          Normalized crypto exchange adapters
+|   |   |   |-- alpaca_trading/        Alpaca broker integration
+|   |   |   |-- ibkr_trading/          Interactive Brokers integration
+|   |   |   |-- strategy_runtime/      Strategy signals, intents, execution, and state
+|   |   |   |-- strategy_v2/           Versioned strategy contracts and runtime services
+|   |   |   |   `-- sandbox.py         Trusted host and JSON transport for callback sandboxes
+|   |   |   `-- virtual_trading.py     Isolated signal-mode account, positions, and fills
+|   |   |-- data_sources/              Raw market-data source adapters
+|   |   |-- data_providers/            Aggregated market, macro, news, and sentiment providers
+|   |   |-- markets/                   Market and symbol normalization
+|   |   |-- tasks/                     Finite, retryable Celery jobs
+|   |   |-- workers/                   Long-lived worker process shells
+|   |   |-- runtime/                   Process-role and ownership helpers
+|   |   |-- observability/             Request context, metrics, and HTTP instrumentation
+|   |   `-- utils/                     Shared low-level infrastructure and sandbox workers
+|   |       |-- safe_exec.py           AST policy, restricted namespace, and sandbox launchers
+|   |       |-- safe_exec_worker.py    One-shot indicator and contract-discovery sandbox
+|   |       `-- strategy_runtime_worker.py  Credential-free backtest/live callback sandbox
+|   |-- migrations/                    PostgreSQL schema and seed migrations
+|   |-- scripts/                       Backend maintenance and validation commands
+|   |-- tests/                         Unit, contract, integration, and release-gate tests
+|   |-- run.py                         Local Flask and Gunicorn application entrypoint
+|   |-- Dockerfile                     Shared image for API and worker containers
+|   `-- docker-entrypoint.sh           Container command dispatcher
+|-- docs/
+|   |-- architecture/                  Boundaries, concurrency, API, and extension design
+|   |-- deployment/                    Installation, production, and observability operations
+|   |-- trading/                       Strategy and indicator development guides
+|   |-- strategies/                    Strategy authoring and validation references
+|   |-- api/                           Human API documentation
+|   |-- agent/                         Agent Gateway and MCP documentation
+|   |-- getting-started/               Onboarding and first-run guides
+|   |-- product/                       Product workflows and feature documentation
+|   `-- security/                      Security model and operational guidance
+|-- library/                           Community-maintained Python indicator and strategy library
+|   |-- indicators/                    Ready-to-copy indicator source files
+|   `-- strategies/                    Ready-to-copy Strategy API V2 source files and validation table
+|-- mcp_server/                        Standalone QuantDinger MCP server package
+|   |-- src/quantdinger_mcp/           MCP server and security implementation
+|   `-- tests/                         MCP contract and security tests
+|-- ops/                               Runtime operations configuration
+|   |-- prometheus/                    Scrape configuration and alert rules
+|   |-- grafana/                       Provisioned data sources and dashboards
+|   `-- alertmanager/                  Alert routing configuration
+|-- scripts/                           Repository-level version, encoding, and setup checks
+|-- docker-compose.yml                 Core local/source stack
+|-- docker-compose.ghcr.yml            Prebuilt-image installation stack
+|-- docker-compose.production.yml      Production hardening overlay
+|-- docker-compose.observability.yml   Optional monitoring overlay
+|-- install.sh / install.ps1           Linux/macOS and Windows installers
+`-- VERSION                            Canonical source version
+```
+
+### مسارات التنفيذ
+
+تتحقق مسارات HTTP من المدخلات وتفوّض الخدمات. تمر أوامر الاستراتيجيات عبر PostgreSQL إلى عامل التداول. يتحقق العامل الموثوق من مخرجات العزل. تنقل Redis المهام المحدودة إلى Celery. يستخدم MCP الخدمات نفسها عبر Agent Gateway.
+
+### مواضع التغيير
+
+المسارات والمخططات في `app/routes/` و`app/openapi/` والمنطق في `app/services/` والبيانات في `app/data_sources/` والمهام في `app/tasks/` والعمليات الدائمة في `app/workers/`. تُغيّر القاعدة بترحيل المخطط. راجع [البنية](docs/architecture/ARCHITECTURE.md) و[حدود الوحدات](docs/architecture/MODULE_BOUNDARIES.md) و[أدوار العمليات](docs/architecture/PROCESS_ROLES_AND_TASKS.md).
+
+<a id="documentation"></a>
+
+## الوثائق
+
+أدلة التطوير والتشغيل والتكامل.
+
+- [بيئة التطوير](DEVELOPMENT.md)
+- [الاختبارات](docs/getting-started/TESTING.md)
+- [البنية](docs/architecture/ARCHITECTURE.md)
+- [الحوكمة](GOVERNANCE.md)
+- [المشرفون](MAINTAINERS.md)
+- [سياسة الأمان](SECURITY.md)
+- [تقييم الأمان](docs/security/SECURITY_ASSESSMENT.md)
+- [التطوير الآمن](docs/security/SECURE_DEVELOPMENT.md)
+- [التبعيات](docs/security/DEPENDENCY_POLICY.md)
+- [امتثال المصادر المفتوحة](docs/compliance/README.md)
+
+[فهرس الوثائق](docs/README.md)
+
+- [التثبيت](docs/getting-started/INSTALLATION.md)
+- [البدء في 30 دقيقة](docs/getting-started/QUICKSTART_30_MINUTES.md)
+- [الإعدادات](docs/deployment/CONFIGURATION_REFERENCE.md)
+- [التكاملات](docs/deployment/INTEGRATION_GUIDE.md)
+- [النسخ والاستعادة](docs/deployment/BACKUP_RESTORE_MIGRATION.md)
+- [الترقية والتراجع](docs/deployment/UPGRADE_ROLLBACK.md)
+- [تشخيص الأعطال](docs/deployment/ERROR_KNOWLEDGE_BASE.md)
+- [البنية](docs/architecture/ARCHITECTURE.md)
+- [حدود الوحدات](docs/architecture/MODULE_BOUNDARIES.md)
+- [أدوار العمليات](docs/architecture/PROCESS_ROLES_AND_TASKS.md)
+- [تحصين الإنتاج](docs/deployment/PRODUCTION_HARDENING.md)
+- [المراقبة](docs/deployment/OBSERVABILITY.md)
+- [قواعد API](docs/architecture/API_CONVENTIONS.md)
+- [OpenAPI](docs/api/README.md)
+- [الاستراتيجيات](docs/trading/STRATEGY_DEV_GUIDE.md)
+- [المؤشرات](docs/trading/INDICATOR_DEV_GUIDE.md)
+- [الوكلاء وMCP](docs/agent/README.md)
+- [السحابة](docs/deployment/CLOUD_DEPLOYMENT_EN.md)
+- [AWS Marketplace](docs/deployment/AWS_MARKETPLACE_DEPLOYMENT.md)
+- [حل مشكلات التثبيت](docs/deployment/INSTALL_TROUBLESHOOTING.md)
+- [صيانة الوثائق](docs/architecture/DOCUMENTATION_MAINTENANCE.md)
 
 <a id="contributing"></a>
 
 ## المساهمة
 
-اقرأ [دليل المساهمة](CONTRIBUTING.md) و[خارطة الطريق](ROADMAP.md). اجعل التغييرات محددة وأرفق التحقق. ضع المؤشرات والاستراتيجيات في `library/` مع معاينة رسم أو دليل اختبار تاريخي. راجع [متطلبات المكتبة](library/README.md#contributing).
+اقرأ [CONTRIBUTING.md](CONTRIBUTING.md) و[DEVELOPMENT.md](DEVELOPMENT.md). أرفق مخططًا أو اختبارًا عند تقديم [مؤشر](library/indicators/) أو [استراتيجية](library/strategies/). انظر [خريطة الطريق](ROADMAP.md).
+
+<a id="license-and-responsible-use"></a>
+
+## الترخيص والاستخدام التجاري
+
+ترخيص الخادم [Apache 2.0](LICENSE). توضح [وثائق OpenChain](docs/compliance/README.md) نطاق امتثال برنامج الإدارة. لواجهتي [الويب](https://github.com/OpenByteInc/QuantDinger-Vue) و[الهاتف](https://github.com/OpenByteInc/QuantDinger-Mobile) تراخيص إتاحة مصدر منفصلة. العلامات التجارية تخضع لـ [TRADEMARKS.md](TRADEMARKS.md). للاستفسارات التجارية استخدم [الموقع](https://www.quantdinger.com) أو [Telegram](https://t.me/worldinbroker) أو [البريد](mailto:support@quantdinger.com).
+
+## إشعار قانوني
+
+استخدم المشروع للبحث والتعليم والتداول الملتزم بالقانون. اتبع القوانين وتراخيص البيانات وشروط الوسطاء وافحص المخاطر والصلاحيات والحدود قبل التنفيذ الفعلي. الاختبارات والأمثلة ومخرجات الذكاء الاصطناعي ليست مشورة استثمارية ولا تضمن الأداء.
 
 <a id="community-and-support"></a>
 
@@ -228,16 +424,14 @@ ruff check app scripts tests
   <a href="https://t.me/quantdinger"><img src="docs/badges/telegram-group.svg" alt="Telegram"></a>
   <a href="https://discord.com/invite/tyx5B6TChr"><img src="https://img.shields.io/badge/Discord-Server-5865F2?style=for-the-badge&logo=discord" alt="Discord"></a>
   <a href="https://youtube.com/@quantdinger"><img src="https://img.shields.io/badge/YouTube-Channel-FF0000?style=for-the-badge&logo=youtube" alt="YouTube"></a>
-  <a href="https://x.com/QuantDinger_EN"><img src="docs/badges/x-quantdinger.svg" alt="X"></a>
+  <a href="https://x.com/QuantDinger_EN"><img src="https://img.shields.io/badge/X-Follow-000000?style=for-the-badge&logo=x" alt="X"></a>
 </p>
 
-الأخطاء والاقتراحات عبر [GitHub issue](https://github.com/OpenByteInc/QuantDinger/issues). أبلغ عن الثغرات سرياً وفق [SECURITY.md](SECURITY.md). التراخيص التجارية والعلامة ودعم النشر: [support@quantdinger.com](mailto:support@quantdinger.com).
+[الموقع](https://www.quantdinger.com) · [المساهمة](CONTRIBUTING.md) · [خريطة الطريق](ROADMAP.md) · [المساهمون](CONTRIBUTORS.md) · [الأخطاء والمقترحات](https://github.com/OpenByteInc/QuantDinger/issues) · [الدعم](mailto:support@quantdinger.com)
 
 <a id="sponsors"></a>
 
 ## الرعاة
-
-شكراً لـ Atlas Cloud لدعم استدلال AI وAmazon Web Services للبنية السحابية وOpenAI لأدوات تطوير المصادر المفتوحة. انضمت Open Byte Inc. إلى NVIDIA Inception.
 
 <table>
   <tr>
@@ -280,48 +474,20 @@ ruff check app scripts tests
   </tr>
 </table>
 
-  <p>
-    <a href="https://www.nvidia.com/en-us/startups/" title="Open Byte Inc. has joined NVIDIA Inception">
-      <picture>
-        <source media="(prefers-color-scheme: dark)" srcset="docs/badges/nvidia-inception-member-dark.png">
-        <img src="docs/badges/nvidia-inception-member.png" alt="NVIDIA Inception Program" width="64" align="middle">
-      </picture>
-    </a>
-    &nbsp;&nbsp;
-    <strong>NVIDIA Inception</strong>
-  </p>
-
-<sub>OpenAI وشعارها علامتان تجاريتان لـ OpenAI. الإشارة تقدير للدعم وليست شهادة أو تزكية للمنتج.</sub>
-
-<a id="license-and-responsible-use"></a>
-
-## الترخيص والاستخدام المسؤول
-
-الخلفية مرخصة بموجب [Apache License 2.0](LICENSE). للعملاء المكتبيين والمحمولين تراخيص مستقلة متاحة المصدر. الاسم والعلامة تابعان لـ Open Byte Inc. وتخضع العلامة لـ [TRADEMARKS.md](TRADEMARKS.md). تحتفظ مكونات الأطراف الثالثة بتراخيصها؛ راجع [سياسة الاعتماديات](docs/security/DEPENDENCY_POLICY.md).
-
-تحافظ Open Byte Inc. على [أدلة توافق OpenChain](docs/compliance/README.md) ضمن نطاق برنامج الإدارة المحدد؛ ليست شهادة مستقلة للبرنامج. الاستخدام للبحث القانوني والتداول المتوافق فقط. يتحمل المشغّل مسؤولية القوانين وشروط البيانات وقواعد الوسطاء. لا يقدم البرنامج نصائح استثمارية أو قانونية أو ضريبية ويخضع لترخيصه.
-
-> قد يرسل التداول الفعلي أوامر حقيقية. ابدأ بالتداول التجريبي واقرأ [دليل السلامة](docs/trading/LIVE_TRADING_SAFETY.md). لا تضمن مخرجات الذكاء الاصطناعي أو الاختبارات أو الأمثلة نتائج مستقبلية.
-
-<details>
-<summary>الجودة والأمن</summary>
-
 <p>
-    <a href="https://codecov.io/gh/OpenByteInc/QuantDinger"><img src="https://codecov.io/gh/OpenByteInc/QuantDinger/branch/main/graph/badge.svg" alt="Codecov"></a>
-    <a href="https://scorecard.dev/viewer/?uri=github.com/OpenByteInc/QuantDinger"><img src="https://api.scorecard.dev/projects/github.com/OpenByteInc/QuantDinger/badge" alt="OpenSSF Scorecard"></a>
-    <a href="https://www.bestpractices.dev/projects/15860"><img src="https://www.bestpractices.dev/projects/15860/baseline" alt="OpenSSF Baseline"></a>
-    <a href="https://www.bestpractices.dev/projects/15860"><img src="https://www.bestpractices.dev/projects/15860/badge" alt="OpenSSF Best Practices"></a>
-    <a href="https://sonarcloud.io/summary/new_code?id=OpenByteInc_QuantDinger"><img src="https://sonarcloud.io/api/project_badges/measure?project=OpenByteInc_QuantDinger&metric=alert_status" alt="SonarQube Cloud Quality Gate"></a>
-    <a href="https://api.reuse.software/info/github.com/OpenByteInc/QuantDinger"><img src="https://api.reuse.software/badge/github.com/OpenByteInc/QuantDinger" alt="REUSE status"></a>
-    <a href="docs/compliance/OPENCHAIN_ISO_5230_SELF_ASSESSMENT.md" title="Open Byte Inc. OpenChain ISO/IEC 5230 conformant program"><img src="https://img.shields.io/badge/OpenChain_ISO%2FIEC_5230-conformant-0B6B53?style=flat-square" alt="OpenChain ISO/IEC 5230 conformant"></a>
-    <a href="docs/compliance/OPENCHAIN_ISO_18974_SELF_ASSESSMENT.md" title="Open Byte Inc. OpenChain ISO/IEC 18974 conformant program"><img src="https://img.shields.io/badge/OpenChain_ISO%2FIEC_18974-conformant-0B6B53?style=flat-square" alt="OpenChain ISO/IEC 18974 conformant"></a>
-    <img src="docs/badges/python-3.12.svg" alt="Python 3.12">
-    <img src="https://img.shields.io/badge/PostgreSQL-18-4169E1?style=flat-square&logo=postgresql&logoColor=white" alt="PostgreSQL 18">
-    <img src="https://img.shields.io/badge/Redis-8-DC382D?style=flat-square&logo=redis&logoColor=white" alt="Redis 8">
-    <img src="docs/badges/docker-compose.svg" alt="Docker Compose">
+  <a href="https://www.nvidia.com/en-us/startups/" title="Open Byte Inc. has joined NVIDIA Inception">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="docs/badges/nvidia-inception-member-dark.png">
+      <img src="docs/badges/nvidia-inception-member.png" alt="NVIDIA Inception Program" width="64" align="middle">
+    </picture>
+  </a>
+  &nbsp;&nbsp;
+  <strong>NVIDIA Inception</strong>
 </p>
 
-</details>
+شكرًا لـ [Atlas Cloud](https://www.atlascloud.ai/?utm_source=github&utm_medium=link&utm_campaign=quantdinger) و[Amazon Web Services](https://aws.amazon.com/) و[OpenAI](https://openai.com/).
+
+<sub>OpenAI وشعارها علامتان تجاريتان لـ OpenAI. الإشارة تقدير للدعم وليست شهادة أو تزكية للمنتج.</sub>
 
 <a id="acknowledgements"></a>
 
@@ -329,6 +495,34 @@ ruff check app scripts tests
 
 بُني المشروع على المشاريع المفتوحة ومجتمعاتها أدناه. القائمة ليست حصراً كاملاً للاعتماديات أو التراخيص؛ احفظ حقوق النشر والتراخيص وNOTICE والتزامات إتاحة المصدر عند إعادة التوزيع.
 
-[Flask](https://flask.palletsprojects.com/) · [Gunicorn](https://gunicorn.org/) · [Celery](https://docs.celeryq.dev/) · [LangGraph](https://github.com/langchain-ai/langgraph) · [LangChain Core](https://github.com/langchain-ai/langchain) · [LangSmith SDK](https://github.com/langchain-ai/langsmith-sdk) · [LiteLLM](https://github.com/BerriAI/litellm) · [orjson](https://github.com/ijl/orjson) · [PostgreSQL](https://www.postgresql.org/) · [Redis](https://redis.io/) · [Pandas](https://pandas.pydata.org/) · [NumPy](https://numpy.org/) · [yfinance](https://github.com/ranaroussi/yfinance) · [AkShare](https://github.com/akfamily/akshare) · [Vue.js](https://vuejs.org/) · [Ant Design Vue](https://antdv.com/) · [KLineCharts](https://github.com/klinecharts/KLineChart) · [ECharts](https://echarts.apache.org/) · [PDF.js](https://github.com/mozilla/pdf.js) · [ExcelJS](https://github.com/exceljs/exceljs) · [Papa Parse](https://github.com/mholt/PapaParse) · [fast-xml-parser](https://github.com/NaturalIntelligence/fast-xml-parser) · [fflate](https://github.com/101arrowz/fflate) · [Capacitor](https://capacitorjs.com/) · [bip-utils](https://github.com/ebellocchia/bip_utils) · [Prometheus](https://prometheus.io/) · [Grafana](https://grafana.com/)
+- [Flask](https://flask.palletsprojects.com/)
+- [Gunicorn](https://gunicorn.org/)
+- [Celery](https://docs.celeryq.dev/)
+- [LangGraph](https://github.com/langchain-ai/langgraph)
+- [LangChain Core](https://github.com/langchain-ai/langchain)
+- [LangSmith SDK](https://github.com/langchain-ai/langsmith-sdk)
+- [LiteLLM](https://github.com/BerriAI/litellm)
+- [orjson](https://github.com/ijl/orjson)
+- [PostgreSQL](https://www.postgresql.org/)
+- [Redis](https://redis.io/)
+- [Pandas](https://pandas.pydata.org/)
+- [NumPy](https://numpy.org/)
+- [yfinance](https://github.com/ranaroussi/yfinance)
+- [AkShare](https://github.com/akfamily/akshare)
+- [Vue.js](https://vuejs.org/)
+- [Ant Design Vue](https://antdv.com/)
+- [KLineCharts](https://github.com/klinecharts/KLineChart)
+- [ECharts](https://echarts.apache.org/)
+- [PDF.js](https://github.com/mozilla/pdf.js)
+- [ExcelJS](https://github.com/exceljs/exceljs)
+- [Papa Parse](https://github.com/mholt/PapaParse)
+- [fast-xml-parser](https://github.com/NaturalIntelligence/fast-xml-parser)
+- [fflate](https://github.com/101arrowz/fflate)
+- [Capacitor](https://capacitorjs.com/)
+- [bip-utils](https://github.com/ebellocchia/bip_utils)
+- [Prometheus](https://prometheus.io/)
+- [Grafana](https://grafana.com/)
 
-اسم QuantDinger تحية إلى [إرفين شرودنغر](https://en.wikipedia.org/wiki/Erwin_Schr%C3%B6dinger).
+## أصل الاسم
+
+يشير اسم QuantDinger إلى [إرفين شرودنغر](https://en.wikipedia.org/wiki/Erwin_Schr%C3%B6dinger). يفتح الاختبار التاريخي الصندوق، ويكشف تنفيذ الأمر نتيجة الاستراتيجية في الواقع.
