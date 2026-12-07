@@ -1,5 +1,6 @@
 """Opt-in HTTP/password persistence checks in a disposable PostgreSQL schema."""
 
+import json
 import os
 import re
 from pathlib import Path
@@ -328,3 +329,190 @@ def test_hashing_failure_does_not_write_or_expose_secrets(password_api, monkeypa
     assert REPLACEMENT not in response.get_data(as_text=True)
     assert REPLACEMENT not in caplog.text
     assert api.db.query("SELECT * FROM qd_users") == before
+
+
+@pytest.fixture(params=["legacy", "dedicated"])
+def credential_encryption_mode(request, monkeypatch):
+    if request.param == "dedicated":
+        monkeypatch.setenv("CREDENTIAL_ENCRYPTION_KEY", "isolated-credential-test-key")
+    else:
+        monkeypatch.delenv("CREDENTIAL_ENCRYPTION_KEY", raising=False)
+
+
+def change_trading_user_password(api, session, operation):
+    if operation == "change":
+        password = REPLACEMENT
+        response = api.client.post("/api/users/change-password", headers=session, json={
+            "old_password": PASSWORD, "new_password": password,
+        })
+    else:
+        password = REPLACEMENT + "\u5bc6\u7801" * 24
+        response = api.client.post("/api/auth/reset-password", json={
+            "email": "passworduser@example.com", "code": "123456", "new_password": password,
+        })
+    assert response.status_code == 200, response.json
+    assert response.json["code"] == 1, response.json
+    assert not auth.verify_token(session["Authorization"].split()[1])
+    assert login(api, PASSWORD).status_code == 401
+    return password
+
+
+@pytest.mark.usefixtures("credential_encryption_mode")
+@pytest.mark.parametrize("operation", ["change", "reset"])
+def test_password_change_preserves_saved_credentials_and_broker_requests(password_api, monkeypatch, operation):
+    import requests
+    from urllib.parse import urlsplit
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from app.services import exchange_execution
+    from app.services.live_trading.factory import create_client
+    from app.services.openapi_brokers import forthright
+    from app.utils.credential_crypto import encrypt_credential_blob
+
+    api = password_api
+    session = headers(register(api))
+    user_id = stored(api)["id"]
+    migration = (Path(__file__).parents[1] / "migrations/init.sql").read_text(encoding="utf-8")
+    for table in ("qd_exchange_credentials", "qd_strategies_trading"):
+        statement = re.search(rf"CREATE TABLE IF NOT EXISTS {table} \([\s\S]+?\n\);", migration)
+        assert statement is not None
+        api.db.query(statement.group())
+    monkeypatch.setattr(exchange_execution, "get_db_connection", api.db.connect)
+    key = Ed25519PrivateKey.from_private_bytes(bytes(range(32)))
+    pem = key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+                            serialization.NoEncryption()).decode()
+    configurations = [
+        {"exchange_id": "forthright", "app_id": "OPA_password_test", "account_id": "test-account",
+         "private_key": pem, "trade_password": "BrokerPassword1!", "account_type": "securities",
+         "environment": "sandbox", "gateway_environment": "sandbox"},
+        {"exchange_id": "okx", "api_key": "test-api-key", "secret_key": "test-api-secret",
+         "passphrase": "test-passphrase", "environment": "demo"},
+        {"exchange_id": "webull", "app_key": "test-app-key", "app_secret": "test-app-secret",
+         "account_id": "test-webull-account", "environment": "sandbox"},
+    ]
+    credential_ids = []
+    for config in configurations:
+        api.db.query(
+            "INSERT INTO qd_exchange_credentials (user_id, exchange_id, encrypted_config) VALUES (?, ?, ?)",
+            (user_id, config["exchange_id"], encrypt_credential_blob(json.dumps(config))),
+        )
+        row = api.db.query("SELECT id FROM qd_exchange_credentials WHERE user_id = ? AND exchange_id = ?",
+                           (user_id, config["exchange_id"]))[0]
+        credential_ids.append(row["id"])
+    before = api.db.query("SELECT * FROM qd_exchange_credentials ORDER BY id")
+    for row, config in zip(before, configurations):
+        for field in ("api_key", "secret_key", "passphrase", "private_key", "trade_password", "app_secret"):
+            if field in config:
+                assert config[field] not in row["encrypted_config"]
+
+    # Only replace the broker transport; resolution, decryption and signing remain real.
+    requests_sent = []
+
+    def broker_request(_session, method, url, **kwargs):
+        assert method.upper() == "POST"
+        assert urlsplit(url).netloc == "test-openapi-gw.techfx88.com"
+        path = urlsplit(url).path
+        responses = {
+            "/account/list": {"securities_accounts": ["test-account"]},
+            "/account/unlock": {},
+            "/account/second_auth": {},
+            "/stock/trade/place_order": {"order_id": "synthetic-order"},
+        }
+        assert path in responses
+        assert kwargs["allow_redirects"] is False
+        assert kwargs["headers"]["Signature"].startswith("sig1=:")
+        requests_sent.append((path, json.loads(kwargs["data"])))
+        return SimpleNamespace(ok=True, status_code=200, json=lambda: {"status": 0, "data": responses[path]})
+
+    monkeypatch.setattr(requests.Session, "request", broker_request)
+    monkeypatch.setattr(forthright, "time", SimpleNamespace(time=lambda: 1_800_000_000, monotonic=lambda: 0, sleep=lambda _: None))
+    reference = {"credential_id": credential_ids[0]}
+    api.db.query(
+        """INSERT INTO qd_strategies_trading
+           (user_id, strategy_name, status, symbol, market_type, market_category, execution_mode, exchange_config)
+           VALUES (?, 'Password compatibility test', 'running', 'AAPL', 'spot', 'USStock', 'live', ?::jsonb)""",
+        (user_id, json.dumps(reference)),
+    )
+    strategy_before = api.db.query("SELECT * FROM qd_strategies_trading")[0]
+    original = create_client(exchange_execution.resolve_exchange_config(reference, user_id), market_type="spot", user_id=user_id)
+    expected_signature = original._headers("/account/unlock", b"{}", created=1_800_000_000, nonce="test-nonce")
+
+    password = change_trading_user_password(api, session, operation)
+    headers(login(api, password))
+    assert api.db.query("SELECT * FROM qd_exchange_credentials ORDER BY id") == before
+    assert api.db.query("SELECT * FROM qd_strategies_trading")[0] == strategy_before
+    for credential_id, config in zip(credential_ids, configurations):
+        assert exchange_execution.resolve_exchange_config({"credential_id": credential_id}, user_id) == {
+            **config, "credential_id": credential_id,
+        }
+        assert exchange_execution._load_credential_config(credential_id, user_id + 1) == {}
+
+    strategy = exchange_execution.load_strategy_configs(strategy_before["id"])
+    assert strategy["status"] == "running" and strategy["execution_mode"] == "live"
+    assert strategy["user_id"] == user_id
+    reopened = create_client(
+        exchange_execution.resolve_exchange_config(strategy["exchange_config"], strategy["user_id"]),
+        market_type=strategy["market_type"], user_id=strategy["user_id"],
+    )
+    assert reopened._headers("/account/unlock", b"{}", created=1_800_000_000, nonce="test-nonce") == expected_signature
+    for broker in (original, reopened):
+        assert broker.unlock()
+        assert broker.unlock(sms_code="012345")
+        order = broker.place_limit_order(symbol="AAPL", side="buy", quantity=2, price=100, client_order_id="test-order")
+        assert order.success and order.order_id == "synthetic-order"
+    assert requests_sent[-3:] == requests_sent[-6:-3]
+    assert requests_sent[-3][1]["password"] == configurations[0]["trade_password"]
+    assert requests_sent[-2][1]["sms_code"] == "012345"
+    assert requests_sent[-1][1] == {
+        "trade_account": "test-account", "product_code": "AAPL", "side": "B", "order_qty": 2,
+        "order_price": 100, "exchange_code": "US", "order_type": "LO", "order_valid_type": "0",
+        "external_serial_no": "test-order",
+    }
+
+
+@pytest.mark.usefixtures("credential_encryption_mode")
+@pytest.mark.parametrize("operation", ["change", "reset"])
+def test_password_change_preserves_totp_and_single_use_recovery_codes(password_api, monkeypatch, operation):
+    import pyotp
+    from app.services import mfa_service
+
+    api = password_api
+    session = headers(register(api))
+    user_id = stored(api)["id"]
+    monkeypatch.setattr(mfa_service, "get_db_connection", api.db.connect)
+    monkeypatch.setenv("MFA_ENABLED", "true")
+    monkeypatch.setenv("MFA_RISK_LOGIN_ONLY", "false")
+    now = [1_800_000_000]
+    monkeypatch.setattr(mfa_service, "time", SimpleNamespace(time=lambda: now[0]))
+    mfa = mfa_service.MfaService()
+    monkeypatch.setattr(mfa_service, "get_mfa_service", lambda: mfa)
+    setup = mfa.start_setup(user_id, "passworduser@example.com")
+    totp = pyotp.TOTP(setup["secret"])
+    recovery_codes = mfa.confirm_setup(user_id, totp.at(now[0]))["recovery_codes"]
+    before = api.db.query("SELECT * FROM qd_user_mfa WHERE user_id = ?", (user_id,))[0]
+    assert setup["secret"] not in before["secret_encrypted"]
+    assert all(code not in before["recovery_codes_hash"] for code in recovery_codes)
+
+    password = change_trading_user_password(api, session, operation)
+    assert api.db.query("SELECT * FROM qd_user_mfa WHERE user_id = ?", (user_id,))[0] == before
+    response = login(api, password)
+    assert response.status_code == 200, response.json
+    assert response.json["data"]["mfa_required"] is True
+    assert "token" not in response.json["data"]
+    challenge = response.json["data"]["challenge_id"]
+
+    def verify(challenge_id, code):
+        return api.client.post("/api/auth/mfa/verify-login", json={"challenge_id": challenge_id, "code": code})
+
+    assert verify(challenge, "invalid").status_code == 401
+    now[0] += 30
+    code = totp.at(now[0])
+    result = verify(challenge, code)
+    assert auth.verify_token(headers(result)["Authorization"].split()[1])
+    assert verify(challenge, code).status_code == 401
+    second_challenge = login(api, password).json["data"]["challenge_id"]
+    assert verify(second_challenge, code).status_code == 401
+    headers(verify(second_challenge, recovery_codes[0]))
+    third_challenge = login(api, password).json["data"]["challenge_id"]
+    assert verify(third_challenge, recovery_codes[0]).status_code == 401
+    headers(verify(third_challenge, recovery_codes[1]))
