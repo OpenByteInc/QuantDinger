@@ -6,14 +6,17 @@
     "description": "Versioned, scoped surface for AI agents. Distinct from the human web API (/api/...). All routes except /health require a Bearer agent token. See docs/agent/AGENT_QUICKSTART.md and docs/agent/MCP_SETUP.md."
   },
   "servers": [
-    { "url": "http://localhost:8888" }
+    {
+      "url": "http://localhost:8888"
+    }
   ],
   "components": {
     "securitySchemes": {
       "AgentToken": {
         "type": "http",
         "scheme": "bearer",
-        "bearerFormat": "qd_agent_xxx"
+        "bearerFormat": "qd_agent_xxx",
+        "description": "Requires both an active token and an existing active owner account. Owner status is checked on every request, including idempotent replays. Disabled or deleted owners receive HTTP 401."
       },
       "HumanJWT": {
         "type": "http",
@@ -25,84 +28,289 @@
       "Envelope": {
         "type": "object",
         "properties": {
-          "code":    { "type": "integer", "description": "0 on success" },
-          "message": { "type": "string" },
-          "data":    {}
+          "code": {
+            "type": "integer",
+            "description": "0 on success"
+          },
+          "message": {
+            "type": "string"
+          },
+          "data": {}
         }
       },
       "Error": {
         "type": "object",
         "properties": {
-          "code":      { "type": "integer" },
-          "message":   { "type": "string" },
-          "details":   {},
-          "retriable": { "type": "boolean" }
+          "code": {
+            "type": "integer"
+          },
+          "message": {
+            "type": "string"
+          },
+          "details": {},
+          "retriable": {
+            "type": "boolean"
+          }
         }
       },
       "Job": {
         "type": "object",
         "properties": {
-          "job_id":      { "type": "string" },
-          "kind":        { "type": "string", "enum": ["backtest", "quick_trade_order"] },
-          "status":      { "type": "string", "enum": ["queued","running","succeeded","failed","cancelled"] },
-          "request":     { "type": "object" },
-          "result":      { "type": "object" },
-          "error":       { "type": "string" },
-          "created_at":  { "type": "string", "format": "date-time" },
-          "started_at":  { "type": "string", "format": "date-time" },
-          "finished_at": { "type": "string", "format": "date-time" }
+          "job_id": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "backtest",
+              "quick_trade_order"
+            ]
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "queued",
+              "running",
+              "succeeded",
+              "failed",
+              "cancelled"
+            ]
+          },
+          "request": {
+            "type": "object"
+          },
+          "result": {
+            "type": "object"
+          },
+          "error": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "started_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "finished_at": {
+            "type": "string",
+            "format": "date-time"
+          }
         }
       },
       "TokenIssued": {
         "type": "object",
         "properties": {
-          "id":                   { "type": "integer" },
-          "name":                 { "type": "string" },
-          "token":                { "type": "string", "description": "Full token; shown ONCE — store securely" },
-          "token_prefix":         { "type": "string" },
-          "scopes":               { "type": "array", "items": { "type": "string", "enum": ["R","W","B","N","C","T"] } },
-          "markets":              { "type": "array", "items": { "type": "string" } },
-          "instruments":          { "type": "array", "items": { "type": "string" } },
-          "paper_only":           { "type": "boolean" },
-          "rate_limit_per_min":   { "type": "integer" },
-          "max_order_notional":   { "type": "number" },
-          "max_daily_notional":   { "type": "number" },
-          "expires_at":           { "type": "string", "format": "date-time", "nullable": true }
+          "id": {
+            "type": "integer"
+          },
+          "name": {
+            "type": "string"
+          },
+          "token": {
+            "type": "string",
+            "description": "Full token; shown ONCE — store securely"
+          },
+          "token_prefix": {
+            "type": "string"
+          },
+          "scopes": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "R",
+                "W",
+                "B",
+                "N",
+                "C",
+                "T"
+              ]
+            }
+          },
+          "markets": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "instruments": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "paper_only": {
+            "type": "boolean"
+          },
+          "rate_limit_per_min": {
+            "type": "integer"
+          },
+          "max_order_notional": {
+            "type": "number"
+          },
+          "max_daily_notional": {
+            "type": "number"
+          },
+          "expires_at": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true
+          }
         }
       },
       "BacktestRequest": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["code","startDate","endDate"],
+        "required": [
+          "startDate",
+          "endDate"
+        ],
         "properties": {
-          "code":             { "type": "string", "description": "Strategy API V2 Python code using initialize(context) and a runtime handler" },
-          "startDate":        { "type": "string", "format": "date", "example": "2024-01-01" },
-          "endDate":          { "type": "string", "format": "date", "example": "2024-12-31" },
-          "initialCapital":   { "type": "number", "minimum": 0, "exclusiveMinimum": true, "default": 10000 },
-          "commission":       { "type": "number", "default": 0.001 },
-          "slippage":         { "type": "number", "nullable": true },
-          "leverageEnabled":  { "type": "boolean", "default": false },
-          "leverage":         { "type": "number", "default": 1 },
-          "params":           { "type": "object" }
-        }
+          "code": {
+            "type": "string",
+            "description": "Strategy API V2 Python code using initialize(context) and a runtime handler"
+          },
+          "startDate": {
+            "type": "string",
+            "format": "date",
+            "example": "2024-01-01"
+          },
+          "endDate": {
+            "type": "string",
+            "format": "date",
+            "example": "2024-12-31"
+          },
+          "initialCapital": {
+            "type": "number",
+            "minimum": 0,
+            "exclusiveMinimum": true,
+            "default": 10000
+          },
+          "commission": {
+            "type": "number",
+            "default": 0.0005
+          },
+          "slippage": {
+            "type": "number",
+            "nullable": true
+          },
+          "leverageEnabled": {
+            "type": "boolean",
+            "default": false
+          },
+          "leverage": {
+            "type": "number",
+            "default": 1
+          },
+          "params": {
+            "type": "object"
+          },
+          "sourceId": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "versionId": {
+            "type": "integer",
+            "minimum": 1
+          }
+        },
+        "oneOf": [
+          {
+            "required": [
+              "code"
+            ],
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "sourceId"
+                  ]
+                },
+                {
+                  "required": [
+                    "versionId"
+                  ]
+                }
+              ]
+            }
+          },
+          {
+            "required": [
+              "sourceId"
+            ],
+            "not": {
+              "required": [
+                "code"
+              ]
+            }
+          }
+        ]
       },
       "StrategyDeploymentRequest": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["name", "sourceId", "initialCapital"],
+        "required": [
+          "name",
+          "sourceId",
+          "initialCapital"
+        ],
         "properties": {
-          "name":             { "type": "string" },
-          "sourceId":         { "type": "integer" },
-          "initialCapital":   { "type": "number", "minimum": 0, "exclusiveMinimum": true },
-          "executionMode":    { "type": "string", "enum": ["signal", "live"], "default": "signal" },
-          "credentialId":     { "type": "integer", "nullable": true },
-          "leverageEnabled":  { "type": "boolean", "default": false },
-          "leverage":         { "type": "number", "default": 1 },
-          "params":           { "type": "object" },
-          "notificationChannels": { "type": "array", "items": { "type": "string" } },
-          "notificationTargets":  { "type": "object" },
-          "positionSide":     { "type": "string", "enum": ["long", "short"], "nullable": true },
-          "accountRisk":      { "type": "object" }
+          "name": {
+            "type": "string"
+          },
+          "sourceId": {
+            "type": "integer"
+          },
+          "initialCapital": {
+            "type": "number",
+            "minimum": 0,
+            "exclusiveMinimum": true
+          },
+          "executionMode": {
+            "type": "string",
+            "enum": [
+              "signal",
+              "live"
+            ],
+            "default": "signal"
+          },
+          "credentialId": {
+            "type": "integer",
+            "nullable": true
+          },
+          "leverageEnabled": {
+            "type": "boolean",
+            "default": false
+          },
+          "leverage": {
+            "type": "number",
+            "default": 1
+          },
+          "params": {
+            "type": "object"
+          },
+          "notificationChannels": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "notificationTargets": {
+            "type": "object"
+          },
+          "positionSide": {
+            "type": "string",
+            "enum": [
+              "long",
+              "short"
+            ],
+            "nullable": true
+          },
+          "accountRisk": {
+            "type": "object"
+          }
         }
       },
       "StrategyDeploymentPatch": {
@@ -110,116 +318,423 @@
         "minProperties": 1,
         "additionalProperties": false,
         "properties": {
-          "name":                 { "type": "string" },
-          "sourceId":             { "type": "integer" },
-          "initialCapital":       { "type": "number" },
-          "executionMode":        { "type": "string", "enum": ["signal", "live"] },
-          "credentialId":         { "type": "integer", "nullable": true },
-          "leverageEnabled":      { "type": "boolean" },
-          "leverage":             { "type": "number" },
-          "params":               { "type": "object" },
-          "notificationChannels": { "type": "array", "items": { "type": "string" } },
-          "notificationTargets":  { "type": "object" },
-          "positionSide":         { "type": "string", "enum": ["long", "short"], "nullable": true },
-          "accountRisk":          { "type": "object" }
+          "name": {
+            "type": "string"
+          },
+          "sourceId": {
+            "type": "integer"
+          },
+          "initialCapital": {
+            "type": "number"
+          },
+          "executionMode": {
+            "type": "string",
+            "enum": [
+              "signal",
+              "live"
+            ]
+          },
+          "credentialId": {
+            "type": "integer",
+            "nullable": true
+          },
+          "leverageEnabled": {
+            "type": "boolean"
+          },
+          "leverage": {
+            "type": "number"
+          },
+          "params": {
+            "type": "object"
+          },
+          "notificationChannels": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "notificationTargets": {
+            "type": "object"
+          },
+          "positionSide": {
+            "type": "string",
+            "enum": [
+              "long",
+              "short"
+            ],
+            "nullable": true
+          },
+          "accountRisk": {
+            "type": "object"
+          }
         }
       },
       "IndicatorValidateRequest": {
         "type": "object",
-        "required": ["code"],
+        "required": [
+          "code"
+        ],
         "properties": {
-          "code":             { "type": "string" },
-          "indicator_params": { "type": "object" }
+          "code": {
+            "type": "string"
+          },
+          "indicator_params": {
+            "type": "object"
+          }
         }
       },
       "IndicatorSaveRequest": {
         "type": "object",
-        "required": ["code"],
+        "required": [
+          "code"
+        ],
         "properties": {
-          "code":             { "type": "string", "description": "Python indicator source (max 512 KiB)" },
-          "name":             { "type": "string" },
-          "description":      { "type": "string" },
-          "indicator_id":     { "type": "integer", "description": "Update existing row when set" },
-          "validate":         { "type": "boolean", "default": true }
+          "code": {
+            "type": "string",
+            "description": "Python indicator source (max 512 KiB)"
+          },
+          "name": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "indicator_id": {
+            "type": "integer",
+            "description": "Update existing row when set"
+          },
+          "validate": {
+            "type": "boolean",
+            "default": true
+          }
         }
       },
       "IndicatorSummary": {
         "type": "object",
         "properties": {
-          "id":          { "type": "integer" },
-          "name":        { "type": "string" },
-          "description": { "type": "string" },
-          "updated_at":  { "type": "string" }
+          "id": {
+            "type": "integer"
+          },
+          "name": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "updated_at": {
+            "type": "string"
+          }
         }
       },
       "OrderRequest": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["market","symbol","side","qty"],
+        "required": [
+          "market",
+          "symbol",
+          "side",
+          "qty"
+        ],
         "properties": {
-          "market":      { "type": "string" },
-          "symbol":      { "type": "string" },
-          "side":        { "type": "string", "enum": ["buy","sell"] },
-          "qty":         { "type": "number", "minimum": 0, "exclusiveMinimum": true },
-          "order_type":  { "type": "string", "enum": ["market","limit"], "default": "market" },
-          "limit_price": { "type": "number", "nullable": true },
-          "credential_id": { "type": "integer", "description": "Required for live agent trading" },
-          "market_type": { "type": "string", "enum": ["spot","swap"], "default": "spot" },
-          "leverage": { "type": "integer", "default": 1 },
-          "margin_mode": { "type": "string", "enum": ["cross","isolated"], "nullable": true },
-          "tp_price": { "type": "number", "nullable": true, "description": "Optional take-profit price for live orders" },
-          "sl_price": { "type": "number", "minimum": 0, "nullable": true, "description": "Optional stop-loss price for supported live swap orders" },
-          "trailing_stop_pct": { "type": "number", "minimum": 0, "maximum": 1, "exclusiveMaximum": true, "description": "Live swap trailing ratio, e.g. 0.02 for 2%. Supported by Binance (0.001 to 0.1), OKX and Bitget. Zero disables trailing. Unsupported venues and paper orders reject protection before entry." },
-          "trailing_activation_pct": { "type": "number", "minimum": 0, "description": "Favorable price move from entry before trailing activates, e.g. 0.05 for 5%. Requires trailing_stop_pct > 0." }
+          "market": {
+            "type": "string"
+          },
+          "symbol": {
+            "type": "string"
+          },
+          "side": {
+            "type": "string",
+            "enum": [
+              "buy",
+              "sell"
+            ]
+          },
+          "qty": {
+            "type": "number",
+            "minimum": 0,
+            "exclusiveMinimum": true
+          },
+          "order_type": {
+            "type": "string",
+            "enum": [
+              "market",
+              "limit"
+            ],
+            "default": "market"
+          },
+          "limit_price": {
+            "type": "number",
+            "nullable": true
+          },
+          "credential_id": {
+            "type": "integer",
+            "description": "Required for live agent trading"
+          },
+          "market_type": {
+            "type": "string",
+            "enum": [
+              "spot",
+              "swap"
+            ],
+            "default": "spot"
+          },
+          "leverage": {
+            "type": "integer",
+            "default": 1
+          },
+          "margin_mode": {
+            "type": "string",
+            "enum": [
+              "cross",
+              "isolated"
+            ],
+            "nullable": true
+          },
+          "tp_price": {
+            "type": "number",
+            "nullable": true,
+            "description": "Optional take-profit price for live orders"
+          },
+          "sl_price": {
+            "type": "number",
+            "minimum": 0,
+            "nullable": true,
+            "description": "Optional stop-loss price for supported live swap orders"
+          },
+          "trailing_stop_pct": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1,
+            "exclusiveMaximum": true,
+            "description": "Live swap trailing ratio, e.g. 0.02 for 2%. Supported by Binance (0.001 to 0.1), OKX and Bitget. Zero disables trailing. Unsupported venues and paper orders reject protection before entry."
+          },
+          "trailing_activation_pct": {
+            "type": "number",
+            "minimum": 0,
+            "description": "Favorable price move from entry before trailing activates, e.g. 0.05 for 5%. Requires trailing_stop_pct > 0."
+          }
         }
       },
       "StrategySourceWriteRequest": {
         "type": "object",
-        "required": ["name", "code"],
+        "required": [
+          "name",
+          "code"
+        ],
         "properties": {
-          "name":         { "type": "string" },
-          "description":  { "type": "string" },
-          "code":         { "type": "string", "description": "Strategy API V2 Python source, max 512 KiB" },
-          "template_key": { "type": "string" },
-          "param_schema": { "type": "object" },
-          "metadata":     { "type": "object" }
+          "name": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "code": {
+            "type": "string",
+            "description": "Strategy API V2 Python source, max 512 KiB"
+          },
+          "template_key": {
+            "type": "string"
+          },
+          "param_schema": {
+            "type": "object"
+          },
+          "metadata": {
+            "type": "object"
+          }
         }
       },
       "StrategySourcePatchRequest": {
         "type": "object",
         "minProperties": 1,
         "properties": {
-          "name":         { "type": "string" },
-          "description":  { "type": "string" },
-          "code":         { "type": "string", "description": "Strategy API V2 Python source, max 512 KiB" },
-          "template_key": { "type": "string" },
-          "param_schema": { "type": "object" },
-          "metadata":     { "type": "object" }
+          "name": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "code": {
+            "type": "string",
+            "description": "Strategy API V2 Python source, max 512 KiB"
+          },
+          "template_key": {
+            "type": "string"
+          },
+          "param_schema": {
+            "type": "object"
+          },
+          "metadata": {
+            "type": "object"
+          }
         }
+      },
+      "BacktestBatchRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "startDate",
+          "endDate",
+          "candidates"
+        ],
+        "properties": {
+          "code": {
+            "type": "string",
+            "description": "Strategy API V2 Python code using initialize(context) and a runtime handler"
+          },
+          "startDate": {
+            "type": "string",
+            "format": "date",
+            "example": "2024-01-01"
+          },
+          "endDate": {
+            "type": "string",
+            "format": "date",
+            "example": "2024-12-31"
+          },
+          "initialCapital": {
+            "type": "number",
+            "minimum": 0,
+            "exclusiveMinimum": true,
+            "default": 10000
+          },
+          "commission": {
+            "type": "number",
+            "default": 0.0005
+          },
+          "slippage": {
+            "type": "number",
+            "nullable": true
+          },
+          "leverageEnabled": {
+            "type": "boolean",
+            "default": false
+          },
+          "leverage": {
+            "type": "number",
+            "default": 1
+          },
+          "params": {
+            "type": "object"
+          },
+          "sourceId": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "versionId": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "candidates": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 20,
+            "items": {
+              "type": "object",
+              "maxProperties": 100,
+              "additionalProperties": {
+                "oneOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "boolean"
+                  }
+                ]
+              }
+            },
+            "description": "Explicit parameter overrides on params; first candidate is baseline. Duplicate merged combinations are rejected."
+          },
+          "sortBy": {
+            "type": "string",
+            "enum": [
+              "return",
+              "sharpe",
+              "drawdown"
+            ],
+            "default": "return"
+          }
+        },
+        "oneOf": [
+          {
+            "required": [
+              "code"
+            ],
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "sourceId"
+                  ]
+                },
+                {
+                  "required": [
+                    "versionId"
+                  ]
+                }
+              ]
+            }
+          },
+          {
+            "required": [
+              "sourceId"
+            ],
+            "not": {
+              "required": [
+                "code"
+              ]
+            }
+          }
+        ]
       }
     }
   },
-  "security": [{ "AgentToken": [] }],
+  "security": [
+    {
+      "AgentToken": []
+    }
+  ],
   "paths": {
     "/api/agent/v1/health": {
       "get": {
         "summary": "Public liveness (no token required)",
         "security": [],
-        "responses": { "200": { "description": "OK" } }
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
       }
     },
     "/api/agent/v1/whoami": {
       "get": {
         "summary": "Inspect calling token (scopes, allowlists, paper_only)",
         "x-scope-class": "R",
-        "responses": { "200": { "description": "OK", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Envelope" } } } } }
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Envelope"
+                }
+              }
+            }
+          }
+        }
       }
     },
     "/api/agent/v1/markets": {
       "get": {
         "summary": "List markets the token is allowed to query",
         "x-scope-class": "R",
-        "responses": { "200": { "description": "OK" } }
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
       }
     },
     "/api/agent/v1/markets/{market}/symbols": {
@@ -227,11 +742,41 @@
         "summary": "Search symbols within a market",
         "x-scope-class": "R",
         "parameters": [
-          { "in": "path",  "name": "market",  "required": true, "schema": { "type": "string" } },
-          { "in": "query", "name": "keyword", "required": false, "schema": { "type": "string" } },
-          { "in": "query", "name": "limit",   "required": false, "schema": { "type": "integer", "minimum": 1, "maximum": 100 } }
+          {
+            "in": "path",
+            "name": "market",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "keyword",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100
+            }
+          }
         ],
-        "responses": { "200": { "description": "OK" }, "403": { "description": "Market not in token allowlist" } }
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "403": {
+            "description": "Market not in token allowlist"
+          }
+        }
       }
     },
     "/api/agent/v1/klines": {
@@ -239,13 +784,72 @@
         "summary": "OHLCV bars",
         "x-scope-class": "R",
         "parameters": [
-          { "in": "query", "name": "market",      "required": true,  "schema": { "type": "string" } },
-          { "in": "query", "name": "symbol",      "required": true,  "schema": { "type": "string" } },
-          { "in": "query", "name": "timeframe",   "required": false, "schema": { "type": "string", "default": "1D" } },
-          { "in": "query", "name": "limit",       "required": false, "schema": { "type": "integer", "default": 300, "maximum": 2000 } },
-          { "in": "query", "name": "before_time", "required": false, "schema": { "type": "integer", "description": "unix seconds" } }
+          {
+            "in": "query",
+            "name": "market",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "symbol",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "timeframe",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "default": "1D"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "default": 300,
+              "maximum": 2000
+            }
+          },
+          {
+            "in": "query",
+            "name": "before_time",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "description": "unix seconds"
+            }
+          },
+          {
+            "name": "exchange_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "market_type",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
         ],
-        "responses": { "200": { "description": "OK" } }
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
       }
     },
     "/api/agent/v1/price": {
@@ -253,24 +857,85 @@
         "summary": "Latest price",
         "x-scope-class": "R",
         "parameters": [
-          { "in": "query", "name": "market", "required": true, "schema": { "type": "string" } },
-          { "in": "query", "name": "symbol", "required": true, "schema": { "type": "string" } }
+          {
+            "in": "query",
+            "name": "market",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "symbol",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "exchange_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "market_type",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
         ],
-        "responses": { "200": { "description": "OK" } }
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
       }
     },
     "/api/agent/v1/strategies": {
-      "get":  {
+      "get": {
         "summary": "List strategies (tenant-scoped)",
         "x-scope-class": "R",
-        "responses": { "200": { "description": "OK" } }
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
       },
       "post": {
         "summary": "Create a strategy (status defaults to 'stopped')",
         "x-scope-class": "W",
-        "parameters": [{ "in": "header", "name": "Idempotency-Key", "required": true, "schema": { "type": "string", "maxLength": 120 } }],
-        "requestBody": { "required": true, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/StrategyDeploymentRequest" } } } },
-        "responses": { "200": { "description": "Created" } }
+        "parameters": [
+          {
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "maxLength": 120
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StrategyDeploymentRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Created"
+          }
+        }
       }
     },
     "/api/agent/v1/strategies/{strategy_id}": {
@@ -278,37 +943,119 @@
         "summary": "Get a strategy",
         "description": "Returns full strategy row for the tenant. Credential-like fields in exchange_config / notification_config are redacted (***) before the response leaves the Gateway.",
         "x-scope-class": "R",
-        "parameters": [{ "in": "path", "name": "strategy_id", "required": true, "schema": { "type": "integer" } }],
-        "responses": { "200": { "description": "OK" }, "404": { "description": "Not found" } }
+        "parameters": [
+          {
+            "in": "path",
+            "name": "strategy_id",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "404": {
+            "description": "Not found"
+          }
+        }
       },
       "patch": {
         "summary": "Update canonical strategy deployment settings",
         "x-scope-class": "W",
         "parameters": [
-          { "in": "path", "name": "strategy_id", "required": true, "schema": { "type": "integer" } },
-          { "in": "header", "name": "Idempotency-Key", "required": true, "schema": { "type": "string", "maxLength": 120 } }
+          {
+            "in": "path",
+            "name": "strategy_id",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "maxLength": 120
+            }
+          }
         ],
-        "requestBody": { "required": true, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/StrategyDeploymentPatch" } } } },
-        "responses": { "200": { "description": "OK" }, "400": { "description": "Unsupported or invalid deployment field" } }
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StrategyDeploymentPatch"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "400": {
+            "description": "Unsupported or invalid deployment field"
+          }
+        }
       }
     },
     "/api/agent/v1/strategies/{strategy_id}/stop": {
       "post": {
         "summary": "Stop a tenant-owned strategy",
-        "description": "Persists status='stopped', attempts to stop the runtime executor, and verifies the final persisted status. Does not delete the strategy and does not place orders.",
+        "description": "Dispatches the durable stop command without closing positions. HTTP 202 means stopping, not stopped. Poll the returned command_id. Dispatch failures never report success.",
         "x-scope-class": "T",
         "parameters": [
-          { "in": "path", "name": "strategy_id", "required": true, "schema": { "type": "integer" } },
-          { "in": "header", "name": "Idempotency-Key", "required": true, "schema": { "type": "string", "maxLength": 120 } }
+          {
+            "in": "path",
+            "name": "strategy_id",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "maxLength": 120
+            }
+          }
         ],
-        "responses": { "200": { "description": "Stopped" }, "404": { "description": "Strategy not found" } }
+        "responses": {
+          "200": {
+            "description": "Stopped"
+          },
+          "404": {
+            "description": "Strategy not found"
+          },
+          "202": {
+            "description": "Stop accepted, pending executor confirmation"
+          },
+          "409": {
+            "description": "Stop rejected"
+          },
+          "503": {
+            "description": "Dispatch unavailable"
+          }
+        }
       }
     },
     "/api/agent/v1/strategy-sources/authoring-contract": {
       "get": {
         "summary": "Canonical Strategy API V2 authoring contract and starter source",
         "x-scope-class": "R",
-        "responses": { "200": { "description": "OK" } }
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
       }
     },
     "/api/agent/v1/strategy-sources/templates": {
@@ -316,9 +1063,22 @@
         "summary": "List system Strategy API V2 templates with starter source",
         "x-scope-class": "R",
         "parameters": [
-          { "in": "query", "name": "limit", "required": false, "schema": { "type": "integer", "default": 20, "maximum": 100 } }
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "default": 20,
+              "maximum": 100
+            }
+          }
         ],
-        "responses": { "200": { "description": "OK" } }
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
       }
     },
     "/api/agent/v1/strategy-sources/compile": {
@@ -332,14 +1092,25 @@
               "schema": {
                 "type": "object",
                 "properties": {
-                  "code": { "type": "string" },
-                  "source_id": { "type": "integer" }
+                  "code": {
+                    "type": "string"
+                  },
+                  "source_id": {
+                    "type": "integer"
+                  }
                 }
               }
             }
           }
         },
-        "responses": { "200": { "description": "Compiled manifest" }, "400": { "description": "Invalid Strategy API V2 source" } }
+        "responses": {
+          "200": {
+            "description": "Compiled manifest"
+          },
+          "400": {
+            "description": "Invalid Strategy API V2 source"
+          }
+        }
       }
     },
     "/api/agent/v1/strategy-sources": {
@@ -347,42 +1118,147 @@
         "summary": "List tenant-owned Strategy API V2 sources without code bodies",
         "x-scope-class": "R",
         "parameters": [
-          { "in": "query", "name": "limit", "required": false, "schema": { "type": "integer", "default": 50, "maximum": 200 } }
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "default": 50,
+              "maximum": 200
+            }
+          }
         ],
-        "responses": { "200": { "description": "OK" } }
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
       },
       "post": {
         "summary": "Compile and save a private Strategy API V2 source",
         "x-scope-class": "W",
-        "parameters": [{ "in": "header", "name": "Idempotency-Key", "required": true, "schema": { "type": "string", "maxLength": 120 } }],
-        "requestBody": { "required": true, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/StrategySourceWriteRequest" } } } },
-        "responses": { "200": { "description": "Created" }, "400": { "description": "Compile or validation failure" } }
+        "parameters": [
+          {
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "maxLength": 120
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StrategySourceWriteRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Created"
+          },
+          "400": {
+            "description": "Compile or validation failure"
+          }
+        }
       }
     },
     "/api/agent/v1/strategy-sources/{source_id}": {
       "get": {
         "summary": "Get a tenant-owned Strategy API V2 source including visible code",
         "x-scope-class": "R",
-        "parameters": [{ "in": "path", "name": "source_id", "required": true, "schema": { "type": "integer" } }],
-        "responses": { "200": { "description": "OK" }, "404": { "description": "Not found" } }
+        "parameters": [
+          {
+            "in": "path",
+            "name": "source_id",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "404": {
+            "description": "Not found"
+          }
+        }
       },
       "patch": {
         "summary": "Compile and update a tenant-owned Strategy API V2 source",
         "x-scope-class": "W",
         "parameters": [
-          { "in": "path", "name": "source_id", "required": true, "schema": { "type": "integer" } },
-          { "in": "header", "name": "Idempotency-Key", "required": true, "schema": { "type": "string", "maxLength": 120 } }
+          {
+            "in": "path",
+            "name": "source_id",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "maxLength": 120
+            }
+          }
         ],
-        "requestBody": { "required": true, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/StrategySourcePatchRequest" } } } },
-        "responses": { "200": { "description": "Updated" }, "403": { "description": "Hidden marketplace source" }, "404": { "description": "Not found" } }
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StrategySourcePatchRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Updated"
+          },
+          "403": {
+            "description": "Hidden marketplace source"
+          },
+          "404": {
+            "description": "Not found"
+          }
+        }
       }
     },
     "/api/agent/v1/strategy-sources/{source_id}/versions": {
       "get": {
         "summary": "List immutable version snapshots for a Strategy API V2 source",
         "x-scope-class": "R",
-        "parameters": [{ "in": "path", "name": "source_id", "required": true, "schema": { "type": "integer" } }],
-        "responses": { "200": { "description": "OK" }, "404": { "description": "Not found" } }
+        "parameters": [
+          {
+            "in": "path",
+            "name": "source_id",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "404": {
+            "description": "Not found"
+          }
+        }
       }
     },
     "/api/agent/v1/strategy-sources/{source_id}/versions/{version_id}/restore": {
@@ -390,15 +1266,64 @@
         "summary": "Restore a prior source version and create a new snapshot",
         "x-scope-class": "W",
         "parameters": [
-          { "in": "path", "name": "source_id", "required": true, "schema": { "type": "integer" } },
-          { "in": "path", "name": "version_id", "required": true, "schema": { "type": "integer" } },
-          { "in": "header", "name": "Idempotency-Key", "required": true, "schema": { "type": "string", "maxLength": 120 } }
+          {
+            "in": "path",
+            "name": "source_id",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "in": "path",
+            "name": "version_id",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "maxLength": 120
+            }
+          }
         ],
         "requestBody": {
           "required": true,
-          "content": { "application/json": { "schema": { "type": "object", "required": ["confirm"], "properties": { "confirm": { "type": "boolean", "enum": [true] } } } } }
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "confirm"
+                ],
+                "properties": {
+                  "confirm": {
+                    "type": "boolean",
+                    "enum": [
+                      true
+                    ]
+                  }
+                }
+              }
+            }
+          }
         },
-        "responses": { "200": { "description": "Restored" }, "400": { "description": "Explicit confirmation missing" }, "404": { "description": "Not found" } }
+        "responses": {
+          "200": {
+            "description": "Restored"
+          },
+          "400": {
+            "description": "Explicit confirmation missing"
+          },
+          "404": {
+            "description": "Not found"
+          }
+        }
       }
     },
     "/api/agent/v1/runtime/overview": {
@@ -406,7 +1331,11 @@
         "summary": "Runtime overview",
         "description": "Compact tenant runtime overview: strategy counts, running strategy summaries, positions, pending orders, paper orders, and unrealized PnL.",
         "x-scope-class": "R",
-        "responses": { "200": { "description": "OK" } }
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
       }
     },
     "/api/agent/v1/backtest/run": {
@@ -414,17 +1343,42 @@
         "summary": "Submit a backtest job",
         "x-scope-class": "B",
         "parameters": [
-          { "in": "header", "name": "Idempotency-Key", "required": true, "schema": { "type": "string", "maxLength": 120 } }
+          {
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "maxLength": 120
+            }
+          }
         ],
-        "requestBody": { "required": true, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/BacktestRequest" } } } },
-        "responses": { "202": { "description": "Queued" } }
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BacktestRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "Queued"
+          }
+        }
       }
     },
     "/api/agent/v1/indicators/authoring-contract": {
       "get": {
         "summary": "Indicator I/O contract + starter Python template",
         "x-scope-class": "R",
-        "responses": { "200": { "description": "OK" } }
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
       }
     },
     "/api/agent/v1/indicators": {
@@ -432,19 +1386,55 @@
         "summary": "List tenant indicators (compact; no code bodies)",
         "x-scope-class": "R",
         "parameters": [
-          { "in": "query", "name": "limit", "required": false, "schema": { "type": "integer", "default": 50, "maximum": 200 } }
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "default": 50,
+              "maximum": 200
+            }
+          }
         ],
-        "responses": { "200": { "description": "OK" } }
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
       },
       "post": {
         "summary": "Save indicator into private library (qd_indicator_codes)",
         "x-scope-class": "W",
-        "parameters": [{ "in": "header", "name": "Idempotency-Key", "required": true, "schema": { "type": "string", "maxLength": 120 } }],
+        "parameters": [
+          {
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "maxLength": 120
+            }
+          }
+        ],
         "requestBody": {
           "required": true,
-          "content": { "application/json": { "schema": { "$ref": "#/components/schemas/IndicatorSaveRequest" } } }
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/IndicatorSaveRequest"
+              }
+            }
+          }
         },
-        "responses": { "200": { "description": "Saved" }, "400": { "description": "Validation failed or code too large" } }
+        "responses": {
+          "200": {
+            "description": "Saved"
+          },
+          "400": {
+            "description": "Validation failed or code too large"
+          }
+        }
       }
     },
     "/api/agent/v1/indicators/validate": {
@@ -453,26 +1443,75 @@
         "x-scope-class": "R",
         "requestBody": {
           "required": true,
-          "content": { "application/json": { "schema": { "$ref": "#/components/schemas/IndicatorValidateRequest" } } }
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/IndicatorValidateRequest"
+              }
+            }
+          }
         },
-        "responses": { "200": { "description": "Validation result" } }
+        "responses": {
+          "200": {
+            "description": "Validation result"
+          }
+        }
       }
     },
     "/api/agent/v1/indicators/link-config": {
       "post": {
         "summary": "Normalize chart-indicator config for the indicator library; not an executable strategy path",
         "x-scope-class": "W",
-        "parameters": [{ "in": "header", "name": "Idempotency-Key", "required": true, "schema": { "type": "string", "maxLength": 120 } }],
-        "requestBody": { "required": true, "content": { "application/json": { "schema": { "type": "object" } } } },
-        "responses": { "200": { "description": "Linked config" } }
+        "parameters": [
+          {
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "maxLength": 120
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Linked config"
+          }
+        }
       }
     },
     "/api/agent/v1/indicators/{indicator_id}": {
       "get": {
         "summary": "Fetch one indicator including Python source",
         "x-scope-class": "R",
-        "parameters": [{ "in": "path", "name": "indicator_id", "required": true, "schema": { "type": "integer" } }],
-        "responses": { "200": { "description": "OK" }, "404": { "description": "Not found" } }
+        "parameters": [
+          {
+            "in": "path",
+            "name": "indicator_id",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "404": {
+            "description": "Not found"
+          }
+        }
       }
     },
     "/api/agent/v1/jobs": {
@@ -480,18 +1519,53 @@
         "summary": "List recent jobs",
         "x-scope-class": "R",
         "parameters": [
-          { "in": "query", "name": "kind",  "required": false, "schema": { "type": "string" } },
-          { "in": "query", "name": "limit", "required": false, "schema": { "type": "integer", "default": 50 } }
+          {
+            "in": "query",
+            "name": "kind",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "default": 50
+            }
+          }
         ],
-        "responses": { "200": { "description": "OK" } }
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
       }
     },
     "/api/agent/v1/jobs/{job_id}": {
       "get": {
         "summary": "Get a single job",
         "x-scope-class": "R",
-        "parameters": [{ "in": "path", "name": "job_id", "required": true, "schema": { "type": "string" } }],
-        "responses": { "200": { "description": "OK" }, "404": { "description": "Not found" } }
+        "parameters": [
+          {
+            "in": "path",
+            "name": "job_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "404": {
+            "description": "Not found"
+          }
+        }
       }
     },
     "/api/agent/v1/jobs/{job_id}/stream": {
@@ -500,16 +1574,48 @@
         "description": "Long-lived SSE stream. Frame types: `snapshot` (current job row), `progress` (each on_progress emission, with monotonic `seq`), `ping` (~15s keepalive), `result` (final). Resume after disconnect via `?since=<seq>` or `Last-Event-ID` header. If the job has already terminated when the client connects, `snapshot` and `result` are emitted immediately and the stream closes.",
         "x-scope-class": "R",
         "parameters": [
-          { "in": "path", "name": "job_id", "required": true, "schema": { "type": "string" } },
-          { "in": "query", "name": "since", "required": false, "schema": { "type": "integer", "minimum": 0 }, "description": "Resume from this sequence number (exclusive)." },
-          { "in": "header", "name": "Last-Event-ID", "required": false, "schema": { "type": "string" }, "description": "Standard SSE resume header; alternative to `since`." }
+          {
+            "in": "path",
+            "name": "job_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "since",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "description": "Resume from this sequence number (exclusive)."
+          },
+          {
+            "in": "header",
+            "name": "Last-Event-ID",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Standard SSE resume header; alternative to `since`."
+          }
         ],
         "responses": {
           "200": {
             "description": "SSE stream",
-            "content": { "text/event-stream": { "schema": { "type": "string" } } }
+            "content": {
+              "text/event-stream": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
           },
-          "404": { "description": "Job not found in this tenant" }
+          "404": {
+            "description": "Job not found in this tenant"
+          }
         }
       }
     },
@@ -518,25 +1624,67 @@
         "summary": "Cancel a queued or running job",
         "x-scope-class": "B",
         "parameters": [
-          { "in": "path", "name": "job_id", "required": true, "schema": { "type": "string" } },
-          { "in": "header", "name": "Idempotency-Key", "required": true, "schema": { "type": "string", "maxLength": 120 } }
+          {
+            "in": "path",
+            "name": "job_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "maxLength": 120
+            }
+          }
         ],
-        "responses": { "200": { "description": "Cancelled" }, "409": { "description": "Job already terminal" } }
+        "responses": {
+          "200": {
+            "description": "Cancelled"
+          },
+          "409": {
+            "description": "Job already terminal"
+          }
+        }
       }
     },
     "/api/agent/v1/research/universes": {
       "get": {
         "summary": "List visible point-in-time universes",
         "x-scope-class": "R",
-        "responses": { "200": { "description": "OK" } }
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
       }
     },
     "/api/agent/v1/research/universes/{universe_id}": {
       "get": {
         "summary": "Get universe metadata",
         "x-scope-class": "R",
-        "parameters": [{ "in": "path", "name": "universe_id", "required": true, "schema": { "type": "integer" } }],
-        "responses": { "200": { "description": "OK" }, "404": { "description": "Not found" } }
+        "parameters": [
+          {
+            "in": "path",
+            "name": "universe_id",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "404": {
+            "description": "Not found"
+          }
+        }
       }
     },
     "/api/agent/v1/research/universes/{universe_id}/members": {
@@ -544,12 +1692,46 @@
         "summary": "Resolve universe members at a point in time",
         "x-scope-class": "R",
         "parameters": [
-          { "in": "path", "name": "universe_id", "required": true, "schema": { "type": "integer" } },
-          { "in": "query", "name": "as_of", "required": false, "schema": { "type": "string", "format": "date" } },
-          { "in": "query", "name": "limit", "required": false, "schema": { "type": "integer", "maximum": 500 } },
-          { "in": "query", "name": "cursor", "required": false, "schema": { "type": "integer" } }
+          {
+            "in": "path",
+            "name": "universe_id",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "as_of",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "date"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 500
+            }
+          },
+          {
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "type": "integer"
+            }
+          }
         ],
-        "responses": { "200": { "description": "OK" } }
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
       }
     },
     "/api/agent/v1/research/factors": {
@@ -558,18 +1740,52 @@
         "description": "Returns the unified technical factor catalog. TA-Lib factors use the talib: namespace and include parameter and output schemas.",
         "x-scope-class": "R",
         "parameters": [
-          { "in": "query", "name": "category", "required": false, "schema": { "type": "string" } },
-          { "in": "query", "name": "factor_type", "required": false, "schema": { "type": "string" } }
+          {
+            "in": "query",
+            "name": "category",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "factor_type",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
         ],
-        "responses": { "200": { "description": "OK" } }
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
       }
     },
     "/api/agent/v1/research/factors/{factor_id}": {
       "get": {
         "summary": "Get one built-in or TA-Lib factor definition",
         "x-scope-class": "R",
-        "parameters": [{ "in": "path", "name": "factor_id", "required": true, "schema": { "type": "string" } }],
-        "responses": { "200": { "description": "OK" }, "404": { "description": "Not found" } }
+        "parameters": [
+          {
+            "in": "path",
+            "name": "factor_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "404": {
+            "description": "Not found"
+          }
+        }
       }
     },
     "/api/agent/v1/research/factor-benchmarks": {
@@ -578,7 +1794,15 @@
         "description": "Evaluates multiple registered factors on one point-in-time universe, ranks out-of-sample evidence, and controls false discoveries with Benjamini-Hochberg correction.",
         "x-scope-class": "B",
         "parameters": [
-          { "in": "header", "name": "Idempotency-Key", "required": true, "schema": { "type": "string", "maxLength": 120 } }
+          {
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "maxLength": 120
+            }
+          }
         ],
         "requestBody": {
           "required": true,
@@ -586,55 +1810,186 @@
             "application/json": {
               "schema": {
                 "type": "object",
-                "required": ["universeId", "factors", "startDate", "endDate"],
+                "required": [
+                  "universeId",
+                  "factors",
+                  "startDate",
+                  "endDate"
+                ],
                 "properties": {
-                  "universeId": { "type": "integer", "minimum": 1 },
+                  "universeId": {
+                    "type": "integer",
+                    "minimum": 1
+                  },
                   "factors": {
                     "type": "array",
                     "minItems": 2,
                     "maxItems": 40,
                     "items": {
                       "type": "object",
-                      "required": ["factorId"],
+                      "required": [
+                        "factorId"
+                      ],
                       "properties": {
-                        "factorId": { "type": "string" },
-                        "factorParams": { "type": "object" }
+                        "factorId": {
+                          "type": "string"
+                        },
+                        "factorParams": {
+                          "type": "object"
+                        },
+                        "direction": {
+                          "type": "integer",
+                          "enum": [
+                            -1,
+                            1
+                          ],
+                          "default": 1
+                        },
+                        "weight": {
+                          "type": "number",
+                          "exclusiveMinimum": true,
+                          "minimum": 0,
+                          "default": 1
+                        }
                       }
                     }
                   },
-                  "startDate": { "type": "string", "format": "date" },
-                  "endDate": { "type": "string", "format": "date" },
-                  "frequency": { "type": "string", "default": "1d" },
-                  "groups": { "type": "integer", "minimum": 2, "maximum": 10 },
-                  "holdingPeriod": { "type": "integer", "minimum": 1 },
-                  "trainFraction": { "type": "number", "minimum": 0.5, "maximum": 0.8 },
-                  "falseDiscoveryRate": { "type": "number", "minimum": 0.001, "maximum": 0.5 },
-                  "minimumAbsOosIc": { "type": "number", "minimum": 0 }
+                  "startDate": {
+                    "type": "string",
+                    "format": "date"
+                  },
+                  "endDate": {
+                    "type": "string",
+                    "format": "date"
+                  },
+                  "frequency": {
+                    "type": "string",
+                    "default": "1d"
+                  },
+                  "groups": {
+                    "type": "integer",
+                    "minimum": 2,
+                    "maximum": 10
+                  },
+                  "holdingPeriod": {
+                    "type": "integer",
+                    "minimum": 1
+                  },
+                  "trainFraction": {
+                    "type": "number",
+                    "minimum": 0.5,
+                    "maximum": 0.8
+                  },
+                  "falseDiscoveryRate": {
+                    "type": "number",
+                    "minimum": 0.001,
+                    "maximum": 0.5
+                  },
+                  "minimumAbsOosIc": {
+                    "type": "number",
+                    "minimum": 0
+                  },
+                  "commission": {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 1,
+                    "default": 0.0005
+                  },
+                  "slippage": {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 1,
+                    "default": 0.0005
+                  },
+                  "minimumCoverage": {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 1,
+                    "default": 0.5
+                  },
+                  "neutralizeIndustry": {
+                    "type": "boolean"
+                  },
+                  "evaluationMode": {
+                    "type": "string",
+                    "enum": [
+                      "full",
+                      "segmented"
+                    ],
+                    "default": "segmented"
+                  },
+                  "combine": {
+                    "type": "boolean"
+                  },
+                  "minimumOosObservations": {
+                    "type": "integer",
+                    "minimum": 1
+                  }
                 }
               }
             }
           }
         },
         "responses": {
-          "202": { "description": "Queued" },
-          "400": { "description": "Invalid benchmark request" },
-          "403": { "description": "Token allowlist denied the universe" }
+          "202": {
+            "description": "Queued"
+          },
+          "400": {
+            "description": "Invalid benchmark request"
+          },
+          "403": {
+            "description": "Token allowlist denied the universe"
+          }
         }
       }
     },
     "/api/agent/v1/research/assets": {
       "get": {
-        "summary": "Search the canonical market asset registry",
-        "description": "Finds tenant-visible assets by market and keyword before adding an asset to a watchlist or strategy universe.",
+        "summary": "search assets",
         "x-scope-class": "R",
         "parameters": [
-          { "in": "query", "name": "market", "required": true, "schema": { "type": "string" } },
-          { "in": "query", "name": "keyword", "required": true, "schema": { "type": "string" } },
-          { "in": "query", "name": "limit", "required": false, "schema": { "type": "integer", "minimum": 1, "maximum": 100, "default": 20 } }
+          {
+            "name": "market",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "keyword",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
         ],
         "responses": {
-          "200": { "description": "Matching canonical assets" },
-          "400": { "description": "Market or keyword is missing" }
+          "200": {
+            "description": "Success; Agent envelope"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Invalid token"
+          },
+          "403": {
+            "description": "Scope or allowlist denied"
+          },
+          "404": {
+            "description": "Owned resource not found"
+          }
         }
       }
     },
@@ -643,46 +1998,141 @@
         "summary": "List tenant watchlist",
         "x-scope-class": "R",
         "parameters": [
-          { "in": "query", "name": "limit", "required": false, "schema": { "type": "integer", "maximum": 500 } },
-          { "in": "query", "name": "cursor", "required": false, "schema": { "type": "integer" } }
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 500
+            }
+          },
+          {
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "type": "integer"
+            }
+          }
         ],
-        "responses": { "200": { "description": "OK" } }
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
       },
       "post": {
         "summary": "Add a validated watchlist item",
         "x-scope-class": "W",
-        "parameters": [{ "in": "header", "name": "Idempotency-Key", "required": true, "schema": { "type": "string", "maxLength": 120 } }],
+        "parameters": [
+          {
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "maxLength": 120
+            }
+          }
+        ],
         "requestBody": {
           "required": true,
           "content": {
             "application/json": {
               "schema": {
                 "type": "object",
-                "required": ["asset_id"],
-                "properties": { "asset_id": { "type": "integer", "minimum": 1 } }
+                "anyOf": [
+                  {
+                    "required": [
+                      "asset_id"
+                    ]
+                  },
+                  {
+                    "required": [
+                      "market",
+                      "symbol"
+                    ]
+                  }
+                ],
+                "description": "Prefer the unified catalog asset_id. Legacy market/symbol pairs are resolved exactly; ambiguous assets are rejected. Token market and instrument allowlists apply to the resolved asset.",
+                "properties": {
+                  "asset_id": {
+                    "type": "integer",
+                    "minimum": 1
+                  },
+                  "market": {
+                    "type": "string"
+                  },
+                  "symbol": {
+                    "type": "string"
+                  }
+                }
               }
             }
           }
         },
-        "responses": { "200": { "description": "Added" } }
+        "responses": {
+          "200": {
+            "description": "Added"
+          }
+        }
       },
       "delete": {
         "summary": "Remove a watchlist item",
         "x-scope-class": "W",
-        "parameters": [{ "in": "header", "name": "Idempotency-Key", "required": true, "schema": { "type": "string", "maxLength": 120 } }],
+        "parameters": [
+          {
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "maxLength": 120
+            }
+          }
+        ],
         "requestBody": {
           "required": true,
           "content": {
             "application/json": {
               "schema": {
                 "type": "object",
-                "required": ["asset_id"],
-                "properties": { "asset_id": { "type": "integer", "minimum": 1 } }
+                "anyOf": [
+                  {
+                    "required": [
+                      "asset_id"
+                    ]
+                  },
+                  {
+                    "required": [
+                      "market",
+                      "symbol"
+                    ]
+                  }
+                ],
+                "description": "Prefer asset_id from list_watchlist. Legacy market/symbol pairs remain supported with exact catalog resolution.",
+                "properties": {
+                  "asset_id": {
+                    "type": "integer",
+                    "minimum": 1
+                  },
+                  "market": {
+                    "type": "string"
+                  },
+                  "symbol": {
+                    "type": "string"
+                  }
+                }
               }
             }
           }
         },
-        "responses": { "200": { "description": "Removed" } }
+        "responses": {
+          "200": {
+            "description": "Removed"
+          }
+        }
       }
     },
     "/api/agent/v1/trading/accounts": {
@@ -690,15 +2140,35 @@
         "summary": "List safe broker credential metadata",
         "description": "Returns identifiers, exchange, environment, market scope, and API-key hint only. Secrets are never returned.",
         "x-scope-class": "R",
-        "responses": { "200": { "description": "OK" } }
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
       }
     },
     "/api/agent/v1/trading/accounts/{credential_id}/snapshot": {
       "get": {
         "summary": "Fetch live account positions and open orders",
         "x-scope-class": "R",
-        "parameters": [{ "in": "path", "name": "credential_id", "required": true, "schema": { "type": "integer" } }],
-        "responses": { "200": { "description": "OK" }, "404": { "description": "Credential not found" } }
+        "parameters": [
+          {
+            "in": "path",
+            "name": "credential_id",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "404": {
+            "description": "Credential not found"
+          }
+        }
       }
     },
     "/api/agent/v1/trading/accounts/{credential_id}/positions": {
@@ -706,18 +2176,49 @@
         "summary": "Read mirrored account positions",
         "x-scope-class": "R",
         "parameters": [
-          { "in": "path", "name": "credential_id", "required": true, "schema": { "type": "integer" } },
-          { "in": "query", "name": "market_type", "required": false, "schema": { "type": "string" } }
+          {
+            "in": "path",
+            "name": "credential_id",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "market_type",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
         ],
-        "responses": { "200": { "description": "OK" } }
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
       }
     },
     "/api/agent/v1/trading/strategies/{strategy_id}/positions": {
       "get": {
         "summary": "Read strategy positions",
         "x-scope-class": "R",
-        "parameters": [{ "in": "path", "name": "strategy_id", "required": true, "schema": { "type": "integer" } }],
-        "responses": { "200": { "description": "OK" } }
+        "parameters": [
+          {
+            "in": "path",
+            "name": "strategy_id",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
       }
     },
     "/api/agent/v1/trading/strategies/{strategy_id}/trades": {
@@ -725,11 +2226,37 @@
         "summary": "Read cursor-paginated strategy trades",
         "x-scope-class": "R",
         "parameters": [
-          { "in": "path", "name": "strategy_id", "required": true, "schema": { "type": "integer" } },
-          { "in": "query", "name": "limit", "required": false, "schema": { "type": "integer", "maximum": 200 } },
-          { "in": "query", "name": "cursor", "required": false, "schema": { "type": "integer" } }
+          {
+            "in": "path",
+            "name": "strategy_id",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 200
+            }
+          },
+          {
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "type": "integer"
+            }
+          }
         ],
-        "responses": { "200": { "description": "OK" } }
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
       }
     },
     "/api/agent/v1/trading/strategies/{strategy_id}/pending-orders": {
@@ -737,18 +2264,48 @@
         "summary": "Read cursor-paginated strategy pending orders",
         "x-scope-class": "R",
         "parameters": [
-          { "in": "path", "name": "strategy_id", "required": true, "schema": { "type": "integer" } },
-          { "in": "query", "name": "limit", "required": false, "schema": { "type": "integer", "maximum": 200 } },
-          { "in": "query", "name": "cursor", "required": false, "schema": { "type": "integer" } }
+          {
+            "in": "path",
+            "name": "strategy_id",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 200
+            }
+          },
+          {
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "type": "integer"
+            }
+          }
         ],
-        "responses": { "200": { "description": "OK" } }
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
       }
     },
     "/api/agent/v1/trading/quick-trades": {
       "get": {
         "summary": "Read cursor-paginated Agent Gateway quick trades",
         "x-scope-class": "R",
-        "responses": { "200": { "description": "OK" } }
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
       }
     },
     "/api/agent/v1/notifications/signal-alerts": {
@@ -756,17 +2313,59 @@
         "summary": "List signal-alert tasks",
         "x-scope-class": "N",
         "parameters": [
-          { "in": "query", "name": "limit", "required": false, "schema": { "type": "integer", "maximum": 200 } },
-          { "in": "query", "name": "cursor", "required": false, "schema": { "type": "integer" } }
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 200
+            }
+          },
+          {
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "type": "integer"
+            }
+          }
         ],
-        "responses": { "200": { "description": "OK" } }
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
       },
       "post": {
         "summary": "Create a signal-alert task",
         "x-scope-class": "N",
-        "parameters": [{ "in": "header", "name": "Idempotency-Key", "required": true, "schema": { "type": "string", "maxLength": 120 } }],
-        "requestBody": { "required": true, "content": { "application/json": { "schema": { "type": "object" } } } },
-        "responses": { "200": { "description": "Created" } }
+        "parameters": [
+          {
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "maxLength": 120
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Created"
+          }
+        }
       }
     },
     "/api/agent/v1/notifications/signal-alerts/{task_id}": {
@@ -774,19 +2373,57 @@
         "summary": "Update a signal-alert task",
         "x-scope-class": "N",
         "parameters": [
-          { "in": "path", "name": "task_id", "required": true, "schema": { "type": "integer" } },
-          { "in": "header", "name": "Idempotency-Key", "required": true, "schema": { "type": "string", "maxLength": 120 } }
+          {
+            "in": "path",
+            "name": "task_id",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "maxLength": 120
+            }
+          }
         ],
-        "responses": { "200": { "description": "Updated" } }
+        "responses": {
+          "200": {
+            "description": "Updated"
+          }
+        }
       },
       "delete": {
         "summary": "Delete a signal-alert task",
         "x-scope-class": "N",
         "parameters": [
-          { "in": "path", "name": "task_id", "required": true, "schema": { "type": "integer" } },
-          { "in": "header", "name": "Idempotency-Key", "required": true, "schema": { "type": "string", "maxLength": 120 } }
+          {
+            "in": "path",
+            "name": "task_id",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "maxLength": 120
+            }
+          }
         ],
-        "responses": { "200": { "description": "Deleted" } }
+        "responses": {
+          "200": {
+            "description": "Deleted"
+          }
+        }
       }
     },
     "/api/agent/v1/notifications/signal-alerts/{task_id}/status": {
@@ -794,10 +2431,29 @@
         "summary": "Pause or resume a signal-alert task",
         "x-scope-class": "N",
         "parameters": [
-          { "in": "path", "name": "task_id", "required": true, "schema": { "type": "integer" } },
-          { "in": "header", "name": "Idempotency-Key", "required": true, "schema": { "type": "string", "maxLength": 120 } }
+          {
+            "in": "path",
+            "name": "task_id",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "maxLength": 120
+            }
+          }
         ],
-        "responses": { "200": { "description": "Updated" } }
+        "responses": {
+          "200": {
+            "description": "Updated"
+          }
+        }
       }
     },
     "/api/agent/v1/notifications/signal-alerts/{task_id}/run": {
@@ -805,24 +2461,51 @@
         "summary": "Evaluate an alert immediately and optionally deliver notifications",
         "x-scope-class": "N",
         "parameters": [
-          { "in": "path", "name": "task_id", "required": true, "schema": { "type": "integer" } },
-          { "in": "header", "name": "Idempotency-Key", "required": true, "schema": { "type": "string", "maxLength": 120 } }
+          {
+            "in": "path",
+            "name": "task_id",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "maxLength": 120
+            }
+          }
         ],
-        "responses": { "200": { "description": "Evaluated" } }
+        "responses": {
+          "200": {
+            "description": "Evaluated"
+          }
+        }
       }
     },
     "/api/agent/v1/portfolio/positions": {
       "get": {
         "summary": "Manual portfolio positions",
         "x-scope-class": "R",
-        "responses": { "200": { "description": "OK" } }
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
       }
     },
     "/api/agent/v1/portfolio/paper-orders": {
       "get": {
         "summary": "Recent paper orders",
         "x-scope-class": "R",
-        "responses": { "200": { "description": "OK" } }
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
       }
     },
     "/api/agent/v1/quick-trade/orders": {
@@ -830,9 +2513,41 @@
         "summary": "Place a quick order (paper by default; live only when fully unlocked)",
         "description": "Requires T scope. Paper-only tokens record qd_agent_paper_orders. Live execution requires token paper_only=false, AGENT_LIVE_TRADING_ENABLED=true, and credential_id. Live orders reuse the same execution path as human Quick Trade.",
         "x-scope-class": "T",
-        "parameters": [{ "in": "header", "name": "Idempotency-Key", "required": true, "schema": { "type": "string", "maxLength": 120 } }],
-        "requestBody": { "required": true, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/OrderRequest" } } } },
-        "responses": { "200": { "description": "OK (paper fill or live order)" }, "400": { "description": "Invalid order payload" }, "403": { "description": "Scope/instrument denied" }, "501": { "description": "Live-capable token used while AGENT_LIVE_TRADING_ENABLED is disabled" } }
+        "parameters": [
+          {
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "maxLength": 120
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OrderRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK (paper fill or live order)"
+          },
+          "400": {
+            "description": "Invalid order payload"
+          },
+          "403": {
+            "description": "Scope/instrument denied"
+          },
+          "501": {
+            "description": "Live-capable token used while AGENT_LIVE_TRADING_ENABLED is disabled"
+          }
+        }
       }
     },
     "/api/agent/v1/quick-trade/kill-switch": {
@@ -840,38 +2555,1652 @@
         "summary": "Emergency stop agent trading for the calling tenant",
         "description": "Best-effort cancels open agent-originated exchange orders, cancels open paper orders, and revokes all active T-scope tokens. The response reports any live cancellation failures for mandatory human review.",
         "x-scope-class": "T",
-        "parameters": [{ "in": "header", "name": "Idempotency-Key", "required": true, "schema": { "type": "string", "maxLength": 120 } }],
-        "requestBody": { "required": true, "content": { "application/json": { "schema": { "type": "object", "required": ["confirm"], "properties": { "confirm": { "type": "boolean", "enum": [true] } } } } } },
-        "responses": { "200": { "description": "OK" } }
+        "parameters": [
+          {
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "maxLength": 120
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "confirm"
+                ],
+                "properties": {
+                  "confirm": {
+                    "type": "boolean",
+                    "enum": [
+                      true
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
       }
     },
     "/api/agent/v1/admin/tokens": {
       "post": {
         "summary": "Issue a new agent token (admin only; full token shown ONCE)",
-        "security": [{ "HumanJWT": [] }],
-        "requestBody": { "required": true, "content": { "application/json": { "schema": { "type": "object" } } } },
-        "responses": { "200": { "description": "Issued", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/TokenIssued" } } } } }
+        "security": [
+          {
+            "HumanJWT": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Issued",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TokenIssued"
+                }
+              }
+            }
+          }
+        }
       },
       "get": {
         "summary": "List tokens for tenant (admin only; no secrets)",
-        "security": [{ "HumanJWT": [] }],
-        "responses": { "200": { "description": "OK" } }
+        "security": [
+          {
+            "HumanJWT": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
       }
     },
     "/api/agent/v1/admin/tokens/{token_id}": {
       "delete": {
         "summary": "Revoke a token (admin only)",
-        "security": [{ "HumanJWT": [] }],
-        "parameters": [{ "in": "path", "name": "token_id", "required": true, "schema": { "type": "integer" } }],
-        "responses": { "200": { "description": "Revoked" } }
+        "security": [
+          {
+            "HumanJWT": []
+          }
+        ],
+        "parameters": [
+          {
+            "in": "path",
+            "name": "token_id",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Revoked"
+          }
+        }
       }
     },
     "/api/agent/v1/admin/audit": {
       "get": {
         "summary": "Recent agent audit log entries (admin only)",
-        "security": [{ "HumanJWT": [] }],
-        "parameters": [{ "in": "query", "name": "limit", "required": false, "schema": { "type": "integer", "default": 100 } }],
-        "responses": { "200": { "description": "OK" } }
+        "security": [
+          {
+            "HumanJWT": []
+          }
+        ],
+        "parameters": [
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "default": 100
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/agent/v1/capabilities": {
+      "get": {
+        "summary": "get capabilities",
+        "x-scope-class": "R",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "Success; Agent envelope"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Invalid token"
+          },
+          "403": {
+            "description": "Scope or allowlist denied"
+          },
+          "404": {
+            "description": "Owned resource not found"
+          }
+        }
+      }
+    },
+    "/api/agent/v1/strategies/{strategy_id}/commands/{command_id}": {
+      "get": {
+        "summary": "get strategy command",
+        "x-scope-class": "R",
+        "parameters": [
+          {
+            "name": "strategy_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            }
+          },
+          {
+            "name": "command_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success; Agent envelope"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Invalid token"
+          },
+          "403": {
+            "description": "Scope or allowlist denied"
+          },
+          "404": {
+            "description": "Owned resource not found"
+          }
+        }
+      }
+    },
+    "/api/agent/v1/assets/{asset_id}/capabilities": {
+      "get": {
+        "summary": "get asset capabilities",
+        "x-scope-class": "R",
+        "parameters": [
+          {
+            "name": "asset_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            }
+          },
+          {
+            "name": "exchange_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success; Agent envelope"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Invalid token"
+          },
+          "403": {
+            "description": "Scope or allowlist denied"
+          },
+          "404": {
+            "description": "Owned resource not found"
+          }
+        }
+      }
+    },
+    "/api/agent/v1/fundamentals": {
+      "get": {
+        "summary": "get fundamentals",
+        "x-scope-class": "R",
+        "parameters": [
+          {
+            "name": "market",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "symbol",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "as_of",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "date"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success; Agent envelope"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Invalid token"
+          },
+          "403": {
+            "description": "Scope or allowlist denied"
+          },
+          "404": {
+            "description": "Owned resource not found"
+          }
+        }
+      }
+    },
+    "/api/agent/v1/billing/ai-models": {
+      "get": {
+        "summary": "list ai models",
+        "x-scope-class": "R",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "Success; Agent envelope"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Invalid token"
+          },
+          "403": {
+            "description": "Scope or allowlist denied"
+          },
+          "404": {
+            "description": "Owned resource not found"
+          }
+        }
+      }
+    },
+    "/api/agent/v1/billing/ai-usage": {
+      "get": {
+        "summary": "list ai usage",
+        "x-scope-class": "R",
+        "parameters": [
+          {
+            "name": "page",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            }
+          },
+          {
+            "name": "page_size",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success; Agent envelope"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Invalid token"
+          },
+          "403": {
+            "description": "Scope or allowlist denied"
+          },
+          "404": {
+            "description": "Owned resource not found"
+          }
+        }
+      }
+    },
+    "/api/agent/v1/research/factor-runs": {
+      "get": {
+        "summary": "list factor runs",
+        "x-scope-class": "R",
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100,
+              "default": 20
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success; Agent envelope"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Invalid token"
+          },
+          "403": {
+            "description": "Scope or allowlist denied"
+          },
+          "404": {
+            "description": "Owned resource not found"
+          }
+        }
+      }
+    },
+    "/api/agent/v1/research/factor-runs/{run_id}": {
+      "get": {
+        "summary": "get factor run",
+        "x-scope-class": "R",
+        "parameters": [
+          {
+            "name": "run_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            }
+          },
+          {
+            "name": "section",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "default": "summary"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 200,
+              "default": 50
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success; Agent envelope"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Invalid token"
+          },
+          "403": {
+            "description": "Scope or allowlist denied"
+          },
+          "404": {
+            "description": "Owned resource not found"
+          }
+        }
+      }
+    },
+    "/api/agent/v1/backtest/runs": {
+      "get": {
+        "summary": "list backtest runs",
+        "x-scope-class": "R",
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100,
+              "default": 20
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0
+            }
+          },
+          {
+            "in": "query",
+            "name": "source_id",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            }
+          },
+          {
+            "in": "query",
+            "name": "strategy_id",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            }
+          },
+          {
+            "in": "query",
+            "name": "symbol",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "market",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "timeframe",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "start_date",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "date"
+            }
+          },
+          {
+            "in": "query",
+            "name": "end_date",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "date"
+            }
+          },
+          {
+            "in": "query",
+            "name": "created_from",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "date"
+            }
+          },
+          {
+            "in": "query",
+            "name": "created_to",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "date"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success; Agent envelope"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Invalid token"
+          },
+          "403": {
+            "description": "Scope or allowlist denied"
+          },
+          "404": {
+            "description": "Owned resource not found"
+          }
+        },
+        "description": "Owned saved history. start_date/end_date filter overlapping backtest intervals. created_from/created_to select inclusive UTC creation dates."
+      }
+    },
+    "/api/agent/v1/backtest/runs/{run_id}": {
+      "get": {
+        "summary": "get backtest run",
+        "x-scope-class": "R",
+        "parameters": [
+          {
+            "name": "run_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            }
+          },
+          {
+            "name": "section",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "default": "summary"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 200,
+              "default": 50
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success; Agent envelope"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Invalid token"
+          },
+          "403": {
+            "description": "Scope or allowlist denied"
+          },
+          "404": {
+            "description": "Owned resource not found"
+          }
+        }
+      }
+    },
+    "/api/agent/v1/jobs/{job_id}/result": {
+      "get": {
+        "summary": "get job result",
+        "x-scope-class": "R",
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "section",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "default": "summary"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 200,
+              "default": 50
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success; Agent envelope"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Invalid token"
+          },
+          "403": {
+            "description": "Scope or allowlist denied"
+          },
+          "404": {
+            "description": "Owned resource not found"
+          }
+        }
+      }
+    },
+    "/api/agent/v1/research/evolution/parameter-space": {
+      "get": {
+        "summary": "get evolution parameter space",
+        "x-scope-class": "R",
+        "parameters": [
+          {
+            "name": "source_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success; Agent envelope"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Invalid token"
+          },
+          "403": {
+            "description": "Scope or allowlist denied"
+          },
+          "404": {
+            "description": "Owned resource not found"
+          }
+        }
+      }
+    },
+    "/api/agent/v1/research/factor-studies": {
+      "post": {
+        "summary": "Run one or more factors and optionally a weighted combination",
+        "x-scope-class": "B",
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "maxLength": 120
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success; Agent envelope"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Invalid token"
+          },
+          "403": {
+            "description": "Scope or allowlist denied"
+          },
+          "404": {
+            "description": "Owned resource not found"
+          },
+          "202": {
+            "description": "Queued durable job; poll or cancel with jobs API"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "universeId": {
+                    "type": "integer",
+                    "minimum": 1
+                  },
+                  "factors": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 40,
+                    "items": {
+                      "type": "object",
+                      "required": [
+                        "factorId"
+                      ],
+                      "properties": {
+                        "factorId": {
+                          "type": "string"
+                        },
+                        "factorParams": {
+                          "type": "object"
+                        },
+                        "direction": {
+                          "type": "integer",
+                          "enum": [
+                            -1,
+                            1
+                          ],
+                          "default": 1
+                        },
+                        "weight": {
+                          "type": "number",
+                          "exclusiveMinimum": true,
+                          "minimum": 0,
+                          "default": 1
+                        }
+                      }
+                    }
+                  },
+                  "startDate": {
+                    "type": "string",
+                    "format": "date"
+                  },
+                  "endDate": {
+                    "type": "string",
+                    "format": "date"
+                  },
+                  "frequency": {
+                    "type": "string",
+                    "default": "1d"
+                  },
+                  "groups": {
+                    "type": "integer",
+                    "minimum": 2,
+                    "maximum": 10
+                  },
+                  "holdingPeriod": {
+                    "type": "integer",
+                    "minimum": 1
+                  },
+                  "trainFraction": {
+                    "type": "number",
+                    "minimum": 0.5,
+                    "maximum": 0.8
+                  },
+                  "falseDiscoveryRate": {
+                    "type": "number",
+                    "minimum": 0.001,
+                    "maximum": 0.5
+                  },
+                  "minimumAbsOosIc": {
+                    "type": "number",
+                    "minimum": 0
+                  },
+                  "commission": {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 1,
+                    "default": 0.0005
+                  },
+                  "slippage": {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 1,
+                    "default": 0.0005
+                  },
+                  "minimumCoverage": {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 1,
+                    "default": 0.5
+                  },
+                  "neutralizeIndustry": {
+                    "type": "boolean"
+                  },
+                  "evaluationMode": {
+                    "type": "string",
+                    "enum": [
+                      "full",
+                      "segmented"
+                    ],
+                    "default": "full"
+                  },
+                  "combine": {
+                    "type": "boolean"
+                  },
+                  "minimumOosObservations": {
+                    "type": "integer",
+                    "minimum": 1
+                  }
+                },
+                "required": [
+                  "universeId",
+                  "factors",
+                  "startDate",
+                  "endDate"
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/agent/v1/research/custom-factors/validate": {
+      "post": {
+        "summary": "Validate a private factor expression",
+        "x-scope-class": "R",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "Success; Agent envelope"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Invalid token"
+          },
+          "403": {
+            "description": "Scope or allowlist denied"
+          },
+          "404": {
+            "description": "Owned resource not found"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "expression": {
+                    "type": "string"
+                  },
+                  "defaultParams": {
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "expression"
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/agent/v1/research/custom-factors": {
+      "post": {
+        "summary": "Save a custom factor",
+        "x-scope-class": "W",
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "maxLength": 120
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success; Agent envelope"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Invalid token"
+          },
+          "403": {
+            "description": "Scope or allowlist denied"
+          },
+          "404": {
+            "description": "Owned resource not found"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "name": {
+                    "type": "string"
+                  },
+                  "expression": {
+                    "type": "string"
+                  },
+                  "description": {
+                    "type": "string"
+                  },
+                  "category": {
+                    "type": "string"
+                  },
+                  "directionHint": {
+                    "type": "string",
+                    "enum": [
+                      "neutral",
+                      "higher_is_bullish",
+                      "lower_is_bullish"
+                    ]
+                  },
+                  "defaultParams": {
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "name",
+                  "expression"
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/agent/v1/research/custom-factors/{factor_id}": {
+      "delete": {
+        "summary": "Archive an owned custom factor",
+        "x-scope-class": "W",
+        "parameters": [
+          {
+            "name": "factor_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "maxLength": 120
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success; Agent envelope"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Invalid token"
+          },
+          "403": {
+            "description": "Scope or allowlist denied"
+          },
+          "404": {
+            "description": "Owned resource not found"
+          }
+        }
+      }
+    },
+    "/api/agent/v1/research/evolution/estimate": {
+      "post": {
+        "summary": "Estimate budget without inference",
+        "x-scope-class": "R",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "Success; Agent envelope"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Invalid token"
+          },
+          "403": {
+            "description": "Scope or allowlist denied"
+          },
+          "404": {
+            "description": "Owned resource not found"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "sourceId": {
+                    "type": "integer",
+                    "minimum": 1
+                  },
+                  "sourceHash": {
+                    "type": "string"
+                  },
+                  "startDate": {
+                    "type": "string",
+                    "format": "date"
+                  },
+                  "endDate": {
+                    "type": "string",
+                    "format": "date"
+                  },
+                  "initialCapital": {
+                    "type": "number",
+                    "exclusiveMinimum": true,
+                    "minimum": 0
+                  },
+                  "commission": {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 1
+                  },
+                  "slippage": {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 1
+                  },
+                  "leverageEnabled": {
+                    "type": "boolean"
+                  },
+                  "leverage": {
+                    "type": "number",
+                    "minimum": 1
+                  },
+                  "parameterSpace": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "required": [
+                        "name"
+                      ],
+                      "properties": {
+                        "name": {
+                          "type": "string"
+                        },
+                        "type": {
+                          "type": "string"
+                        },
+                        "min": {
+                          "type": "number"
+                        },
+                        "max": {
+                          "type": "number"
+                        },
+                        "step": {
+                          "type": "number"
+                        },
+                        "choices": {
+                          "type": "array",
+                          "items": {}
+                        },
+                        "default": {}
+                      }
+                    }
+                  },
+                  "config": {
+                    "type": "object",
+                    "properties": {
+                      "method": {
+                        "type": "string",
+                        "enum": [
+                          "ai",
+                          "random",
+                          "grid",
+                          "tpe"
+                        ],
+                        "default": "tpe"
+                      },
+                      "evaluationMode": {
+                        "type": "string",
+                        "enum": [
+                          "full",
+                          "segmented"
+                        ],
+                        "default": "full"
+                      },
+                      "trials": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 5000,
+                        "description": "Requested candidate budget. Minimum: AI 16, TPE 24, random/grid 1; maximum: grid 5000, other methods 500. Invalid budgets are rejected, not raised silently."
+                      },
+                      "objective": {
+                        "type": "string",
+                        "enum": [
+                          "return",
+                          "drawdown",
+                          "balanced"
+                        ]
+                      },
+                      "trainRatio": {
+                        "type": "number"
+                      },
+                      "blindRatio": {
+                        "type": "number"
+                      },
+                      "embargoBars": {
+                        "type": "integer",
+                        "minimum": 0
+                      },
+                      "seed": {
+                        "type": "integer"
+                      },
+                      "autoPrune": {
+                        "type": "boolean"
+                      },
+                      "monteCarloPaths": {
+                        "type": "integer",
+                        "minimum": 1
+                      },
+                      "blockSize": {
+                        "type": "integer",
+                        "minimum": 1
+                      },
+                      "costMultipliers": {
+                        "type": "array",
+                        "items": {
+                          "type": "number"
+                        }
+                      },
+                      "topCandidates": {
+                        "type": "integer",
+                        "minimum": 1
+                      },
+                      "weights": {
+                        "type": "object"
+                      },
+                      "embargoDays": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "description": "Alternative to embargoBars."
+                      }
+                    },
+                    "additionalProperties": false
+                  },
+                  "goal": {
+                    "type": "string",
+                    "maxLength": 1800
+                  },
+                  "locale": {
+                    "type": "string"
+                  },
+                  "allowAiBilling": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "sourceId",
+                  "startDate",
+                  "endDate"
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/agent/v1/research/evolution": {
+      "post": {
+        "summary": "Queue a source-hash-bound evolution job",
+        "x-scope-class": "B",
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "maxLength": 120
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success; Agent envelope"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Invalid token"
+          },
+          "403": {
+            "description": "Scope or allowlist denied"
+          },
+          "404": {
+            "description": "Owned resource not found"
+          },
+          "202": {
+            "description": "Queued durable job; poll or cancel with jobs API"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "sourceId": {
+                    "type": "integer",
+                    "minimum": 1
+                  },
+                  "sourceHash": {
+                    "type": "string"
+                  },
+                  "startDate": {
+                    "type": "string",
+                    "format": "date"
+                  },
+                  "endDate": {
+                    "type": "string",
+                    "format": "date"
+                  },
+                  "initialCapital": {
+                    "type": "number",
+                    "exclusiveMinimum": true,
+                    "minimum": 0
+                  },
+                  "commission": {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 1
+                  },
+                  "slippage": {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 1
+                  },
+                  "leverageEnabled": {
+                    "type": "boolean"
+                  },
+                  "leverage": {
+                    "type": "number",
+                    "minimum": 1
+                  },
+                  "parameterSpace": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "required": [
+                        "name"
+                      ],
+                      "properties": {
+                        "name": {
+                          "type": "string"
+                        },
+                        "type": {
+                          "type": "string"
+                        },
+                        "min": {
+                          "type": "number"
+                        },
+                        "max": {
+                          "type": "number"
+                        },
+                        "step": {
+                          "type": "number"
+                        },
+                        "choices": {
+                          "type": "array",
+                          "items": {}
+                        },
+                        "default": {}
+                      }
+                    }
+                  },
+                  "config": {
+                    "type": "object",
+                    "properties": {
+                      "method": {
+                        "type": "string",
+                        "enum": [
+                          "ai",
+                          "random",
+                          "grid",
+                          "tpe"
+                        ],
+                        "default": "tpe"
+                      },
+                      "evaluationMode": {
+                        "type": "string",
+                        "enum": [
+                          "full",
+                          "segmented"
+                        ],
+                        "default": "full"
+                      },
+                      "trials": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 5000,
+                        "description": "Requested candidate budget. Minimum: AI 16, TPE 24, random/grid 1; maximum: grid 5000, other methods 500. Invalid budgets are rejected, not raised silently."
+                      },
+                      "objective": {
+                        "type": "string",
+                        "enum": [
+                          "return",
+                          "drawdown",
+                          "balanced"
+                        ]
+                      },
+                      "trainRatio": {
+                        "type": "number"
+                      },
+                      "blindRatio": {
+                        "type": "number"
+                      },
+                      "embargoBars": {
+                        "type": "integer",
+                        "minimum": 0
+                      },
+                      "seed": {
+                        "type": "integer"
+                      },
+                      "autoPrune": {
+                        "type": "boolean"
+                      },
+                      "monteCarloPaths": {
+                        "type": "integer",
+                        "minimum": 1
+                      },
+                      "blockSize": {
+                        "type": "integer",
+                        "minimum": 1
+                      },
+                      "costMultipliers": {
+                        "type": "array",
+                        "items": {
+                          "type": "number"
+                        }
+                      },
+                      "topCandidates": {
+                        "type": "integer",
+                        "minimum": 1
+                      },
+                      "weights": {
+                        "type": "object"
+                      },
+                      "embargoDays": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "description": "Alternative to embargoBars."
+                      }
+                    },
+                    "additionalProperties": false
+                  },
+                  "goal": {
+                    "type": "string",
+                    "maxLength": 1800
+                  },
+                  "locale": {
+                    "type": "string"
+                  },
+                  "allowAiBilling": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "sourceId",
+                  "startDate",
+                  "endDate"
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/agent/v1/backtest/batch": {
+      "post": {
+        "summary": "Submit a bounded explicit-parameter backtest batch",
+        "x-scope-class": "B",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "maxLength": 120
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BacktestBatchRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "Queued"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "402": {
+            "description": "Insufficient credits; no batch charged or queued"
+          },
+          "409": {
+            "description": "Idempotency conflict"
+          },
+          "429": {
+            "description": "Concurrent job limit"
+          },
+          "503": {
+            "description": "Dispatch or billing unavailable"
+          }
+        },
+        "description": "1-20 sequential candidates with shared market data, source, dates and costs. Each is billed as one ordinary backtest. No model calls. Submission and charges are atomic; failed/cancelled batches refund unfinished candidates. Completed candidates retain their charge and saved history. Read the ranking through the returned job ID."
+      }
+    },
+    "/api/agent/v1/backtest/runs/{run_id}/evidence": {
+      "get": {
+        "summary": "Read frozen backtest source, parameters, settings and data provenance",
+        "x-scope-class": "R",
+        "parameters": [
+          {
+            "name": "run_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            }
+          },
+          {
+            "in": "query",
+            "name": "include_source",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success; Agent envelope"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Invalid token"
+          },
+          "403": {
+            "description": "Scope or allowlist denied"
+          },
+          "404": {
+            "description": "Owned resource not found"
+          }
+        },
+        "description": "Source is hash-verified from the saved snapshot. Includes saved parameters, costs, data provenance, executionAssumptions and instrumentRulesSnapshot when available. Legacy runs without a source snapshot return unavailable; current editor code is never substituted."
+      }
+    },
+    "/api/agent/v1/backtest/compare": {
+      "get": {
+        "summary": "Compare metrics and deltas for owned saved backtests",
+        "x-scope-class": "R",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "run_ids",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Comma-separated 2-20 distinct positive IDs"
+          },
+          {
+            "in": "query",
+            "name": "baseline_id",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            }
+          },
+          {
+            "in": "query",
+            "name": "sort_by",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "return",
+                "sharpe",
+                "drawdown"
+              ],
+              "default": "return"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success; Agent envelope"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Invalid token"
+          },
+          "403": {
+            "description": "Scope or allowlist denied"
+          },
+          "404": {
+            "description": "Owned resource not found"
+          }
+        },
+        "description": "2-20 distinct saved run IDs; default baseline is first ID. Returns rankings, metric deltas and differentSettings/unknownSettings/sameMarketData/comparable flags. Comparison includes costs, dates, engine, execution assumptions and instrument-rule snapshots. Missing evidence is unknown, not equal; comparable requires known matching settings and market data. No AI, execution or credits."
       }
     }
   }

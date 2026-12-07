@@ -3,14 +3,12 @@ from __future__ import annotations
 import base64
 import hashlib
 import hmac
-import json
 import time
 import uuid
 from dataclasses import dataclass, field
 from typing import Any, List, Optional
 from urllib.parse import quote, urlencode
 
-import requests
 from app.utils.broker_order_validation import order_number
 
 from .base import (BrokerApiError, BrokerOrderResult, _HttpClient, _number,

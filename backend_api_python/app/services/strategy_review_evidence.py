@@ -56,6 +56,8 @@ def source_context(code, params, version_id=None):
         class RedactStrings(ast.NodeTransformer):
             def visit_Constant(self, node):
                 if isinstance(node.value, (str, bytes)):
+                    if isinstance(node.value, str) and node.value in context["parameters"]:
+                        return node
                     return ast.copy_location(ast.Constant(value="<redacted>"), node)
                 return node
         outline = ast.unparse(RedactStrings().visit(tree))
@@ -302,6 +304,14 @@ def build_evidence(*, metrics, trades, strategy, context, since_ts, now_ts, log_
         "median_close_gap_seconds": median(gaps) if gaps else None,
         "top_5_profit_share": sum(sorted(wins, reverse=True)[:5]) / win_sum if win_sum else None,
         "max_consecutive_losses": metrics.get("max_consecutive_losses", 0),
+        "outcome_basis": "recorded_close_fills_not_round_trips",
+        "missing_close_pnl_count": len(all_closed) - len(closed),
+        "winning_close_count": len(wins), "losing_close_count": len(losses),
+        "flat_close_count": len(pnls) - len(wins) - len(losses),
+        "observed_win_rate": len(wins) / len(pnls) if pnls else None,
+        "average_winning_close": win_sum / len(wins) if wins and cost_usable else None,
+        "average_losing_close_abs": loss_sum / len(losses) if losses and cost_usable else None,
+        "payoff_implied_breakeven_win_rate": 1 / (1 + payoff) if payoff and cost_usable else None,
     }
     config = strategy.get("trading_config") or {}
     holding = holding_evidence(all_trades if all_trades is not None else trades, since_ts, now_ts,

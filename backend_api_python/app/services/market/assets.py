@@ -105,11 +105,40 @@ def get_market_asset(
         )
         rows = cur.fetchall() or []
         cur.close()
+    if not rows and not asset_id and market in {'HKStock','USStock'}:
+        from app.services.market.data_scope import canonical_equity_symbol
+        canonical = canonical_equity_symbol(market,symbol)
+        aliases = {canonical}
+        if market == 'HKStock' and canonical.isdigit():
+            for code in {canonical,str(int(canonical))}:
+                aliases.update({code+'.HK','HK'+code,'HK.'+code})
+        elif market == 'USStock':
+            aliases.add(canonical.replace('.','-'))
+        # Exact IDs and symbols remain stable; aliases never silently merge assets.
+        rows = _get_asset_aliases(market,sorted(aliases),product_type,underlying_market,underlying_symbol)
+        if len(rows)>1:
+            raise AssetResolutionError('market.assetAmbiguous')
     if not rows:
         return None
     if len(rows) > 1 and not product_type and not asset_id:
         raise AssetResolutionError("market.assetAmbiguous")
     return normalize_asset_row(rows[0])
+
+
+def _get_asset_aliases(market, aliases, product_type, underlying_market, underlying_symbol):
+    with get_db_connection() as db:
+        cur = db.cursor()
+        try:
+            placeholders=','.join('?' for _ in aliases)
+            cur.execute(f'''SELECT id,asset_key,market,symbol,name,asset_class,product_type,
+                underlying_market,underlying_symbol,is_active FROM qd_market_assets
+                WHERE is_active=1 AND market=? AND UPPER(symbol) IN ({placeholders})
+                AND (?='' OR product_type=?) AND (?='' OR underlying_market=?)
+                AND (?='' OR UPPER(underlying_symbol)=UPPER(?)) LIMIT 2''',
+                (market,*aliases,product_type,product_type,underlying_market,underlying_market,underlying_symbol,underlying_symbol))
+            return cur.fetchall() or []
+        finally:
+            cur.close()
 
 
 def search_market_assets(*, market: str, keyword: str, limit: int = 20) -> list[dict[str, Any]]:

@@ -1,5 +1,6 @@
 import sys
 import types
+from types import SimpleNamespace
 
 import pandas as pd
 import pytest
@@ -7,6 +8,7 @@ import pytest
 from app.services.fundamental_data import (
     FUNDAMENTAL_FIELDS,
     FundamentalDataService,
+    normalize_stored_observation,
     _availability_date,
     _yfinance_history_symbol,
 )
@@ -66,6 +68,18 @@ def test_sync_current_rejects_empty_provider_result(monkeypatch):
 def test_sync_current_rejects_unsupported_market():
     with pytest.raises(ValueError, match="factor.fundamentalMarketUnsupported"):
         FundamentalDataService().sync_current(market="Crypto", symbol="BTC/USDT")
+
+
+@pytest.mark.parametrize('source,ttm,expected', [
+    ('yfinance_quarterly', None, None),
+    ('yfinance_quarterly', 40, 0.4),
+    ('provider_current', None, 0.4),
+])
+def test_stored_history_roe_requires_complete_annual_income(source, ttm, expected):
+    row = dict(source=source, net_income=10, net_income_ttm=ttm,
+               shareholder_equity=100, return_on_equity=0.4)
+    assert normalize_stored_observation(row)['return_on_equity'] == expected
+    assert row['return_on_equity'] == 0.4
 
 
 def test_sync_history_persists_reported_quarters_with_point_in_time_dates(monkeypatch):
@@ -131,10 +145,18 @@ def test_sync_history_persists_reported_quarters_with_point_in_time_dates(monkey
     assert persisted[2]["net_income_ttm"] is None
     assert persisted[3]["net_income_ttm"] == 46
     assert persisted[4]["net_income_ttm"] == 50
+    assert all(row["return_on_equity"] is None for row in persisted[:3])
+    assert persisted[-1]["return_on_equity"] == pytest.approx(50 / 240)
     assert persisted[-1]["pe_ratio"] == pytest.approx(14)
     assert persisted[-1]["pb_ratio"] == pytest.approx(700 / 240)
     assert set(FUNDAMENTAL_FIELDS).issubset(persisted[-1])
     assert persisted[-1]["metadata"]["pointInTime"] is True
+    facts = persisted[-1]["metadata"]["providerStatements"]
+    assert facts["periodEnd"] == "2026-03-31"
+    assert facts["frequency"] == "quarterly"
+    assert facts["income_statement"]["Total Revenue"] == 140
+    assert facts["balance_sheet"]["Ordinary Shares Number"] == 50
+    assert facts["cash_flow"]["Free Cash Flow"] == 12
 
 
 def test_sync_history_uses_safe_fallback_when_earnings_calendar_is_unavailable(monkeypatch):
@@ -172,6 +194,38 @@ def test_recent_report_without_calendar_uses_observation_date():
     available_at, source = _availability_date(pd.Timestamp.today().normalize() - pd.Timedelta(days=10), [])
     assert available_at == pd.Timestamp.today().date()
     assert source == "observed_at_sync"
+
+
+@pytest.mark.parametrize("dates", [
+    ["2024-06-30", "2024-12-31", "2025-06-30", "2025-12-31"],
+    ["2024-03-31", "2024-06-30", "2024-12-31", "2025-03-31"],
+])
+def test_history_does_not_annualize_incomplete_or_nonquarterly_income(monkeypatch, dates):
+    periods = pd.to_datetime(dates)
+
+    class FakeTicker:
+        quarterly_income_stmt = pd.DataFrame([[10] * 4], index=["Net Income"], columns=periods)
+        quarterly_balance_sheet = pd.DataFrame([[100] * 4], index=["Stockholders Equity"], columns=periods)
+        quarterly_cash_flow = pd.DataFrame()
+
+        @staticmethod
+        def get_earnings_dates(**kwargs):
+            return pd.DataFrame()
+
+        @staticmethod
+        def history(**kwargs):
+            return pd.DataFrame()
+
+    monkeypatch.setitem(sys.modules, "yfinance", SimpleNamespace(Ticker=lambda _: FakeTicker()))
+    persisted = []
+    service = FundamentalDataService()
+    monkeypatch.setattr(service, "upsert", persisted.append)
+    service.sync_history(market="HKStock", symbol="00700")
+
+    assert len(persisted) == 4
+    assert all(row["net_income"] == 10 for row in persisted)
+    assert all(row["net_income_ttm"] is None for row in persisted)
+    assert all(row["return_on_equity"] is None for row in persisted)
 
 
 @pytest.mark.parametrize(

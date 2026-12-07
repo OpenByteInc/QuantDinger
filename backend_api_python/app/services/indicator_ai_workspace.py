@@ -231,6 +231,7 @@ def _load_messages(cur, thread_id: int, limit: int) -> list[dict]:
     for raw in reversed(cur.fetchall() or []):
         item = _row(raw)
         item["metadata"] = _json_loads(item.pop("metadata_json", None), {}) or {}
+        item['ai_usage'] = item['metadata'].get('ai_usage')
         messages.append(item)
     return messages
 
@@ -355,6 +356,8 @@ def complete_discussion_turn(
     indicator_id = int(workspace["indicator"]["id"])
     clean_answer = str(answer or "").strip()[:24000]
     metadata = {"intent": "discussion", "creates_candidate": False}
+    from app.services.ai_token_meter import current_receipt
+    metadata['ai_usage'] = current_receipt()
     with get_db_connection() as db:
         cur = db.cursor()
         ensure_tables(cur)
@@ -404,6 +407,8 @@ def complete_turn(
         "validation_success": bool(validation.get("success")),
         "hint_count": len(validation.get("hints") or []),
     }
+    from app.services.ai_token_meter import current_receipt
+    summary['ai_usage'] = current_receipt()
     with get_db_connection() as db:
         cur = db.cursor()
         ensure_tables(cur)

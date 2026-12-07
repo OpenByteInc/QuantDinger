@@ -73,7 +73,8 @@ def add_watchlist_item(
     try:
         asset = get_market_asset(asset_id=int(asset_id))
     except AssetResolutionError as exc:
-        return False, str(exc)
+        from app.utils.public_errors import public_error_message
+        return False, public_error_message(exc, {"market.assetAmbiguous", "market.assetNotFound"}, "market.assetNotFound")
     if not asset:
         return False, "market.assetNotFound"
     if asset.get('market') == 'Futures':

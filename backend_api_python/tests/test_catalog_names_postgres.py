@@ -47,6 +47,9 @@ def catalog(monkeypatch):
             cur.execute("""INSERT INTO qd_market_symbols (market, symbol, name, exchange, currency, board_lot, rules_as_of)
                 VALUES ('HKStock', '00700', '腾讯控股', 'HKEX', 'HKD', 100, CURRENT_DATE)""")
             cur.execute(migration)
+            cur.execute('''CREATE TEMP TABLE qd_asset_name_observations (
+                asset_id bigint,source text,name text,locale text,
+                observed_at timestamptz DEFAULT NOW(),PRIMARY KEY(asset_id,source,locale,name))''')
         raw.commit()
         wrapped = SimpleNamespace(cursor=lambda: PostgresCursor(raw.cursor()), commit=raw.commit)
 

@@ -5,7 +5,6 @@ from __future__ import annotations
 import os
 import json
 import re
-import time
 from typing import Any
 
 from flask import g, jsonify, request
@@ -56,6 +55,7 @@ from app.services.strategy_runtime.health import load_runtime_health
 from app.services.strategy_v2 import inspect_strategy_v2
 from app.utils.auth import login_required
 from app.utils.logger import get_logger
+from app.utils.public_errors import public_strategy_error
 
 
 logger = get_logger(__name__)
@@ -211,7 +211,7 @@ def create_strategy():
         return _ok({"id": strategy_id}, "strategyV2.created")
     except Exception as exc:
         logger.warning("strategy create failed: %s", exc)
-        return _error(str(exc))
+        return _error(public_strategy_error(exc))
 
 
 @strategy_blp.route("/strategies/<int:strategy_id>", methods=["PUT"])
@@ -228,7 +228,7 @@ def update_strategy(strategy_id: int):
         return _ok({"id": strategy_id}, "strategyV2.updated")
     except Exception as exc:
         logger.warning("strategy update failed: %s", exc)
-        return _error(str(exc))
+        return _error(public_strategy_error(exc))
 
 
 @strategy_blp.route("/strategies/<int:strategy_id>", methods=["DELETE"])
@@ -244,7 +244,7 @@ def delete_strategy(strategy_id: int):
         if not get_strategy_service().delete_strategy(strategy_id, user_id=int(g.user_id)):
             return _error("strategyV2.strategyNotFound", 404)
     except StrategyDeleteBlocked as exc:
-        return _error(str(exc), 409)
+        return _error(public_strategy_error(exc), 409)
     return _ok({"id": strategy_id}, "strategyV2.deleted")
 
 
@@ -277,10 +277,10 @@ def start_strategy(strategy_id: int):
         if running:
             return _ok({"id": strategy_id, "status": "running"}, "strategyV2.started")
         service.update_strategy_status(strategy_id, "stopped", user_id=int(g.user_id))
-        return _error(detail or "strategyV2.startFailed", 409)
+        return _error(public_strategy_error(detail, "strategyV2.startFailed"), 409)
     service.update_strategy_status(strategy_id, "stopped", user_id=int(g.user_id))
     detail = str(getattr(executor, "_last_start_failure", "") or "")
-    return _error(detail or "strategyV2.startFailed", 409)
+    return _error(public_strategy_error(detail, "strategyV2.startFailed"), 409)
 
 
 @strategy_blp.route("/strategies/<int:strategy_id>/stop", methods=["POST"])
@@ -360,7 +360,7 @@ def verify_strategy():
             "marketplace_contract": derive_strategy_contract(code, source="draft_verification"),
         })
     except Exception as exc:
-        return _error("strategyV2.contractInvalid", data={"valid": False, "error": str(exc)})
+        return _error("strategyV2.contractInvalid", data={"valid": False, "error": public_strategy_error(exc)})
 
 
 @strategy_blp.route("/strategies/generate", methods=["POST"])
@@ -371,7 +371,6 @@ def generate_strategy():
     if not prompt:
         return _error("strategyV2.promptRequired")
     try:
-        from app.services.billing_service import get_billing_service
         from app.services.llm import LLMService
 
         llm = LLMService()
@@ -400,13 +399,6 @@ def generate_strategy():
         full_system_prompt = system_prompt
         if use_patch_response:
             system_prompt = f"{full_system_prompt}\n\n{CODE_EDIT_SYSTEM_SUFFIX}"
-        accepted, message = get_billing_service().check_and_consume(
-            user_id=int(g.user_id),
-            feature="ai_code_gen",
-            reference_id=f"strategy_generate_{int(g.user_id)}_{int(time.time())}",
-        )
-        if not accepted:
-            return _error(message or "strategyV2.insufficientCredits", 402)
         content = llm.call_llm_api(
             messages=[
                 {"role": "system", "content": system_prompt},
@@ -442,7 +434,7 @@ def generate_strategy():
                 edit_plan = {
                     "executor": "model_full_fallback",
                     "operation": "generate_candidate",
-                    "patch_error": str(exc),
+                    "patch_error": public_strategy_error(exc),
                 }
         else:
             code = _strip_code_fence(str(content or ""))
@@ -480,14 +472,12 @@ def generate_strategy():
         })
     except Exception as exc:
         logger.warning("strategy generation failed: %s", exc)
-        return _error("strategyV2.generationInvalid", data={"error": str(exc)})
+        return _error("strategyV2.generationInvalid", data={"error": public_strategy_error(exc)})
 
 
 def _strip_code_fence(value: str) -> str:
-    text = str(value or "").strip()
-    text = re.sub(r"^```(?:python)?\s*", "", text, flags=re.IGNORECASE)
-    text = re.sub(r"\s*```$", "", text)
-    return text.strip()
+    from app.utils.model_text import strip_code_fence
+    return strip_code_fence(value, 'python')
 
 
 def _compile_or_repair_generated_strategy(
@@ -558,34 +548,6 @@ def _compile_or_repair_generated_strategy(
     raise RuntimeError("strategyV2.generationRepairExhausted")
 
 
-def _strategy_ai_billing_feature(intent: str) -> str:
-    """Match the indicator IDE tariff: chat is cheap, code changes use code-gen."""
-    return "ai_copilot_chat" if str(intent or "").strip().lower() == "discussion" else "ai_code_gen"
-
-
-def _consume_strategy_ai_credit(user_id: int, reference: str, feature: str):
-    from app.services.billing_service import get_billing_service
-
-    return get_billing_service().check_and_consume(
-        user_id=int(user_id),
-        feature=feature,
-        reference_id=reference,
-    )
-
-
-def _strategy_ai_billing_meta(user_id: int, feature: str, consume_status: str) -> dict:
-    """Return enough billing state for the header balance to refresh immediately."""
-    from app.services.billing_service import get_billing_service
-
-    billing = get_billing_service()
-    charged = billing.get_feature_cost(feature) if consume_status == "consumed" else 0
-    return {
-        "feature": feature,
-        "credits_charged": int(charged or 0),
-        "remaining_credits": float(billing.get_user_credits(int(user_id))),
-    }
-
-
 @strategy_blp.route("/strategies/ai-workspace/<int:source_id>", methods=["GET"])
 @login_required
 def get_strategy_workspace(source_id: int):
@@ -593,14 +555,14 @@ def get_strategy_workspace(source_id: int):
         asset_type = request.args.get("assetType") or request.args.get("asset_type")
         return _ok(get_strategy_ai_workspace(g.user_id, source_id, asset_type))
     except LookupError as exc:
-        return _error(str(exc), 404)
+        return _error(public_strategy_error(exc), 404)
     except PermissionError as exc:
-        return _error(str(exc), 403)
+        return _error(public_strategy_error(exc), 403)
     except ValueError as exc:
-        return _error(str(exc), 400)
+        return _error(public_strategy_error(exc), 400)
     except Exception as exc:
         logger.error("get strategy AI workspace failed: %s", exc, exc_info=True)
-        return _error(str(exc), 500)
+        return _error(public_strategy_error(exc), 500)
 
 
 @strategy_blp.route("/strategies/ai-workspace/<int:source_id>", methods=["DELETE"])
@@ -610,14 +572,14 @@ def delete_strategy_workspace(source_id: int):
         asset_type = request.args.get("assetType") or request.args.get("asset_type")
         return _ok(clear_strategy_ai_workspace(g.user_id, source_id, asset_type))
     except LookupError as exc:
-        return _error(str(exc), 404)
+        return _error(public_strategy_error(exc), 404)
     except PermissionError as exc:
-        return _error(str(exc), 403)
+        return _error(public_strategy_error(exc), 403)
     except ValueError as exc:
-        return _error(str(exc), 400)
+        return _error(public_strategy_error(exc), 400)
     except Exception as exc:
         logger.error("clear strategy AI workspace failed: %s", exc, exc_info=True)
-        return _error(str(exc), 500)
+        return _error(public_strategy_error(exc), 500)
 
 
 @strategy_blp.route("/strategies/ai-workspace/changes/<int:change_id>/status", methods=["POST"])
@@ -627,14 +589,14 @@ def update_strategy_workspace_change(change_id: int):
         status = str((request.get_json() or {}).get("status") or "").strip().lower()
         return _ok(set_strategy_ai_change_status(g.user_id, change_id, status))
     except LookupError as exc:
-        return _error(str(exc), 404)
+        return _error(public_strategy_error(exc), 404)
     except PermissionError as exc:
-        return _error(str(exc), 403)
+        return _error(public_strategy_error(exc), 403)
     except ValueError as exc:
-        return _error(str(exc), 400)
+        return _error(public_strategy_error(exc), 400)
     except Exception as exc:
         logger.error("update strategy AI candidate failed: %s", exc, exc_info=True)
-        return _error(str(exc), 500)
+        return _error(public_strategy_error(exc), 500)
 
 
 @strategy_blp.route("/strategies/ai-workspace/turn", methods=["POST"])
@@ -680,15 +642,7 @@ def run_strategy_workspace_turn():
             intent_decision.get("source"),
             float(intent_decision.get("confidence") or 0.0),
         )
-        billing_feature = _strategy_ai_billing_feature(intent)
-        accepted, message = _consume_strategy_ai_credit(
-            user_id,
-            f"strategy_ai_turn_{user_id}_{source_id}_{int(time.time())}",
-            billing_feature,
-        )
-        if not accepted:
-            return _error(message or "strategyV2.insufficientCredits", 402)
-        billing_meta = _strategy_ai_billing_meta(user_id, billing_feature, message)
+        billing_meta = {"unit": "million_tokens"}
 
         workspace = None
         if source_id:
@@ -836,7 +790,7 @@ def run_strategy_workspace_turn():
                     edit_plan = {
                         "executor": "model_full_fallback",
                         "operation": "generate_candidate",
-                        "patch_error": str(exc),
+                        "patch_error": public_strategy_error(exc),
                     }
             else:
                 candidate_code = _strip_code_fence(str(generated or ""))
@@ -901,11 +855,11 @@ def run_strategy_workspace_turn():
             **billing_meta,
         })
     except LookupError as exc:
-        return _error(str(exc), 404)
+        return _error(public_strategy_error(exc), 404)
     except PermissionError as exc:
-        return _error(str(exc), 403)
+        return _error(public_strategy_error(exc), 403)
     except ValueError as exc:
-        return _error("strategyV2.generationInvalid", data={"error": str(exc)})
+        return _error("strategyV2.generationInvalid", data={"error": public_strategy_error(exc)})
     except Exception as exc:
         logger.warning("strategy AI workspace turn failed: %s", exc, exc_info=True)
-        return _error("strategyV2.generationInvalid", data={"error": str(exc)})
+        return _error("strategyV2.generationInvalid", data={"error": public_strategy_error(exc)})

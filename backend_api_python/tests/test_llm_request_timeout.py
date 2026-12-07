@@ -1,6 +1,15 @@
 import json
 
 import pytest
+
+
+@pytest.fixture(autouse=True)
+def empty_ai_catalog(monkeypatch):
+    from app.services import ai_token_catalog
+    from app.services import ai_token_meter
+    monkeypatch.setattr(ai_token_meter, 'runtime_catalog', lambda: None)
+    monkeypatch.setattr(ai_token_catalog, 'load_catalog', lambda: {'channels': [], 'selected_channel': ''})
+
 import requests
 
 from app.routes import ai_chat
@@ -72,7 +81,7 @@ def test_alternative_provider_retains_timeout_cap(monkeypatch, failure):
     assert attempts == [20, 20]
 
 
-def test_intent_timeout_uses_existing_fallback_and_keeps_context(monkeypatch):
+def test_intent_timeout_fails_closed_and_keeps_request_context(monkeypatch):
     service = LLMService()
     captured = []
 
@@ -83,10 +92,8 @@ def test_intent_timeout_uses_existing_fallback_and_keeps_context(monkeypatch):
     monkeypatch.setattr(service, "call_llm_api", call)
     monkeypatch.setattr(ai_chat, "LLMService", lambda: service)
     context = {"symbol": "BTC/USDT", "market": "Crypto", "timeframe": "1h"}
-    expected = ai_chat._fallback_agent_intent("Analyze BTC trend", False, context, "en-US")
-    actual = ai_chat._classify_agent_intent("Analyze BTC trend", [], context, "en-US")
-    assert actual["intent"] == expected["intent"]
-    assert actual["workflow"] == expected["workflow"]
-    assert "intent request timed out" in actual["error"]
+    with pytest.raises(ai_chat.AgentRoutingUnavailable, match="researchTask.routingUnavailable"):
+        ai_chat._classify_agent_intent("Analyze BTC trend", [], context, "en-US")
+    assert len(captured) == 1
     assert captured[0][1]["timeout_seconds"] == 20
     assert captured[0][0]["selected_context"]["symbol"] == "BTC/USDT"

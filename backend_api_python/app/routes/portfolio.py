@@ -623,12 +623,12 @@ def run_monitor_now(monitor_id):
         else:
             # Sync mode: Wait for completion (may timeout)
             result = run_single_monitor(monitor_id, override_language=language, user_id=user_id)
-            return jsonify({'code': 1, 'msg': 'success', 'data': result})
+            public_result = {key: value for key, value in result.items() if key != '_meta'}
+            return jsonify({'code': 1, 'msg': 'success', 'data': public_result})
             
-    except Exception as e:
-        logger.error(f"run_monitor_now failed: {str(e)}")
-        logger.error(traceback.format_exc())
-        return jsonify({'code': 0, 'msg': str(e), 'data': None}), 500
+    except Exception:
+        logger.exception("Manual portfolio monitor execution failed")
+        return jsonify({'code': 0, 'msg': 'monitor_execution_failed', 'data': None}), 500
 
 
 # ==================== Alerts CRUD ====================

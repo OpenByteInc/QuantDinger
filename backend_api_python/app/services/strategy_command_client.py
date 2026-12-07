@@ -118,7 +118,7 @@ class StrategyCommandClient:
                 "status": "running",
                 "close_requested": bool(close_positions),
                 "close_orders_queued": 0,
-                "close_errors": [str(exc)],
+                "close_errors": ["strategyV2.stopFailed"],
             }
 
     def get_command_status(self, strategy_id: int, command_id: int) -> dict | None:

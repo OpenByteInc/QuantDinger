@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 import json
-from uuid import uuid4
+from app.services.ai_token_pricing import MeteringError
 
-from app.services.custom_factors import CustomFactorError, analyze_custom_factor
+from app.services.custom_factors import CustomFactorError, analyze_custom_factor, _RAW_FIELDS
 from app.services.factors import list_factor_catalog
 from app.utils.logger import get_logger
 
@@ -50,9 +50,8 @@ Never claim profitability, verified market data, or a completed backtest.
 Contract:
 - One expression, <=2000 characters and <=120 AST nodes. No statements, assignments,
   imports, loops, attributes, indexing, files, networking, arrays, orders or drawing.
-- Raw latest-bar scalar fields: open, high, low, close, volume, amount, market_cap,
-  net_income, shareholder_equity, revenue_growth, total_debt, free_cash_flow,
-  pe_ratio, pb_ratio, return_on_equity, debt_to_equity. Fundamentals need point-in-time data.
+- Raw latest-bar scalar fields: """ + ", ".join(sorted(_RAW_FIELDS)) + """.
+  Fundamentals need point-in-time data.
 - Operators: + - * / % **, comparisons, and/or/not, a if condition else b.
 - Helpers: abs(x), min(a,b,...), max(a,b,...), log(x), log1p(x), sqrt(x), clip(x,low,high).
 - History is accessible ONLY through registered factors. No close[1], pandas or rolling().
@@ -130,27 +129,14 @@ def generate_factor_candidate(user_id: int, payload: dict, *, llm=None, billing=
     locale = locale if isinstance(locale, str) and locale in LANGUAGES else "en-US"
     if llm is None:
         from app.services.llm import LLMService
-        llm = LLMService()
+        llm = LLMService(billing_user_id=user_id)
     if not llm.is_configured():
         raise FactorGenerationError("factor.aiNotConfigured", 503)
     system_prompt = build_factor_prompt()
     if billing is None:
         from app.services.billing_service import get_billing_service
         billing = get_billing_service()
-    cost = int(billing.get_feature_cost(FEATURE) or 0)
-    accepted, status = billing.check_and_consume(
-        user_id=int(user_id), feature=FEATURE,
-        reference_id=f"factor_generate_{user_id}_{uuid4().hex}",
-    )
-    if not accepted:
-        if str(status).startswith("insufficient_credits:"):
-            raise FactorGenerationError("factor.aiInsufficientCredits", 402)
-        raise FactorGenerationError("factor.aiBillingUnavailable", 503)
-    billing_meta = {"feature": FEATURE, "credits_charged": cost if status == "consumed" else 0}
-    try:
-        billing_meta["remaining_credits"] = float(billing.get_user_credits(int(user_id)))
-    except Exception:
-        logger.warning("factor generation balance refresh unavailable")
+    billing_meta = {"feature": FEATURE, "unit": "million_tokens"}
     messages = [
         {"role": "system", "content": system_prompt},
         {"role": "user", "content": json.dumps({"locale": locale, "idea": prompt.strip()}, ensure_ascii=False)},
@@ -173,10 +159,18 @@ def generate_factor_candidate(user_id: int, payload: dict, *, llm=None, billing=
                     {"role": "assistant", "content": str(content or "")[:24000]},
                     {"role": "user", "content": "Repair the JSON candidate without changing the idea. Contract validation failed: " + exc.code},
                 ])
+    except MeteringError as exc:
+        code = 'factor.aiInsufficientCredits' if str(exc) == 'insufficient_credits' else 'factor.aiBillingUnavailable'
+        raise FactorGenerationError(code, 402 if str(exc) == 'insufficient_credits' else 503, {"billing": billing_meta}) from exc
     except FactorGenerationError as exc:
         exc.data = {"billing": billing_meta}
         raise
     except Exception as exc:
         logger.warning("factor AI generation failed: %s", type(exc).__name__)
         raise FactorGenerationError("factor.aiFailed", 502, {"billing": billing_meta}) from exc
+    finally:
+        try:
+            billing_meta["remaining_credits"] = float(billing.get_user_credits(int(user_id)))
+        except Exception:
+            logger.warning("factor generation balance refresh unavailable")
     raise FactorGenerationError("factor.aiInvalid", data={"billing": billing_meta})

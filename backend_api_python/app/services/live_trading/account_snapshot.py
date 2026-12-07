@@ -38,10 +38,7 @@ def _user_facing_exchange_error(exc: Exception, *, context: str) -> str:
         return f"{context}：交易所鉴权失败，请更新 API Key / Secret / Passphrase"
     if "418" in msg or "rate limit" in low or "too many requests" in low:
         return f"{context}：请求过于频繁，请稍后再试"
-    short = msg.replace("\n", " ").strip()
-    if len(short) > 160:
-        short = short[:160] + "…"
-    return f"{context}：{short}" if short else f"{context}：拉取失败"
+    return f"{context}：拉取失败"
 
 
 def _error_fingerprint(line: str) -> str:
@@ -685,11 +682,11 @@ def _fetch_alpaca_snapshot(exchange_config: Dict[str, Any], errors: List[str]) -
     return [], positions, orders
 
 
-def _fetch_equity_broker_snapshot(exchange_config, errors):
+def _fetch_equity_broker_snapshot(exchange_config, errors, *, user_id=None):
     from app.services.live_trading.broker_snapshot import broker_position_maps
     positions, orders = [], []
     try:
-        client = create_client(exchange_config, market_type="spot")
+        client = create_client(exchange_config, market_type="spot", user_id=user_id)
         if getattr(client, "is_futures", False):
             raise ValueError("Futures require the dedicated account endpoint")
     except Exception:
@@ -773,7 +770,7 @@ def fetch_account_snapshot(*, user_id: int, credential_id: int) -> Dict[str, Any
         spot_all.extend(st)
         orders_all.extend(od)
     elif exchange_id in {"tiger", "webull", "forthright", "ibkr"}:
-        sp, st, od = _fetch_equity_broker_snapshot(exchange_config, errors)
+        sp, st, od = _fetch_equity_broker_snapshot(exchange_config, errors, user_id=int(user_id))
         swap_all.extend(sp)
         spot_all.extend(st)
         orders_all.extend(od)

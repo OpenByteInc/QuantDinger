@@ -58,11 +58,11 @@ def build_exchange_config(
     return base
 
 
-def create_exchange_client(exchange_config: Dict[str, Any], market_type: str = "swap"):
+def create_exchange_client(exchange_config: Dict[str, Any], market_type: str = "swap", *, user_id: int | None = None):
     """Create an exchange client from config."""
     from app.services.live_trading.factory import create_client
 
-    client = create_client(exchange_config, market_type=market_type)
+    client = create_client(exchange_config, market_type=market_type, user_id=user_id)
     from flask import g, has_request_context
     if has_request_context():
         session = getattr(g, "quick_trade_session", None)

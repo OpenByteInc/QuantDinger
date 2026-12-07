@@ -155,6 +155,10 @@ def create_app(config_name='default', *, register_http_routes: bool = True):
         from app.routes import register_routes
 
         register_routes(app)
+        from app.services.ai_usage_receipt import init_ai_usage_receipts
+        init_ai_usage_receipts(app)
+        from app.services.ai_model_selection import init_ai_model_selection
+        init_ai_model_selection(app)
     run_startup_hooks(app)
 
     return app

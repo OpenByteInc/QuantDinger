@@ -3,7 +3,6 @@ from __future__ import annotations
 import json
 from datetime import datetime, timezone
 from contextlib import nullcontext
-from typing import Any, Dict
 
 from flask import g, jsonify, request
 
@@ -502,7 +501,8 @@ def positions(broker: str):
         client, error = _connected_client(broker)
         if error:
             return error
-        return jsonify({"success": True, "data": client.get_positions()})
+        from app.services.market.record_names import enrich_broker_position_names
+        return jsonify({"success": True, "data": enrich_broker_position_names(client.get_positions(), broker)})
     except Exception as exc:
         logger.warning("%s positions request failed: %s", broker, type(exc).__name__)
         return jsonify({"success": False, "error": "brokerAccounts.snapshotPositionsFailed"}), 500

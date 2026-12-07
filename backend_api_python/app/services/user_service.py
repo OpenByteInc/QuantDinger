@@ -4,13 +4,25 @@ User Service - Multi-user management
 Handles user CRUD operations, password hashing, and role management.
 """
 import hashlib
+import hmac
 import re
 import os
+from contextlib import contextmanager
 from typing import Optional, Dict, Any, List
 from app.utils.db import get_db_connection
 from app.utils.logger import get_logger
 
 logger = get_logger(__name__)
+
+
+@contextmanager
+def _password_write_connection():
+    """Redact database row details before the connection layer logs errors."""
+    with get_db_connection() as db:
+        try:
+            yield db
+        except Exception as exc:
+            raise RuntimeError(f"Password storage failed ({type(exc).__name__})") from None
 
 # IANA timezone id subset check (e.g. Asia/Shanghai, America/New_York)
 _TIMEZONE_ID_RE = re.compile(r'^[A-Za-z0-9_/+\-.]+$')
@@ -22,39 +34,61 @@ try:
     HAS_BCRYPT = True
 except ImportError:
     HAS_BCRYPT = False
-    logger.warning("bcrypt not installed. Using SHA256 for password hashing (less secure).")
+    logger.warning("bcrypt not installed. Using PBKDF2-SHA256 for password hashing.")
 
 
 _DEFAULT_WATCHLIST = [
     ("Crypto", "BTC/USDT", "Bitcoin"),
     ("Crypto", "ETH/USDT", "Ethereum"),
     ("Crypto", "SOL/USDT", "Solana"),
+    ("Crypto", "BNB/USDT", "BNB"),
     ("USStock", "AAPL", "Apple"),
     ("USStock", "NVDA", "NVIDIA"),
     ("USStock", "TSLA", "Tesla"),
     ("USStock", "MSFT", "Microsoft"),
+    ("USStock", "AMZN", "Amazon"),
+    ("USStock", "SPY", "SPDR S&P 500 ETF Trust"),
+    ("USStock", "QQQ", "Invesco QQQ Trust"),
+    ("HKStock", "00700", "Tencent"),
+    ("HKStock", "09988", "Alibaba"),
+    ("HKStock", "03690", "Meituan"),
+    ("HKStock", "01810", "Xiaomi"),
+    ("CNStock", "600519", "Kweichow Moutai"),
+    ("CNStock", "600036", "China Merchants Bank"),
+    ("CNStock", "300750", "CATL"),
+    ("Forex", "EURUSD", "Euro / US Dollar"),
+    ("Forex", "USDJPY", "US Dollar / Japanese Yen"),
+    ("Forex", "XAUUSD", "Gold / US Dollar"),
 ]
 
 
 def _seed_default_watchlist(db, user_id: int):
     """Insert a starter watchlist for brand-new users (FTUE)."""
     cur = db.cursor()
-    for market, symbol, _name in _DEFAULT_WATCHLIST:
-        cur.execute(
-            """
-            INSERT INTO qd_watchlist (user_id, asset_id, created_at, updated_at)
-            SELECT ?, a.id, NOW(), NOW()
-            FROM qd_market_assets a
-            WHERE a.market = ? AND UPPER(a.symbol) = UPPER(?) AND a.is_active = 1
-            ORDER BY CASE WHEN a.product_type = 'crypto' THEN 0 ELSE 1 END, a.id
-            LIMIT 1
-            ON CONFLICT (user_id, asset_id) DO NOTHING
-            """,
-            (user_id, market, symbol),
-        )
-    db.commit()
-    cur.close()
-    logger.info(f"Seeded {len(_DEFAULT_WATCHLIST)} default watchlist items for user {user_id}")
+    inserted = 0
+    try:
+        for market, symbol, _name in _DEFAULT_WATCHLIST:
+            cur.execute(
+                """
+                INSERT INTO qd_watchlist (user_id, asset_id, created_at, updated_at)
+                SELECT ?, a.id, NOW(), NOW()
+                FROM qd_market_assets a
+                WHERE a.market = ? AND UPPER(a.symbol) = UPPER(?) AND a.is_active = 1
+                  AND (a.market <> 'Crypto' OR a.product_type = 'crypto')
+                ORDER BY CASE WHEN a.product_type = 'crypto' THEN 0 ELSE 1 END, a.id
+                LIMIT 1
+                ON CONFLICT (user_id, asset_id) DO NOTHING
+                """,
+                (user_id, market, symbol),
+            )
+            inserted += max(0, cur.rowcount)
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
+    finally:
+        cur.close()
+    logger.info(f"Seeded {inserted} default watchlist items for user {user_id}")
 
 
 class UserService:
@@ -99,7 +133,7 @@ class UserService:
         """Record that the user has set a non-initial password."""
         self.ensure_password_changed_column()
         try:
-            with get_db_connection() as db:
+            with _password_write_connection() as db:
                 cur = db.cursor()
                 cur.execute(
                     """
@@ -425,7 +459,7 @@ class UserService:
             return {'synced': True, 'user_id': admin_id, 'email': email}
         except Exception as e:
             logger.warning(f"sync_admin_email_from_config failed: {e}")
-            return {'synced': False, 'reason': 'error', 'message': str(e)}
+            return {'synced': False, 'reason': 'error'}
 
     def get_first_user_id(self) -> Optional[int]:
         """Return the lowest user id (bootstrap / first account created on install)."""
@@ -483,38 +517,62 @@ class UserService:
             logger.warning(f"must_change_initial_password failed for user {user_id}: {e}")
             return False
 
+    @staticmethod
+    def _password_bytes(password: str) -> bytes:
+        if not isinstance(password, str) or len(password) > 1024:
+            raise ValueError("Invalid password")
+        try:
+            return password.encode('utf-8')
+        except UnicodeError:
+            raise ValueError("Invalid password") from None
+
     def hash_password(self, password: str) -> str:
-        """Hash password using bcrypt (preferred) or SHA256 (fallback)"""
-        if HAS_BCRYPT:
+        """Hash passwords using bcrypt or a computationally expensive PBKDF2 fallback."""
+        encoded = self._password_bytes(password)
+        if len(password) < 6:
+            raise ValueError("Password must be at least 6 characters")
+        if HAS_BCRYPT and len(encoded) <= 72:
             salt = bcrypt.gensalt(rounds=12)
-            return bcrypt.hashpw(password.encode('utf-8'), salt).decode('utf-8')
+            return bcrypt.hashpw(encoded, salt).decode('utf-8')
         else:
-            # Fallback to SHA256 with salt
             salt = os.urandom(16).hex()
-            hashed = hashlib.sha256((password + salt).encode('utf-8')).hexdigest()
-            return f"sha256${salt}${hashed}"
+            hashed = hashlib.pbkdf2_hmac('sha256', encoded, salt.encode('ascii'), 600_000).hex()
+            return f"pbkdf2_sha256$600000${salt}${hashed}"
     
     def verify_password(self, password: str, password_hash: str) -> bool:
         """Verify password against hash"""
-        if password_hash.startswith('$2b$') or password_hash.startswith('$2a$'):
+        if not isinstance(password_hash, str):
+            return False
+        try:
+            encoded = self._password_bytes(password)
+        except ValueError:
+            return False
+        if password_hash.startswith(('$2b$', '$2a$')):
             # bcrypt hash
-            if HAS_BCRYPT:
+            if HAS_BCRYPT and len(encoded) <= 72:
                 try:
-                    return bcrypt.checkpw(password.encode('utf-8'), password_hash.encode('utf-8'))
+                    return bcrypt.checkpw(encoded, password_hash.encode('utf-8'))
                 except Exception:
                     return False
             return False
-        elif password_hash.startswith('sha256$'):
-            # SHA256 fallback hash
-            parts = password_hash.split('$')
-            if len(parts) != 3:
-                return False
-            salt = parts[1]
-            stored_hash = parts[2]
-            computed = hashlib.sha256((password + salt).encode('utf-8')).hexdigest()
-            return computed == stored_hash
+        elif password_hash.startswith('pbkdf2_sha256$'):
+            return self._verify_pbkdf2_password(encoded, password_hash)
         return False
-    
+
+    @staticmethod
+    def _verify_pbkdf2_password(encoded: bytes, password_hash: str) -> bool:
+        try:
+            _, rounds, salt, stored_hash = password_hash.split('$')
+            rounds = int(rounds)
+            if not 600_000 <= rounds <= 2_000_000:
+                return False
+            if not re.fullmatch(r'[0-9a-f]{32}', salt) or not re.fullmatch(r'[0-9a-f]{64}', stored_hash):
+                return False
+            computed = hashlib.pbkdf2_hmac('sha256', encoded, salt.encode('ascii'), rounds).hex()
+            return hmac.compare_digest(computed, stored_hash)
+        except ValueError:
+            return False
+
     def get_user_by_id(self, user_id: int) -> Optional[Dict[str, Any]]:
         """Get user by ID"""
         try:
@@ -797,9 +855,8 @@ class UserService:
         if len(username) < 3 or len(username) > 50:
             raise ValueError("Username must be 3-50 characters")
         
-        # Password validation only if provided
-        if password and len(password) < 6:
-            raise ValueError("Password must be at least 6 characters")
+        if password not in (None, ''):
+            self._password_bytes(password)
         
         # Check if username already exists
         existing = self.get_user_by_username(username)
@@ -819,7 +876,7 @@ class UserService:
             role = 'user'
         
         try:
-            with get_db_connection() as db:
+            with _password_write_connection() as db:
                 cur = db.cursor()
                 cur.execute(
                     """
@@ -860,7 +917,7 @@ class UserService:
 
                 return user_id
         except Exception as e:
-            logger.error(f"create_user failed: {e}")
+            logger.error("create_user failed (%s)", type(e).__name__)
             raise
     
     def update_user(self, user_id: int, data: Dict[str, Any]) -> bool:
@@ -929,25 +986,20 @@ class UserService:
             # If user has no password (code-login user), allow setting password without old password
             if not password_hash or password_hash.strip() == '':
                 logger.info(f"Setting initial password for code-login user: {user_id}")
-                return self.reset_password(user_id, new_password)
-            
-            # For users with existing password, verify old password
-            if not self.verify_password(old_password, password_hash):
+            elif not self.verify_password(old_password, password_hash):
                 return False
-        
-        return self.reset_password(user_id, new_password)
-    
-    def reset_password(self, user_id: int, new_password: str) -> bool:
-        """Reset user password (admin operation, no old password required)"""
-        if len(new_password) < 6:
-            raise ValueError("Password must be at least 6 characters")
-        
-        password_hash = self.hash_password(new_password)
-        
-        try:
-            self.ensure_password_changed_column()
-            with get_db_connection() as db:
-                cur = db.cursor()
+
+        new_hash = self.hash_password(new_password)
+        return self._store_password_hash(user_id, new_hash, expected_hash=password_hash)
+
+    def _store_password_hash(self, user_id: int, password_hash: str, expected_hash: Optional[str] = None) -> bool:
+        """Save the hash and revoke sessions in the same database transaction."""
+        self.ensure_password_changed_column()
+        with _password_write_connection() as db:
+            cur = db.cursor()
+            try:
+                condition = ' AND password_hash = ?' if expected_hash is not None else ''
+                values = (password_hash, user_id, expected_hash) if expected_hash is not None else (password_hash, user_id)
                 cur.execute(
                     """
                     UPDATE qd_users
@@ -956,14 +1008,23 @@ class UserService:
                         token_version = COALESCE(token_version, 1) + 1,
                         updated_at = NOW()
                     WHERE id = ?
-                    """,
-                    (password_hash, user_id),
+                    """ + condition,
+                    values,
                 )
+                updated = cur.rowcount == 1
                 db.commit()
+                return updated
+            finally:
                 cur.close()
-                return True
+
+    def reset_password(self, user_id: int, new_password: str) -> bool:
+        """Reset user password (admin operation, no old password required)"""
+        password_hash = self.hash_password(new_password)
+
+        try:
+            return self._store_password_hash(user_id, password_hash)
         except Exception as e:
-            logger.error(f"reset_password failed: {e}")
+            logger.error("reset_password failed (%s)", type(e).__name__)
             return False
     
     def update_password(self, user_id: int, new_password: str) -> bool:

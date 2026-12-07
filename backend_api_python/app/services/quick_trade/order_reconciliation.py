@@ -97,7 +97,7 @@ def reconcile_quick_trade_orders(
             user_id,
             {"market_type": market_type},
         )
-        client = create_exchange_client(config, market_type=market_type)
+        client = create_exchange_client(config, market_type=market_type, user_id=user_id)
         order_ids = ",".join(
             str(row.get("exchange_order_id") or "") for row in candidates[:8]
         )

@@ -1,6 +1,15 @@
 import json
 
 import pytest
+
+
+@pytest.fixture(autouse=True)
+def empty_ai_catalog(monkeypatch):
+    from app.services import ai_token_catalog
+    from app.services import ai_token_meter
+    monkeypatch.setattr(ai_token_meter, 'runtime_catalog', lambda: None)
+    monkeypatch.setattr(ai_token_catalog, 'load_catalog', lambda: {'channels': [], 'selected_channel': ''})
+
 import requests
 
 from app.services import llm
@@ -38,6 +47,20 @@ def transport(monkeypatch, gateway, replies):
 
     monkeypatch.setattr(gateway, "_llm_post", post)
     return calls
+
+
+@pytest.mark.parametrize('payload', [{}, {'choices': []}, {'choices': None}, []])
+def test_incomplete_success_is_typed_and_never_automatically_replayed(monkeypatch, gateway, payload, caplog):
+    calls = transport(monkeypatch, gateway, [response(200, payload)])
+    with pytest.raises(LLMAPIError) as caught:
+        gateway.call_llm_api([{'role': 'user', 'content': 'PRIVATE_REPORT_836'}],
+                             use_fallback=False, try_alternative_providers=False)
+    assert caught.value.error_type == 'invalid_response'
+    assert caught.value.retryable is False
+    assert caught.value.request_id == 'synthetic-request-id'
+    assert len(calls) == 1
+    assert 'response_fields' in caplog.text
+    assert 'PRIVATE_REPORT_836' not in caplog.text
 
 
 @pytest.mark.parametrize("error", [

@@ -13,6 +13,7 @@ from app.celery_app import celery_app
 SUPPORTED_KINDS = frozenset(
     {
         "backtest",
+        "backtest_batch",
         "factor_benchmark",
         "factor_benchmark_human",
         "factor_research",
@@ -31,6 +32,9 @@ def _execute(kind: str, payload: dict, on_progress):
         from app.routes.agent_v1.backtests import _run_backtest
 
         return _run_backtest(request_payload, on_progress)
+    if kind == "backtest_batch":
+        from app.services.backtest_batch import run_backtest_batch
+        return run_backtest_batch(request_payload, on_progress)
     if kind == "factor_benchmark":
         from app.routes.agent_v1.research import _run_factor_benchmark
 
@@ -73,7 +77,9 @@ def execute_agent_job(job_id: str) -> None:
         if isinstance(request_payload, str):
             request_payload = json.loads(request_payload)
         def _progress(event):
-            if agent_jobs.is_job_cancelled(job_id):
+            if kind == "backtest_batch":
+                agent_jobs._record_batch_completion(job_id, event)
+            if agent_jobs.is_job_terminated(job_id):
                 raise agent_jobs.JobCancelledError("JOB_CANCELLED")
             agent_jobs._publish_progress(job_id, event)
 

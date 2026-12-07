@@ -1,5 +1,10 @@
 # V5.6 Evaluator Inbox and Fencing
 
+> **Historical design record — not a current deployment guide.**
+> Configuration values and rollout stages below describe this phase. For current
+> defaults and operations, use the [configuration reference](../deployment/CONFIGURATION_REFERENCE.md)
+> and [distributed runtime guide](../deployment/DISTRIBUTED_RUNTIME_SCALING.md).
+
 > Historical phase record: the evaluator was shadow-only in V5.6. The current
 > evaluator hosts hot Strategy V2 runtimes and emits fenced order intents for
 > eligible closed-bar strategies; see [V5.7](V5_7_DISTRIBUTED_BAR_RUNTIME.md).

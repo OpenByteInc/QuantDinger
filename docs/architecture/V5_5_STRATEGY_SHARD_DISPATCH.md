@@ -1,5 +1,10 @@
 # V5.5 Strategy Shard Dispatch
 
+> **Historical design record — not a current deployment guide.**
+> Configuration values and rollout stages below describe this phase. For current
+> defaults and operations, use the [configuration reference](../deployment/CONFIGURATION_REFERENCE.md)
+> and [distributed runtime guide](../deployment/DISTRIBUTED_RUNTIME_SCALING.md).
+
 > Historical phase record: dispatch was audited in parallel during V5.5. It is
 > now the active path for eligible closed-bar strategies when distributed bar
 > mode is enabled; see [V5.7](V5_7_DISTRIBUTED_BAR_RUNTIME.md).

@@ -146,7 +146,7 @@ def test_worker_never_restores_blocked_spot_sell_quantity(monkeypatch, retry, fa
     if failure == "timeout":
         fetch.side_effect = TimeoutError("balance timeout")
     ctx = SimpleNamespace(
-        strategy_id=1, signal_type="close_long", symbol="BTC/USDT", amount=1,
+        strategy_id=1, strategy_user_id=1, signal_type="close_long", symbol="BTC/USDT", amount=1,
         cfg={"user_id": 1}, exchange_config={"exchange_id": "htx"},
         safe_exchange_config={}, exchange_id="htx", market_category="Crypto", market_type="spot",
     )

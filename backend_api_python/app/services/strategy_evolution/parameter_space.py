@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from app.services.strategy_params import canonical_strategy_param_schema
+from .models import MAX_SEARCH_PARAMETERS
 
 
 _NUMERIC_TYPES = {"int", "integer", "float", "number", "percent"}
@@ -76,7 +77,8 @@ def build_parameter_space(source: dict[str, Any]) -> dict[str, Any]:
             "strategyClass": strategy_class,
             "robotType": robot_type,
             "scope": "declared",
-            "parameters": parameters[:8],
+            "parameters": parameters,
+            "maxSelectedParameters": MAX_SEARCH_PARAMETERS,
             "totalParameters": len(parameters),
         }
 
@@ -86,7 +88,8 @@ def build_parameter_space(source: dict[str, Any]) -> dict[str, Any]:
             "strategyClass": strategy_class,
             "robotType": robot_type,
             "scope": "riskExecution",
-            "parameters": parameters[:8],
+            "parameters": parameters,
+            "maxSelectedParameters": MAX_SEARCH_PARAMETERS,
             "totalParameters": len(parameters),
         }
 
@@ -95,6 +98,7 @@ def build_parameter_space(source: dict[str, Any]) -> dict[str, Any]:
         "robotType": robot_type,
         "scope": "none",
         "parameters": [],
+        "maxSelectedParameters": MAX_SEARCH_PARAMETERS,
         "totalParameters": 0,
     }
 

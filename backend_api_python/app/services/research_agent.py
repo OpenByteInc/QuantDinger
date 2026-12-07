@@ -9,6 +9,7 @@ import json
 import math
 import re
 from concurrent.futures import ThreadPoolExecutor, wait
+from contextvars import copy_context
 from threading import BoundedSemaphore
 from time import monotonic
 from typing import Callable
@@ -76,7 +77,7 @@ def _submit(fn):
         finally:
             _SLOTS.release()
     try:
-        return _POOL.submit(invoke)
+        return _POOL.submit(copy_context().run, invoke)
     except Exception:
         _SLOTS.release()
         raise
@@ -90,7 +91,8 @@ def _model_decision(payload: dict) -> dict:
         temperature=0, use_fallback=False, try_alternative_providers=False,
         use_json_mode=True, timeout_seconds=15,
     )
-    text = re.sub(r"^```(?:json)?\s*|\s*```$", "", str(raw).strip())
+    from app.utils.model_text import strip_code_fence
+    text = strip_code_fence(raw)
     return json.loads(text)
 
 

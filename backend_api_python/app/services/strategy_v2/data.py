@@ -9,6 +9,7 @@ import pandas as pd
 
 from .frequencies import frequency_seconds, normalize_frequency
 from .instruments import parse_instrument
+from .equity import MODEL_COLUMNS, adjusted_history
 
 
 class StrategyDataError(ValueError):
@@ -133,7 +134,7 @@ class MultiAssetDataPortal:
         frame = frames[key]
         end_index = self._visible_end(key, normalized)
         start_index = max(0, end_index - int(count)) if count is not None and int(count) > 0 else 0
-        return frame.iloc[start_index:end_index].copy()
+        return adjusted_history(frame, frame.iloc[start_index:end_index].copy(), self.current_dt)
 
     def history(
         self,
@@ -170,6 +171,8 @@ class MultiAssetDataPortal:
                     frame = frame.iloc[start_index:end_index, positions].copy()
             else:
                 frame = self.visible_frame(key, count=count, frequency=normalized)
+            if selected_fields:
+                frame = adjusted_history(self.frames_by_frequency[normalized][key], frame, self.current_dt)
             output[key] = frame
         if len(output) == 1:
             return next(iter(output.values()))
@@ -187,6 +190,9 @@ class MultiAssetDataPortal:
         key = self.resolve_key(symbol, frequency=normalized)
         end_index = self._visible_end(key, normalized)
         columns = self._column_arrays(key, normalized)
+        if "equity_model" in columns and field in {"open", "high", "low", "close", "volume"}:
+            visible = self.visible_frame(key, count=1, frequency=normalized)
+            return float(visible[field].iloc[-1]) if not visible.empty else float(default)
         if end_index <= 0 or field not in columns:
             return float(default)
         try:
@@ -237,7 +243,7 @@ class MultiAssetDataPortal:
                 "limit_down",
                 "is_limit_down",
                 "industry",
-            ):
+            ) + MODEL_COLUMNS:
                 if name in columns:
                     bar[name] = columns[name][row_index]
             self._bar_cache[key] = bar

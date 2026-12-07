@@ -224,7 +224,7 @@ def _dingtalk_signed_url(url: str, secret: str) -> str:
 
 def _check_vendor_response(dialect: str, status_code: int, text: str) -> Tuple[bool, str]:
     if not (200 <= int(status_code or 0) < 300):
-        return False, f"http_{status_code}:{_shorten(text, 300)}"
+        return False, f"http_{status_code}"
     try:
         data = json.loads(text or "{}")
     except Exception:
@@ -232,8 +232,7 @@ def _check_vendor_response(dialect: str, status_code: int, text: str) -> Tuple[b
     if dialect in ("feishu", "dingtalk", "wecom") and isinstance(data, dict):
         code = data.get("StatusCode", data.get("code", data.get("errcode", 0)))
         if str(code) not in ("", "0", "200"):
-            msg = data.get("msg") or data.get("errmsg") or data.get("StatusMessage") or text
-            return False, f"vendor_{code}:{_shorten(msg, 300)}"
+            return False, "vendor_error"
     return True, ""
 
 
@@ -559,15 +558,12 @@ class SignalNotifier:
                     ok, err = self._notify_phone(to_phone=to_phone, body=message_plain)
                 else:
                     ok, err = False, f"unsupported_channel:{c}"
-            except Exception as e:
-                ok, err = False, str(e)
+            except Exception:
+                ok, err = False, "delivery_failed"
 
             results[c] = {"ok": bool(ok), "error": (err or "")}
             if not ok and c in ("webhook", "discord"):
-                # Keep logs high-signal and avoid leaking full URLs (webhook URLs contain secrets).
-                logger.info(
-                    f"notify failed: channel={c} strategy_id={strategy_id} symbol={symbol} signal={signal_type} err={err}"
-                )
+                logger.info("notify failed: channel=%s strategy_id=%s", c, strategy_id)
 
         return results
 
@@ -760,7 +756,7 @@ class SignalNotifier:
         except Exception as e:
             logger.warning(f"browser notify persist failed: {e}")
             logger.exception("browser.error")
-            return False, str(e)
+            return False, "delivery_failed"
 
     def _notify_webhook(
         self,
@@ -823,10 +819,7 @@ class SignalNotifier:
                 wh = None
         if isinstance(wh, dict):
             if dialect != 'generic':
-                logger.info(
-                    "webhook.headers_override.ignored_by_vendor dialect=%s keys=%s",
-                    dialect, list(wh.keys()),
-                )
+                logger.info("webhook.headers_override.ignored_by_vendor dialect=%s", dialect)
             for k, v in wh.items():
                 kk = str(k or "").strip()
                 if not kk:
@@ -857,12 +850,12 @@ class SignalNotifier:
                 signed['sign'] = sign
                 adapted_payload = signed
             except Exception as e:
-                return False, f"feishu_sign_failed:{e}"
+                return False, "feishu_sign_failed"
         elif signing_secret and dialect == 'dingtalk':
             try:
                 post_url = _dingtalk_signed_url(validated_url, signing_secret)
             except Exception as e:
-                return False, f"dingtalk_sign_failed:{e}"
+                return False, "dingtalk_sign_failed"
         elif signing_secret and dialect == 'generic':
             # Original QuantDinger contract: body-bound HMAC-SHA256 hex
             # written to X-QD-Signature with X-QD-Timestamp. We send
@@ -877,7 +870,7 @@ class SignalNotifier:
                 headers["X-QD-Signature"] = sig
                 post_body_bytes = body
             except Exception as e:
-                return False, f"webhook_signing_failed:{e}"
+                return False, "webhook_signing_failed"
         # wecom/slack: no signing — secret embedded in URL already.
 
         def _post_once(timeout: float) -> requests.Response:
@@ -919,12 +912,12 @@ class SignalNotifier:
         except requests.exceptions.Timeout:
             logger.warning("webhook.timeout dialect=%s", dialect)
             return False, "timeout"
-        except requests.exceptions.ConnectionError as e:
-            logger.warning("webhook.connection_error dialect=%s err=%s", dialect, str(e)[:200])
-            return False, f"connection_error:{_shorten(str(e), 200)}"
-        except Exception as e:
-            logger.exception("webhook.error dialect=%s", dialect)
-            return False, str(e)
+        except requests.exceptions.ConnectionError:
+            logger.warning("webhook.connection_error dialect=%s", dialect)
+            return False, "connection_error"
+        except Exception:
+            logger.warning("webhook.error dialect=%s", dialect)
+            return False, "delivery_failed"
 
     def _notify_discord(self, *, url: str, payload: Dict[str, Any], fallback_text: str) -> Tuple[bool, str]:
         if not url:
@@ -1041,10 +1034,10 @@ class SignalNotifier:
                 # If fallback also fails, return the original error (more useful than fallback sometimes).
             except Exception:
                 pass
-            return False, f"http_{resp.status_code}:{(resp.text or '')[:300]}"
-        except Exception as e:
-            logger.exception("discord.error")
-            return False, str(e)
+            return False, f"http_{resp.status_code}"
+        except Exception:
+            logger.warning("discord.error")
+            return False, "delivery_failed"
 
     def _notify_telegram(
         self,
@@ -1078,7 +1071,7 @@ class SignalNotifier:
             return False, f"http_{resp.status_code}:{(resp.text or '')[:300]}"
         except Exception as e:
             logger.exception("telegram.error")
-            return False, str(e)
+            return False, "delivery_failed"
 
     def _notify_email(self, *, to_email: str, subject: str, body_text: str, body_html: str = "") -> Tuple[bool, str]:
         if not to_email:
@@ -1124,7 +1117,7 @@ class SignalNotifier:
             return True, ""
         except Exception as e:
             logger.exception("email.error")
-            return False, str(e)
+            return False, "delivery_failed"
 
     def _notify_phone(self, *, to_phone: str, body: str) -> Tuple[bool, str]:
         # Optional provider: Twilio via REST (no extra dependency).
@@ -1141,7 +1134,7 @@ class SignalNotifier:
             return False, f"http_{resp.status_code}:{(resp.text or '')[:300]}"
         except Exception as e:
             logger.exception("phone.error")
-            return False, str(e)
+            return False, "delivery_failed"
 
     def send_profile_test_notifications(
         self,
@@ -1263,7 +1256,7 @@ class SignalNotifier:
                 else:
                     ok, err = False, f"unsupported_channel:{c}"
             except Exception as e:
-                ok, err = False, str(e)
+                ok, err = False, "delivery_failed"
             results[c] = {"ok": bool(ok), "error": (err or "")}
 
         return results

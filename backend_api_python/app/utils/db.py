@@ -464,6 +464,34 @@ def _apply_init_sql(logger, *, strict: bool = False):
                 conn, logger, name="catalog-names-20261203",
                 path=Path(__file__).resolve().parent.parent.parent / "migrations" / "20261203_catalog_names.sql",
             )
+            _apply_migration_component(
+                conn, logger, name="market-data-governance-20261205",
+                path=Path(__file__).resolve().parent.parent.parent / "migrations" / "20261205_market_data_governance.sql",
+            )
+            _apply_migration_component(
+                conn, logger, name="equity-data-expansion-20261206",
+                path=Path(__file__).resolve().parent.parent.parent / "migrations" / "20261206_equity_data_expansion.sql",
+            )
+            _apply_migration_component(
+                conn, logger, name="market-data-sync-opt-in-20261206",
+                path=Path(__file__).resolve().parent.parent.parent / "migrations" / "20261206_market_data_sync_opt_in.sql",
+            )
+            _apply_migration_component(
+                conn, logger, name="ai-token-billing-20261206",
+                path=Path(__file__).resolve().parent.parent.parent / "migrations" / "20261206_ai_token_billing.sql",
+            )
+            _apply_migration_component(
+                conn, logger, name="ai-usage-pagination-20261206",
+                path=Path(__file__).resolve().parent.parent.parent / "migrations" / "20261206_ai_usage_pagination.sql",
+            )
+            _apply_migration_component(
+                conn, logger, name="backtest-ai-review-20261206",
+                path=Path(__file__).resolve().parent.parent.parent / "migrations" / "20261206_backtest_ai_review.sql",
+            )
+            _apply_migration_component(
+                conn, logger, name="copilot-agent-20261206",
+                path=Path(__file__).resolve().parent.parent.parent / "migrations" / "20261206_copilot_agent.sql",
+            )
         logger.info("Database bootstrap components are current")
         _migration_progress("all components complete")
     except Exception as exc:

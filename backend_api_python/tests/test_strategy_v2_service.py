@@ -596,6 +596,49 @@ def rebalance(context, data):
     ]
 
 
+@pytest.mark.parametrize("dynamic", [False, True])
+@pytest.mark.parametrize("history_not_started", [False, True])
+def test_equity_history_exclusion_only_applies_to_dynamic_future_history(tmp_path, dynamic, history_not_started):
+    from app.services.strategy_v2.equity_data import EquityHistoryNotStartedError
+
+    class DynamicUniverse:
+        def list_universes(self, _user_id):
+            return [{"id": 7, "code": "sp500"}]
+
+        def candidate_members(self, *args, **kwargs):
+            return [{"market": "USStock", "symbol": symbol} for symbol in ("AAPL", "EA")]
+
+        resolve_members = candidate_members
+
+    def fetch(_market, symbol, *args, **kwargs):
+        if symbol == "EA":
+            if history_not_started:
+                raise EquityHistoryNotStartedError(symbol, "2026-12-04")
+            raise ValueError("strategyV2.equityRawDataUnavailable:EA")
+        return _frame()
+
+    universe = 'pool="sp500"' if dynamic else '["USStock:AAPL", "USStock:EA"]'
+    code = f'''\ndef initialize(context):
+    context.set_universe({universe})
+    context.subscribe(frequency="1d")
+def handle_data(context, data):
+    pass
+'''
+    service = StrategyV2BacktestService(repository=_Repository(), universe_service=DynamicUniverse(),
+                                       frame_fetcher=fetch, snapshot_store=MarketDataSnapshotStore(tmp_path))
+    args = dict(user_id=1, code=code, start_date=datetime(2026, 1, 1),
+                end_date=datetime(2026, 1, 5, 23, 59), initial_capital=10000, persist=False)
+    if not (dynamic and history_not_started):
+        with pytest.raises(StrategyV2ContractError, match="equityRawDataUnavailable:EA"):
+            service.run(**args)
+    else:
+        _, result = service.run(**args)
+        assert result["diagnostics"]["symbolsUsed"] == 1
+        skipped = result["diagnostics"]["symbolsSkipped"][0]
+        assert skipped["historyStartsAfterEnd"] is True
+        assert skipped["firstAvailableAt"] == "2026-12-04T00:00:00"
+
+
 def test_dynamic_universe_excludes_members_without_required_warmup(tmp_path):
     class DynamicUniverse:
         @staticmethod
@@ -848,7 +891,8 @@ def test_universe_factor_research_does_not_compile_or_execute_strategy_code():
     assert result["manifest"]["strategyType"] == "factor_research"
 
 
-def test_factor_benchmark_reuses_one_market_panel_for_multiple_factors():
+@pytest.mark.parametrize("evaluation_mode", ["full", "segmented"])
+def test_factor_benchmark_reuses_one_market_panel_for_multiple_factors(evaluation_mode):
     symbols = ["A", "B", "C", "D", "E", "F"]
     fetches = []
 
@@ -892,12 +936,14 @@ def test_factor_benchmark_reuses_one_market_panel_for_multiple_factors():
         start_date=datetime(2025, 3, 1),
         end_date=datetime(2025, 8, 29, 23, 59),
         factors=[
-            {"factorId": "momentum_20"},
-            {"factorId": "reversal_5"},
+            {"factorId": "momentum_20", "weight": 3},
+            {"factorId": "reversal_5", "direction": -1},
         ],
         groups=3,
         holding_period=5,
         minimum_oos_observations=3,
+        evaluation_mode=evaluation_mode,
+        combine=True,
     )
 
     assert sorted(fetches) == symbols
@@ -908,6 +954,17 @@ def test_factor_benchmark_reuses_one_market_panel_for_multiple_factors():
     assert len(result["rankings"]) == 2
     assert result["correlation"]["factors"] == ["momentum_20", "reversal_5"]
     assert result["errors"] == []
+
+
+    assert result["evaluationMode"] == evaluation_mode
+    assert result["combinationRequested"] is True
+    assert result["combinedResult"]["portfolio"]["curve"]
+    assert result["factorSpecifications"][0]["weight"] == 3
+    assert result["factorSpecifications"][1]["direction"] == -1
+    assert result["warmupBars"] >= 40
+    if evaluation_mode == "full":
+        returns = [row["portfolio"]["netReturn"] for row in result["rankings"]]
+        assert returns == sorted(returns, reverse=True)
 
 
 def test_factor_research_rejects_portfolios_smaller_than_group_count():

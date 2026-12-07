@@ -9,6 +9,11 @@ from .security import redact_secrets
 
 
 WRITE_TOOLS = {
+    "save_custom_factor": False,
+    "archive_custom_factor": True,
+    "submit_factor_study": False,
+    "submit_evolution": False,
+
     "stop_strategy": True,
     "place_quick_order": True,
     "emergency_stop_trading": True,
@@ -21,8 +26,8 @@ WRITE_TOOLS = {
     "compile_strategy_code": False,
     "restore_strategy_source_version": True,
     "submit_backtest": False,
+    "submit_backtest_batch": False,
     "submit_factor_benchmark": False,
-    "cancel_open_paper_orders": True,
     "add_watchlist": True,
     "remove_watchlist": True,
     "create_signal_alert": True,

@@ -30,5 +30,5 @@ def test_agent_factor_benchmark_runner_maps_job_payload(monkeypatch):
     assert captured["train_fraction"] == 0.7
     assert captured["false_discovery_rate"] == 0.08
     assert captured["minimum_abs_oos_ic"] == 0.03
-    assert progress[0]["phase"] == "loading_universe"
-    assert progress[-1]["phase"] == "validated"
+    assert progress[0]["phase"] == "factor_benchmark"
+    assert progress[-1]["phase"] == "saving"

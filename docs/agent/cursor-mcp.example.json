@@ -1,9 +1,8 @@
 {
-  "_comment": "Copy this file as `.cursor/mcp.json` (Cursor) or merge into your client's MCP config. The package is on PyPI (https://pypi.org/project/quantdinger-mcp/); `uvx` will download and cache it on first run. Replace the agent token. See README and docs/agent/AGENT_QUICKSTART.md for how to issue the token.",
+  "_comment": "Install the required MCP version first; see MCP_SETUP.md. Copy into a private client configuration, replace the endpoint/token placeholders, and use an absolute executable path if it is not on the client's PATH. New tools also require the matching backend update. Do not commit real tokens.",
   "mcpServers": {
     "quantdinger": {
-      "command": "uvx",
-      "args": ["quantdinger-mcp"],
+      "command": "quantdinger-mcp",
       "env": {
         "QUANTDINGER_BASE_URL": "http://localhost:8888",
         "QUANTDINGER_AGENT_TOKEN": "qd_agent_REPLACE_ME"

@@ -88,18 +88,38 @@ def walk_forward_requirements(
     embargo_bars: int | None = None,
     embargo_days: int | None = None,
     blind_ratio: float = 0.15,
+    evaluation_mode: str = "segmented",
 ) -> WalkForwardRequirements:
     lookback = max(1, int(warmup_bars or 0))
+    if evaluation_mode == "full":
+        return WalkForwardRequirements(lookback, 0, 0, 0, 2)
     gap_bars = max(0, int(embargo_bars if embargo_bars is not None else (embargo_days or 0)))
     has_blind_holdout = float(blind_ratio or 0.0) > 0
     required_gaps = 2 if has_blind_holdout else 1
+    minimum_train = max(40, min(120, lookback))
     return WalkForwardRequirements(
         warmup_bars=lookback,
-        minimum_train_bars=1,
-        minimum_validation_bars=1,
+        minimum_train_bars=minimum_train,
+        minimum_validation_bars=30,
         embargo_bars=gap_bars,
-        minimum_required_bars=2 + int(has_blind_holdout) + required_gaps * gap_bars,
+        minimum_required_bars=minimum_train + 30 + (20 if has_blind_holdout else 0) + required_gaps * gap_bars,
     )
+
+
+def build_evaluation_plan(start, end, *, config, observations=None, warmup_bars=0):
+    if config.evaluation_mode == "segmented":
+        return build_walk_forward_plan(
+            start, end, folds=config.folds, train_ratio=config.train_ratio,
+            blind_ratio=config.blind_ratio, observations=observations,
+            warmup_bars=warmup_bars, embargo_bars=config.embargo_bars,
+        )
+    start, end = _as_datetime(start), _as_datetime(end)
+    if end <= start:
+        raise ValueError("strategyEvolution.dateRangeInvalid")
+    count = len(_observation_times(start, end, observations))
+    if count < 2:
+        raise ValueError("strategyEvolution.observationRangeTooShort")
+    return WalkForwardPlan((), None, None, sample_count=count, development_bars=count)
 
 
 def build_walk_forward_plan(
@@ -134,7 +154,8 @@ def build_walk_forward_plan(
 
     requested_folds = 1
     blind_fraction = max(0.0, min(0.3, float(blind_ratio or 0.0)))
-    blind_count = max(1, _fraction_count(sample_count, blind_fraction)) if blind_fraction > 0 else 0
+    blind_count = max(20, _fraction_count(sample_count, blind_fraction)) if blind_fraction > 0 else 0
+    blind_count = min(blind_count, sample_count - minimum_train_bars - minimum_validation_bars - (2 * gap_bars if blind_count else gap_bars))
     blind_start = None
     blind_end = None
     blind_omitted_reason = None

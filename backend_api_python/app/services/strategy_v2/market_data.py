@@ -18,7 +18,7 @@ from app.data_sources.errors import (
     classify_market_data_failure,
 )
 from app.services.backtest_cache import KlineCache
-from app.services.market_schedule import equity_data_market, equity_bar_session_date
+from app.services.market_schedule import equity_data_market
 from app.utils.logger import get_logger
 
 logger = get_logger(__name__)
@@ -95,14 +95,14 @@ def _last_completed_bar_open(
 
 
 def _market_bar_cutoff(market: str, timeframe: str, *, now=None, exchange_id=None, market_type=None) -> pd.Timestamp:
-    if market in {"USStock", "HKStock"} and timeframe == "1d":
+    if market in {"USStock", "HKStock", "CNStock", "AStock"} and timeframe == "1d":
         from app.services.market_schedule import equity_daily_bar_cutoff
 
         return equity_daily_bar_cutoff(market, now)
     if market in {"USStock", "HKStock"} and timeframe == "1w":
         from app.services.market_schedule import equity_weekly_bar_cutoff
         return equity_weekly_bar_cutoff(market, now)
-    if market in {"USStock", "HKStock"} and TIMEFRAME_SECONDS.get(timeframe, 86400) < 86400:
+    if market in {"USStock", "HKStock", "CNStock", "AStock"} and TIMEFRAME_SECONDS.get(timeframe, 86400) < 86400:
         from app.services.market_schedule import equity_intraday_bar_open
         return equity_intraday_bar_open(market, TIMEFRAME_SECONDS[timeframe], now)
     if market.lower() in {"crypto", "cryptocurrency"}:
@@ -260,7 +260,7 @@ def _load_strategy_frame_uncached(
                 timeframe_seconds,
                 required_warmup_bars=required_warmup_bars,
             )
-        if cache_is_usable and requested_end >= closed_bar_cutoff and data_market in {"Crypto", "Cryptocurrency", "USStock", "HKStock"}:
+        if cache_is_usable and requested_end >= closed_bar_cutoff and data_market in {"Crypto", "Cryptocurrency", "USStock", "HKStock", "CNStock", "AStock"}:
             from app.services.strategy_runtime.candle_readiness import frame_covers_bar
             cache_is_usable = frame_covers_bar(
                 cached, {"market": data_market}, normalized_timeframe, closed_bar_cutoff,

@@ -20,6 +20,7 @@ from app.services.factors import (
 )
 from app.utils.db import get_db_connection
 from app.services.factors.talib_adapter import talib_warmup_bars
+from app.services.fundamental_data import FUNDAMENTAL_FIELDS
 
 
 _FACTOR_REF = re.compile(r"^custom:(\d+)$", re.IGNORECASE)
@@ -30,6 +31,7 @@ _RAW_FIELDS = {
     "return_on_equity", "debt_to_equity",
 }
 _SAFE_FUNCTIONS = {"abs", "min", "max", "log", "log1p", "sqrt", "clip", "factor"}
+_RAW_FIELDS.update(FUNDAMENTAL_FIELDS)
 _SAFE_BINARY = {
     ast.Add: lambda left, right: left + right,
     ast.Sub: lambda left, right: left - right,

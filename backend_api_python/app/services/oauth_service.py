@@ -665,6 +665,14 @@ class OAuthService:
                     user_id = int(row["id"]) if row and row.get("id") is not None else None
                     cur.close()
 
+                if user_id:
+                    try:
+                        from app.services.user_service import _seed_default_watchlist
+
+                        _seed_default_watchlist(db, user_id)
+                    except Exception as seed_err:
+                        logger.warning(f"Default watchlist seed failed for OAuth user {user_id}: {seed_err}")
+
                 try:
                     from app.services.builtin_indicators import seed_builtin_indicators_for_new_user
 

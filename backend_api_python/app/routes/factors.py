@@ -11,7 +11,6 @@ from app.services.factors import (
     list_factor_catalog,
 )
 from app.services.factors.research import information_coefficient, quantile_returns, winsorize_zscore
-from app.services.fundamental_data import get_fundamental_data_service
 from app.services.custom_factors import (
     CustomFactorError,
     analyze_custom_factor,
@@ -166,36 +165,3 @@ def factor_research():
     except Exception:
         logger.exception("factor research failed")
         return jsonify({"code": 0, "msg": "factor.researchFailed", "data": None}), 500
-
-
-@factors_blp.route("/fundamentals/coverage", methods=["GET"])
-@login_required
-def fundamental_coverage():
-    try:
-        return jsonify({
-            "code": 1,
-            "msg": "success",
-            "data": get_fundamental_data_service().coverage(),
-        })
-    except Exception:
-        logger.exception("fundamental coverage failed")
-        return jsonify({"code": 0, "msg": "factor.fundamentalCoverageFailed", "data": None}), 500
-
-
-@factors_blp.route("/fundamentals/sync", methods=["POST"])
-@login_required
-def fundamental_sync():
-    try:
-        payload = request.get_json(silent=True) or {}
-        service = get_fundamental_data_service()
-        sync_method = service.sync_history if bool(payload.get("history")) else service.sync_current
-        data = sync_method(
-            market=str(payload.get("market") or ""),
-            symbol=str(payload.get("symbol") or ""),
-        )
-        return jsonify({"code": 1, "msg": "success", "data": data})
-    except ValueError as exc:
-        return jsonify({"code": 0, "msg": str(exc), "data": None}), 400
-    except Exception:
-        logger.exception("fundamental sync failed")
-        return jsonify({"code": 0, "msg": "factor.fundamentalSyncFailed", "data": None}), 500

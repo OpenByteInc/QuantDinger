@@ -371,7 +371,7 @@ def _lookup_token(raw_token: str) -> Optional[dict]:
                    u.role AS owner_role
             FROM qd_agent_tokens t
             JOIN qd_users u ON u.id = t.user_id
-            WHERE t.token_hash = %s
+            WHERE t.token_hash = %s AND u.status = 'active'
             """,
             (token_hash,),
         )
@@ -419,6 +419,14 @@ def _redact(obj: Any, depth: int = 0) -> Any:
     return str(type(obj).__name__)
 
 
+def _audit_json(value: Any) -> str:
+    encoded = json.dumps(_redact(value), default=str, ensure_ascii=False)
+    if len(encoded) <= 8000:
+        return encoded
+    # Keep a valid JSON document even when a large response exceeds the budget.
+    return json.dumps({"truncated": True, "original_length": len(encoded)}, ensure_ascii=False)
+
+
 def _audit(scope_class: str, status_code: int, response_summary: Any, duration_ms: int) -> None:
     token_row = getattr(g, "agent_token", None) or {}
     try:
@@ -449,8 +457,8 @@ def _audit(scope_class: str, status_code: int, response_summary: Any, duration_m
                     scope_class,
                     int(status_code),
                     request.headers.get("Idempotency-Key"),
-                    json.dumps(req_summary, default=str)[:8000],
-                    json.dumps(_redact(response_summary), default=str)[:8000] if response_summary is not None else None,
+                    _audit_json(req_summary),
+                    _audit_json(response_summary) if response_summary is not None else None,
                     int(duration_ms),
                 ),
             )
@@ -707,7 +715,7 @@ def agent_required(scope: str = SCOPE_R):
                 response = make_response(fn(*args, **kwargs))
             except Exception as exc:
                 logger.error(f"agent route raised: {exc}", exc_info=True)
-                response = make_response(*_err(500, "Internal server error", details=str(exc), status=500))
+                response = make_response(*_err(500, "Internal server error", status=500))
 
             status_code = int(response.status_code)
             payload_summary: Any = response.get_json(silent=True)

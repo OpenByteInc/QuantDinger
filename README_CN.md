@@ -1,271 +1,121 @@
+<!-- README source: sha256:807350319444f29155e3ce7ee143402cfe0a484c83d92e28b168f4f0dca04db3 -->
+
 <div align="center">
   <a href="https://github.com/OpenByteInc/QuantDinger">
     <picture>
       <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/logo-dark.png">
-      <img src="docs/screenshots/logo.png" alt="QuantDinger logo" width="420">
+      <img src="docs/screenshots/logo.png" alt="QuantDinger" width="420">
     </picture>
   </a>
-
-  <p><strong>QuantDinger - 开源 AI 量化研究平台</strong></p>
-  <p>在一套可自行托管的系统中，将交易想法转化为 Python 策略、回测、模拟交易、实盘执行与监控。</p>
-  <p><strong>QuantDinger 是 Open Byte Inc. 旗下产品。</strong></p>
-  <p><em>AI 投研 → 策略代码 → 回测 → 模拟/实盘执行 → 监控</em></p>
-
-  <p>
-    <a href="README.md"><strong>English</strong></a>
-    ·
-    <a href="README_CN.md"><strong>简体中文</strong></a>
-    ·
-    <a href="README_TW.md"><strong>繁體中文</strong></a>
-    ·
-    <a href="README_JA.md"><strong>日本語</strong></a>
-    ·
-    <a href="README_KO.md"><strong>한국어</strong></a>
-    ·
-    <a href="README_DE.md"><strong>Deutsch</strong></a>
-    ·
-    <a href="README_FR.md"><strong>Français</strong></a>
-    ·
-    <a href="README_RU.md"><strong>Русский</strong></a>
-    ·
-    <a href="README_AR.md"><strong>العربية</strong></a>
-    ·
-    <a href="README_TH.md"><strong>ไทย</strong></a>
-    ·
-    <a href="README_VI.md"><strong>Tiếng Việt</strong></a>
-  </p>
+  <p><strong>QuantDinger — 开源 AI 量化投研平台</strong></p>
+  <p>把市场想法，变成可以验证和运行的交易策略。</p>
+  <p><em>AI 投研 → Python 策略 → 回测验证 → 模拟交易 → 实盘运行</em></p>
+  <p><sub>Open Byte Inc.</sub></p>
 
   <p>
-    <a href="docs/api/README.md"><strong>API 文档</strong></a>
-    ·
-    <a href="docs/agent/README.md"><strong>AI Agent 与 MCP</strong></a>
+  <a href="README.md">English</a> ·
+  <strong><a href="README_CN.md">简体中文</a></strong> ·
+  <a href="README_TW.md">繁體中文</a> ·
+  <a href="README_JA.md">日本語</a> ·
+  <a href="README_KO.md">한국어</a> ·
+  <a href="README_DE.md">Deutsch</a> ·
+  <a href="README_FR.md">Français</a> ·
+  <a href="README_RU.md">Русский</a> ·
+  <a href="README_AR.md">العربية</a> ·
+  <a href="README_TH.md">ไทย</a> ·
+  <a href="README_VI.md">Tiếng Việt</a>
   </p>
 
+  <p><strong><a href="https://ai.quantdinger.com">在线体验</a> · <a href="https://youtu.be/y9EiCZSaIt0">观看演示</a> · <a href="#quick-start">快速安装</a></strong></p>
   <p>
-    <a href="https://ai.quantdinger.com"><strong>在线应用</strong></a>
-    ·
-    <a href="https://www.quantdinger.com"><strong>官方网站</strong></a>
-    ·
-    <a href="https://aws.amazon.com/marketplace/pp/prodview-ywy4zb5wnsari"><strong>AWS Marketplace 一键部署</strong></a>
-    ·
-    <a href="#观看-quantdinger-实际运行"><strong>视频演示</strong></a>
-    ·
-    <a href="mailto:support@quantdinger.com"><strong>官方支持邮箱</strong></a>
+    <strong>桌面端、手机端和 Codex 插件源码均公开</strong><br>
+    <a href="https://github.com/OpenByteInc/QuantDinger-Vue"><img src="https://img.shields.io/badge/Desktop%20Frontend-2563eb?style=for-the-badge&amp;logo=github&amp;logoColor=white" alt="PC 桌面端源码"></a>
+    <a href="https://github.com/OpenByteInc/QuantDinger-Mobile"><img src="https://img.shields.io/badge/Mobile%20Frontend-087f5b?style=for-the-badge&amp;logo=github&amp;logoColor=white" alt="手机端源码"></a>
+    <a href="https://github.com/OpenByteInc/QuantDinger_Codex_Plugin"><img src="https://img.shields.io/badge/Codex%20Plugin-6941c6?style=for-the-badge&amp;logo=github&amp;logoColor=white" alt="Codex 插件源码"></a>
   </p>
-
-  <p>
-    <a href="https://t.me/quantdinger"><img src="https://img.shields.io/badge/Telegram-Join-26A5E4?style=flat-square&logo=telegram&logoColor=white" alt="Telegram"></a>
-    <a href="https://discord.com/invite/tyx5B6TChr"><img src="https://img.shields.io/badge/Discord-Server-5865F2?style=flat-square&logo=discord&logoColor=white" alt="Discord"></a>
-    <a href="https://youtube.com/@quantdinger"><img src="https://img.shields.io/badge/YouTube-%40quantdinger-FF0000?style=flat-square&logo=youtube&logoColor=white" alt="YouTube"></a>
-    <a href="https://x.com/QuantDinger_EN"><img src="docs/badges/x-quantdinger.svg" alt="X @QuantDinger_EN"></a>
-  </p>
-
   <p>
     <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache%202.0-blue.svg?style=flat-square" alt="Apache 2.0"></a>
+    <a href="https://github.com/OpenByteInc/QuantDinger/releases/latest"><img src="docs/badges/latest-release.svg" alt="Latest release"></a>
+  </p>
+  <p>
+    <a href="https://codecov.io/gh/OpenByteInc/QuantDinger"><img src="https://codecov.io/gh/OpenByteInc/QuantDinger/branch/main/graph/badge.svg" alt="Codecov"></a>
+    <a href="https://scorecard.dev/viewer/?uri=github.com/OpenByteInc/QuantDinger"><img src="https://api.scorecard.dev/projects/github.com/OpenByteInc/QuantDinger/badge" alt="OpenSSF Scorecard"></a>
+    <a href="https://www.bestpractices.dev/projects/15860"><img src="https://www.bestpractices.dev/projects/15860/baseline" alt="OpenSSF Baseline"></a>
+    <a href="https://www.bestpractices.dev/projects/15860"><img src="https://www.bestpractices.dev/projects/15860/badge" alt="OpenSSF Best Practices"></a>
     <a href="https://sonarcloud.io/summary/new_code?id=OpenByteInc_QuantDinger"><img src="https://sonarcloud.io/api/project_badges/measure?project=OpenByteInc_QuantDinger&metric=alert_status" alt="SonarQube Cloud Quality Gate"></a>
     <a href="https://api.reuse.software/info/github.com/OpenByteInc/QuantDinger"><img src="https://api.reuse.software/badge/github.com/OpenByteInc/QuantDinger" alt="REUSE status"></a>
-    <a href="docs/compliance/OPENCHAIN_ISO_5230_SELF_ASSESSMENT.md" title="Open Byte Inc. OpenChain ISO/IEC 5230 符合性项目"><img src="https://img.shields.io/badge/OpenChain_ISO%2FIEC_5230-conformant-0B6B53?style=flat-square" alt="OpenChain ISO/IEC 5230 conformant"></a>
-    <a href="docs/compliance/OPENCHAIN_ISO_18974_SELF_ASSESSMENT.md" title="Open Byte Inc. OpenChain ISO/IEC 18974 符合性项目"><img src="https://img.shields.io/badge/OpenChain_ISO%2FIEC_18974-conformant-0B6B53?style=flat-square" alt="OpenChain ISO/IEC 18974 conformant"></a>
+    <a href="docs/compliance/OPENCHAIN_ISO_5230_SELF_ASSESSMENT.md" title="Open Byte Inc. OpenChain ISO/IEC 5230 conformant program"><img src="https://img.shields.io/badge/OpenChain_ISO%2FIEC_5230-conformant-0B6B53?style=flat-square" alt="OpenChain ISO/IEC 5230 conformant"></a>
+    <a href="docs/compliance/OPENCHAIN_ISO_18974_SELF_ASSESSMENT.md" title="Open Byte Inc. OpenChain ISO/IEC 18974 conformant program"><img src="https://img.shields.io/badge/OpenChain_ISO%2FIEC_18974-conformant-0B6B53?style=flat-square" alt="OpenChain ISO/IEC 18974 conformant"></a>
     <img src="docs/badges/python-3.12.svg" alt="Python 3.12">
     <img src="https://img.shields.io/badge/PostgreSQL-18-4169E1?style=flat-square&logo=postgresql&logoColor=white" alt="PostgreSQL 18">
     <img src="https://img.shields.io/badge/Redis-8-DC382D?style=flat-square&logo=redis&logoColor=white" alt="Redis 8">
     <img src="docs/badges/docker-compose.svg" alt="Docker Compose">
-    <a href="https://github.com/OpenByteInc/QuantDinger/releases/latest"><img src="docs/badges/latest-release.svg" alt="Latest release"></a>
-  </p>
-
-  <p>
-    <a href="https://github.com/orgs/OpenByteInc/projects/1"><img src="https://img.shields.io/github/issues/OpenByteInc/QuantDinger/roadmap?style=flat-square&label=Roadmap%20items&color=5319E7" alt="Open roadmap items"></a>
-    <a href="https://github.com/orgs/OpenByteInc/projects/1/views/4"><img src="https://img.shields.io/github/issues/OpenByteInc/QuantDinger/ready%20for%20contributors?style=flat-square&label=Ready%20tasks&color=0E8A16" alt="Tasks ready for contributors"></a>
-  </p>
-
-  <p><sub>生态计划成员</sub></p>
-  <p>
-    <a href="https://www.nvidia.com/en-us/startups/" title="Open Byte Inc. 已加入 NVIDIA Inception">
-      <img src="docs/badges/nvidia-inception-member.png" alt="NVIDIA Inception 会员徽章" width="210">
-    </a>
-  </p>
-  <p><sub>Open Byte Inc. 已加入 NVIDIA Inception。</sub></p>
-
-  <p><sub>赞助支持</sub></p>
-  <p>
-    <a href="https://www.atlascloud.ai/?utm_source=github&utm_medium=link&utm_campaign=quantdinger" title="Atlas Cloud — AI inference sponsor">
-      <picture>
-        <source media="(prefers-color-scheme: dark)" srcset="https://www.atlascloud.ai/logo-white.svg">
-        <img src="https://www.atlascloud.ai/logo.svg" alt="Atlas Cloud" width="134" align="middle">
-      </picture>
-    </a>
-    &nbsp;&nbsp;&nbsp;&nbsp;
-    <a href="https://aws.amazon.com/marketplace/pp/prodview-ywy4zb5wnsari" title="通过 AWS Marketplace 部署 QuantDinger">
-      <picture>
-        <source media="(prefers-color-scheme: dark)" srcset="https://a0.awsstatic.com/libra-css/images/logos/aws_smile-header-desktop-en-white_59x35.png">
-        <img src="https://upload.wikimedia.org/wikipedia/commons/9/93/Amazon_Web_Services_Logo.svg" alt="Amazon Web Services" width="54" align="middle">
-      </picture>
-    </a>
-    &nbsp;&nbsp;&nbsp;&nbsp;
-    <a href="https://openai.com/" title="OpenAI — 开源开发工具支持">
-      <picture>
-        <source media="(prefers-color-scheme: dark)" srcset="docs/badges/openai-wordmark-white.svg">
-        <img src="docs/badges/openai-wordmark-black.svg" alt="OpenAI" width="150" align="middle">
-      </picture>
-    </a>
   </p>
 </div>
 
-> **想参与贡献？** 请查看[公开路线图](https://github.com/orgs/OpenByteInc/projects/1)，
-> 或从[等待贡献者认领的任务](https://github.com/orgs/OpenByteInc/projects/1/views/4)中认领一个范围明确的任务。
+<a id="sponsors"></a>
 
-> 明确启用实盘交易后，QuantDinger 可以提交真实订单。请先从模拟交易开始，使用权限受限的
-> API Key，并检查您所在司法辖区的风险与合规要求。本项目不提供投资建议。
+<div align="center">
 
-## 观看 QuantDinger 实际运行
+<h2 align="center">赞助商</h2>
+
+<table align="center">
+  <tr>
+    <td align="center" width="33.33%">
+      <a href="https://www.atlascloud.ai/?utm_source=github&utm_medium=link&utm_campaign=quantdinger">
+        <picture>
+          <source media="(prefers-color-scheme: dark)" srcset="https://www.atlascloud.ai/logo-white.svg">
+          <img src="https://www.atlascloud.ai/logo.svg" alt="Atlas Cloud" width="176" align="middle">
+        </picture>
+      </a>
+      <br><br>
+      <strong>Atlas Cloud</strong>
+      <br>
+      <sub>AI 推理赞助商</sub>
+    </td>
+    <td align="center" width="33.33%">
+      <a href="https://aws.amazon.com/marketplace/pp/prodview-ywy4zb5wnsari">
+        <picture>
+          <source media="(prefers-color-scheme: dark)" srcset="https://a0.awsstatic.com/libra-css/images/logos/aws_smile-header-desktop-en-white_59x35.png">
+          <img src="https://upload.wikimedia.org/wikipedia/commons/9/93/Amazon_Web_Services_Logo.svg" alt="Amazon Web Services" width="72" align="middle">
+        </picture>
+      </a>
+      <br><br>
+      <strong>Amazon Web Services</strong>
+      <br>
+      <sub>云基础设施赞助商</sub>
+    </td>
+    <td align="center" width="33.33%">
+      <a href="https://openai.com/">
+        <picture>
+          <source media="(prefers-color-scheme: dark)" srcset="docs/badges/openai-wordmark-white.svg">
+          <img src="docs/badges/openai-wordmark-black.svg" alt="OpenAI" width="220" align="middle">
+        </picture>
+      </a>
+      <br><br>
+      <strong>OpenAI</strong>
+      <br>
+      <sub>开源开发工具赞助商</sub>
+    </td>
+  </tr>
+</table>
 
 <p align="center">
-  <a href="https://youtu.be/y9EiCZSaIt0">
-    <img src="docs/screenshots/quantdinger-youtube-overview.png" alt="在 YouTube 观看最新 QuantDinger 介绍视频" width="800">
+  <a href="https://www.nvidia.com/en-us/startups/" title="Open Byte Inc. has joined NVIDIA Inception">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="docs/badges/nvidia-inception-member-dark.png">
+      <img src="docs/badges/nvidia-inception-member.png" alt="NVIDIA Inception Program" width="64" align="middle">
+    </picture>
   </a>
-  <br>
-  <strong><a href="https://youtu.be/y9EiCZSaIt0">▶ 在 YouTube 观看最新 QuantDinger 产品介绍</a></strong>
+  &nbsp;&nbsp;
+  <strong>NVIDIA Inception</strong>
 </p>
 
-## QuantDinger 是什么
+</div>
 
-QuantDinger 是面向独立交易者、Python 策略开发者和小型团队的**开源 AI 交易操作系统**。
-其本地优先、可自行托管的设计，让行情数据、策略代码、券商凭据和部署始终由运营者掌控。
+[快速开始](#quick-start) · [产品概览](#overview) · [产品演示](#watch-quantdinger-in-action) · [AI Agent 与 MCP](#ai-agents-and-mcp) · [文档](#documentation) · [社区与支持](#community-and-support) · [系统架构](#architecture)
 
-本项目整合了：
-
-- 支持多家提供商的 AI 市场研究与分析；
-- Python 指标和 Strategy API V2 策略开发；
-- 由社区共同维护、可直接复制使用的指标与策略代码库；
-- 服务端回测与实验工作流；
-- 覆盖加密货币交易所和传统券商的模拟及实盘执行；
-- Web、移动 H5、Human API、Agent Gateway 与 MCP 接入；
-- 由 PostgreSQL 持久化的状态、可靠工作进程、审计日志和可选监控。
-
-它不是黑盒信号服务。策略代码、风险设置、凭据和部署始终由运营者掌控。
-
-### 社区指标与策略代码库
-
-QuantDinger 提供基于文件的[社区代码库](library/)，用户不需要安装额外软件包或导入数据库种子，
-即可浏览并复制可用的 [Python 指标](library/indicators/)和
-[Strategy API V2 策略](library/strategies/)，然后粘贴到对应的 QuantDinger 编辑器中。
-
-该代码库通过社区 Pull Request 持续扩充。欢迎指标与策略作者贡献自己的实现、验证证据、修复和改进，
-与社区共同维护这套代码集合。提交前请阅读[代码库贡献要求](library/README.md#contributing)和
-[贡献指南](CONTRIBUTING.md)。
-
-### 策略进化与仅通知虚拟账户
-
-- **因子实验室**：一次加载同一个时点化标的池面板，批量评估最多 40 个技术、基本面、
-  TA-Lib 或 Qlib 因子；使用按时间切分的样本外验证、IC 保持率、Benjamini-Hochberg
-  错误发现率控制、成本感知评分、因子生命周期分类和跨因子 IC 相关矩阵。Web 界面、
-  Human API、Agent Gateway 与 MCP 均可调用同一套流程。
-- **策略进化**：对策略声明的可调参数执行随机、网格或 TPE 搜索，按实际 K 线数量进行
-  walk-forward 验证，并保留最终盲测区间。研究任务异步运行且按策略保存历史，支持自动剪枝、
-  综合评分、PBO、Deflated Sharpe、区块自助法蒙特卡洛和交易成本压力测试。结果用于比较参数
-  稳健性，不代表未来收益。
-- **仅通知模式虚拟账户**：仅通知策略产生的信号会在系统内部形成虚拟委托、成交、持仓、
-  交易记录、盈亏和净值曲线；该模式不连接券商，也不会向实盘发送订单。虚拟成交统一按成交
-  名义价值收取 0.05% 手续费，并按每次成交计入 0.05% 不利滑点；杠杆不会被重复计入手续费。
-
-## v5 的变化
-
-v5 后端按照明确的运行时和运维边界组织：
-
-- HTTP API 不再承载长期运行的交易循环或调度循环；
-- 交易、调度、Celery 任务和迁移分别在独立进程中运行；
-- 可信工作进程保留策略所有权、账户校验和下单权限；不受信任的 Strategy API V2
-  清单发现、回测和实盘回调在无凭证沙箱子进程中执行；
-- 缓存 Redis 与持久任务 Redis 使用独立实例和不同的淘汰策略；
-- 高风险 API 合同通过 OpenAPI 表达并由测试保护；
-- 可选的可观测性叠加配置提供 JSON 日志、请求 ID、Prometheus 指标、仪表盘和告警规则；
-- 生产环境叠加配置使用非 root 用户运行后端进程，并启用只读根文件系统、移除系统能力及资源限制；
-- CI 检查语法、代码规范、测试、发布门禁、Compose 文件、依赖、源码安全、密钥、API 兼容性、版本漂移和文本编码。
-
-源码版本声明在 [`VERSION`](VERSION) 中。Git 发布标签使用相同的语义化版本并添加 `v` 前缀，
-例如 `v5.0.1`。
-
-## 系统架构
-
-<p align="center">
-  <img src="docs/screenshots/architecture-v5.png" alt="QuantDinger v5 架构：客户端、Agent Gateway、核心平台、分布式运行时工作进程、Kafka、基础设施、可观测性与闭环交易工作流" width="100%">
-</p>
-
-<p align="center"><sub>可编辑源文件为 <a href="docs/screenshots/architecture-v5.svg">architecture-v5.svg</a>；下方 Mermaid 拓扑是详细运行时事实来源。</sub></p>
-
-上面的静态图是产品层总览；下面的运行时拓扑才是当前容器职责与事件/数据流的事实来源。
-
-```mermaid
-flowchart TB
-    C["Web / 移动端 / API / MCP 客户端"]
-    FE["Nginx 前端服务"]
-    API["Flask + Gunicorn API"]
-    PG[("PostgreSQL")]
-    CACHE[("Redis 缓存")]
-    JOBS[("Redis 任务")]
-    KAFKA[("Kafka 事件骨干")]
-    TW["交易工作进程\n控制、实时策略、执行、网格 Actor"]
-    DISPATCH["策略分发工作进程"]
-    EVAL["策略求值工作进程\n常驻 K 线策略运行时"]
-    SBOX["无凭证策略沙箱\n每个实盘部署一个持久进程\n每次回测一个进程"]
-    AUDIT["Kafka 审计工作进程"]
-    SW["调度工作进程"]
-    CW["Celery 工作进程\nAI/维护与回测队列"]
-    BEAT["Celery beat"]
-    PROM["Prometheus"]
-    GRAF["Grafana"]
-    ALERT["Alertmanager"]
-
-    C --> FE --> API
-    API --> PG
-    API --> CACHE
-    API -->|"持久命令"| PG
-    TW -->|"租约、订单意图、成交、网格 Actor 状态"| PG
-    TW -->|"K 线收盘与生命周期事件"| KAFKA
-    KAFKA --> DISPATCH --> KAFKA
-    KAFKA --> EVAL
-    EVAL -->|"事件收件箱、租约、检查点、订单意图"| PG
-    EVAL -->|"K 线与状态快照"| SBOX
-    SBOX -->|"经校验的订单意图与状态"| EVAL
-    KAFKA --> AUDIT --> PG
-    PG -->|"按所有者认领待执行订单"| TW
-    TW -->|"行情、仓位与订单快照"| SBOX
-    SBOX -->|"经校验的订单意图与状态"| TW
-    SW -->|"调度、监控、心跳"| PG
-    API -->|"有限异步任务"| JOBS
-    BEAT --> JOBS --> CW
-    CW -->|"回测快照"| SBOX
-    SBOX -->|"回测结果"| CW
-    CW --> PG
-    API -. 指标 .-> PROM
-    PG -. Exporter .-> PROM
-    CACHE -. Exporter .-> PROM
-    JOBS -. Exporter .-> PROM
-    PROM --> GRAF
-    PROM --> ALERT
-```
-
-同一个后端镜像由多个容器复用，各容器执行不同命令：
-
-| 进程 | 职责 |
-| --- | --- |
-| `migration` | 应用数据库结构，并在应用服务启动前退出。 |
-| `kafka-init` | 创建带版本的运行时主题，并在事件消费者启动前退出。 |
-| `backend` | 处理 HTTP、身份认证、参数校验和持久命令提交。 |
-| `trading-worker` | 管理控制/实时策略、交易所会话、带 fencing 的下单网关、对账和持久化网格 Actor。 |
-| `strategy-dispatcher-worker` | 将 K 线收盘事件转换为稳定策略分片的求值批次。 |
-| `strategy-evaluator-worker` | 管理常驻的分布式 K 线策略运行时，并处理带 fencing 的策略收件箱事件。 |
-| 策略沙箱子进程 | 在干净环境、仅 JSON 传输、资源限制和 Linux 内核隔离下执行不受信任的指标代码及 Strategy API V2 清单发现、回测或实盘回调。它由可信所有者创建，不是独立的 Compose 服务。 |
-| `kafka-audit-worker` | 独立校验和记录版本化事件流，不参与下单决策。 |
-| `scheduler-worker` | 运行投资组合、部署、支付和信号调度。 |
-| `celery-worker` | 执行有限的 AI、报告和维护任务。 |
-| `celery-backtest-worker` | 执行回测、因子研究和实验；每个任务完成后回收其 Celery 子进程。 |
-| `celery-beat` | 分发周期性 Celery 任务。 |
-
-有关职责归属规则，请参阅[后端进程职责](docs/architecture/PROCESS_ROLES_AND_TASKS.md)、
-[系统架构](docs/architecture/ARCHITECTURE.md)和[并发模型](docs/architecture/CONCURRENCY_MODEL.md)。
-调整副本数或迁移到多台服务器前，请先阅读
-[分布式运行时部署与扩容指南](docs/deployment/DISTRIBUTED_RUNTIME_SCALING_CN.md)。
+<a id="quick-start"></a>
 
 ## 快速开始
 
@@ -273,19 +123,7 @@ flowchart TB
 [安装与部署总览](docs/getting-started/INSTALLATION_CN.md)。每条路径都包含安装、验证、升级、
 部署后设置和常见问题。
 
-### 最快的云端部署方式：AWS Marketplace
-
-<p align="center">
-  <a href="https://aws.amazon.com/marketplace/pp/prodview-ywy4zb5wnsari"><img src="https://img.shields.io/badge/AWS%20Marketplace-%E9%83%A8%E7%BD%B2%20QuantDinger-FF9900?style=for-the-badge&logo=amazonaws&logoColor=white" alt="通过 AWS Marketplace 部署 QuantDinger"></a>
-</p>
-
-可从公开的 [AWS Marketplace 产品页](https://aws.amazon.com/marketplace/pp/prodview-ywy4zb5wnsari)
-快速启动免费的 QuantDinger 软件。Marketplace 交付方案通过 CloudFormation 创建单机容器服务栈
-及其所需的 AWS 基础设施。QuantDinger 软件本身不收费，但用户仍需承担正常的 AWS 基础设施费用。
-首次登录、备份、升级、回滚和费用说明请参阅
-[AWS Marketplace 一键部署指南](docs/deployment/AWS_MARKETPLACE_DEPLOYMENT_CN.md)。
-
-### 方案 A：预构建镜像
+### 方式 1：使用预构建镜像
 
 前置要求：安装支持 Compose v2 的 Docker。无需安装 Node.js 或本地 Python 环境。
 
@@ -303,25 +141,11 @@ irm https://raw.githubusercontent.com/OpenByteInc/QuantDinger/main/install.ps1 |
 
 安装程序会要求设置初始管理员凭据，生成所需密钥，下载 GHCR Compose 服务栈并启动。
 
-打开：
-
-- Web：<http://127.0.0.1:8888>
-- 移动 H5：<http://127.0.0.1:8889>
-- API 健康检查：<http://127.0.0.1:5000/api/health>
+安装完成后，打开[本地 Web 或移动端](#local-endpoints)。
 
 ### Docker 管理员与设置说明
 
-详细指南：[English](docs/deployment/ADMIN_AND_SETTINGS_TROUBLESHOOTING_EN.md) |
-[中文](docs/deployment/ADMIN_AND_SETTINGS_TROUBLESHOOTING_CN.md)
-
-对于全新数据库，后端根据 `ADMIN_USER`、`ADMIN_PASSWORD` 和可选的 `ADMIN_EMAIL`
-创建初始管理员。密码始终以哈希形式存储，绝不保存明文。已有 PostgreSQL 数据卷不会被覆盖：
-仅当显式配置非默认管理员时，后端才会替换从未修改过的旧版 `quantdinger` / `123456`
-管理员。系统绝不会覆盖已经修改过密码的账户，也不会将已经使用目标用户名的现有账户提升为管理员。
-
-手动 Docker 部署仅在管理员变量仍为默认值时，为兼容旧版本保留 `quantdinger` / `123456`。
-该凭据不适用于面向互联网的部署；请在首次启动前或首次登录后立即修改。单命令安装程序不允许
-将 `123456` 设置为密码。
+对于全新数据库，后端会根据 `ADMIN_USER`、`ADMIN_PASSWORD` 和可选的 `ADMIN_EMAIL` 创建初始管理员。部署前请设置强密码。密码以哈希形式存储，已存在的 PostgreSQL 数据卷会保留原有账户。初始化凭据同步仅适用于仍未修改过、且使用受支持的密码哈希的初始默认管理员。
 
 设置页面会将运行时配置写入 `/app/.env`；无论 GHCR 还是源码部署，它都对应宿主机项目根目录的
 `.env`。当前后端镜像会自动把文件所有者设置为运行时
@@ -340,7 +164,7 @@ docker compose exec -u 10001:10001 -T backend \
 有关旧镜像恢复和 rootless/NFS 说明，请参阅[英文指南](docs/deployment/ADMIN_AND_SETTINGS_TROUBLESHOOTING_EN.md)
 或[中文指南](docs/deployment/ADMIN_AND_SETTINGS_TROUBLESHOOTING_CN.md)。
 
-### 方案 B：检出源码
+### 方式 2：从源码部署
 
 ```bash
 git clone https://github.com/OpenByteInc/QuantDinger.git
@@ -348,42 +172,12 @@ cd QuantDinger
 python scripts/bootstrap_env.py
 ```
 
-首次启动前，请检查统一环境文件。初始化命令已经自动生成 PostgreSQL、会话签名和凭据加密密钥；
-你只需设置管理员凭据，并检查生产环境专用的集成配置：
+首次启动前，在 `.env` 中设置管理员凭据并检查部署所需配置。初始化脚本会分别生成数据库、会话签名和凭据加密密钥，并保留现有值。升级前请备份环境配置和数据库。旧版环境迁移和恢复方法请参阅[升级与回滚指南](docs/deployment/UPGRADE_ROLLBACK_CN.md)。
 
-| 文件 | 生产环境必填项 |
-| --- | --- |
-| `.env` | 管理员凭据；可选的 Redis、Grafana 凭据；部署域名及外部集成 |
-
-拉取更新后，必须先初始化统一环境文件，再执行任何 Compose 命令。从曾经依赖内置
-PostgreSQL 默认密码的旧版本升级时，这是一项必要的一次性迁移：
-
-```bash
-git pull --ff-only
-python3 scripts/bootstrap_env.py
-docker compose up -d --build
-```
-
-初始化脚本会保留已有凭据，并可从旧 `DATABASE_URL` 或现有数据库容器恢复原 PostgreSQL
-密码。如果检测到已有数据卷但无法恢复密码，它会停止而不是让数据库失联。不要随意填写
-替代密码，也不要删除数据卷。
-
-初始化完成后，Compose 会先执行一次性的 `env-sync` 服务，再启动数据库迁移与 Kafka
-初始化。它会补充新字段，从旧后端环境文件导入根 `.env` 中缺少的值，保留已有值和注释，
-并且只在文件确有变化时创建带时间戳的备份。下面的命令仍可用于手动预检或维护：
+初始化后，Compose 通过 `env-sync` 补充缺失配置，并保留已有值和注释。需要手动维护时可运行：
 
 ```bash
 python scripts/sync_env.py --env-file .env --template .env.example --backup
-```
-
-手动执行旧版本首次迁移时，再增加 `--legacy backend_api_python/.env`（源码部署）或
-`--legacy backend.env`（旧 GHCR 部署）。旧文件不会被删除。
-
-初始化命令会创建 `.env`，在升级时保留已有配置，并分别生成 PostgreSQL、会话签名和凭据加密密钥。
-如需手动生成额外的独立密钥，可使用：
-
-```bash
-python -c "import secrets; print(secrets.token_hex(32))"
 ```
 
 使用本地后端源码启动核心服务栈：
@@ -409,8 +203,114 @@ docker compose ps
 [备份、恢复与迁移](docs/deployment/BACKUP_RESTORE_MIGRATION_CN.md)以及
 [升级与回滚](docs/deployment/UPGRADE_ROLLBACK_CN.md)。
 
-如需使用免费的 AWS Marketplace 单机交付方案，以及查看首次部署、升级、备份、回滚和费用说明，
-请参阅 [AWS Marketplace 一键部署指南](docs/deployment/AWS_MARKETPLACE_DEPLOYMENT_CN.md)。
+### 方式 3：通过 AWS Marketplace 部署
+
+<p align="center">
+  <a href="https://aws.amazon.com/marketplace/pp/prodview-ywy4zb5wnsari"><img src="https://img.shields.io/badge/AWS%20Marketplace-Deploy%20QuantDinger-FF9900?style=for-the-badge&logo=amazonaws&logoColor=white" alt="通过 AWS Marketplace 部署 QuantDinger"></a>
+</p>
+
+Marketplace 使用 CloudFormation 配置单节点服务栈。首次登录、备份、回滚和费用请见[部署与升级指南](docs/deployment/AWS_MARKETPLACE_DEPLOYMENT_CN.md)。
+
+<a id="watch-quantdinger-in-action"></a>
+
+## 观看 QuantDinger 实际运行
+
+<p align="center">
+  <a href="https://youtu.be/y9EiCZSaIt0">
+    <img src="docs/screenshots/quantdinger-youtube-overview.png" alt="在 YouTube 观看最新 QuantDinger 介绍视频" width="800">
+  </a>
+  <br>
+  <strong><a href="https://youtu.be/y9EiCZSaIt0">▶ 在 YouTube 观看最新 QuantDinger 产品介绍</a></strong>
+</p>
+
+<a id="overview"></a>
+
+## QuantDinger 是什么
+
+QuantDinger 是面向独立交易者、Python 策略开发者和小型团队的**开源 AI 交易操作系统**。
+其本地优先、可自行托管的设计，让行情数据、策略代码、券商凭据和部署始终由运营者掌控。
+
+- 支持多家模型提供商的 AI 投研，包括对话分析、基本面、公告和新闻；
+- Python 指标和 Strategy API V2 策略开发；
+- 由社区共同维护、可直接复制使用的指标与策略代码库；
+- 服务端回测与实验工作流；
+- 覆盖加密货币交易所和传统券商的模拟及实盘执行；
+- Web、移动 H5、Human API、Agent Gateway 与 MCP 接入；
+- 由 PostgreSQL 持久化的状态、可靠工作进程、审计日志和可选监控。
+
+### 社区指标与策略代码库
+
+QuantDinger 提供基于文件的[社区代码库](library/)，用户不需要安装额外软件包或导入数据库种子，
+即可浏览并复制可用的 [Python 指标](library/indicators/)和
+[Strategy API V2 策略](library/strategies/)，然后粘贴到对应的 QuantDinger 编辑器中。
+
+该代码库通过社区 Pull Request 持续扩充。欢迎指标与策略作者贡献自己的实现、验证证据、修复和改进，
+与社区共同维护这套代码集合。提交前请阅读[代码库贡献要求](library/README.md#contributing)和
+[贡献指南](CONTRIBUTING.md)。
+
+### 因子研究、策略进化与仅通知账户
+
+- **因子实验室**：一次加载同一个时点化标的池面板，批量评估最多 40 个技术、基本面、
+  TA-Lib 或 Qlib 因子；使用按时间切分的样本外验证、IC 保持率、Benjamini-Hochberg
+  错误发现率控制、成本感知评分、因子生命周期分类和跨因子 IC 相关矩阵。Web 界面、
+  Human API、Agent Gateway 与 MCP 均可调用同一套流程。
+- **策略进化**：对策略声明的可调参数执行随机、网格或 TPE 搜索，按实际 K 线数量进行
+  walk-forward 验证，并保留最终盲测区间。研究任务异步运行且按策略保存历史，支持自动剪枝、
+  综合评分、PBO、Deflated Sharpe、区块自助法蒙特卡洛和交易成本压力测试。结果用于比较参数
+  稳健性，不代表未来收益。
+- **仅通知模式虚拟账户**：仅通知策略产生的信号会在系统内部形成虚拟委托、成交、持仓、
+  交易记录、盈亏和净值曲线；该模式不连接券商，也不会向实盘发送订单。虚拟成交统一按成交
+  名义价值收取 0.05% 手续费，并按每次成交计入 0.05% 不利滑点；杠杆不会被重复计入手续费。
+
+<a id="architecture"></a>
+
+## 系统架构
+
+默认 Compose 栈分别运行 HTTP、交易、策略评估和有限后台任务。PostgreSQL 保存持久业务状态，Kafka 传输带版本的事件，两个 Redis 实例分别服务缓存和任务队列。沙箱子进程将结果交给可信宿主验证，交易工作进程负责券商会话和策略订单提交。
+
+```mermaid
+flowchart TB
+    Web["Desktop web / Mobile H5"] --> Nginx["Nginx"] --> API["Flask API"]
+    Clients["API clients / MCP"] --> API
+    API -->|Commands and queries| PG[("PostgreSQL · durable state")]
+    API --> Cache[("Redis · cache")]
+    API -->|Finite jobs| Jobs[("Redis · jobs")] --> Celery["Celery workers"]
+    Trade["Trading worker"] -->|Closed bars| Kafka[("Kafka")] --> Dispatch["Strategy dispatcher"]
+    Dispatch -->|Sharded events| Kafka
+    Kafka --> Evaluate["Strategy evaluator"]
+    Evaluate -->|Validated order intents and checkpoints| PG
+    PG -->|Owned commands and orders| Trade
+    Trade -->|Orders and reconciliation| Venues["Brokers / exchanges"]
+    Trade -->|Fills and runtime state| PG
+    Evaluate <-->|Snapshots / outputs| Sandbox["Credential-free sandbox children"]
+    Trade <-->|Snapshots / outputs| Sandbox
+    Celery <-->|Backtest inputs / results| Sandbox
+    Celery -->|Results| PG
+    Kafka --> Audit["Audit worker"] --> PG
+    Scheduler["Scheduler"] -->|Scheduled operations| PG
+```
+
+同一个后端镜像由多个容器复用，各容器执行不同命令：
+
+| 进程 | 职责 |
+| --- | --- |
+| `migration` | 应用数据库结构，并在应用服务启动前退出。 |
+| `kafka-init` | 创建带版本的运行时主题，并在事件消费者启动前退出。 |
+| `backend` | 处理 HTTP、身份认证、参数校验和持久命令提交。 |
+| `trading-worker` | 管理控制/实时策略、交易所会话、带 fencing 的下单网关、对账和持久化网格 Actor。 |
+| `strategy-dispatcher-worker` | 将 K 线收盘事件转换为稳定策略分片的求值批次。 |
+| `strategy-evaluator-worker` | 管理常驻的分布式 K 线策略运行时，并处理带 fencing 的策略收件箱事件。 |
+| 策略沙箱子进程 | 在干净环境、仅 JSON 传输、资源限制和 Linux 内核隔离下执行不受信任的指标代码及 Strategy API V2 清单发现、回测或实盘回调。它由可信所有者创建，不是独立的 Compose 服务。 |
+| `kafka-audit-worker` | 独立校验和记录版本化事件流，不参与下单决策。 |
+| `scheduler-worker` | 运行投资组合、部署、支付和信号调度。 |
+| `celery-worker` | 执行有限的 AI、报告和维护任务。 |
+| `celery-backtest-worker` | 执行回测、因子研究和实验；每个任务完成后回收其 Celery 子进程。 |
+| `celery-beat` | 分发周期性 Celery 任务。 |
+
+有关职责归属规则，请参阅[后端进程职责](docs/architecture/PROCESS_ROLES_AND_TASKS.md)、
+[系统架构](docs/architecture/ARCHITECTURE.md)和[并发模型](docs/architecture/CONCURRENCY_MODEL.md)。
+调整副本数或迁移到多台服务器前，请先阅读
+[分布式运行时部署与扩容指南](docs/deployment/DISTRIBUTED_RUNTIME_SCALING_CN.md)。
 
 ## 生产环境部署
 
@@ -443,6 +343,8 @@ docker compose \
 - 每次部署后检查工作进程健康状态和应用就绪状态。
 
 完整检查清单位于[生产环境加固](docs/deployment/PRODUCTION_HARDENING.md)。
+
+<a id="local-endpoints"></a>
 
 ## 本地端点
 
@@ -500,7 +402,7 @@ docker compose \
 | 指标 | Python 图表叠加、标记、区间和信号。 |
 | 策略 | Strategy API V2 交易意图、仓位计算、风险控制、回测和实盘运行时。 |
 | 加密货币 | Binance、OKX、Bitget、Bybit、Gate、HTX 及可扩展适配器。 |
-| 传统券商 | IBKR 和 Alpaca 工作流。 |
+| 传统券商 | IBKR、Alpaca、Tiger、Webull 和 Forthright。可交易市场、订单类型与权限取决于券商。 |
 | AI 提供商 | OpenRouter、OpenAI 兼容 API、Google、DeepSeek、Grok、MiniMax 和自定义端点。 |
 | 自动化 | Human API、Agent Gateway、MCP Server、Celery 任务、调度和通知。 |
 
@@ -515,7 +417,11 @@ LLM，并保留决策结果供审计。确定性风控仍是最终权威；平�
 避免提供商异常阻断减仓。相关提供商在**系统设置 → AI / LLM** 中配置，具体范围见
 [实盘交易安全指南](docs/trading/LIVE_TRADING_SAFETY_CN.md)。
 
+<a id="ai-agents-and-mcp"></a>
+
 ## AI Agent 与 MCP
+
+安装方法和工具列表见 [MCP 软件包](mcp_server/README.md)。
 
 Agent Gateway 通过 `/api/agent/v1` 暴露。内置 MCP Server 允许 Cursor、Claude Code 和
 Codex 等客户端调用经过批准的工具，而无需获取券商凭据或管理员 JWT。
@@ -531,13 +437,16 @@ Codex 等客户端调用经过批准的工具，而无需获取券商凭据或�
 [Agent 快速开始](docs/agent/AGENT_QUICKSTART.md)和
 [Agent OpenAPI 文档](docs/agent/agent-openapi.json)。
 
+Windows 和 macOS 用户可在 [QuantDinger Codex 插件仓库](https://github.com/OpenByteInc/QuantDinger_Codex_Plugin) 查看安装指南。
+
+<a id="development"></a>
+
 ## 开发
 
-后端开发使用 Python 3.12：
+后端开发使用 Python 3.12。先按 [DEVELOPMENT.md](DEVELOPMENT.md) 创建并激活虚拟环境，再运行以下检查：
 
 ```bash
 cd backend_api_python
-python -m venv .venv
 python -m pip install -r requirements-dev.txt
 python -m pytest -m "not integration and not stress" --ignore=tests/release_gate -q
 ruff check app scripts tests
@@ -546,6 +455,7 @@ ruff check app scripts tests
 常用仓库检查命令：
 
 ```bash
+python scripts/check_docs.py
 python scripts/check_version.py
 python scripts/check_mojibake.py
 docker compose -f docker-compose.yml config -q
@@ -555,80 +465,86 @@ docker compose -f docker-compose.yml -f docker-compose.production.yml -f docker-
 API 变更应遵循 [API 约定](docs/architecture/API_CONVENTIONS.md)，在需要时更新 OpenAPI
 产物，并通过兼容性工作流。
 
+<a id="repository-layout"></a>
+
 ## 仓库结构
+
+桌面和移动端源码分别位于 [QuantDinger-Vue](https://github.com/OpenByteInc/QuantDinger-Vue) 和 [QuantDinger-Mobile](https://github.com/OpenByteInc/QuantDinger-Mobile)。
 
 本仓库包含后端、工作进程、部署定义、运维配置、文档、社区指标与策略代码库以及 MCP Server。
 桌面端与移动端客户端源码位于独立仓库；本仓库在 Compose 服务栈中使用它们发布的镜像。
 
 ```text
 QuantDinger/
-|-- .github/workflows/                 CI、安全、兼容性和发布检查
-|-- backend_api_python/                后端应用及全部后端进程
+|-- .github/workflows/                 CI, security, compatibility, and release checks
+|-- backend_api_python/                Backend application and all backend processes
 |   |-- app/
-|   |   |-- __init__.py                Flask 应用工厂与核心装配
-|   |   |-- startup.py                 感知进程角色的启动钩子与服务单例
-|   |   |-- celery_app.py              Celery 应用与任务注册
-|   |   |-- commands/                  迁移、调度、交易和健康检查入口
-|   |   |-- config/                    基于环境变量的数据库、Redis 和提供商配置
-|   |   |-- routes/                    Human HTTP API 路由门面
-|   |   |   `-- agent_v1/              /api/agent/v1 下具有权限范围的 Agent Gateway API
-|   |   |-- openapi/                   OpenAPI Schema、标签、注册与导出支持
-|   |   |-- services/                  领域工作流与第三方集成
-|   |   |   |-- backtest_engine/       回测执行组件
-|   |   |   |-- factors/               时点化因子研究与诊断
-|   |   |   |-- strategy_evolution/    参数搜索、滚动验证与稳健性检验
-|   |   |   |-- pending_orders/        排队订单提交、恢复与对账
-|   |   |   |-- live_trading/          统一规范的加密交易所适配器
-|   |   |   |-- alpaca_trading/        Alpaca 券商集成
-|   |   |   |-- ibkr_trading/          Interactive Brokers 集成
-|   |   |   |-- strategy_runtime/      策略信号、交易意图、执行与状态
-|   |   |   |-- strategy_v2/           版本化策略合同与运行时服务
-|   |   |   |   `-- sandbox.py         回调沙箱的可信宿主与 JSON 传输边界
-|   |   |   `-- virtual_trading.py     隔离的仅通知模拟账户、持仓与成交
-|   |   |-- data_sources/              原始行情数据源适配器
-|   |   |-- data_providers/            聚合行情、宏观、新闻和情绪提供商
-|   |   |-- markets/                   市场与交易标的规范化
-|   |   |-- tasks/                     有限、可重试的 Celery 任务
-|   |   |-- workers/                   长期运行的工作进程外壳
-|   |   |-- runtime/                   进程角色与所有权辅助模块
-|   |   |-- observability/             请求上下文、指标与 HTTP 检测
-|   |   `-- utils/                     共享底层基础设施与沙箱工作进程
-|   |       |-- safe_exec.py           AST 安全策略、受限命名空间与沙箱启动器
-|   |       |-- safe_exec_worker.py    一次性指标与策略合同发现沙箱
-|   |       `-- strategy_runtime_worker.py  无凭证回测/实盘回调沙箱
-|   |-- migrations/                    PostgreSQL 结构与种子迁移
-|   |-- scripts/                       后端维护与校验命令
-|   |-- tests/                         单元、合同、集成和发布门禁测试
-|   |-- run.py                         本地 Flask 与 Gunicorn 应用入口
-|   |-- Dockerfile                     API 和工作进程容器共用镜像
-|   `-- docker-entrypoint.sh           容器命令分发器
+|   |   |-- __init__.py                Flask application factory and core wiring
+|   |   |-- startup.py                 Process-aware startup hooks and service singletons
+|   |   |-- celery_app.py              Celery application and task registration
+|   |   |-- commands/                  Migration, scheduler, trading, and health entrypoints
+|   |   |-- config/                    Environment-backed database, Redis, and provider config
+|   |   |-- routes/                    Human HTTP API route facades
+|   |   |   `-- agent_v1/              Scoped Agent Gateway API under /api/agent/v1
+|   |   |-- openapi/                   OpenAPI schemas, tags, registration, and export support
+|   |   |-- services/                  Domain workflows and third-party integrations
+|   |   |   |-- backtest_engine/       Backtest execution components
+|   |   |   |-- copilot_agent/         Conversational AI research orchestration
+|   |   |   |-- openapi_brokers/       Tiger, Webull, and Forthright broker adapters
+|   |   |   |-- factors/               Point-in-time factor research and diagnostics
+|   |   |   |-- strategy_evolution/    Parameter search, walk-forward validation, and robustness tests
+|   |   |   |-- pending_orders/        Queued order submission, recovery, and reconciliation
+|   |   |   |-- live_trading/          Normalized crypto exchange adapters
+|   |   |   |-- alpaca_trading/        Alpaca broker integration
+|   |   |   |-- ibkr_trading/          Interactive Brokers integration
+|   |   |   |-- strategy_runtime/      Strategy signals, intents, execution, and state
+|   |   |   |-- strategy_v2/           Versioned strategy contracts and runtime services
+|   |   |   |   `-- sandbox.py         Trusted host and JSON transport for callback sandboxes
+|   |   |   `-- virtual_trading.py     Isolated signal-mode account, positions, and fills
+|   |   |-- data_sources/              Raw market-data source adapters
+|   |   |-- data_providers/            Aggregated market, macro, news, and sentiment providers
+|   |   |-- markets/                   Market and symbol normalization
+|   |   |-- tasks/                     Finite, retryable Celery jobs
+|   |   |-- workers/                   Long-lived worker process shells
+|   |   |-- runtime/                   Process-role and ownership helpers
+|   |   |-- observability/             Request context, metrics, and HTTP instrumentation
+|   |   `-- utils/                     Shared low-level infrastructure and sandbox workers
+|   |       |-- safe_exec.py           AST policy, restricted namespace, and sandbox launchers
+|   |       |-- safe_exec_worker.py    One-shot indicator and contract-discovery sandbox
+|   |       `-- strategy_runtime_worker.py  Credential-free backtest/live callback sandbox
+|   |-- migrations/                    PostgreSQL schema and seed migrations
+|   |-- scripts/                       Backend maintenance and validation commands
+|   |-- tests/                         Unit, contract, integration, and release-gate tests
+|   |-- run.py                         Local Flask and Gunicorn application entrypoint
+|   |-- Dockerfile                     Shared image for API and worker containers
+|   `-- docker-entrypoint.sh           Container command dispatcher
 |-- docs/
-|   |-- architecture/                  边界、并发、API 与扩展设计
-|   |-- deployment/                    安装、生产环境与可观测性运维
-|   |-- trading/                       策略与指标开发指南
-|   |-- strategies/                    策略编写与验证参考
-|   |-- api/                           Human API 文档
-|   |-- agent/                         Agent Gateway 与 MCP 文档
-|   |-- getting-started/               入门与首次运行指南
-|   |-- product/                       产品流程与功能文档
-|   `-- security/                      安全模型与运维指南
-|-- library/                           社区共同维护的 Python 指标与策略代码库
-|   |-- indicators/                    可直接复制的指标源码
-|   `-- strategies/                    可直接复制的 Strategy API V2 源码与验收表
-|-- mcp_server/                        独立 QuantDinger MCP Server 包
-|   |-- src/quantdinger_mcp/           MCP Server 与安全实现
-|   `-- tests/                         MCP 合同与安全测试
-|-- ops/                               运行时运维配置
-|   |-- prometheus/                    抓取配置与告警规则
-|   |-- grafana/                       预配置数据源与仪表盘
-|   `-- alertmanager/                  告警路由配置
-|-- scripts/                           仓库级版本、编码与设置检查
-|-- docker-compose.yml                 核心本地/源码服务栈
-|-- docker-compose.ghcr.yml            预构建镜像安装服务栈
-|-- docker-compose.production.yml      生产环境加固叠加配置
-|-- docker-compose.observability.yml   可选监控叠加配置
-|-- install.sh / install.ps1           Linux/macOS 与 Windows 安装程序
-`-- VERSION                            权威源码版本
+|   |-- architecture/                  Boundaries, concurrency, API, and extension design
+|   |-- deployment/                    Installation, production, and observability operations
+|   |-- trading/                       Strategy and indicator development guides
+|   |-- strategies/                    Strategy authoring and validation references
+|   |-- api/                           Human API documentation
+|   |-- agent/                         Agent Gateway and MCP documentation
+|   |-- getting-started/               Onboarding and first-run guides
+|   |-- product/                       Product workflows and feature documentation
+|   `-- security/                      Security model and operational guidance
+|-- library/                           Community-maintained Python indicator and strategy library
+|   |-- indicators/                    Ready-to-copy indicator source files
+|   `-- strategies/                    Ready-to-copy Strategy API V2 source files and validation table
+|-- mcp_server/                        Standalone QuantDinger MCP server package
+|   |-- src/quantdinger_mcp/           MCP server and security implementation
+|   `-- tests/                         MCP contract and security tests
+|-- ops/                               Runtime operations configuration
+|   |-- prometheus/                    Scrape configuration and alert rules
+|   |-- grafana/                       Provisioned data sources and dashboards
+|   `-- alertmanager/                  Alert routing configuration
+|-- scripts/                           Repository-level version, encoding, and setup checks
+|-- docker-compose.yml                 Core local/source stack
+|-- docker-compose.ghcr.yml            Prebuilt-image installation stack
+|-- docker-compose.production.yml      Production hardening overlay
+|-- docker-compose.observability.yml   Optional monitoring overlay
+|-- install.sh / install.ps1           Linux/macOS and Windows installers
+`-- VERSION                            Canonical source version
 ```
 
 ### 主要执行路径
@@ -667,7 +583,21 @@ Web 与移动端仓库分别发布自己的 GHCR 镜像。只有从源码构建�
 [模块边界](docs/architecture/MODULE_BOUNDARIES.md)和
 [进程职责](docs/architecture/PROCESS_ROLES_AND_TASKS.md)。
 
+<a id="documentation"></a>
+
 ## 文档
+
+项目工程与安全治理资料：
+
+- [开发环境](DEVELOPMENT.md)
+- [测试策略](docs/getting-started/TESTING.md)
+- [系统架构](docs/architecture/ARCHITECTURE.md)
+- [项目治理](GOVERNANCE.md)与[维护者](MAINTAINERS.md)
+- [安全政策](SECURITY.md)
+- [安全评估](docs/security/SECURITY_ASSESSMENT.md)
+- [安全开发规范](docs/security/SECURE_DEVELOPMENT.md)
+- [依赖管理政策](docs/security/DEPENDENCY_POLICY.md)
+- [开源合规与安全保障](docs/compliance/README.md)
 
 持续维护的文档索引位于 [`docs/README.md`](docs/README.md)。
 
@@ -695,6 +625,8 @@ Web 与移动端仓库分别发布自己的 GHCR 镜像。只有从源码构建�
 | 安装问题 | [故障排查](docs/deployment/INSTALL_TROUBLESHOOTING.md) |
 | 文档维护 | [文档维护规范](docs/architecture/DOCUMENTATION_MAINTENANCE_CN.md) |
 
+<a id="contributing"></a>
+
 ## 参与贡献
 
 提交 Pull Request 前，请阅读 [CONTRIBUTING.md](CONTRIBUTING.md) 和
@@ -706,6 +638,8 @@ Web 与移动端仓库分别发布自己的 GHCR 镜像。只有从源码构建�
 并在 Pull Request 中附上图表预览或回测验证证据。
 
 [公开路线图](ROADMAP.md)列出了当前产品主题、规划阶段以及认领范围明确的贡献任务的流程。
+
+<a id="license-and-responsible-use"></a>
 
 ## 许可证与商业条款
 
@@ -740,6 +674,8 @@ QuantDinger 仅用于**合法研究、教育和合规交易**。不得用于欺�
 贡献者不对因使用或误用本软件导致的交易损失、数据丢失、服务中断、第三方故障、安全事件或
 监管后果承担责任。
 
+<a id="community-and-support"></a>
+
 ## 社区与支持
 
 <p>
@@ -756,56 +692,7 @@ QuantDinger 仅用于**合法研究、教育和合规交易**。不得用于欺�
 - [报告错误或提出功能建议](https://github.com/OpenByteInc/QuantDinger/issues)
 - 邮箱：[support@quantdinger.com](mailto:support@quantdinger.com)
 
-## 赞助商
-
-QuantDinger 的持续开发和开源社区得到以下机构支持：
-
-<table>
-  <tr>
-    <td align="center" width="33.33%">
-      <a href="https://www.atlascloud.ai/?utm_source=github&utm_medium=link&utm_campaign=quantdinger">
-        <picture>
-          <source media="(prefers-color-scheme: dark)" srcset="https://www.atlascloud.ai/logo-white.svg">
-          <img src="https://www.atlascloud.ai/logo.svg" alt="Atlas Cloud" width="176" align="middle">
-        </picture>
-      </a>
-      <br><br>
-      <strong>Atlas Cloud</strong>
-      <br>
-      <sub>AI 推理赞助商</sub>
-    </td>
-    <td align="center" width="33.33%">
-      <a href="https://aws.amazon.com/marketplace/pp/prodview-ywy4zb5wnsari">
-        <picture>
-          <source media="(prefers-color-scheme: dark)" srcset="https://a0.awsstatic.com/libra-css/images/logos/aws_smile-header-desktop-en-white_59x35.png">
-          <img src="https://upload.wikimedia.org/wikipedia/commons/9/93/Amazon_Web_Services_Logo.svg" alt="Amazon Web Services" width="72" align="middle">
-        </picture>
-      </a>
-      <br><br>
-      <strong>Amazon Web Services</strong>
-      <br>
-      <sub>云基础设施赞助商</sub>
-    </td>
-    <td align="center" width="33.33%">
-      <a href="https://openai.com/">
-        <picture>
-          <source media="(prefers-color-scheme: dark)" srcset="docs/badges/openai-wordmark-white.svg">
-          <img src="docs/badges/openai-wordmark-black.svg" alt="OpenAI" width="220" align="middle">
-        </picture>
-      </a>
-      <br><br>
-      <strong>OpenAI</strong>
-      <br>
-      <sub>开源开发工具赞助商</sub>
-    </td>
-  </tr>
-</table>
-
-感谢 [Atlas Cloud](https://www.atlascloud.ai/?utm_source=github&utm_medium=link&utm_campaign=quantdinger)
-支持 AI 模型推理，感谢 [Amazon Web Services](https://aws.amazon.com/) 提供云基础设施支持，
-也感谢 [OpenAI](https://openai.com/) 提供开源开发工具支持，帮助 QuantDinger 服务社区。
-
-<sub>OpenAI 与 OpenAI Logo 是 OpenAI 的商标。此处展示用于说明项目与工具支持，不代表 OpenAI 对 QuantDinger 的产品认证或背书。</sub>
+<a id="acknowledgements"></a>
 
 ## 致谢
 
@@ -814,6 +701,11 @@ QuantDinger 建立在强大的开源生态之上。特别感谢以下项目的�
 - [Flask](https://flask.palletsprojects.com/)
 - [Gunicorn](https://gunicorn.org/)
 - [Celery](https://docs.celeryq.dev/)
+- [LangGraph](https://github.com/langchain-ai/langgraph)
+- [LangChain Core](https://github.com/langchain-ai/langchain)
+- [LangSmith SDK](https://github.com/langchain-ai/langsmith-sdk)
+- [LiteLLM](https://github.com/BerriAI/litellm)
+- [orjson](https://github.com/ijl/orjson)
 - [PostgreSQL](https://www.postgresql.org/)
 - [Redis](https://redis.io/)
 - [Pandas](https://pandas.pydata.org/)
@@ -824,6 +716,11 @@ QuantDinger 建立在强大的开源生态之上。特别感谢以下项目的�
 - [Ant Design Vue](https://antdv.com/)
 - [KLineCharts](https://github.com/klinecharts/KLineChart)
 - [ECharts](https://echarts.apache.org/)
+- [PDF.js](https://github.com/mozilla/pdf.js)
+- [ExcelJS](https://github.com/exceljs/exceljs)
+- [Papa Parse](https://github.com/mholt/PapaParse)
+- [fast-xml-parser](https://github.com/NaturalIntelligence/fast-xml-parser)
+- [fflate](https://github.com/101arrowz/fflate)
 - [Capacitor](https://capacitorjs.com/)
 - [bip-utils](https://github.com/ebellocchia/bip_utils)
 - [Prometheus](https://prometheus.io/)

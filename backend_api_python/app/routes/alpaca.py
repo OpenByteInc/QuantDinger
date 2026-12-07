@@ -20,6 +20,7 @@ from app.utils.broker_session import BrokerSessionRegistry
 from app.utils.credential_crypto import decrypt_credential_blob, encrypt_credential_blob
 from app.utils.db import get_db_connection
 from app.services.alpaca_trading import AlpacaClient, AlpacaConfig
+from app.services.market.record_names import enrich_broker_position_names
 from app.utils.trading_venue_visibility import is_trading_venue_enabled
 
 logger = get_logger(__name__)
@@ -398,7 +399,7 @@ def get_positions():
         client, err = _require_connected_client()
         if err is not None:
             return err
-        return jsonify({"success": True, "data": client.get_positions(raise_on_error=True)})
+        return jsonify({"success": True, "data": enrich_broker_position_names(client.get_positions(raise_on_error=True), "alpaca")})
     except Exception as e:
         logger.error(f"Get positions failed: {e}")
         return jsonify({"success": False, "error": str(e)}), 500

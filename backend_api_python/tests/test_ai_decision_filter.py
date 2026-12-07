@@ -5,18 +5,6 @@ import pytest
 from app.services import ai_decision_filter as module
 
 
-_REAL_CONSUME_CREDITS = module.AIDecisionFilter._consume_credits
-
-
-@pytest.fixture(autouse=True)
-def _free_ai_decision_billing(monkeypatch):
-    monkeypatch.setattr(
-        module.AIDecisionFilter,
-        "_consume_credits",
-        staticmethod(lambda *_: _billing_receipt(charged=0, cost=0, status="free", message="billing_disabled")),
-    )
-
-
 def _request(**overrides):
     values = {
         "user_id": 7,
@@ -216,7 +204,7 @@ def test_calibrated_jev_confidence_accepts_clear_entry(monkeypatch):
         "min_confidence": "0.55",
     }))
     monkeypatch.setattr(module.requests, "post", lambda *args, **kwargs: Response())
-    monkeypatch.setattr(module, "LLMService", LLM)
+    monkeypatch.setattr(module, "LLMService", lambda **kwargs: LLM())
     monkeypatch.setattr(module.AIDecisionFilter, "_persist", staticmethod(lambda request, result: None))
 
     result = module.AIDecisionFilter().evaluate(_request(), enabled=True)
@@ -260,7 +248,7 @@ def test_malformed_jev_answer_falls_back_to_llm(monkeypatch):
         "min_confidence": "0.65",
     }))
     monkeypatch.setattr(module.requests, "post", lambda *args, **kwargs: Response())
-    monkeypatch.setattr(module, "LLMService", LLM)
+    monkeypatch.setattr(module, "LLMService", lambda **kwargs: LLM())
     monkeypatch.setattr(module.AIDecisionFilter, "_persist", staticmethod(lambda request, result: None))
     result = module.AIDecisionFilter().evaluate(_request(), enabled=True)
     assert result.allowed is False
@@ -286,7 +274,7 @@ def test_llm_is_used_when_jev_is_not_configured(monkeypatch):
         "timeout_seconds": "8",
         "min_confidence": "0.65",
     }))
-    monkeypatch.setattr(module, "LLMService", LLM)
+    monkeypatch.setattr(module, "LLMService", lambda **kwargs: LLM())
     monkeypatch.setattr(module.AIDecisionFilter, "_persist", staticmethod(lambda request, result: None))
     result = module.AIDecisionFilter().evaluate(_request(), enabled=True)
     assert result.allowed is True
@@ -321,7 +309,7 @@ def test_llm_is_used_when_jev_is_disabled(monkeypatch):
         "post",
         lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError("JEV must not be called")),
     )
-    monkeypatch.setattr(module, "LLMService", LLM)
+    monkeypatch.setattr(module, "LLMService", lambda **kwargs: LLM())
     monkeypatch.setattr(module.AIDecisionFilter, "_persist", staticmethod(lambda request, result: None))
 
     result = module.AIDecisionFilter().evaluate(_request(), enabled=True)
@@ -383,7 +371,7 @@ def test_low_confidence_jev_result_falls_back_to_llm(monkeypatch):
         "min_confidence": "0.65",
     }))
     monkeypatch.setattr(module.requests, "post", lambda *args, **kwargs: Response())
-    monkeypatch.setattr(module, "LLMService", LLM)
+    monkeypatch.setattr(module, "LLMService", lambda **kwargs: LLM())
     monkeypatch.setattr(module.AIDecisionFilter, "_persist", staticmethod(lambda request, result: None))
 
     result = module.AIDecisionFilter().evaluate(_request(), enabled=True)
@@ -424,72 +412,14 @@ def test_jev_uses_atomic_checks_without_composite_entry_question(monkeypatch):
     assert result.confidence == 0.85
 
 
-def test_billing_charge_and_refund_use_one_decision_reference(monkeypatch):
-    from app.services import billing_service
-
-    calls = []
-
-    class Billing:
-        def get_feature_cost(self, feature):
-            assert feature == "ai_decision_filter"
-            return 1
-
-        def check_and_consume(self, user_id, feature, reference_id):
-            calls.append(("consume", user_id, feature, reference_id))
-            return True, "consumed"
-
-        def add_credits(self, **kwargs):
-            calls.append(("refund", kwargs))
-            return True, "100"
-
-    monkeypatch.setattr(billing_service, "get_billing_service", lambda: Billing())
-
-    receipt = _REAL_CONSUME_CREDITS(7, "decision-1")
-    refunded = module.AIDecisionFilter._refund_credits(7, receipt)
-
-    assert receipt["charged"] == 1
-    assert receipt["reference_id"] == "ai-decision:decision-1"
-    assert refunded["status"] == "refunded"
-    assert refunded["refunded"] == 1
-    assert calls[0] == ("consume", 7, "ai_decision_filter", "ai-decision:decision-1")
-    assert calls[1][1]["reference_id"] == "ai-decision:decision-1"
-
-
-def test_ai_decision_filter_default_cost_is_one(monkeypatch):
+def test_decision_fixed_billing_removed():
     from app.services.billing_config import load_billing_config
-
-    monkeypatch.delenv("BILLING_COST_AI_DECISION_FILTER", raising=False)
-    assert load_billing_config()["cost_ai_decision_filter"] == 1
-
-
-def test_insufficient_credits_skip_provider_without_blocking_order(monkeypatch):
-    monkeypatch.setattr(module.AIDecisionFilter, "_jev_config", staticmethod(lambda: {
-        "api_key": "secret",
-        "base_url": "https://api.typesafe.ai/v1",
-        "model": "jev-latest",
-        "timeout_seconds": "8",
-        "min_confidence": "0.65",
-    }))
-    monkeypatch.setattr(module.AIDecisionFilter, "_consume_credits", staticmethod(lambda *_: _billing_receipt(
-        accepted=False,
-        charged=0,
-        status="rejected",
-        message="insufficient_credits:0:1",
-    )))
-    monkeypatch.setattr(module.requests, "post", lambda *args, **kwargs: (_ for _ in ()).throw(
-        AssertionError("provider must not run without credits")
-    ))
-    monkeypatch.setattr(module.AIDecisionFilter, "_persist", staticmethod(lambda request, result: None))
-
-    result = module.AIDecisionFilter().evaluate(_request(), enabled=True)
-
-    assert result.allowed is True
-    assert result.decision == "skipped"
-    assert result.reason == "billing_insufficient_credits"
-    assert result.billing["charged"] == 0
+    assert 'cost_ai_decision_filter' not in load_billing_config()
+    assert not hasattr(module.AIDecisionFilter, '_consume_credits')
+    assert not hasattr(module.AIDecisionFilter, '_refund_credits')
 
 
-def test_jev_to_llm_fallback_charges_once(monkeypatch):
+def test_jev_to_llm_fallback_uses_token_billing(monkeypatch):
     calls = []
 
     class LLM:
@@ -509,26 +439,20 @@ def test_jev_to_llm_fallback_charges_once(monkeypatch):
         "timeout_seconds": "8",
         "min_confidence": "0.65",
     }))
-    monkeypatch.setattr(module.AIDecisionFilter, "_consume_credits", staticmethod(
-        lambda *_: (calls.append("consume") or _billing_receipt())
-    ))
-    monkeypatch.setattr(module.AIDecisionFilter, "_refund_credits", staticmethod(
-        lambda *_: (_ for _ in ()).throw(AssertionError("successful fallback must not refund"))
-    ))
     monkeypatch.setattr(module.requests, "post", lambda *args, **kwargs: (_ for _ in ()).throw(
         RuntimeError("jev unavailable")
     ))
-    monkeypatch.setattr(module, "LLMService", LLM)
+    monkeypatch.setattr(module, "LLMService", lambda **kwargs: LLM())
     monkeypatch.setattr(module.AIDecisionFilter, "_persist", staticmethod(lambda request, result: None))
 
     result = module.AIDecisionFilter().evaluate(_request(), enabled=True)
 
-    assert calls == ["consume"]
+    assert calls == []
     assert result.provider == "llm"
-    assert result.billing["charged"] == 1
+    assert result.billing["unit"] == "million_tokens"
 
 
-def test_all_provider_failures_refund_charge(monkeypatch):
+def test_all_provider_failures_keep_existing_trade_policy(monkeypatch):
     class LLM:
         def is_configured(self):
             return False
@@ -540,22 +464,17 @@ def test_all_provider_failures_refund_charge(monkeypatch):
         "timeout_seconds": "8",
         "min_confidence": "0.65",
     }))
-    monkeypatch.setattr(module.AIDecisionFilter, "_consume_credits", staticmethod(lambda *_: _billing_receipt()))
-    monkeypatch.setattr(module.AIDecisionFilter, "_refund_credits", staticmethod(
-        lambda user_id, receipt: {**receipt, "refunded": 1, "status": "refunded"}
-    ))
     monkeypatch.setattr(module.requests, "post", lambda *args, **kwargs: (_ for _ in ()).throw(
         RuntimeError("jev unavailable")
     ))
-    monkeypatch.setattr(module, "LLMService", LLM)
+    monkeypatch.setattr(module, "LLMService", lambda **kwargs: LLM())
     monkeypatch.setattr(module.AIDecisionFilter, "_persist", staticmethod(lambda request, result: None))
 
     result = module.AIDecisionFilter().evaluate(_request(), enabled=True)
 
     assert result.allowed is True
     assert result.reason == "ai_provider_unavailable"
-    assert result.billing["refunded"] == 1
-    assert result.billing["status"] == "refunded"
+    assert result.billing["unit"] == "million_tokens"
 
 
 def test_unconfigured_ai_does_not_charge(monkeypatch):
@@ -570,10 +489,7 @@ def test_unconfigured_ai_does_not_charge(monkeypatch):
         "timeout_seconds": "8",
         "min_confidence": "0.65",
     }))
-    monkeypatch.setattr(module.AIDecisionFilter, "_consume_credits", staticmethod(
-        lambda *_: (_ for _ in ()).throw(AssertionError("unconfigured AI must not charge"))
-    ))
-    monkeypatch.setattr(module, "LLMService", LLM)
+    monkeypatch.setattr(module, "LLMService", lambda **kwargs: LLM())
     monkeypatch.setattr(module.AIDecisionFilter, "_persist", staticmethod(lambda request, result: None))
 
     result = module.AIDecisionFilter().evaluate(_request(), enabled=True)

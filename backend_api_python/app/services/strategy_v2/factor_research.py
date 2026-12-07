@@ -96,6 +96,8 @@ class FactorResearchEngine:
         annualization_periods: float = 252.0,
         include_factor_correlation: bool = True,
         custom_factor: Mapping[str, Any] | None = None,
+        factor_panel: pd.DataFrame | None = None,
+        direction: int = 1,
     ) -> dict[str, Any]:
         requested_groups = max(2, min(10, int(groups or 5)))
         holding_period = max(1, int(holding_period or 5))
@@ -115,7 +117,7 @@ class FactorResearchEngine:
             raise ValueError("strategyV2.factorResearchInsufficientObservations")
 
         normalized_factor_params = dict(factor_params or {})
-        factor = self._factor_panel(
+        factor = factor_panel if factor_panel is not None else self._factor_panel(
             prepared,
             factor_name,
             close,
@@ -123,6 +125,9 @@ class FactorResearchEngine:
             research_dates,
             custom_factor=custom_factor,
         )
+        factor = factor.reindex(index=close.index, columns=close.columns)
+        direction = -1 if direction == -1 else 1
+        factor = factor * direction
         entry = open_price.shift(-1)
         exit_price = open_price.shift(-(holding_period + 1))
         forward_return = exit_price / entry - 1.0
@@ -160,10 +165,14 @@ class FactorResearchEngine:
         previous_ranks: pd.Series | None = None
         total_observations = 0
         valid_observations = 0
+        requested_observations = 0
+        baseline_rows = []
+        baseline_weights = {}
 
         for timestamp in research_dates:
             active = membership.loc[timestamp]
             active_symbols = list(active.index[active])
+            requested_observations += len(active_symbols)
             if len(active_symbols) < 3:
                 continue
             values = factor.loc[timestamp].reindex(active_symbols).replace([math.inf, -math.inf], pd.NA)
@@ -201,6 +210,18 @@ class FactorResearchEngine:
                         rank_autocorrelations.append(float(autocorrelation))
             previous_ranks = ranks
 
+            current_baseline = {symbol: 1.0 / len(valid) for symbol in valid.index}
+            baseline_turnover = self._weight_turnover(baseline_weights, current_baseline)
+            baseline_cost = baseline_turnover * (2.0 if baseline_weights else 1.0) * cost_rate
+            baseline_weights = current_baseline
+            position = close.index.get_loc(timestamp)
+            realized_time = str(close.index[position + holding_period + 1])
+            baseline_rows.append({
+                "time": realized_time,
+                "signalTime": str(timestamp),
+                "netReturn": float(valid["return"].mean()) - baseline_cost,
+            })
+
             labels = pd.qcut(
                 valid["factor"].rank(method="first"),
                 q=effective_groups,
@@ -224,6 +245,7 @@ class FactorResearchEngine:
                 previous_weights[group] = current_weights
                 observation = {
                     "time": str(pd.Timestamp(timestamp)),
+                    "returnTime": realized_time,
                     "group": group,
                     "grossReturn": gross_return,
                     "netReturn": net_return,
@@ -298,10 +320,25 @@ class FactorResearchEngine:
             ic_observations=len(ic_rows),
         )
 
+        from .factor_portfolio import portfolio_summary
+        selected_rows = group_returns.get(effective_groups, [])
+        portfolio = portfolio_summary(selected_rows, baseline_rows)
+
         return {
             "methodologyVersion": 3,
             "factorId": factor_name,
             "factorParams": normalized_factor_params,
+            "direction": direction,
+            "portfolio": portfolio,
+            "dataCoverage": {
+                "requestedObservations": requested_observations,
+                "pricedObservations": total_observations,
+                "factorObservations": valid_observations,
+                "medianCrossSectionSize": typical_cross_section,
+                "firstSignal": ic_rows[0]["time"],
+                "lastSignal": ic_rows[-1]["time"],
+                "lastReturn": baseline_rows[-1]["time"] if baseline_rows else None,
+            },
             "rankIc": ic_mean,
             "icir": icir,
             "icPositiveRate": float((ic_series > 0).mean()),
@@ -348,6 +385,9 @@ class FactorResearchEngine:
                 "signal": "close_point_in_time",
                 "entry": "next_bar_open",
                 "exit": f"open_after_{holding_period}_bars",
+                "holdingPeriod": holding_period,
+                "startDate": str(start.date()),
+                "endDate": str(end.date()),
                 "commission": commission,
                 "slippage": slippage,
                 "periodsPerYear": annualization,
@@ -384,7 +424,7 @@ class FactorResearchEngine:
         for symbol, frame in frames.items():
             if field in frame.columns:
                 columns[symbol] = pd.to_numeric(frame[field], errors="coerce")
-        return pd.DataFrame(columns).sort_index()
+        return pd.DataFrame(columns).sort_index().sort_index(axis=1)
 
     def _factor_panel(
         self,
@@ -439,14 +479,19 @@ class FactorResearchEngine:
                 else:
                     columns[symbol] = result
             return pd.DataFrame(columns).reindex(index=close.index, columns=close.columns)
-        if factor_id.startswith("momentum_"):
-            lookback = self._suffix_number(factor_id, 20)
-            return close.pct_change(lookback, fill_method=None)
-        if factor_id.startswith("volatility_"):
-            lookback = self._suffix_number(factor_id, 20)
-            return close.pct_change(fill_method=None).rolling(lookback).std()
-        if factor_id in {"reversal", "reversal_5"}:
-            return -close.pct_change(5, fill_method=None)
+        if factor_id.startswith(("momentum_", "volatility_")) or factor_id in {"reversal", "reversal_5"}:
+            lookback = 5 if factor_id in {"reversal", "reversal_5"} else self._suffix_number(factor_id, 20)
+            columns = {}
+            for symbol, frame in frames.items():
+                prices = pd.to_numeric(frame["close"], errors="coerce")
+                if factor_id.startswith("volatility_"):
+                    values = prices.pct_change(fill_method=None).rolling(lookback).std()
+                else:
+                    values = prices.pct_change(lookback, fill_method=None)
+                    if factor_id in {"reversal", "reversal_5"}:
+                        values = -values
+                columns[symbol] = values
+            return pd.DataFrame(columns).reindex(index=close.index, columns=close.columns)
         try:
             get_factor(factor_id)
         except FactorError as exc:

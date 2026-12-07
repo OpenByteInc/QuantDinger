@@ -1,5 +1,10 @@
 # V5.1 Shared Market Data Upgrade
 
+> **Historical design record — not a current deployment guide.**
+> Configuration values and rollout stages below describe this phase. For current
+> defaults and operations, use the [configuration reference](../deployment/CONFIGURATION_REFERENCE.md)
+> and [distributed runtime guide](../deployment/DISTRIBUTED_RUNTIME_SCALING.md).
+
 ## Scope
 
 V5.1 reduces duplicate public exchange connections and idle runtime work without

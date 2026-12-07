@@ -310,8 +310,6 @@ class ProtectionEngine:
         high: float,
         low: float,
     ) -> list[ProtectionDecision]:
-        spec = state.spec
-        entry = state.entry_price
         is_long = state.side == "long"
         candidates: list[ProtectionDecision] = []
         trigger = None if "stop_loss" in state.disabled_reasons else self._stop_trigger(state)
@@ -351,8 +349,6 @@ class ProtectionEngine:
         ts: pd.Timestamp,
         price: float,
     ) -> list[ProtectionDecision]:
-        spec = state.spec
-        entry = state.entry_price
         is_long = state.side == "long"
         candidates: list[ProtectionDecision] = []
         trigger = None if "stop_loss" in state.disabled_reasons else self._stop_trigger(state)

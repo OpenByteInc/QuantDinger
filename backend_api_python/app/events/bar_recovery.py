@@ -6,14 +6,14 @@ import os
 import threading
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-from typing import Any, Callable
+from typing import Callable
 
 from app.events.kafka import KafkaEventProducer
 from app.events.protocol import EventEnvelope, MarketBarClosedV1
 from app.services.market_schedule import is_equity_bar_close
 from app.services.strategy_event_subscriptions import StrategyEventSubscriptionRepository
 from app.services.strategy_runtime.timeframes import completed_bar_token, completed_bar_close
-from app.services.strategy_v2.frequencies import frequency_seconds, normalize_frequency
+from app.services.strategy_v2.frequencies import normalize_frequency
 from app.utils.logger import get_logger
 
 

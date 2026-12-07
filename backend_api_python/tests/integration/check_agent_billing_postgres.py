@@ -256,6 +256,81 @@ def main():
         assert jobs.cancel_job(first["job_id"], user_id=1)["billing"]["refunded"] == 30
         assert balance() == 100
         passed.append("insert_and_refund_failure_roll_back_all_changes")
+
+        def submit_batch(key="batch", runner=None):
+            return jobs.submit_job(user_id=1, agent_token_id=7, kind="backtest_batch",
+                request_payload={"code": "test", "candidates": [{"period": 5}, {"period": 10}]},
+                runner=runner or (lambda _: {}), idempotency_key=key)
+
+        reset(50)
+        assert_raises(submit_batch, billing_module.BillingError)
+        assert balance() == 50 and query("SELECT * FROM qd_agent_jobs") == []
+        assert query("SELECT * FROM qd_credits_log") == [] and callbacks == []
+        passed.append("batch_insufficient_funds_rolls_back_every_debit")
+
+        reset()
+        batch = submit_batch()
+        assert balance() == 40 and len(batch["billing"]["items"]) == 2
+        jobs._record_batch_completion(batch["job_id"], {"phase": "completed", "candidate": 1, "runId": 123})
+        assert submit_batch()["job_id"] == batch["job_id"] and len(callbacks) == 1
+        cancelled = jobs.cancel_job(batch["job_id"], user_id=1)
+        assert balance() == 70
+        assert cancelled["billing"]["items"][0]["runId"] == 123
+        assert cancelled["billing"]["items"][1]["refunded"] == 30
+        jobs.cancel_job(batch["job_id"], user_id=1)
+        assert len(query("SELECT * FROM qd_credits_log")) == 3
+        passed.append("batch_replay_and_cancel_charge_completed_candidates_only")
+
+        def partial_failure(_, on_progress):
+            on_progress({"phase": "candidate_completed", "candidate": 1, "runId": 123})
+            raise ValueError("second candidate failed")
+
+        from app.tasks import agent_jobs as worker
+        original_execute = worker._execute
+        try:
+            for execution in ("thread", "celery"):
+                reset()
+                batch = submit_batch(runner=partial_failure)
+                if execution == "thread":
+                    callbacks.pop()()
+                else:
+                    worker._execute = lambda kind, payload, progress: partial_failure(payload, progress)
+                    assert_raises(lambda: worker.execute_agent_job.run(batch["job_id"]), ValueError)
+                row = jobs.get_job(batch["job_id"], user_id=1)
+                assert row["status"] == "failed" and balance() == 70
+                assert row["billing"]["items"][0]["runId"] == 123
+                assert row["billing"]["items"][1]["refunded"] == 30
+                assert not jobs._set_failure(batch["job_id"], "retry")
+                assert len(query("SELECT * FROM qd_credits_log")) == 3
+            passed.append("batch_partial_failure_settlement_in_thread_and_celery")
+        finally:
+            worker._execute = original_execute
+
+        try:
+            for execution in ("thread", "celery"):
+                reset()
+                continued = []
+                def expired_during_run(_, on_progress):
+                    on_progress({"phase": "candidate_completed", "candidate": 1, "runId": 123})
+                    query("UPDATE qd_agent_jobs SET created_at = NOW() - INTERVAL '3 hours'")
+                    assert jobs.expire_billed_jobs() == 1
+                    on_progress({"phase": "candidate_start", "candidate": 2})
+                    continued.append(True)
+                    return {}
+                batch = submit_batch(runner=expired_during_run)
+                if execution == "thread":
+                    callbacks.pop()()
+                else:
+                    worker._execute = lambda kind, payload, progress: expired_during_run(payload, progress)
+                    worker.execute_agent_job.run(batch["job_id"])
+                assert continued == [], "Expired batch must not execute more candidates after refund"
+                row = jobs.get_job(batch["job_id"], user_id=1)
+                assert row["status"] == "failed" and balance() == 70
+                assert row["billing"]["items"][0]["runId"] == 123
+                assert row["billing"]["items"][1]["refunded"] == 30
+            passed.append("expired_batch_stops_before_next_candidate_in_thread_and_celery")
+        finally:
+            worker._execute = original_execute
         print(json.dumps({"passed": passed, "count": len(passed)}))
     finally:
         with admin.cursor() as cur:

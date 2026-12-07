@@ -532,7 +532,7 @@ class UniverseService:
             else:
                 cur.execute(
                     """
-                    SELECT market, symbol, name, exchange_id, market_type,
+                    SELECT asset_id, market, symbol, name, exchange_id, market_type,
                            instrument_id, settle_currency,
                            member_weight AS weight, member_rank AS rank,
                            valid_from, valid_to, source_version, metadata_json AS metadata
@@ -555,7 +555,7 @@ class UniverseService:
             cur = db.cursor()
             cur.execute(
                 """
-                SELECT market, symbol, name, exchange_id, market_type,
+                SELECT asset_id, market, symbol, name, exchange_id, market_type,
                        instrument_id, settle_currency,
                        member_weight AS weight, member_rank AS rank,
                        valid_from, valid_to, source_version, metadata_json AS metadata
@@ -578,7 +578,7 @@ class UniverseService:
             return []
         market, scope, asset_class = parts
         query = """
-            SELECT market, symbol, name, exchange AS exchange_id, market_type,
+            SELECT asset_id, market, symbol, name, exchange AS exchange_id, market_type,
                    instrument_id, settle_currency
             FROM qd_market_symbols
             WHERE market = ? AND is_active = 1 AND asset_class = ?
@@ -756,6 +756,8 @@ class UniverseService:
                 ),
             )
 
+        cur.execute("SELECT qd_reconcile_equity_identity()", ())
+
     @staticmethod
     def _replace_static_members(cur, universe_id: int, members: list[dict]) -> None:
         cur.execute("DELETE FROM qd_universe_members WHERE universe_id = ?", (int(universe_id),))
@@ -800,6 +802,7 @@ def _serialize_universe(row: dict) -> dict:
 
 def _serialize_member(row: dict) -> dict:
     return {
+        "asset_id": _optional_int(row.get("asset_id")),
         "market": str(row.get("market") or ""),
         "symbol": str(row.get("symbol") or ""),
         "name": str(row.get("name") or ""),

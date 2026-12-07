@@ -4,6 +4,8 @@ QuantDinger 在 `/api/agent/v1` 提供租户隔离的 Agent Gateway。Agent Toke
 
 ## 1. 创建并验证令牌
 
+令牌及其所属账户都必须处于启用状态。每次请求（包括幂等重放）都会先检查账户当前状态；已禁用或已删除账户返回 HTTP 401，不执行请求。重新启用账户后，仅仍有效的令牌可恢复使用，已撤销或已过期的令牌不会恢复。这项校验不会自动取消此前已接受的任务或券商订单。
+
 在管理员界面创建 Agent Token，首次显示时立即保存完整值。先用最小权限验证身份：
 
 ```bash
@@ -38,7 +40,7 @@ curl -X POST http://localhost:8888/api/agent/v1/strategies \
   }'
 ```
 
-部署配置使用 `W` Scope；启动、停止或下单属于运行时行为，需要 `T` Scope 和额外服务端保护。
+部署配置使用 `W` Scope；停止或下单需要 `T` Scope 和额外服务端保护。Agent Gateway 不提供启动策略接口，需在网页启动。
 
 ## 3. 提交回测
 
@@ -62,3 +64,13 @@ curl -X POST http://localhost:8888/api/agent/v1/strategies \
 - 按 `429` 响应的 `Retry-After` 退避，不绕过共享速率限制。
 
 完整字段和响应以 [Agent OpenAPI](agent-openapi.json) 为准；MCP 客户端配置见 [MCP 接入指南](MCP_SETUP_CN.md)。
+
+## 研究与结果读取
+
+先调用 `GET /capabilities` 获取能力和计费规则。`POST /research/factor-studies` 统一支持单因子、多因子以及可选加权组合，默认研究完整区间。因子研究只产生研究记录，不自动生成策略。自定义表达式应先校验，再保存到当前用户的因子库。
+
+策略进化先读取 `/research/evolution/parameter-space`，向 `/research/evolution/estimate` 提交预算估算，再携带返回的源码哈希提交 `/research/evolution`。AI 引导需明确传入 `allowAiBilling=true`，按模型实际用量计费；TPE、随机和网格进化不消耗 AI 积分。分段验证为可选功能。
+
+通过 `/research/factor-runs`、`/backtest/runs` 和 `/jobs/{job_id}/result` 读取已保存摘要，并按结果区块分页获取明细。回测可引用当前用户的源码版本，无需重复发送代码。行情查询保留交易所及市场类型；`/fundamentals` 读取已存基本面快照，可指定截止日期。
+
+创建部署后保持停止状态；Agent Gateway 不提供策略启动接口。停止请求返回 HTTP 202 和 `status=stopping` 时，应继续查询 `/strategies/{strategy_id}/commands/{command_id}`，直到执行器确认完成。已删除 `cancel_open_paper_orders` 工具，原实现实际触发租户级紧急停止；只有明确需要整个紧急停止操作时，才使用对应工具。

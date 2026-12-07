@@ -98,6 +98,18 @@ def test_agent_openapi_matches_registered_route_source():
     assert _agent_route_operations() == documented
 
 
+def test_watchlist_contract_supports_asset_ids_and_legacy_symbol_clients():
+    paths = json.loads(
+        (BACKEND_ROOT / "docs" / "agent" / "agent-openapi.json").read_text(encoding="utf-8")
+    )["paths"]
+    for method in ("post", "delete"):
+        schema = paths["/api/agent/v1/research/watchlist"][method]["requestBody"]["content"]["application/json"]["schema"]
+        assert schema["properties"]["asset_id"]["type"] == "integer"
+        assert {tuple(branch["required"]) for branch in schema["anyOf"]} == {
+            ("asset_id",), ("market", "symbol"),
+        }
+
+
 def _agent_route_scopes() -> dict[tuple[str, str], str | None]:
     """Map (method, path) to the scope letter declared by @agent_required(SCOPE_X)."""
     routes_root = BACKEND_ROOT / "backend_api_python" / "app" / "routes" / "agent_v1"
@@ -173,6 +185,49 @@ def test_mcp_metadata_matches_exported_tools_and_documented_routes():
             assert _normalize_path(tool.route) in documented, tool.id
 
 
+def test_mcp_readme_inventories_match_tools_and_gateway_scopes():
+    server = BACKEND_ROOT / "mcp_server" / "src" / "quantdinger_mcp" / "server.py"
+    functions = {node.name: node for node in ast.parse(server.read_text(encoding="utf-8")).body
+                 if isinstance(node, ast.FunctionDef)}
+    scopes = {(method, _normalize_path(path)): scope or "Public"
+              for (method, path), scope in _agent_route_scopes().items()}
+    methods = {"_get": "GET", "_post": "POST", "_patch": "PATCH",
+               "_patch_with_headers": "PATCH", "_delete": "DELETE"}
+    metadata = {tool.id.removeprefix("mcp."): tool for tool in MCP_AGENT_TOOLS}
+    expected = _mcp_tool_names()
+    for filename in ("README.md", "README_CN.md"):
+        document = BACKEND_ROOT / "mcp_server" / filename
+        entries = {}
+        for line in document.read_text(encoding="utf-8").splitlines():
+            cells = [cell.strip() for cell in line.split("|")]
+            if len(cells) != 5 or cells[2] not in {"Public", "R", "W", "B", "N", "T", "R+T"}:
+                continue
+            for name in re.findall(r"`([a-z_]+)`", cells[3]):
+                assert name not in entries, f"{filename}: duplicate {name}"
+                entries[name] = cells[2]
+        assert set(entries) == expected, filename
+        for name, documented_scope in entries.items():
+            operations = set()
+            for node in ast.walk(functions[name]):
+                if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+                        and node.func.id in methods):
+                    continue
+                argument = node.args[0]
+                if isinstance(argument, ast.Constant):
+                    path = str(argument.value)
+                else:
+                    assert isinstance(argument, ast.JoinedStr), name
+                    path = "".join(str(part.value) if isinstance(part, ast.Constant) else "{param}"
+                                   for part in argument.values)
+                operations.add((methods[node.func.id], _normalize_path(path)))
+            if not operations:
+                operations.add(("GET", _normalize_path(metadata[name].route)))
+            actual_scopes = {scopes[(method, path)] for method, path in operations}
+            assert actual_scopes == set(documented_scope.split("+")), (filename, name, actual_scopes)
+        for target in _local_markdown_targets(document):
+            assert target.exists(), f"{filename}: missing {target}"
+
+
 def test_builtin_skill_registry_does_not_advertise_retired_experiments():
     skills = list_skills("en-US")
     by_id = {item["id"]: item for item in skills}
@@ -201,45 +256,12 @@ def test_billing_settings_only_expose_costs_with_real_charge_paths():
         for item in CONFIG_SCHEMA["billing"]["items"]
         if item["key"].startswith("BILLING_COST_")
     }
-    assert billing_keys == {
-        "BILLING_COST_BACKTEST",
-        "BILLING_COST_AI_REVIEW",
-        "BILLING_COST_AI_ANALYSIS",
-        "BILLING_COST_AI_CODE_GEN",
-        "BILLING_COST_AI_COPILOT_CHAT",
-        "BILLING_COST_AI_COPILOT_IMAGE",
-        "BILLING_COST_AI_DECISION_FILTER",
-    }
-    assert set(DEFAULT_BILLING_CONFIG) == {
-        "enabled",
-        "cost_backtest",
-        "cost_ai_review",
-        "cost_ai_analysis",
-        "cost_ai_code_gen",
-        "cost_ai_copilot_chat",
-        "cost_ai_copilot_image",
-        "cost_ai_decision_filter",
-    }
+    assert billing_keys == {"BILLING_COST_BACKTEST"}
+    assert set(DEFAULT_BILLING_CONFIG) == {"enabled", "cost_backtest"}
     assert "ai_indicator_to_strategy" not in FEATURE_NAMES
     assert "ai_copilot_radar" not in FEATURE_NAMES
-
-    charge_paths = {
-        "backtest": "app/utils/agent_jobs.py",
-        "ai_review": "app/routes/strategy_review_routes.py",
-        "ai_analysis": "app/routes/fast_analysis.py",
-        "ai_code_gen": "app/routes/strategy.py",
-        "ai_copilot_chat": "app/routes/ai_chat.py",
-        "ai_copilot_image": "app/routes/ai_chat.py",
-        "ai_decision_filter": "app/services/ai_decision_filter.py",
-    }
-    backend_root = BACKEND_ROOT / "backend_api_python"
-    for feature, relative_path in charge_paths.items():
-        source = (backend_root / relative_path).read_text(encoding="utf-8")
-        billing_call = (
-            rf"(?:get_feature_cost|check_and_consume|consume_in_transaction)\("
-            rf"[\s\S]{{0,160}}?(?:feature\s*=\s*)?['\"]{feature}['\"]"
-        )
-        assert re.search(billing_call, source), f"{feature} no longer has a runtime billing path"
+    source = (BACKEND_ROOT / "backend_api_python/app/utils/agent_jobs.py").read_text(encoding="utf-8")
+    assert re.search(r"(?:get_feature_cost|consume_in_transaction)\([\s\S]{0,160}?['\"]backtest['\"]", source)
 
 
 def test_prompt_skill_manifest_rejects_executable_or_action_fields():

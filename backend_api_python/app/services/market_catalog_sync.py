@@ -79,6 +79,9 @@ def _finish_run(run_id: int, status: str, result: dict) -> None:
 
 
 def _run_sync(run_id: int) -> None:
+    rows, contexts = [], []
+    written = reclassified = 0
+    error = None
     try:
         rows, contexts = fetch_crypto_symbols_with_diagnostics()
         written = upsert_symbol_master(rows) if rows else 0
@@ -88,26 +91,34 @@ def _run_sync(run_id: int) -> None:
                              "market_type": market, **result})
             written += int(result.get("upserted") or 0)
         reclassified = reclassify_stored_equity_products()
-        succeeded = sum(1 for item in contexts if item.get("ok"))
-        failed = len(contexts) - succeeded
-        status = "success" if failed == 0 else ("partial" if succeeded else "failed")
-        _finish_run(run_id, status, {
-            "catalog_schema_version": MARKET_CATALOG_SCHEMA_VERSION,
-            "rows": len(rows),
-            "upserted": written,
-            "reclassified": reclassified,
-            "contexts_total": len(contexts),
-            "contexts_succeeded": succeeded,
-            "contexts_failed": failed,
-            "contexts": contexts,
-        })
-        logger.info(
-            "Market catalog sync finished status=%s rows=%s contexts=%s/%s",
-            status, written, succeeded, len(contexts),
-        )
+        from app.services.fundamental_sync import query
+        query('SELECT qd_reconcile_equity_identity()')
     except Exception as exc:
         logger.error("Market catalog sync failed: %s", exc, exc_info=True)
-        _finish_run(run_id, "failed", {"error": str(exc)})
+        error = str(exc)
+
+    succeeded = sum(1 for item in contexts if item.get("ok"))
+    failed = len(contexts) - succeeded
+    status = "failed" if error is not None else (
+        "success" if failed == 0 else ("partial" if succeeded else "failed")
+    )
+    result = {
+        "catalog_schema_version": MARKET_CATALOG_SCHEMA_VERSION,
+        "rows": len(rows),
+        "upserted": written,
+        "reclassified": reclassified,
+        "contexts_total": len(contexts),
+        "contexts_succeeded": succeeded,
+        "contexts_failed": failed,
+        "contexts": contexts,
+    }
+    if error is not None:
+        result["error"] = error
+    _finish_run(run_id, status, result)
+    logger.info(
+        "Market catalog sync finished status=%s rows=%s contexts=%s/%s",
+        status, written, succeeded, len(contexts),
+    )
 
 
 def start_market_catalog_sync(trigger: str = "manual") -> dict:

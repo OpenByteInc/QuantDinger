@@ -12,10 +12,9 @@ openpyxl>=3.1.5,<4
 # Strategy API V2 technical indicator runtime. Wheels bundle the C library.
 TA-Lib==0.8.2
 exchange-calendars>=4.13.2,<5
-# LiteLLM currently declares filelock<4.0, but the 4.2.4 runtime is compatible
-# and resolves CVE-2026-112940, CVE-2026-112913, and CVE-2026-112907.
-# Production installs the complete verified lock with --no-deps.
-filelock>=4.2.4,<5
+# 4.3.0 fixes the shared-lock protocol advisories published in November 2026.
+# LiteLLM 1.112.2 supports filelock 4 without overriding its dependency contract.
+filelock>=4.3.0,<5
 requests>=2.34.2
 # CVE-2026-97687 and related redirect/decompression advisories; 2.8.0+
 urllib3>=2.8.0,<3
@@ -23,7 +22,7 @@ websocket-client>=1.9.2,<2
 # websocket-client 1.9+ delegates SOCKS4/5 proxy connections to python-socks.
 python-socks>=3.1.1,<4
 # CVE-2026-84377; 1.93.2+
-litellm>=1.106.2,<1.107
+litellm>=1.112.2,<1.113
 certifi>=2026.10.19
 PySocks>=1.7.1
 akshare>=1.19.1
@@ -77,3 +76,5 @@ alpaca-py>=0.44.0
 opencc-python-reimplemented==0.1.7
 # Official Tiger Brokers OpenAPI SDK.
 tigeropen==3.7.2
+# Bounded research graph orchestration; providers still use the existing LLM service.
+langgraph==1.2.25

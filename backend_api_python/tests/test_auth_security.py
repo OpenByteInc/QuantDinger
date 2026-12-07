@@ -249,6 +249,7 @@ def test_password_reset_invalidates_existing_token(monkeypatch):
             normalized = " ".join(sql.lower().split())
             if normalized.startswith("update qd_users"):
                 state["password_hash"] = params[0]
+                self.rowcount = 1
                 if "token_version = coalesce(token_version, 1) + 1" in normalized:
                     state["token_version"] = (state["token_version"] or 1) + 1
                 return

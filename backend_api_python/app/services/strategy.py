@@ -485,7 +485,7 @@ class StrategyService:
         from app.services.live_trading.factory import create_client
 
         resolved = resolve_exchange_config(exchange_config, user_id=user_id)
-        client = create_client(resolved, market_type=str(resolved.get("market_type") or "swap"))
+        client = create_client(resolved, market_type=str(resolved.get("market_type") or "swap"), user_id=user_id)
         markets = client.get_markets() if hasattr(client, "get_markets") else []
         return {"success": True, "data": markets}
 
@@ -496,13 +496,14 @@ class StrategyService:
 
             reject_inline_strategy_secrets(exchange_config)
             resolved = resolve_exchange_config(exchange_config, user_id=user_id)
-            client = create_client(resolved, market_type=str(resolved.get("market_type") or "swap"))
+            client = create_client(resolved, market_type=str(resolved.get("market_type") or "swap"), user_id=user_id)
             data = client.get_account_summary() if hasattr(client, "get_account_summary") else {}
             if not isinstance(data, dict) or data.get("success") is False:
                 return {"success": False, "message": "strategyV2.connectionFailed", "data": data}
             return {"success": True, "message": "strategyV2.connectionOk", "data": data}
         except Exception as exc:
-            return {"success": False, "message": str(exc), "data": None}
+            logger.warning('Strategy exchange connection failed (%s)', type(exc).__name__)
+            return {"success": False, "message": "strategyV2.connectionFailed", "data": None}
 
     def _batch_status(self, strategy_ids: List[int], status: str, user_id: int | None) -> Dict[str, Any]:
         success_ids: list[int] = []

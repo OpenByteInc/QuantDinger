@@ -1,6 +1,31 @@
 # Release quantdinger-mcp to PyPI
 
-## This release: 0.6.2
+## This release: 0.8.0
+
+Published on [PyPI](https://pypi.org/project/quantdinger-mcp/0.8.0/) on 2026-12-07 with a universal wheel and source archive. Both public downloads were verified against the release artifacts.
+
+Add explicit parameter batches, frozen backtest evidence, filtered history and saved-run comparisons. The 80-tool surface does not invoke platform AI for these operations. Ordinary per-candidate backtest pricing applies; read-only evidence and comparisons do not execute or charge. Deploy the matching backend and backtest workers.
+
+## Previous release: 0.7.0
+
+Align the MCP surface with the factor laboratory and Strategy Evolution. The 77
+registered tools include full-period and optional segmented research, owned custom
+factors, bounded evolution with explicit AI billing consent, saved result pagination,
+canonical asset capabilities, stored fundamentals and model usage statements.
+Backtests accept owned source versions. Venue identity is preserved in price/K-line
+requests. Stop commands expose worker acknowledgement and polling.
+
+Quick orders now stop before submission if the identity lookup fails or does not
+return a boolean paper-only status. The tool requires R+T; explicit live-order
+confirmation is checked against the verified identity. Regression coverage includes
+permission failures, timeouts, malformed responses and paper/live confirmations.
+
+Remove `cancel_open_paper_orders`: its previous implementation invoked the full
+emergency stop, including T-token revocation. Clients must explicitly use
+`emergency_stop_trading` for that operation. Deploy the matching backend before using
+the new tools; MCP package installation alone does not add gateway routes.
+
+## Previous release: 0.6.2
 
 Disable inferred output schemas for heterogeneous gateway responses. On Python
 3.10, FastMCP inferred an `Any` return as a required `result` wrapper and rejected
@@ -21,11 +46,19 @@ Gateway HTTP errors, application errors, validation failures, and confirmation d
 
 This release expands MCP to complete research, strategy authoring, backtest, broker observation, notification, and safety-gated trading workflows. It adds atomic idempotency, distributed quotas, job cancellation, notional caps, and an emergency stop.
 
+## Publishing checklist
+
+Version 0.8.0 is already published; do not rebuild or upload it again. For the next
+release, update the package version and versioned commands below, then build fresh
+artifacts. Review both
+[English](README.md) and [Chinese](README_CN.md) tool inventories and the paired
+Agent setup guides when changing tools, scopes or defaults.
+
 Before uploading:
 
 - configure and test a distinct `QUANTDINGER_MCP_AUTH_TOKEN` for every public HTTP deployment;
 - verify the Strategy API V2 source, compile, backtest, and stopped-deployment workflow;
-- rebuild from a clean directory so no 0.3 artifacts are present.
+- rebuild in a fresh temporary directory so no older artifacts are included.
 
 ```powershell
 cd mcp_server
@@ -43,13 +76,11 @@ Remove-Item -Recurse -Force src\quantdinger_mcp.egg-info -ErrorAction SilentlyCo
 # 4. Build
 py -3.13 -m build
 
-# 5. Upload (you run this -- needs your PyPI token)
-$env:TWINE_USERNAME = "__token__"
-$env:TWINE_PASSWORD = "pypi-Ag..."   # your API token
-py -3.13 -m twine upload dist/quantdinger_mcp-0.6.2*
+# 5. Upload (Twine prompts for the PyPI token without echoing it)
+py -3.13 -m twine upload --username __token__ dist/quantdinger_mcp-0.8.0*
 
 # 6. Verify
-pip install --upgrade "quantdinger-mcp==0.6.2"
+pip install --upgrade "quantdinger-mcp==0.8.0"
 quantdinger-mcp
 ```
 
@@ -61,11 +92,11 @@ pip install -e ".[dev]"
 python -m pytest tests/ -q
 rm -rf dist build src/*.egg-info
 python -m build
-TWINE_USERNAME=__token__ TWINE_PASSWORD=pypi-... python -m twine upload dist/quantdinger_mcp-0.6.2*
+python -m twine upload --username __token__ dist/quantdinger_mcp-0.8.0*
 ```
 
 ## Notes
 
-- Upload **only** the `0.6.2` files from `dist/` -- do not upload older versions again.
+- Upload **only** the intended new version's files from `dist/`; never reuse a published version.
 - PyPI token: Account settings -> API tokens -> scope `quantdinger-mcp` or entire account.
 - After publish: restart Cursor MCP or `pip install --upgrade quantdinger-mcp`.

@@ -23,14 +23,14 @@
 # Backend Dockerfile uses official Debian/PyPI sources by default.
 # For mainland China builds, set BUILD_REGION=cn to use Aliyun mirrors with fallback.
 # The backend build defaults to a Docker Hub mirror for python:3.12 because
-# Docker Hub auth/base-image pulls are a common first-install failure. Set
-# PYTHON_BASE_IMAGE=python:3.12-slim-bookworm to force the official source.
+# Docker Hub auth/base-image pulls are a common first-install failure.
+# PYTHON_BASE_IMAGE can select the official source; retain the reviewed digest.
 
 x-backend-build: &backend-build
   context: ./backend_api_python
   dockerfile: Dockerfile
   args:
-    BASE_IMAGE: ${PYTHON_BASE_IMAGE:-docker.1ms.run/library/python:3.12-slim-bookworm}
+    BASE_IMAGE: ${PYTHON_BASE_IMAGE:-docker.1ms.run/library/python:3.12-slim-trixie@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016}
     BUILD_REGION: ${BUILD_REGION:-global}
     APP_VERSION: ${APP_VERSION:-}
     GIT_TAG: ${GIT_TAG:-${IMAGE_TAG:-}}

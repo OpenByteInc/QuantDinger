@@ -17,6 +17,16 @@ def _today():
     return datetime.now(ZoneInfo("Asia/Hong_Kong")).date()
 
 
+class HKEXDirectoryDateError(ValueError):
+    def __init__(self, reason, as_of, today):
+        self.error_code = f"settings.marketCatalog.hkSource{reason}"
+        self.error_params = {
+            "sourceDate": as_of.isoformat() if as_of else "",
+            "currentDate": today.isoformat(),
+        }
+        super().__init__(f"{self.error_code}: source_date={as_of}, Hong_Kong_date={today}")
+
+
 def _parse(content):
     workbook = openpyxl.load_workbook(BytesIO(content), read_only=True, data_only=True)
     try:
@@ -27,9 +37,17 @@ def _parse(content):
         next(rows)
         stamp = str(next(rows)[0])
         match = re.search(r"(\d{2}/\d{2}/\d{4})", stamp)
-        as_of = datetime.strptime(match[1], "%d/%m/%Y").date() if match else None
-        if as_of is None or not _today() - timedelta(days=7) <= as_of <= _today():
-            raise ValueError("brokerAccounts.forthright.lotUnavailable")
+        today = _today()
+        try:
+            as_of = datetime.strptime(match[1], "%d/%m/%Y").date() if match else None
+        except ValueError:
+            as_of = None
+        if as_of is None:
+            raise HKEXDirectoryDateError("DateInvalid", as_of, today)
+        if as_of > today:
+            raise HKEXDirectoryDateError("Future", as_of, today)
+        if as_of < today - timedelta(days=7):
+            raise HKEXDirectoryDateError("Stale", as_of, today)
         headers = list(next(rows))
         indexes = {key: headers.index(key) for key in ("Stock Code", "Category", "Board Lot", "Trading Currency")}
         securities = {}

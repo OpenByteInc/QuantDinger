@@ -49,6 +49,7 @@ reliability requirements.
 | Review the proposed V6 100K-strategy architecture | [V6 hyperscale architecture plan](V6_HYPERSCALE_ARCHITECTURE_PLAN.md) |
 | Add routes, adapters, tasks, or services | [Extension guide](EXTENSION_GUIDE.md) |
 | Change an HTTP contract | [API conventions](API_CONVENTIONS.md) |
+| Maintain conversational research tasks and approval boundaries | [Copilot research](COPILOT_RESEARCH.md) |
 
 Before a large change, identify the owner process, source of truth, retry and
 idempotency behavior, and the test that proves the boundary remains intact.

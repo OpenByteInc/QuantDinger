@@ -1,89 +1,536 @@
+<!-- README source: sha256:807350319444f29155e3ce7ee143402cfe0a484c83d92e28b168f4f0dca04db3 -->
+
 <div align="center">
   <a href="https://github.com/OpenByteInc/QuantDinger">
     <picture>
       <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/logo-dark.png">
-      <img src="docs/screenshots/logo.png" alt="โลโก้ QuantDinger" width="420">
+      <img src="docs/screenshots/logo.png" alt="QuantDinger" width="420">
     </picture>
   </a>
-
-  <h1>QuantDinger</h1>
-  <p><strong>ระบบปฏิบัติการเทรดด้วย AI แบบโอเพนซอร์ส</strong></p>
-  <p>แพลตฟอร์มโฮสต์เองที่เปลี่ยนแนวคิดการเทรดให้เป็นกลยุทธ์ Python การทดสอบย้อนหลัง การเทรดจำลอง การส่งคำสั่งจริง และการติดตามระบบ</p>
-  <p><em>วิจัยด้วย AI → โค้ดกลยุทธ์ → ทดสอบย้อนหลัง → เทรดจำลอง/จริง → ติดตามระบบ</em></p>
+  <p><strong>QuantDinger — แพลตฟอร์มวิจัยเชิงปริมาณด้วย AI แบบโอเพนซอร์ส</strong></p>
+  <p>เปลี่ยนไอเดียตลาดให้เป็นกลยุทธ์ที่ทดสอบและใช้งานได้</p>
+  <p><em>วิจัยด้วย AI → กลยุทธ์ Python → ทดสอบย้อนหลัง → ซื้อขายจำลอง → ซื้อขายจริง</em></p>
+  <p><sub>Open Byte Inc.</sub></p>
 
   <p>
-    <a href="README.md">English</a> · <a href="README_CN.md">简体中文</a> · <a href="README_TW.md">繁體中文</a> ·
-    <a href="README_JA.md">日本語</a> · <a href="README_KO.md">한국어</a> · <a href="README_DE.md">Deutsch</a> ·
-    <a href="README_FR.md">Français</a> · <a href="README_RU.md">Русский</a> · <a href="README_AR.md">العربية</a> ·
-    <strong>ไทย</strong> · <a href="README_VI.md">Tiếng Việt</a>
+  <a href="README.md">English</a> ·
+  <a href="README_CN.md">简体中文</a> ·
+  <a href="README_TW.md">繁體中文</a> ·
+  <a href="README_JA.md">日本語</a> ·
+  <a href="README_KO.md">한국어</a> ·
+  <a href="README_DE.md">Deutsch</a> ·
+  <a href="README_FR.md">Français</a> ·
+  <a href="README_RU.md">Русский</a> ·
+  <a href="README_AR.md">العربية</a> ·
+  <strong><a href="README_TH.md">ไทย</a></strong> ·
+  <a href="README_VI.md">Tiếng Việt</a>
   </p>
 
+  <p><strong><a href="https://ai.quantdinger.com">ลองใช้ออนไลน์</a> · <a href="https://youtu.be/y9EiCZSaIt0">ดูการสาธิต</a> · <a href="#quick-start">ติดตั้งอย่างรวดเร็ว</a></strong></p>
   <p>
-    <a href="https://ai.quantdinger.com"><strong>แอปออนไลน์</strong></a> ·
-    <a href="https://www.quantdinger.com"><strong>เว็บไซต์ทางการ</strong></a> ·
-    <a href="README.md"><strong>เอกสารภาษาอังกฤษฉบับเต็ม</strong></a>
+    <strong>ดูซอร์สโค้ดบน GitHub</strong><br>
+    <a href="https://github.com/OpenByteInc/QuantDinger-Vue"><img src="https://img.shields.io/badge/Desktop%20Frontend-2563eb?style=for-the-badge&amp;logo=github&amp;logoColor=white" alt="ซอร์สโค้ดส่วนหน้าเดสก์ท็อป"></a>
+    <a href="https://github.com/OpenByteInc/QuantDinger-Mobile"><img src="https://img.shields.io/badge/Mobile%20Frontend-087f5b?style=for-the-badge&amp;logo=github&amp;logoColor=white" alt="ซอร์สโค้ดส่วนหน้ามือถือ"></a>
+    <a href="https://github.com/OpenByteInc/QuantDinger_Codex_Plugin"><img src="https://img.shields.io/badge/Codex%20Plugin-6941c6?style=for-the-badge&amp;logo=github&amp;logoColor=white" alt="ซอร์สโค้ดปลั๊กอิน Codex"></a>
   </p>
-
   <p>
-    <a href="LICENSE"><img src="https://img.shields.io/badge/Backend-Apache%202.0-blue.svg?style=flat-square" alt="Apache 2.0"></a>
+    <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache%202.0-blue.svg?style=flat-square" alt="Apache 2.0"></a>
+    <a href="https://github.com/OpenByteInc/QuantDinger/releases/latest"><img src="docs/badges/latest-release.svg" alt="Latest release"></a>
+  </p>
+  <p>
+    <a href="https://codecov.io/gh/OpenByteInc/QuantDinger"><img src="https://codecov.io/gh/OpenByteInc/QuantDinger/branch/main/graph/badge.svg" alt="Codecov"></a>
+    <a href="https://scorecard.dev/viewer/?uri=github.com/OpenByteInc/QuantDinger"><img src="https://api.scorecard.dev/projects/github.com/OpenByteInc/QuantDinger/badge" alt="OpenSSF Scorecard"></a>
+    <a href="https://www.bestpractices.dev/projects/15860"><img src="https://www.bestpractices.dev/projects/15860/baseline" alt="OpenSSF Baseline"></a>
+    <a href="https://www.bestpractices.dev/projects/15860"><img src="https://www.bestpractices.dev/projects/15860/badge" alt="OpenSSF Best Practices"></a>
+    <a href="https://sonarcloud.io/summary/new_code?id=OpenByteInc_QuantDinger"><img src="https://sonarcloud.io/api/project_badges/measure?project=OpenByteInc_QuantDinger&metric=alert_status" alt="SonarQube Cloud Quality Gate"></a>
+    <a href="https://api.reuse.software/info/github.com/OpenByteInc/QuantDinger"><img src="https://api.reuse.software/badge/github.com/OpenByteInc/QuantDinger" alt="REUSE status"></a>
+    <a href="docs/compliance/OPENCHAIN_ISO_5230_SELF_ASSESSMENT.md" title="Open Byte Inc. OpenChain ISO/IEC 5230 conformant program"><img src="https://img.shields.io/badge/OpenChain_ISO%2FIEC_5230-conformant-0B6B53?style=flat-square" alt="OpenChain ISO/IEC 5230 conformant"></a>
+    <a href="docs/compliance/OPENCHAIN_ISO_18974_SELF_ASSESSMENT.md" title="Open Byte Inc. OpenChain ISO/IEC 18974 conformant program"><img src="https://img.shields.io/badge/OpenChain_ISO%2FIEC_18974-conformant-0B6B53?style=flat-square" alt="OpenChain ISO/IEC 18974 conformant"></a>
     <img src="docs/badges/python-3.12.svg" alt="Python 3.12">
+    <img src="https://img.shields.io/badge/PostgreSQL-18-4169E1?style=flat-square&logo=postgresql&logoColor=white" alt="PostgreSQL 18">
+    <img src="https://img.shields.io/badge/Redis-8-DC382D?style=flat-square&logo=redis&logoColor=white" alt="Redis 8">
     <img src="docs/badges/docker-compose.svg" alt="Docker Compose">
-    <a href="https://github.com/OpenByteInc/QuantDinger/releases/latest"><img src="docs/badges/latest-release.svg" alt="รุ่นล่าสุด"></a>
   </p>
 </div>
 
-> เมื่อเปิดใช้งานการเทรดจริงอย่างชัดเจน QuantDinger สามารถส่งคำสั่งซื้อขายจริงได้ ควรเริ่มจากบัญชีจำลอง จำกัดสิทธิ์ของ API Key และตรวจสอบข้อกำหนดด้านกฎหมายและความเสี่ยงในประเทศของคุณ โครงการนี้ไม่ใช่คำแนะนำการลงทุน
+<a id="sponsors"></a>
 
-## ตัวอย่างการใช้งาน
+<div align="center">
+
+<h2 align="center">ผู้สนับสนุน</h2>
+
+<table align="center">
+  <tr>
+    <td align="center" width="33.33%">
+      <a href="https://www.atlascloud.ai/?utm_source=github&utm_medium=link&utm_campaign=quantdinger">
+        <picture>
+          <source media="(prefers-color-scheme: dark)" srcset="https://www.atlascloud.ai/logo-white.svg">
+          <img src="https://www.atlascloud.ai/logo.svg" alt="Atlas Cloud" width="176" align="middle">
+        </picture>
+      </a>
+      <br><br>
+      <strong>Atlas Cloud</strong>
+      <br>
+      <sub>AI inference</sub>
+    </td>
+    <td align="center" width="33.33%">
+      <a href="https://aws.amazon.com/marketplace/pp/prodview-ywy4zb5wnsari">
+        <picture>
+          <source media="(prefers-color-scheme: dark)" srcset="https://a0.awsstatic.com/libra-css/images/logos/aws_smile-header-desktop-en-white_59x35.png">
+          <img src="https://upload.wikimedia.org/wikipedia/commons/9/93/Amazon_Web_Services_Logo.svg" alt="Amazon Web Services" width="72" align="middle">
+        </picture>
+      </a>
+      <br><br>
+      <strong>Amazon Web Services</strong>
+      <br>
+      <sub>โครงสร้างพื้นฐานคลาวด์</sub>
+    </td>
+    <td align="center" width="33.33%">
+      <a href="https://openai.com/">
+        <picture>
+          <source media="(prefers-color-scheme: dark)" srcset="docs/badges/openai-wordmark-white.svg">
+          <img src="docs/badges/openai-wordmark-black.svg" alt="OpenAI" width="220" align="middle">
+        </picture>
+      </a>
+      <br><br>
+      <strong>OpenAI</strong>
+      <br>
+      <sub>เครื่องมือพัฒนาโอเพนซอร์ส</sub>
+    </td>
+  </tr>
+</table>
 
 <p align="center">
-  <img src="docs/screenshots/quantdinger-v5-2x.gif" alt="ตัวอย่าง QuantDinger" width="800">
+  <a href="https://www.nvidia.com/en-us/startups/" title="Open Byte Inc. has joined NVIDIA Inception">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="docs/badges/nvidia-inception-member-dark.png">
+      <img src="docs/badges/nvidia-inception-member.png" alt="NVIDIA Inception Program" width="64" align="middle">
+    </picture>
+  </a>
+  &nbsp;&nbsp;
+  <strong>NVIDIA Inception</strong>
 </p>
 
-## QuantDinger คืออะไร?
+</div>
 
-QuantDinger คือ **ระบบปฏิบัติการเทรดด้วย AI แบบโอเพนซอร์ส** สำหรับเทรดเดอร์อิสระ นักพัฒนากลยุทธ์ Python และทีมขนาดเล็ก สถาปัตยกรรมแบบ local-first และโฮสต์เองช่วยให้ข้อมูลตลาด โค้ดกลยุทธ์ ข้อมูลรับรองโบรกเกอร์ และการติดตั้งอยู่ภายใต้การควบคุมของผู้ดูแลระบบ
+[เริ่มต้น](#quick-start) · [ภาพรวม](#overview) · [สาธิตผลิตภัณฑ์](#watch-quantdinger-in-action) · [AI Agent และ MCP](#ai-agents-and-mcp) · [เอกสาร](#documentation) · [ชุมชนและการสนับสนุน](#community-and-support) · [สถาปัตยกรรม](#architecture)
 
-## ความสามารถหลัก
-
-- วิจัยตลาดด้วยผู้ให้บริการ AI หลายราย รายงานระดับมืออาชีพ และกลุ่มสินทรัพย์ที่นำกลับมาใช้ได้
-- Strategy API V2 สำหรับอินดิเคเตอร์ Python กลยุทธ์ CTA และพอร์ตโฟลิโอ
-- แบ็กเทสต์บนเซิร์ฟเวอร์ วิจัยปัจจัย วิวัฒนาการกลยุทธ์ และวิเคราะห์ความทนทาน
-- ส่งคำสั่งแบบจำลองและจริงผ่านตลาดคริปโตและโบรกเกอร์แบบดั้งเดิม
-- Web, Mobile H5, Human API, Agent Gateway และ MCP
-- การจัดเก็บด้วย PostgreSQL เวิร์กเกอร์แบบกระจาย บันทึกการตรวจสอบ และระบบติดตามเสริม
-
-QuantDinger ไม่ใช่บริการสัญญาณแบบกล่องดำ ผู้ดูแลระบบยังคงควบคุมโค้ดกลยุทธ์ การตั้งค่าความเสี่ยง ข้อมูลรับรอง และการติดตั้ง
+<a id="quick-start"></a>
 
 ## เริ่มต้นอย่างรวดเร็ว
 
-สิ่งที่ต้องมี: Docker และ Compose v2 หากใช้อิมเมจที่สร้างไว้แล้ว ไม่ต้องติดตั้ง Node.js หรือ Python ในเครื่อง
+เลือกแพลตฟอร์มจาก[คู่มือติดตั้ง](docs/getting-started/INSTALLATION.md)
 
-Linux / macOS:
+### วิธีที่ 1: ใช้อิมเมจสำเร็จรูป
+
+ติดตั้ง Docker พร้อม Compose v2 แล้วรันคำสั่งนี้บน Linux หรือ macOS
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/OpenByteInc/QuantDinger/main/install.sh | bash
 ```
 
-Windows PowerShell:
+บน Windows PowerShell ใช้คำสั่งนี้
 
 ```powershell
 irm https://raw.githubusercontent.com/OpenByteInc/QuantDinger/main/install.ps1 | iex
 ```
 
-หลังติดตั้ง เปิดใช้งานได้ที่:
+ตัวติดตั้งตั้งค่าผู้ดูแลและเริ่มอิมเมจ GHCR จากนั้นเปิด[ไคลเอนต์ในเครื่อง](#local-endpoints)
 
-- Web: <http://127.0.0.1:8888>
-- Mobile H5: <http://127.0.0.1:8889>
-- ตรวจสอบ API: <http://127.0.0.1:5000/api/health>
+### ผู้ดูแลและการตั้งค่า Docker
 
-## เอกสารและชุมชน
+ฐานข้อมูลใหม่สร้างผู้ดูแลคนแรกจาก `ADMIN_USER`, `ADMIN_PASSWORD` และ `ADMIN_EMAIL` หากระบุ รหัสผ่านควรคาดเดายาก ระบบจัดเก็บแฮชและคงบัญชีเดิมไว้ การซิงก์ใช้กับผู้ดูแลเริ่มต้นที่ยังไม่ถูกแก้ไขและใช้แฮชที่รองรับเท่านั้น
 
-- [README ภาษาอังกฤษฉบับเต็ม](README.md) / [README ภาษาจีน](README_CN.md)
-- [เอกสาร API](docs/api/README.md) / [AI Agent และ MCP](docs/agent/README.md)
-- [คู่มือพัฒนากลยุทธ์](docs/trading/STRATEGY_DEV_GUIDE.md) / [แก้ไขปัญหาการติดตั้ง](docs/deployment/INSTALL_TROUBLESHOOTING.md)
-- [Telegram](https://t.me/quantdinger) / [Discord](https://discord.com/invite/tyx5B6TChr) / [YouTube](https://youtube.com/@quantdinger)
+หน้าตั้งค่าเขียนลง `/app/.env` ตรวจสอบสิทธิ์ UID 10001 สำหรับ production ไฟล์จะถูกเมานต์แบบอ่านอย่างเดียว ให้แก้ไขบนโฮสต์แล้วสร้างบริการใหม่ ดูคู่มือ[ภาษาอังกฤษ](docs/deployment/ADMIN_AND_SETTINGS_TROUBLESHOOTING_EN.md)หรือ[ภาษาจีน](docs/deployment/ADMIN_AND_SETTINGS_TROUBLESHOOTING_CN.md)
 
-## สัญญาอนุญาต
+```bash
+docker compose exec -u 10001:10001 -T backend \
+  sh -c 'test -w /app/.env && echo writable=yes || echo writable=no'
+```
 
-แบ็กเอนด์ใช้ [Apache License 2.0](LICENSE) ส่วน Web frontend และ mobile client ใช้สัญญาอนุญาตแบบเปิดเผยซอร์สของตนเอง โปรดดูข้อกำหนดการใช้เครื่องหมายการค้าและแบรนด์ที่ [TRADEMARKS.md](TRADEMARKS.md)
+### วิธีที่ 2: ติดตั้งจากซอร์สโค้ด
+
+```bash
+git clone https://github.com/OpenByteInc/QuantDinger.git
+cd QuantDinger
+python scripts/bootstrap_env.py
+```
+
+ตรวจค่าผู้ดูแลใน `.env` ขั้นตอนเตรียมระบบสร้างคีย์แยกสำหรับฐานข้อมูล ลายเซ็นเซสชัน และการเข้ารหัส สำรองฐานข้อมูลและค่าตั้งก่อนอัปเกรด `env-sync` เติมค่าที่ขาด ดู[อัปเกรดและย้อนกลับ](docs/deployment/UPGRADE_ROLLBACK.md)
+
+```bash
+python scripts/sync_env.py --env-file .env --template .env.example --backup
+```
+
+เริ่มระบบและตรวจสอบสถานะ
+
+```bash
+docker compose up -d --build
+docker compose ps
+```
+
+ดูคู่มือ [Windows](docs/deployment/WINDOWS_INSTALLATION.md) [Linux และ macOS](docs/deployment/LINUX_MACOS_INSTALLATION.md) [คลาวด์](docs/deployment/CLOUD_DEPLOYMENT_EN.md) [SaaS](docs/deployment/SAAS_DEPLOYMENT.md) และ[มือถือ](docs/deployment/MOBILE_CLIENT_DEPLOYMENT.md) จากนั้นอ่าน[การตั้งค่าเริ่มต้น](docs/getting-started/POST_INSTALL_SETUP.md) [คำถามที่พบบ่อย](docs/deployment/INSTALLATION_FAQ.md) [การแก้ปัญหา](docs/deployment/INSTALL_TROUBLESHOOTING.md) [เริ่มต้นใน 30 นาที](docs/getting-started/QUICKSTART_30_MINUTES.md) [ค่าตั้งระบบ](docs/deployment/CONFIGURATION_REFERENCE.md) [การสำรองและกู้คืน](docs/deployment/BACKUP_RESTORE_MIGRATION.md) และ[การอัปเกรดและย้อนกลับ](docs/deployment/UPGRADE_ROLLBACK.md)
+
+### วิธีที่ 3: ติดตั้งผ่าน AWS Marketplace
+
+<p align="center">
+  <a href="https://aws.amazon.com/marketplace/pp/prodview-ywy4zb5wnsari"><img src="https://img.shields.io/badge/AWS%20Marketplace-Deploy%20QuantDinger-FF9900?style=for-the-badge&logo=amazonaws&logoColor=white" alt="Deploy QuantDinger from AWS Marketplace"></a>
+</p>
+
+CloudFormation จัดเตรียมระบบโหนดเดียว ดู[คู่มือการติดตั้ง](docs/deployment/AWS_MARKETPLACE_DEPLOYMENT.md)สำหรับการเข้าสู่ระบบ ค่าใช้จ่าย การสำรอง และการย้อนกลับ
+
+<a id="watch-quantdinger-in-action"></a>
+
+## สาธิตผลิตภัณฑ์
+
+<p align="center">
+  <a href="https://youtu.be/y9EiCZSaIt0"><img src="docs/screenshots/quantdinger-youtube-overview.png" alt="สาธิตผลิตภัณฑ์" width="800"></a>
+  <br>
+  <a href="https://youtu.be/y9EiCZSaIt0">ดูการสาธิตบน YouTube</a>
+</p>
+
+<a id="overview"></a>
+
+## ภาพรวม
+
+QuantDinger รวมงานวิจัย AI อินดิเคเตอร์ Strategy API V2 การทดสอบย้อนหลัง และงานปฏิบัติการซื้อขาย ผู้ดูแลควบคุมการติดตั้ง โค้ดกลยุทธ์ การเชื่อมต่อข้อมูล และข้อมูลรับรองโบรกเกอร์
+
+ระบบรวมงานวิจัยจากผู้ให้บริการ AI หลายราย อินดิเคเตอร์ Python, Strategy API V2, การทดสอบย้อนหลังบนเซิร์ฟเวอร์ และการเทรดจำลองหรือจริง เข้าถึงผ่านเว็บ Mobile H5, API และ MCP
+
+### คลังอินดิเคเตอร์และกลยุทธ์ชุมชน
+
+คัดลอก[อินดิเคเตอร์ Python](library/indicators/)หรือ[กลยุทธ์ API V2](library/strategies/) จาก[คลังชุมชน](library/)ไปวางในตัวแก้ไขที่ตรงกัน เมื่อส่งผลงานให้แนบกราฟหรือผลทดสอบย้อนหลัง อ่าน[ข้อกำหนดของคลัง](library/README.md#contributing)และ[คู่มือการมีส่วนร่วม](CONTRIBUTING.md)
+
+### การวิจัยปัจจัย การปรับกลยุทธ์ และบัญชีเสมือน
+
+**Factor Lab** เปรียบเทียบปัจจัยเทคนิคและพื้นฐานได้สูงสุด 40 ปัจจัย รวม TA-Lib และ Qlib จากชุดหลักทรัพย์เดียวกันด้วยข้อมูล ณ เวลานั้น ใช้ IC นอกตัวอย่าง การควบคุมผลค้นพบผิด ความสัมพันธ์ และต้นทุน ใช้ได้ผ่านเว็บ API, Agent Gateway และ MCP
+
+**การปรับกลยุทธ์** ใช้การค้นหาสุ่ม กริด และ TPE ตรวจสอบแบบ walk-forward และกันชุดทดสอบสุดท้ายไว้ ประเมินความทนทานด้วย PBO, Sharpe ที่ปรับแล้ว, block bootstrap และการทดสอบความไวต่อต้นทุน
+
+**บัญชีเสมือนจากสัญญาณ** บันทึกคำสั่ง การจับคู่ สถานะ กำไรขาดทุน และเส้นมูลค่าบัญชี คิดค่าธรรมเนียม 0.05% ของมูลค่าที่จับคู่และ slippage ในทางเสียเปรียบ 0.05% ต่อการจับคู่
+
+<a id="architecture"></a>
+
+## สถาปัตยกรรม
+
+PostgreSQL เก็บสถานะถาวร Kafka ส่งเหตุการณ์ที่ระบุเวอร์ชัน และใช้ Redis คนละตัวสำหรับแคชและคิวงาน โพรเซสที่เชื่อถือได้ตรวจสอบผลจาก sandbox ส่วน worker การเทรดดูแลเซสชันโบรกเกอร์และส่งคำสั่งกลยุทธ์
+
+```mermaid
+flowchart TB
+    Web["Desktop web / Mobile H5"] --> Nginx["Nginx"] --> API["Flask API"]
+    Clients["API clients / MCP"] --> API
+    API -->|Commands and queries| PG[("PostgreSQL · durable state")]
+    API --> Cache[("Redis · cache")]
+    API -->|Finite jobs| Jobs[("Redis · jobs")] --> Celery["Celery workers"]
+    Trade["Trading worker"] -->|Closed bars| Kafka[("Kafka")] --> Dispatch["Strategy dispatcher"]
+    Dispatch -->|Sharded events| Kafka
+    Kafka --> Evaluate["Strategy evaluator"]
+    Evaluate -->|Validated order intents and checkpoints| PG
+    PG -->|Owned commands and orders| Trade
+    Trade -->|Orders and reconciliation| Venues["Brokers / exchanges"]
+    Trade -->|Fills and runtime state| PG
+    Evaluate <-->|Snapshots / outputs| Sandbox["Credential-free sandbox children"]
+    Trade <-->|Snapshots / outputs| Sandbox
+    Celery <-->|Backtest inputs / results| Sandbox
+    Celery -->|Results| PG
+    Kafka --> Audit["Audit worker"] --> PG
+    Scheduler["Scheduler"] -->|Scheduled operations| PG
+```
+
+| โพรเซส | หน้าที่ |
+| --- | --- |
+| `migration` | ปรับสคีมาฐานข้อมูล |
+| `kafka-init` | สร้างหัวข้อ Kafka ที่ระบุเวอร์ชัน |
+| `backend` | ยืนยันตัวตน ตรวจสอบ และบันทึกคำสั่ง |
+| `trading-worker` | ดูแลเซสชัน การส่งคำสั่ง การกระทบยอด และกริด |
+| `strategy-dispatcher-worker` | กระจายเหตุการณ์ปิดแท่งไปยังส่วนย่อยของกลยุทธ์ |
+| `strategy-evaluator-worker` | ประเมินกลยุทธ์และบันทึกเจตนาส่งคำสั่งที่ผ่านการตรวจสอบ |
+| โพรเซสลูก sandbox | รันโค้ดโดยไม่มีข้อมูลรับรอง พร้อมการแยกบน Linux และจำกัดทรัพยากร |
+| `kafka-audit-worker` | ตรวจสอบและบันทึกเหตุการณ์ |
+| `scheduler-worker` | เรียกงานตามกำหนดของพอร์ต การนำขึ้นระบบ การชำระเงิน และสัญญาณ |
+| `celery-worker` | ทำงาน AI รายงาน และบำรุงรักษา |
+| `celery-backtest-worker` | ทำ backtest และสร้างโพรเซสลูกใหม่หลังแต่ละงาน |
+| `celery-beat` | จัดตารางงาน Celery ที่ทำซ้ำ |
+
+ดู[บทบาทโพรเซส](docs/architecture/PROCESS_ROLES_AND_TASKS.md) [สถาปัตยกรรม](docs/architecture/ARCHITECTURE.md) [การทำงานพร้อมกัน](docs/architecture/CONCURRENCY_MODEL.md) และ[การขยายระบบ](docs/deployment/DISTRIBUTED_RUNTIME_SCALING.md)
+
+## นำขึ้น production
+
+ตรวจค่าตั้งและเปิดระบบ production
+
+```bash
+python backend_api_python/scripts/check_production_config.py \
+  --env-file .env
+```
+
+```bash
+docker compose \
+  -f docker-compose.yml \
+  -f docker-compose.production.yml \
+  -f docker-compose.observability.yml \
+  up -d --build
+```
+
+เปิดการติดตามระบบได้ตามต้องการ เผยแพร่ผ่าน TLS proxy และเก็บ PostgreSQL, Redis และระบบติดตามไว้ในเครือข่ายส่วนตัว สำรอง PostgreSQL และ `redis-jobs` และตรวจความพร้อมหลังติดตั้ง ดู[การเสริมความปลอดภัย production](docs/deployment/PRODUCTION_HARDENING.md)
+
+<a id="local-endpoints"></a>
+
+## จุดเชื่อมต่อในเครื่อง
+
+ค่าเริ่มต้นฟังเฉพาะ loopback
+
+| บริการ | ที่อยู่ | หน้าที่ |
+| --- | --- | --- |
+| Web | <http://127.0.0.1:8888> | เว็บเดสก์ท็อปและ API proxy |
+| Mobile H5 | <http://127.0.0.1:8889> | เว็บมือถือและ API proxy |
+| API | <http://127.0.0.1:5000> | API และการตรวจสถานะ |
+| Grafana | <http://127.0.0.1:3000> | แดชบอร์ดเสริม |
+| Prometheus | <http://127.0.0.1:9090> | ตัวชี้วัดเสริม |
+| Alertmanager | <http://127.0.0.1:9093> | ระบบแจ้งเตือนเสริม |
+
+## การติดตามระบบ
+
+Prometheus เก็บตัวชี้วัด Grafana แสดงแดชบอร์ด และ Alertmanager ส่งแจ้งเตือนให้ผู้รับที่ตั้งไว้ เข้าถึงจากระยะไกลผ่าน VPN, SSH หรือ proxy ที่ยืนยันตัวตน ดู[คู่มือการติดตามระบบ](docs/deployment/OBSERVABILITY.md)
+
+```bash
+docker compose \
+  -f docker-compose.yml \
+  -f docker-compose.observability.yml \
+  up -d
+```
+
+## ความปลอดภัย
+
+เข้ารหัสข้อมูลรับรองโบรกเกอร์และ MFA ด้วย `CREDENTIAL_ENCRYPTION_KEY` โทเค็นเอเจนต์ถูกแฮช จำกัดสิทธิ์และอัตราการเรียก พร้อมบันทึกเพื่อตรวจสอบ ค่าเริ่มต้นเป็นการเทรดจำลอง Lease และ fencing คุ้มครองสิทธิ์ของโพรเซสกลยุทธ์ ส่วน sandbox ต้องใช้ seccomp และ Landlock แจ้งช่องโหว่เป็นการส่วนตัวตาม [SECURITY.md](SECURITY.md)
+
+## กลยุทธ์และการเชื่อมต่อ
+
+อินดิเคเตอร์ Python ใช้สร้างกราฟและสัญญาณ Strategy API V2 รองรับเจตนาส่งคำสั่ง ขนาดสถานะ ความเสี่ยง การทดสอบ และการดำเนินการ รองรับ Binance, OKX, Bitget, Bybit, Gate, HTX, IBKR, Alpaca, Tiger, Webull และ Forthright ตามตลาดและสิทธิ์บัญชี ผู้ให้บริการ AI ตั้งค่าได้ ดู[อินดิเคเตอร์](docs/trading/INDICATOR_DEV_GUIDE.md) [กลยุทธ์](docs/trading/STRATEGY_DEV_GUIDE.md) และ[คู่มือขยายระบบ](docs/architecture/EXTENSION_GUIDE.md)
+
+## ตัวกรองก่อนเปิดสถานะ
+
+กลยุทธ์เทรดจริงเลือกใช้ JEV หรือ LLM เพื่อประเมินการเปิดสถานะใหม่และเก็บผลไว้ตรวจสอบ กฎความเสี่ยงแบบกำหนดแน่นอนยังคงทำงาน การปิดสถานะ หยุดขาดทุน ทำกำไร และลดความเสี่ยงฉุกเฉินข้ามตัวกรอง AI ดู[ความปลอดภัยของการเทรดจริง](docs/trading/LIVE_TRADING_SAFETY.md)
+
+<a id="ai-agents-and-mcp"></a>
+
+## เอเจนต์ AI และ MCP
+
+Cursor, Claude Code และ Codex เรียกเครื่องมือที่อนุมัติผ่าน `/api/agent/v1` การเทรดจริงต้องใช้โทเค็นที่มีสิทธิ์เทรด `paper_only=false` เปิด `AGENT_LIVE_TRADING_ENABLED=true` บนเซิร์ฟเวอร์ และกำหนดวงเงินกับรายการอนุญาต ดู[ตั้งค่า MCP](docs/agent/MCP_SETUP.md) [เริ่มต้นใช้เอเจนต์](docs/agent/AGENT_QUICKSTART.md) [Agent OpenAPI](docs/agent/agent-openapi.json) และ[แพ็กเกจ MCP](mcp_server/README.md)
+
+ดูวิธีติดตั้งบน Windows และ macOS ได้จากคลัง [ปลั๊กอิน QuantDinger สำหรับ Codex](https://github.com/OpenByteInc/QuantDinger_Codex_Plugin)
+
+<a id="development"></a>
+
+## การพัฒนา
+
+ติดตั้ง Python 3.12 และสร้างสภาพแวดล้อมเสมือนตาม [DEVELOPMENT.md](DEVELOPMENT.md) การเปลี่ยน HTTP ให้ใช้[ข้อตกลง API](docs/architecture/API_CONVENTIONS.md)
+
+```bash
+cd backend_api_python
+python -m pip install -r requirements-dev.txt
+python -m pytest -m "not integration and not stress" --ignore=tests/release_gate -q
+ruff check app scripts tests
+```
+
+```bash
+python scripts/check_docs.py
+python scripts/check_version.py
+python scripts/check_mojibake.py
+docker compose -f docker-compose.yml config -q
+docker compose -f docker-compose.yml -f docker-compose.production.yml -f docker-compose.observability.yml config -q
+```
+
+<a id="repository-layout"></a>
+
+## โครงสร้างคลังซอร์ส
+
+คลังนี้เก็บ backend, worker, เอกสาร, ไลบรารี และ MCP ส่วน Compose ใช้อิมเมจเผยแพร่จาก [QuantDinger-Vue](https://github.com/OpenByteInc/QuantDinger-Vue) และ [QuantDinger-Mobile](https://github.com/OpenByteInc/QuantDinger-Mobile)
+
+```text
+QuantDinger/
+|-- .github/workflows/                 CI, security, compatibility, and release checks
+|-- backend_api_python/                Backend application and all backend processes
+|   |-- app/
+|   |   |-- __init__.py                Flask application factory and core wiring
+|   |   |-- startup.py                 Process-aware startup hooks and service singletons
+|   |   |-- celery_app.py              Celery application and task registration
+|   |   |-- commands/                  Migration, scheduler, trading, and health entrypoints
+|   |   |-- config/                    Environment-backed database, Redis, and provider config
+|   |   |-- routes/                    Human HTTP API route facades
+|   |   |   `-- agent_v1/              Scoped Agent Gateway API under /api/agent/v1
+|   |   |-- openapi/                   OpenAPI schemas, tags, registration, and export support
+|   |   |-- services/                  Domain workflows and third-party integrations
+|   |   |   |-- backtest_engine/       Backtest execution components
+|   |   |   |-- copilot_agent/         Conversational AI research orchestration
+|   |   |   |-- openapi_brokers/       Tiger, Webull, and Forthright broker adapters
+|   |   |   |-- factors/               Point-in-time factor research and diagnostics
+|   |   |   |-- strategy_evolution/    Parameter search, walk-forward validation, and robustness tests
+|   |   |   |-- pending_orders/        Queued order submission, recovery, and reconciliation
+|   |   |   |-- live_trading/          Normalized crypto exchange adapters
+|   |   |   |-- alpaca_trading/        Alpaca broker integration
+|   |   |   |-- ibkr_trading/          Interactive Brokers integration
+|   |   |   |-- strategy_runtime/      Strategy signals, intents, execution, and state
+|   |   |   |-- strategy_v2/           Versioned strategy contracts and runtime services
+|   |   |   |   `-- sandbox.py         Trusted host and JSON transport for callback sandboxes
+|   |   |   `-- virtual_trading.py     Isolated signal-mode account, positions, and fills
+|   |   |-- data_sources/              Raw market-data source adapters
+|   |   |-- data_providers/            Aggregated market, macro, news, and sentiment providers
+|   |   |-- markets/                   Market and symbol normalization
+|   |   |-- tasks/                     Finite, retryable Celery jobs
+|   |   |-- workers/                   Long-lived worker process shells
+|   |   |-- runtime/                   Process-role and ownership helpers
+|   |   |-- observability/             Request context, metrics, and HTTP instrumentation
+|   |   `-- utils/                     Shared low-level infrastructure and sandbox workers
+|   |       |-- safe_exec.py           AST policy, restricted namespace, and sandbox launchers
+|   |       |-- safe_exec_worker.py    One-shot indicator and contract-discovery sandbox
+|   |       `-- strategy_runtime_worker.py  Credential-free backtest/live callback sandbox
+|   |-- migrations/                    PostgreSQL schema and seed migrations
+|   |-- scripts/                       Backend maintenance and validation commands
+|   |-- tests/                         Unit, contract, integration, and release-gate tests
+|   |-- run.py                         Local Flask and Gunicorn application entrypoint
+|   |-- Dockerfile                     Shared image for API and worker containers
+|   `-- docker-entrypoint.sh           Container command dispatcher
+|-- docs/
+|   |-- architecture/                  Boundaries, concurrency, API, and extension design
+|   |-- deployment/                    Installation, production, and observability operations
+|   |-- trading/                       Strategy and indicator development guides
+|   |-- strategies/                    Strategy authoring and validation references
+|   |-- api/                           Human API documentation
+|   |-- agent/                         Agent Gateway and MCP documentation
+|   |-- getting-started/               Onboarding and first-run guides
+|   |-- product/                       Product workflows and feature documentation
+|   `-- security/                      Security model and operational guidance
+|-- library/                           Community-maintained Python indicator and strategy library
+|   |-- indicators/                    Ready-to-copy indicator source files
+|   `-- strategies/                    Ready-to-copy Strategy API V2 source files and validation table
+|-- mcp_server/                        Standalone QuantDinger MCP server package
+|   |-- src/quantdinger_mcp/           MCP server and security implementation
+|   `-- tests/                         MCP contract and security tests
+|-- ops/                               Runtime operations configuration
+|   |-- prometheus/                    Scrape configuration and alert rules
+|   |-- grafana/                       Provisioned data sources and dashboards
+|   `-- alertmanager/                  Alert routing configuration
+|-- scripts/                           Repository-level version, encoding, and setup checks
+|-- docker-compose.yml                 Core local/source stack
+|-- docker-compose.ghcr.yml            Prebuilt-image installation stack
+|-- docker-compose.production.yml      Production hardening overlay
+|-- docker-compose.observability.yml   Optional monitoring overlay
+|-- install.sh / install.ps1           Linux/macOS and Windows installers
+`-- VERSION                            Canonical source version
+```
+
+### เส้นทางการทำงานหลัก
+
+เส้นทาง HTTP ตรวจสอบอินพุตและส่งต่อให้บริการ คำสั่งคงทนผ่าน PostgreSQL ไปยัง worker การเทรด โพรเซสที่เชื่อถือได้ตรวจผลจาก sandbox งานจำกัดระยะเวลาผ่าน Redis ไปยัง Celery ส่วน MCP เรียกบริการเดียวกันผ่าน Agent Gateway
+
+### ตำแหน่งสำหรับการเปลี่ยนแปลง
+
+เส้นทางและสคีมาอยู่ใน `app/routes/` กับ `app/openapi/` ตรรกะธุรกิจใน `app/services/` ตัวเชื่อมข้อมูลใน `app/data_sources/` งานใน `app/tasks/` และ worker ใน `app/workers/` สคีมาฐานข้อมูลเปลี่ยนผ่าน migration ดู[สถาปัตยกรรม](docs/architecture/ARCHITECTURE.md) [ขอบเขตโมดูล](docs/architecture/MODULE_BOUNDARIES.md) และ[บทบาทโพรเซส](docs/architecture/PROCESS_ROLES_AND_TASKS.md)
+
+<a id="documentation"></a>
+
+## เอกสาร
+
+คู่มือพัฒนา ดูแลระบบ และเชื่อมต่อบริการ
+
+- [สภาพแวดล้อมพัฒนา](DEVELOPMENT.md)
+- [นโยบายการทดสอบ](docs/getting-started/TESTING.md)
+- [สถาปัตยกรรม](docs/architecture/ARCHITECTURE.md)
+- [การกำกับดูแล](GOVERNANCE.md)
+- [ผู้ดูแลคลัง](MAINTAINERS.md)
+- [นโยบายความปลอดภัย](SECURITY.md)
+- [การประเมินความปลอดภัย](docs/security/SECURITY_ASSESSMENT.md)
+- [การพัฒนาที่ปลอดภัย](docs/security/SECURE_DEVELOPMENT.md)
+- [การดูแลไลบรารีที่พึ่งพา](docs/security/DEPENDENCY_POLICY.md)
+- [การปฏิบัติตามข้อกำหนดโอเพนซอร์ส](docs/compliance/README.md)
+
+[ดัชนีเอกสาร](docs/README.md)
+
+- [การติดตั้ง](docs/getting-started/INSTALLATION.md)
+- [เริ่มต้นใน 30 นาที](docs/getting-started/QUICKSTART_30_MINUTES.md)
+- [การตั้งค่า](docs/deployment/CONFIGURATION_REFERENCE.md)
+- [การเชื่อมต่อ](docs/deployment/INTEGRATION_GUIDE.md)
+- [สำรองและกู้คืน](docs/deployment/BACKUP_RESTORE_MIGRATION.md)
+- [อัปเกรดและย้อนกลับ](docs/deployment/UPGRADE_ROLLBACK.md)
+- [วินิจฉัยปัญหา](docs/deployment/ERROR_KNOWLEDGE_BASE.md)
+- [สถาปัตยกรรม](docs/architecture/ARCHITECTURE.md)
+- [ขอบเขตโมดูล](docs/architecture/MODULE_BOUNDARIES.md)
+- [บทบาทโพรเซส](docs/architecture/PROCESS_ROLES_AND_TASKS.md)
+- [เสริมความปลอดภัย production](docs/deployment/PRODUCTION_HARDENING.md)
+- [การติดตามระบบ](docs/deployment/OBSERVABILITY.md)
+- [ข้อตกลง API](docs/architecture/API_CONVENTIONS.md)
+- [OpenAPI](docs/api/README.md)
+- [กลยุทธ์](docs/trading/STRATEGY_DEV_GUIDE.md)
+- [อินดิเคเตอร์](docs/trading/INDICATOR_DEV_GUIDE.md)
+- [เอเจนต์และ MCP](docs/agent/README.md)
+- [คลาวด์](docs/deployment/CLOUD_DEPLOYMENT_EN.md)
+- [AWS Marketplace](docs/deployment/AWS_MARKETPLACE_DEPLOYMENT.md)
+- [แก้ปัญหาการติดตั้ง](docs/deployment/INSTALL_TROUBLESHOOTING.md)
+- [การดูแลเอกสาร](docs/architecture/DOCUMENTATION_MAINTENANCE.md)
+
+<a id="contributing"></a>
+
+## การมีส่วนร่วม
+
+อ่าน [CONTRIBUTING.md](CONTRIBUTING.md) และ [DEVELOPMENT.md](DEVELOPMENT.md) แนบกราฟหรือผลทดสอบเมื่อส่ง[อินดิเคเตอร์](library/indicators/)หรือ[กลยุทธ์](library/strategies/) ดูงานที่เปิดอยู่ใน[แผนงาน](ROADMAP.md)
+
+<a id="license-and-responsible-use"></a>
+
+## ใบอนุญาตและเงื่อนไขเชิงพาณิชย์
+
+Backend ใช้ [Apache 2.0](LICENSE) [หลักฐาน OpenChain](docs/compliance/README.md) ครอบคลุมขอบเขตโปรแกรมการจัดการที่ระบุ ไคลเอนต์[เว็บ](https://github.com/OpenByteInc/QuantDinger-Vue)และ[มือถือ](https://github.com/OpenByteInc/QuantDinger-Mobile)มีใบอนุญาตเปิดซอร์สให้อ่านแยกกัน ใช้เครื่องหมายการค้าตาม [TRADEMARKS.md](TRADEMARKS.md) ติดต่อด้านพาณิชย์ทาง[เว็บไซต์](https://www.quantdinger.com) [Telegram](https://t.me/worldinbroker) หรือ[อีเมล](mailto:support@quantdinger.com)
+
+## ประกาศทางกฎหมาย
+
+ใช้เพื่อการวิจัย การศึกษา และการเทรดที่ชอบด้วยกฎหมาย ปฏิบัติตามกฎหมาย เงื่อนไขข้อมูล และกฎโบรกเกอร์ ตรวจสอบความเสี่ยง สิทธิ์ และวงเงินก่อนเทรดจริง ผลจาก AI ตัวอย่าง และ backtest ไม่ใช่คำแนะนำลงทุนและไม่รับประกันผล
+
+<a id="community-and-support"></a>
+
+## ชุมชนและการสนับสนุน
+
+<p>
+  <a href="https://t.me/quantdinger"><img src="docs/badges/telegram-group.svg" alt="Telegram"></a>
+  <a href="https://discord.com/invite/tyx5B6TChr"><img src="https://img.shields.io/badge/Discord-Server-5865F2?style=for-the-badge&logo=discord" alt="Discord"></a>
+  <a href="https://youtube.com/@quantdinger"><img src="https://img.shields.io/badge/YouTube-Channel-FF0000?style=for-the-badge&logo=youtube" alt="YouTube"></a>
+  <a href="https://x.com/QuantDinger_EN"><img src="https://img.shields.io/badge/X-Follow-000000?style=for-the-badge&logo=x" alt="X"></a>
+</p>
+
+[เว็บไซต์](https://www.quantdinger.com) · [มีส่วนร่วม](CONTRIBUTING.md) · [แผนงาน](ROADMAP.md) · [ผู้มีส่วนร่วม](CONTRIBUTORS.md) · [รายงานปัญหา](https://github.com/OpenByteInc/QuantDinger/issues) · [ติดต่อ](mailto:support@quantdinger.com)
+
+<a id="acknowledgements"></a>
+
+## คำขอบคุณ
+
+สร้างบนโครงการโอเพนซอร์สและชุมชนด้านล่าง รายการนี้ไม่ใช่บัญชีส่วนพึ่งพาหรือสัญญาอนุญาตทั้งหมด เมื่อเผยแพร่ต่อให้รักษาลิขสิทธิ์ สัญญาอนุญาต NOTICE และข้อผูกพันเรื่องซอร์ส
+
+- [Flask](https://flask.palletsprojects.com/)
+- [Gunicorn](https://gunicorn.org/)
+- [Celery](https://docs.celeryq.dev/)
+- [LangGraph](https://github.com/langchain-ai/langgraph)
+- [LangChain Core](https://github.com/langchain-ai/langchain)
+- [LangSmith SDK](https://github.com/langchain-ai/langsmith-sdk)
+- [LiteLLM](https://github.com/BerriAI/litellm)
+- [orjson](https://github.com/ijl/orjson)
+- [PostgreSQL](https://www.postgresql.org/)
+- [Redis](https://redis.io/)
+- [Pandas](https://pandas.pydata.org/)
+- [NumPy](https://numpy.org/)
+- [yfinance](https://github.com/ranaroussi/yfinance)
+- [AkShare](https://github.com/akfamily/akshare)
+- [Vue.js](https://vuejs.org/)
+- [Ant Design Vue](https://antdv.com/)
+- [KLineCharts](https://github.com/klinecharts/KLineChart)
+- [ECharts](https://echarts.apache.org/)
+- [PDF.js](https://github.com/mozilla/pdf.js)
+- [ExcelJS](https://github.com/exceljs/exceljs)
+- [Papa Parse](https://github.com/mholt/PapaParse)
+- [fast-xml-parser](https://github.com/NaturalIntelligence/fast-xml-parser)
+- [fflate](https://github.com/101arrowz/fflate)
+- [Capacitor](https://capacitorjs.com/)
+- [bip-utils](https://github.com/ebellocchia/bip_utils)
+- [Prometheus](https://prometheus.io/)
+- [Grafana](https://grafana.com/)
+
+## ที่มาของชื่อ
+
+ชื่อ QuantDinger มาจาก [เออร์วิน ชเรอดิงเงอร์](https://en.wikipedia.org/wiki/Erwin_Schr%C3%B6dinger) การทดสอบย้อนหลังเปิดกล่อง และการจับคู่คำสั่งแสดงผลของกลยุทธ์ในตลาดจริง

@@ -16,7 +16,6 @@ from app.services.strategy_ai_generation import (
 from app.services.strategy_v2 import StrategyV2ContractError
 from app.routes.strategy import (
     STRATEGY_CANDIDATE_MESSAGE_KEY,
-    _strategy_ai_billing_feature,
     _strategy_ai_text,
 )
 from app.services.strategy_ai_workspace import (
@@ -327,6 +326,7 @@ def test_strategy_candidate_status_message_follows_interface_language():
     )
 
 
-def test_strategy_ai_billing_matches_indicator_ai_tariff():
-    assert _strategy_ai_billing_feature("discussion") == "ai_copilot_chat"
-    assert _strategy_ai_billing_feature("modify") == "ai_code_gen"
+def test_strategy_ai_has_no_fixed_action_tariff():
+    from app.routes import strategy
+    assert not hasattr(strategy, '_strategy_ai_billing_feature')
+    assert not hasattr(strategy, '_consume_strategy_ai_credit')

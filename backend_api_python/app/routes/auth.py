@@ -885,7 +885,7 @@ def register(data):
         })
         
     except Exception as e:
-        logger.error(f"register error: {e}")
+        logger.error("register error (%s)", type(e).__name__)
         return jsonify({'code': 0, 'msg': 'Registration failed', 'data': None}), 500
 
 
@@ -949,7 +949,7 @@ def reset_password(data):
         return jsonify({'code': 1, 'msg': 'Password reset successful', 'data': None})
         
     except Exception as e:
-        logger.error(f"reset_password error: {e}")
+        logger.error("reset_password error (%s)", type(e).__name__)
         return jsonify({'code': 0, 'msg': 'Password reset failed', 'data': None}), 500
 
 
@@ -1009,7 +1009,7 @@ def change_password(data):
         return jsonify({'code': 1, 'msg': 'Password changed successfully', 'data': None})
         
     except Exception as e:
-        logger.error(f"change_password error: {e}")
+        logger.error("change_password error (%s)", type(e).__name__)
         return jsonify({'code': 0, 'msg': 'Password change failed', 'data': None}), 500
 
 

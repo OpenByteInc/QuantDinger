@@ -280,6 +280,8 @@ def reset_user_password():
         if not user_id:
             return jsonify({'code': 0, 'msg': 'Missing user_id', 'data': None}), 400
         
+        if not isinstance(new_password, str) or len(new_password) > 1024:
+            return jsonify({'code': 0, 'msg': 'Invalid password', 'data': None}), 400
         if len(new_password) < 6:
             return jsonify({'code': 0, 'msg': 'Password must be at least 6 characters', 'data': None}), 400
         
@@ -292,8 +294,8 @@ def reset_user_password():
     except ValueError as e:
         return jsonify({'code': 0, 'msg': str(e), 'data': None}), 400
     except Exception as e:
-        logger.error(f"reset_user_password failed: {e}")
-        return jsonify({'code': 0, 'msg': str(e), 'data': None}), 500
+        logger.error("reset_user_password failed (%s)", type(e).__name__)
+        return jsonify({'code': 0, 'msg': 'Password reset failed', 'data': None}), 500
 
 
 @user_blp.route('/roles', methods=['GET'])
@@ -653,6 +655,12 @@ def disable_mfa():
 
 
 @user_blp.route('/my-credits-log', methods=['GET'])
+@user_blp.doc(parameters=[
+    {'in': 'query', 'name': 'view', 'schema': {'type': 'string', 'enum': ['raw', 'statement'], 'default': 'raw'},
+     'description': 'Statement consolidates complete AI reservations and refunds per call without changing the ledger.'},
+    {'in': 'query', 'name': 'page', 'schema': {'type': 'integer', 'minimum': 1, 'default': 1}},
+    {'in': 'query', 'name': 'page_size', 'schema': {'type': 'integer', 'minimum': 1, 'maximum': 100, 'default': 20}},
+])
 @login_required
 def get_my_credits_log():
     """
@@ -673,12 +681,19 @@ def get_my_credits_log():
         page_size = request.args.get('page_size', 20, type=int)
         page_size = min(100, max(1, page_size))
         
-        result = get_billing_service().get_credits_log(user_id, page, page_size)
+        view = request.args.get('view', 'raw')
+        if view not in ('raw', 'statement'):
+            return jsonify({'code': 0, 'msg': 'invalid_credits_view', 'data': None}), 400
+        if view == 'statement':
+            from app.services.ai_credit_statement import credit_statement
+            result = credit_statement(user_id, page, page_size)
+        else:
+            result = get_billing_service().get_credits_log(user_id, max(1, page), page_size)
         
         return jsonify({'code': 1, 'msg': 'success', 'data': result})
-    except Exception as e:
-        logger.error(f"get_my_credits_log failed: {e}")
-        return jsonify({'code': 0, 'msg': str(e), 'data': None}), 500
+    except Exception:
+        logger.exception('get_my_credits_log failed')
+        return jsonify({'code': 0, 'msg': 'credits_log_unavailable', 'data': None}), 500
 
 
 @user_blp.route('/my-referrals', methods=['GET'])
@@ -870,8 +885,8 @@ def change_password():
     except ValueError as e:
         return jsonify({'code': 0, 'msg': str(e), 'data': None}), 400
     except Exception as e:
-        logger.error(f"change_password failed: {e}")
-        return jsonify({'code': 0, 'msg': str(e), 'data': None}), 500
+        logger.error("change_password failed (%s)", type(e).__name__)
+        return jsonify({'code': 0, 'msg': 'Password change failed', 'data': None}), 500
 # ==================== System Overview (Admin) ====================
 
 def _safe_json_loads(s, default=None):
@@ -1712,24 +1727,21 @@ def admin_toggle_system_strategy():
                 svc.update_strategy_status(strategy_id, 'running')
             except Exception as exc:
                 if str(exc) == 'strategyV2.strategyLimitExceeded':
-                    return jsonify({'code': 0, 'msg': str(exc), 'data': None}), 409
+                    return jsonify({'code': 0, 'msg': 'strategyV2.strategyLimitExceeded', 'data': None}), 409
                 raise
             ok = executor.start_strategy(strategy_id)
             if not ok:
                 svc.update_strategy_status(strategy_id, 'stopped')
-                detail = getattr(executor, '_last_start_failure', '') or ''
-                msg = 'Failed to start strategy executor'
-                if detail:
-                    msg = f'{msg}: {detail}'
-                return jsonify({'code': 0, 'msg': msg, 'data': {'status': 'stopped'}}), 500
+                logger.warning('Strategy executor start failed for %s', strategy_id)
+                return jsonify({'code': 0, 'msg': 'strategyV2.startFailed', 'data': {'status': 'stopped'}}), 500
             alive, hint = executor.wait_strategy_running(strategy_id, timeout=3.0)
             if not alive:
                 svc.update_strategy_status(strategy_id, 'stopped')
-                msg = f'Strategy executor exited immediately after start: {hint}'
+                logger.warning('Strategy executor exited during start for %s', strategy_id)
                 return jsonify({
                     'code': 0,
-                    'msg': msg,
-                    'data': {'id': strategy_id, 'status': 'stopped', 'detail': hint},
+                    'msg': 'strategyV2.startFailed',
+                    'data': {'id': strategy_id, 'status': 'stopped'},
                 }), 500
             logger.info(
                 'Admin %s started strategy %s (owner user_id=%s)',

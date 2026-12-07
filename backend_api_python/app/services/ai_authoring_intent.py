@@ -6,6 +6,7 @@ import re
 from typing import Any, Callable, Iterable
 
 from app.utils.logger import get_logger
+from app.utils.model_text import json_object_text, strip_code_fence
 
 
 logger = get_logger(__name__)
@@ -54,14 +55,14 @@ def _parse_model_decision(raw: Any) -> tuple[str, float, str]:
         payload = raw
     else:
         text = str(raw or "").strip()
-        text = re.sub(r"^```(?:json)?\s*|\s*```$", "", text, flags=re.IGNORECASE)
+        text = strip_code_fence(text)
         try:
             payload = json.loads(text)
         except json.JSONDecodeError:
-            match = re.search(r"\{[\s\S]*\}", text)
-            if not match:
+            extracted = json_object_text(text)
+            if extracted is None:
                 raise ValueError("intent_router_invalid_json")
-            payload = json.loads(match.group(0))
+            payload = json.loads(extracted)
     if not isinstance(payload, dict):
         raise ValueError("intent_router_invalid_payload")
     intent = str(payload.get("intent") or "").strip().lower()

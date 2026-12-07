@@ -823,7 +823,7 @@ class AlpacaClient:
             }
         except Exception as e:
             logger.error(f"Alpaca get_account_summary failed: {e}")
-            return {"success": False, "error": str(e)}
+            return {"success": False, "error": "brokerAccounts.snapshotConnectionFailed"}
 
     def get_positions(self, *, raise_on_error: bool = False) -> List[Dict[str, Any]]:
         """Get current positions."""

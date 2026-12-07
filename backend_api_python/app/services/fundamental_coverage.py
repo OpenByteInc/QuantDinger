@@ -3,8 +3,9 @@ import json
 import math
 from datetime import date
 
-from app.services.fundamental_data import FUNDAMENTAL_FIELDS, get_fundamental_data_service
+from app.services.fundamental_data import FUNDAMENTAL_FIELDS, get_fundamental_data_service, normalize_stored_observation
 from app.services.fundamental_sync import fields_for, members_for, query
+from app.services.market.data_scope import canonical_equity_symbol
 
 STALE_REPORT_AGE_DAYS = 200
 
@@ -13,14 +14,26 @@ def member_coverage(members, fields, as_of, source=None):
     get_fundamental_data_service().ensure_schema()
     fields = fields_for(fields)
     as_of = date.fromisoformat(str(as_of)[:10])
-    rows = query('''SELECT DISTINCT ON (market,symbol) * FROM qd_fundamental_snapshots
-        WHERE symbol=ANY(%s) AND available_at<=%s AND (%s IS NULL OR source=%s)
-        ORDER BY market,symbol,available_at DESC,ingested_at DESC,period_end DESC''',
-        ([item['symbol'] for item in members], as_of, source, source), True)
-    found = {(r['market'], r['symbol']): r for r in rows}
+    rows = query('''SELECT DISTINCT ON (market,qd_equity_symbol(market,symbol)) * FROM (
+        SELECT r.*, CASE WHEN v.sequence>1 THEN
+            GREATEST(r.available_at,(v.observed_at AT TIME ZONE 'UTC')::date+1)
+            ELSE r.available_at END AS effective_at, v.id AS revision_id
+        FROM qd_fundamental_snapshots s
+        LEFT JOIN LATERAL (
+            SELECT id,payload,observed_at,row_number() OVER(ORDER BY id) AS sequence
+            FROM qd_fundamental_revisions WHERE snapshot_id=s.id
+        ) v ON TRUE
+        CROSS JOIN LATERAL jsonb_populate_record(NULL::qd_fundamental_snapshots,
+            COALESCE(v.payload,to_jsonb(s))) r
+        WHERE qd_equity_symbol(s.market,s.symbol)=ANY(%s)
+        ) observations
+        WHERE effective_at<=%s AND (%s IS NULL OR source=%s)
+        ORDER BY market,qd_equity_symbol(market,symbol),period_end DESC,effective_at DESC,ingested_at DESC,revision_id DESC''',
+        ([canonical_equity_symbol(item['market'],item['symbol']) for item in members], as_of, source, source), True)
+    found = {(r['market'], canonical_equity_symbol(r['market'],r['symbol'])): normalize_stored_observation(r) for r in rows}
     result = []
     for member in members:
-        row = found.get((member['market'], member['symbol'])) or {}
+        row = found.get((member['market'], canonical_equity_symbol(member['market'],member['symbol']))) or {}
         missing = []
         for field in fields:
             value = row.get(field)
@@ -39,9 +52,9 @@ def member_coverage(members, fields, as_of, source=None):
                 metadata = json.loads(metadata)
             except (TypeError, ValueError):
                 metadata = {}
-        result.append(dict(market=member['market'], symbol=member['symbol'], missing=missing, stale=stale,
+        result.append(dict(market=member['market'], symbol=member['symbol'], name=member.get('name'), asset_id=member.get('asset_id'), missing=missing, stale=stale,
             age_days=age_days, stale_after_days=STALE_REPORT_AGE_DAYS, state=state,
-            available_at=row.get('available_at'), period_end=period_end, source=row.get('source'),
+            available_at=row.get('effective_at', row.get('available_at')), period_end=period_end, source=row.get('source'),
             availability_basis=metadata.get('availabilitySource') or 'provider_snapshot' if row else None,
             ingested_at=row.get('ingested_at'), ready=state == 'ready'))
     return result

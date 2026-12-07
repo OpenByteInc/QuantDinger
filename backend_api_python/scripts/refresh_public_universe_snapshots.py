@@ -779,6 +779,7 @@ def apply_snapshot(code: str, members: list[dict], as_of: date, *, dry_run: bool
             """,
             (universe_metadata, universe_id),
         )
+        cur.execute("SELECT qd_reconcile_equity_identity()")
         db.commit()
         cur.close()
     return {"code": code, "members": len(clean), "added": len(set(clean) - active), "removed": len(removed)}
@@ -856,6 +857,7 @@ def backfill_current_snapshot_as_fixed(
             """,
             (json.dumps(metadata, ensure_ascii=False), universe_id),
         )
+        cur.execute("SELECT qd_reconcile_equity_identity()")
         db.commit()
         cur.close()
         return result

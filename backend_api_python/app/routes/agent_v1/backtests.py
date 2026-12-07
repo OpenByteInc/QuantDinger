@@ -6,6 +6,7 @@ uses the same V2 execution model as the human Backtest Center.
 from __future__ import annotations
 
 import os
+import math
 from typing import Any
 
 from app.services.backtest_jobs import parse_backtest_date, run_backtest_job
@@ -17,6 +18,7 @@ from app.utils.agent_auth import (
 )
 from app.utils.agent_jobs import _job_receipt, count_active_jobs, submit_job
 from app.utils.logger import get_logger
+from app.utils.public_errors import public_error_message, public_strategy_error
 from flask import request
 
 from . import agent_v1_bp
@@ -46,14 +48,14 @@ def _validate_request(body: dict) -> tuple[Any, Any]:
         return None, error(400, "code is required")
     try:
         assert_indicator_code_size(code)
-    except ValueError as exc:
-        return None, error(400, str(exc))
+    except ValueError:
+        return None, error(400, 'source_code_too_large')
 
     try:
         start_date = _parse_date(body.get("startDate"))
         end_date = _parse_date(body.get("endDate"))
-    except ValueError as exc:
-        return None, error(400, str(exc))
+    except ValueError:
+        return None, error(400, 'startDate and endDate must use YYYY-MM-DD')
     if not start_date or not end_date:
         return None, error(400, "startDate and endDate are required (YYYY-MM-DD)")
     if end_date < start_date:
@@ -63,10 +65,22 @@ def _validate_request(body: dict) -> tuple[Any, Any]:
     if not isinstance(params, dict):
         return None, error(400, "params must be an object")
     try:
-        if float(body.get("initialCapital") or 10000) <= 0:
+        capital = float(body.get("initialCapital", 10000))
+        if not math.isfinite(capital) or capital <= 0:
             raise ValueError
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None, error(400, "initialCapital must be a positive number")
+    try:
+        for key in ("commission", "slippage"):
+            if body.get(key) is not None:
+                rate = float(body[key])
+                if not math.isfinite(rate) or not 0 <= rate <= 1:
+                    raise ValueError
+        leverage = float(body.get("leverage", 1))
+        if not math.isfinite(leverage) or leverage < 1:
+            raise ValueError
+    except (TypeError, ValueError, OverflowError):
+        return None, error(400, "Invalid commission, slippage or leverage")
 
     try:
         from app.services.strategy_v2 import inspect_strategy_v2
@@ -75,7 +89,7 @@ def _validate_request(body: dict) -> tuple[Any, Any]:
         manifest = program.manifest
         metadata = manifest.metadata()
     except Exception as exc:
-        return None, error(400, str(exc), http=400)
+        return None, error(400, public_strategy_error(exc), http=400)
 
     for market in manifest.markets:
         if not market_allowed(market):
@@ -132,6 +146,9 @@ def create_backtest():
     if err:
         return err
 
+    source, source_error = _resolve_source(body)
+    if source_error:
+        return source_error
     _, validation_error = _validate_request(body)
     if validation_error:
         return validation_error
@@ -162,6 +179,9 @@ def create_backtest():
 
     payload = dict(body)
     payload["__user_id"] = current_user_id()
+    if source:
+        payload["__source_id"] = source["id"]
+        payload["__strategy_name"] = source.get("name") or ""
     try:
         job = submit_job(
             user_id=current_user_id(),
@@ -180,3 +200,74 @@ def create_backtest():
     if job["status"] == "failed":
         return error(503, "AGENT_JOB_DISPATCH_FAILED", details=job, http=503)
     return envelope(job, message="queued", status=202)
+
+
+def _resolve_source(body):
+    """Freeze owned source code at submission; never read the editor in a worker."""
+    source_id = body.pop("sourceId", None)
+    version_id = body.pop("versionId", None)
+    if source_id is None and version_id is None:
+        return None, None
+    if body.get("code") or source_id is None:
+        return None, error(400, "Use sourceId with optional versionId, or code, exclusively")
+    try:
+        from app.services.script_source import get_script_source_service
+        service = get_script_source_service()
+        source = service.get_source(int(source_id), user_id=current_user_id())
+        if not source:
+            return None, error(404, "Strategy source not found", http=404)
+        selected = source
+        if version_id is not None:
+            selected = service.get_version(int(version_id), current_user_id())
+            if not selected or int(selected.get("source_id") or 0) != int(source_id):
+                return None, error(404, "Source version not found", http=404)
+        body["code"] = selected.get("code") or ""
+        return {"id": int(source_id), "name": selected.get("name")}, None
+    except (TypeError, ValueError):
+        return None, error(400, "Invalid sourceId or versionId")
+
+
+@agent_v1_bp.route("/backtest/batch", methods=["POST"])
+@agent_required(SCOPE_B)
+def create_backtest_batch():
+    """Run explicit parameter objects; the first candidate is the comparison baseline."""
+    from app.services.backtest_batch import validate_candidates, run_backtest_batch
+    from app.services.backtest_comparison import SORT_METRICS
+    from ._job_submission import queue_research
+    body, err = get_json_or_400()
+    if err:
+        return err
+    candidates = body.pop("candidates", None)
+    sort_by = body.pop("sortBy", "return")
+    try:
+        validate_candidates(candidates, body.get("params", {}))
+        if sort_by not in SORT_METRICS:
+            raise ValueError("sortBy must be return, sharpe or drawdown")
+        if "leverageEnabled" in body and not isinstance(body["leverageEnabled"], bool):
+            raise ValueError("leverageEnabled must be a boolean")
+    except (TypeError, ValueError) as exc:
+        message = public_error_message(exc, {
+            'candidates must contain 1 to 20 parameter objects', 'params must be an object',
+            'Each candidate must be a parameter object with at most 100 keys', 'Invalid parameter name',
+            'Parameter values must be finite numbers, booleans or strings',
+            'Duplicate parameter combinations are not allowed',
+            'sortBy must be return, sharpe or drawdown', 'leverageEnabled must be a boolean',
+        }, 'invalid_backtest_request')
+        return error(400, message)
+    source, err = _resolve_source(body)
+    if err:
+        return err
+    _, err = _validate_request(body)
+    if err:
+        return err
+    payload = {**body, "candidates": candidates, "sortBy": sort_by, "__user_id": current_user_id()}
+    if source:
+        payload.update(__source_id=source["id"], __strategy_name=source.get("name") or "")
+    try:
+        return queue_research("backtest_batch", payload, run_backtest_batch)
+    except BillingError as exc:
+        return error(exc.status, exc.code, details={"error_type": exc.code, **exc.details},
+                     retriable=exc.status >= 500, http=exc.status)
+    except Exception:
+        logger.exception("Agent batch submission failed")
+        return error(503, "BILLING_OR_JOB_UNAVAILABLE", retriable=True, http=503)

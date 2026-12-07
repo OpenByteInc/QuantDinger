@@ -5,6 +5,7 @@ AtlasCloud, Custom (OpenAI-compatible), MiniMax.
 Kept separate from AnalysisService to avoid circular imports.
 """
 import json
+import hashlib
 import os
 import requests
 from typing import Dict, Any, Optional, List
@@ -15,6 +16,11 @@ from app.config import APIKeys
 from app.utils.config_loader import load_addon_config
 from app.utils.redaction import redact_secrets
 from app.services.llm_response_format import rejects_response_format
+from app.services.ai_token_meter import metered, capture_usage, output_limit
+from app.services.ai_token_catalog import selected_channel, channel_key
+from app.services.ai_model_selection import requested_model
+from app.services.ai_reasoning import request_reasoning_payload
+from app.services.ai_token_pricing import MeteringError
 
 logger = get_logger(__name__)
 
@@ -171,7 +177,7 @@ PROVIDER_CONFIGS = {
 class LLMService:
     """LLM provider wrapper with multi-provider support."""
 
-    def __init__(self, provider: str = None):
+    def __init__(self, provider: str = None, billing_user_id: int = None):
         """
         Initialize LLM service.
 
@@ -179,6 +185,7 @@ class LLMService:
             provider: Override the default provider (openrouter, openai, google, deepseek, grok, atlascloud, custom, minimax)
         """
         self._provider_override = provider
+        self.billing_user_id = billing_user_id
         # Populated by call_llm_api() so callers can report what actually answered;
         # a model-level fallback is otherwise only visible in provider dashboards.
         self.last_model_used = ""
@@ -188,6 +195,9 @@ class LLMService:
     @property
     def provider(self) -> LLMProvider:
         """Get the active LLM provider."""
+        channel = selected_channel()
+        if channel and (requested_model() or not self._provider_override):
+            return LLMProvider(channel['provider'])
         if self._provider_override:
             try:
                 return LLMProvider(self._provider_override.lower())
@@ -231,6 +241,9 @@ class LLMService:
     def get_api_key(self, provider: LLMProvider = None) -> str:
         """Get API key for the specified provider."""
         p = provider or self.provider
+        channel = selected_channel()
+        if channel and channel['provider'] == p.value:
+            return channel_key(channel)
         
         key_map = {
             LLMProvider.OPENROUTER: APIKeys.OPENROUTER_API_KEY,
@@ -248,6 +261,9 @@ class LLMService:
     def get_base_url(self, provider: LLMProvider = None) -> str:
         """Get base URL for the specified provider."""
         p = provider or self.provider
+        channel = selected_channel()
+        if channel and channel['provider'] == p.value:
+            return channel['base_url']
         config = load_addon_config()
         
         # Check for custom base URL in config
@@ -264,7 +280,12 @@ class LLMService:
 
     def get_default_model(self, provider: LLMProvider = None) -> str:
         """Get default model for the specified provider."""
+        if requested_model():
+            return requested_model()
         p = provider or self.provider
+        channel = selected_channel()
+        if channel and channel['provider'] == p.value:
+            return channel['default_model']
         config = load_addon_config()
         
         provider_config = config.get(p.value, {})
@@ -277,6 +298,10 @@ class LLMService:
 
     def get_code_generation_model(self, provider: LLMProvider = None) -> str:
         """Get model for AI code generation; fallback to provider default when unset."""
+        if requested_model():
+            return requested_model()
+        if selected_channel():
+            return self.get_default_model(provider)
         model = os.getenv('AI_CODE_GEN_MODEL', '').strip()
         if model:
             return model
@@ -284,10 +309,16 @@ class LLMService:
 
     def get_max_tokens(self) -> int:
         """Get the shared maximum output-token budget for every LLM provider."""
+        channel = selected_channel()
+        if channel:
+            model_id = requested_model() or channel['default_model']
+            model = next((m for m in channel.get('models', []) if m['id'] == model_id), {})
+            if model.get('max_output'):
+                return output_limit(int(model['max_output']))
         config = load_addon_config()
         configured = config.get('llm', {}).get('max_tokens', DEFAULT_MAX_TOKENS)
         try:
-            return max(1, int(configured))
+            return output_limit(max(1, int(configured)))
         except (TypeError, ValueError):
             logger.warning(
                 "Invalid LLM_MAX_TOKENS=%r; using %s",
@@ -445,6 +476,7 @@ class LLMService:
             session.close()
         return response
 
+    @metered('openai')
     def _call_openai_compatible(self, messages: list, model: str, temperature: float, 
                                  api_key: str, base_url: str, timeout: int,
                                  use_json_mode: bool = True, allow_response_format_retry: bool = False) -> str:
@@ -463,7 +495,7 @@ class LLMService:
         data = {
             "model": model,
             "messages": messages,
-            "temperature": temperature,
+            "temperature": self._compatible_temperature(model, base_url, temperature),
             "max_tokens": self.get_max_tokens(),
         }
         
@@ -474,6 +506,7 @@ class LLMService:
         if use_json_mode and "atlascloud" not in (base_url or "").lower():
             data["response_format"] = {"type": "json_object"}
 
+        data.update(request_reasoning_payload(model))
         response = self._llm_post(url, headers=headers, json_payload=data, timeout=timeout)
 
         if allow_response_format_retry and "response_format" in data and rejects_response_format(response):
@@ -501,6 +534,19 @@ class LLMService:
             except Exception:
                 pass
             error_type = self._provider_error_type_from_value(error_payload)
+            if self._opaque_atlas_rejection(response, base_url, error_payload, error_type, err_text):
+                error_type = 'opaque_request_rejection'
+            request_bytes = json.dumps(data, ensure_ascii=False, sort_keys=True).encode('utf-8')
+            logger.warning(
+                'LLM rejection diagnostic: %s',
+                json.dumps({'request_id': request_id, 'status': response.status_code,
+                            'error_type': error_type, 'model': model,
+                            'payload_sha256': hashlib.sha256(request_bytes).hexdigest(),
+                            'payload_bytes': len(request_bytes),
+                            'roles': [m.get('role') for m in messages],
+                            'max_tokens': data['max_tokens'], 'temperature': data['temperature'],
+                            'optional_fields': sorted(set(data) - {'model', 'messages', 'max_tokens', 'temperature'})}),
+            )
             metadata = [f"model={model}"]
             if request_id:
                 metadata.append(f"request_id={request_id}")
@@ -533,7 +579,9 @@ class LLMService:
             )
         
         result = response.json()
-        if "choices" in result and len(result["choices"]) > 0:
+        if isinstance(result, dict):
+            capture_usage(result)
+        if isinstance(result, dict) and isinstance(result.get('choices'), list) and result['choices']:
             choice = result["choices"][0]
             finish_reason = str(choice.get("finish_reason") or "").strip().lower()
             provider_error = choice.get("error") or result.get("error")
@@ -576,7 +624,54 @@ class LLMService:
                 raise ValueError(f"Model {model} returned empty content")
             return content
         else:
-            raise ValueError("API response is missing 'choices'")
+            request_id = self._provider_request_id(response)
+            generation_id = str(result.get('id') or '')[:200] if isinstance(result, dict) else ''
+            logger.warning('LLM incomplete response diagnostic: %s', json.dumps({
+                'model': model, 'status': response.status_code, 'request_id': request_id,
+                'generation_id': generation_id, 'response_type': type(result).__name__,
+                'response_fields': sorted(str(key) for key in result)[:24] if isinstance(result, dict) else [],
+                'has_usage': bool(result.get('usage')) if isinstance(result, dict) else False,
+            }))
+            # A generation may already be billable. Do not silently replay it.
+            raise LLMAPIError(
+                'The model service returned an incomplete response without completion choices',
+                status_code=502, request_id=request_id, generation_id=generation_id,
+                error_type='invalid_response', retryable=False,
+            )
+
+    @staticmethod
+    def _opaque_atlas_rejection(response, base_url, payload, error_type, detail):
+        # Identical planner requests have been accepted after this bare gateway error.
+        # Explicit validation errors and ambiguous generation failures must not qualify.
+        from urllib.parse import urlparse
+        host = urlparse(base_url or '').hostname or ''
+        if not (host == 'atlascloud.ai' or host.endswith('.atlascloud.ai')):
+            return False
+        if response.status_code != 400 or detail.strip().lower() != 'bad request':
+            return False
+        if error_type not in ('', 'invalid_request', 'bad_request'):
+            return False
+        def explicit(value):
+            if isinstance(value, dict):
+                for key, item in value.items():
+                    if key in ('param', 'parameter', 'details', 'usage', 'choices') and item:
+                        return True
+                    if key == 'code' and item not in (None, '', 400, '400', 'bad_request', 'invalid_request_error'):
+                        return True
+                    if explicit(item):
+                        return True
+            elif isinstance(value, list):
+                return any(explicit(item) for item in value)
+            return False
+        return not explicit(payload) and not LLMService._provider_generation_id(response)
+
+    @staticmethod
+    def _compatible_temperature(model, base_url, temperature):
+        # AtlasCloud GPT-6 rejects non-default sampling with a generic HTTP 400.
+        # Keep the requested model and use its accepted default in both transports.
+        if 'atlascloud' in (base_url or '').lower() and str(model).startswith('openai/gpt-6-'):
+            return 1
+        return temperature
 
     @staticmethod
     def _provider_request_id(response) -> str:
@@ -694,6 +789,7 @@ class LLMService:
                     parts.append(f"{key}={item}")
         return ": ".join(parts)
 
+    @metered('google')
     def _call_google_gemini(self, messages: list, model: str, temperature: float,
                            api_key: str, base_url: str, timeout: int) -> str:
         """Call Google Gemini API."""
@@ -754,6 +850,7 @@ class LLMService:
         response.raise_for_status()
         
         result = response.json()
+        capture_usage(result, 'google')
         if "candidates" in result and len(result["candidates"]) > 0:
             candidate = result["candidates"][0]
             finish_reason = str(candidate.get("finishReason") or "").strip().upper()
@@ -817,6 +914,7 @@ class LLMService:
         
         raise ValueError("Gemini API response is missing content")
 
+    @metered('openai')
     def _call_litellm(self, messages: list, model: str, temperature: float,
                       api_key: str, base_url: str, timeout: int,
                       use_json_mode: bool = True) -> str:
@@ -868,6 +966,7 @@ class LLMService:
                 error_type=error_type,
             ) from e
 
+        capture_usage(response.model_dump() if hasattr(response, 'model_dump') else vars(response))
         if response.choices and len(response.choices) > 0:
             choice = response.choices[0]
             finish_reason = str(getattr(choice, "finish_reason", "") or "").strip().lower()
@@ -931,6 +1030,7 @@ class LLMService:
         if data_lines:
             yield "\n".join(data_lines)
 
+    @metered('openai')
     def _stream_openai_compatible(
         self,
         messages: list,
@@ -956,7 +1056,10 @@ class LLMService:
             "temperature": temperature,
             "max_tokens": self.get_max_tokens(),
             "stream": True,
+            "stream_options": {"include_usage": True},
         }
+        data['temperature'] = self._compatible_temperature(model, base_url, temperature)
+        data.update(request_reasoning_payload(model))
         response = self._llm_post(url, headers=headers, json_payload=data, timeout=timeout, stream=True)
         if response.status_code >= 400:
             err_text = self._extract_provider_error(response)
@@ -1030,6 +1133,7 @@ class LLMService:
                         error_type=minimax_type,
                     )
 
+                capture_usage(payload)
                 choices = payload.get("choices") or []
                 if not choices:
                     continue
@@ -1107,6 +1211,9 @@ class LLMService:
         """
         if not model:
             return self.get_default_model(provider)
+        channel = selected_channel()
+        if channel and channel['provider'] == provider.value:
+            return model.strip()
         
         model = model.strip()
         
@@ -1214,6 +1321,13 @@ class LLMService:
             3. Fall back to provider's default model if model name is incompatible
         """
         cfg = load_addon_config()
+        # Cross-provider routing must be explicit for metered traffic.
+        if requested_model():
+            model = requested_model()
+            provider = LLMProvider(selected_channel()['provider'])
+        if selected_channel():
+            try_alternative_providers = False
+            use_fallback = False
         explicit_provider_name = str(
             cfg.get('llm', {}).get('provider') or os.getenv('LLM_PROVIDER', '')
         ).strip().lower()
@@ -1231,7 +1345,7 @@ class LLMService:
                 override_provider = None
 
         # Infer a provider from the model only when no provider was selected explicitly.
-        provider_is_locked = provider is not None or override_provider is not None or explicit_provider is not None
+        provider_is_locked = provider is not None or override_provider is not None or explicit_provider is not None or selected_channel() is not None
         if model and not provider_is_locked:
             detected_provider = self._detect_provider_from_model(model)
             if detected_provider and detected_provider != LLMProvider.OPENROUTER:
@@ -1444,6 +1558,7 @@ class LLMService:
 
     def stream_llm_api(self, messages: list, model: str = None, temperature: float = 0.7):
         """Stream LLM response deltas for providers with OpenAI-compatible streaming."""
+        model = requested_model() or model
         p = self.provider
         api_key = (self.get_api_key(p) or "").strip()
         base_url = (self.get_base_url(p) or "").strip()
@@ -1542,6 +1657,8 @@ class LLMService:
             # Parse JSON
             result = json.loads(clean_text)
             return result
+        except MeteringError:
+            raise
         except json.JSONDecodeError:
             logger.error(f"JSON parse failed. Raw text: {response_text[:200] if response_text else 'N/A'}")
             

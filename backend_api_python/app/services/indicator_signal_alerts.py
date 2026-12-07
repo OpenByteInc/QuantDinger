@@ -563,7 +563,7 @@ class IndicatorSignalAlertService:
             logger.warning("Indicator signal alert evaluation failed for %s: %s", task_id, exc)
             logger.debug(traceback.format_exc())
             self._mark_checked(task_id, next_check=next_check, last_error=str(exc)[:1000])
-            return {"triggered": False, "reason": "error", "error": str(exc)}
+            return {"triggered": False, "reason": "error", "error": "indicatorIde.signalAlert.testFailed"}
 
     def _sanitize_payload(
         self,

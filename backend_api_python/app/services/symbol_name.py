@@ -35,53 +35,34 @@ _CACHEABLE_MARKETS = frozenset({
 
 
 def persist_seed_name(market: str, symbol: str, name: str) -> None:
-    """Self-learning seed: upsert a resolved (market, symbol, name) tuple into
-    ``qd_market_symbols`` so the next lookup for the same symbol can short-
-    circuit through the local DB instead of hitting yfinance / Finnhub /
-    Tencent quote / MOEX ISS / etc.
-
-    This is invoked by :func:`resolve_symbol_name` after a successful external
-    resolution. It is intentionally best-effort:
-
-    - Skips when ``name`` is empty or simply echoes ``symbol`` (Crypto/Forex/
-      Futures resolvers commonly fall back to returning the ticker, which is
-      useless to cache).
-    - Skips when ``market`` is outside the canonical set (legacy 'AShare',
-      typos, etc.).
-    - Swallows any DB error so a flaky write can never poison a successful
-      resolve.
-
-    Existing rows whose ``name`` is already a real string are left untouched;
-    we only fill in placeholders so we don't overwrite curated seed data.
-    """
+    """Store a name observation without manufacturing a tradable catalog row."""
+    from app.services.market.data_scope import canonical_equity_symbol
+    import re
     if market not in _CACHEABLE_MARKETS:
         return
-    sym = (symbol or '').strip().upper()
-    nm = (name or '').strip()
+    sym = canonical_equity_symbol(market, symbol)
+    nm = str(name or '').strip()
     if not sym or not nm or nm.upper() == sym:
         return
+    locale = 'zh' if re.search(r'[\u3400-\u9fff]', nm) else 'en'
     try:
         with get_db_connection() as db:
             cur = db.cursor()
-            cur.execute(
-                """
-                INSERT INTO qd_market_symbols (
-                    market, symbol, name, exchange, market_type, instrument_id,
-                    is_active, is_hot, sort_order
-                )
-                VALUES (?, ?, ?, '', 'spot', '', 1, 0, 0)
-                ON CONFLICT (market, symbol, exchange, market_type, instrument_id) DO UPDATE
-                  SET name = EXCLUDED.name
-                  WHERE qd_market_symbols.name IS NULL
-                     OR qd_market_symbols.name = ''
-                     OR qd_market_symbols.name = qd_market_symbols.symbol
-                """,
-                (market, sym, nm),
-            )
-            db.commit()
-            cur.close()
-    except Exception as e:
-        logger.debug("symbol-name seed persist failed for %s:%s: %s", market, symbol, e)
+            try:
+                cur.execute("""INSERT INTO qd_asset_name_observations(asset_id,source,name,locale)
+                    SELECT id,'name_resolver',?,? FROM qd_market_assets WHERE market=? AND symbol=?
+                    ON CONFLICT(asset_id,source,locale,name) DO NOTHING""", (nm,locale,market,sym))
+                column = 'name_zh' if locale == 'zh' else 'name_en'
+                cur.execute(f"""UPDATE qd_market_assets SET {column}=?,updated_at=NOW()
+                    WHERE market=? AND symbol=? AND COALESCE({column},'')=''""", (nm,market,sym))
+                cur.execute("""INSERT INTO qd_market_symbol_aliases(market,symbol,alias,is_active,sort_order)
+                    SELECT DISTINCT market,symbol,?,1,30 FROM qd_market_assets WHERE market=? AND symbol=?
+                    ON CONFLICT(market,symbol,alias) DO NOTHING""", (nm,market,sym))
+                db.commit()
+            finally:
+                cur.close()
+    except Exception as exc:
+        logger.debug("Name observation failed for %s:%s: %s", market,sym,exc)
 
 
 # Common crypto quote currencies, ordered by how aggressively we want to detect

@@ -39,6 +39,7 @@ Kafka 承载版本化运行时事件，两套 Redis 分别服务于缓存和持�
 | 部署或扩容事件运行时 | [分布式运行时部署与扩容](../deployment/DISTRIBUTED_RUNTIME_SCALING_CN.md) |
 | 新增路由、适配器、任务或服务 | [扩展指南（英文）](EXTENSION_GUIDE.md) |
 | 修改 HTTP 契约 | [API 约定（英文）](API_CONVENTIONS.md) |
+| 维护对话研究任务与审批边界 | [Copilot 研究任务（英文）](COPILOT_RESEARCH.md) |
 
 进行较大修改前，应先明确：哪个进程拥有该工作、持久状态存在哪里、如何重试与幂等，
 以及哪项测试能够证明边界没有被破坏。

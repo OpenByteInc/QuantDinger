@@ -212,7 +212,7 @@ class ExecutionEventProcessor:
             exchange_id=event.get("exchange_id") or "",
             market_type=event.get("market_type") or "swap",
         )
-        client = create_client(cfg, market_type=event.get("market_type") or "swap")
+        client = create_client(cfg, market_type=event.get("market_type") or "swap", user_id=int(sc.get("user_id") or 0))
         event = complete_snapshot(prepare_event(event, client, cfg))
         with get_db_transaction():
             lock_strategy_fills(int(binding.get("strategy_id") or 0))
@@ -266,7 +266,9 @@ class ExecutionEventProcessor:
         )
         market_type = str(event.get("market_type") or pending.get("market_type") or "swap")
         symbol = str(event.get("symbol") or pending.get("symbol") or "")
-        client = event.get("_client") or create_client(exchange_config, market_type=market_type)
+        client = event.get("_client") or create_client(
+            exchange_config, market_type=market_type, user_id=int(sc.get("user_id") or 0)
+        )
         fees, commission_quote = self._fees(event, client=client, symbol=symbol, price=price)
         commission, commission_ccy = self._fee_storage(fees)
         position_filled = self._spot_position_quantity(
@@ -447,7 +449,9 @@ class ExecutionEventProcessor:
             market_type=market_type,
         )
         exchange_config = event.get("_exchange_config") or exchange_config
-        client = event.get("_client") or create_client(exchange_config, market_type=market_type)
+        client = event.get("_client") or create_client(
+            exchange_config, market_type=market_type, user_id=int(sc.get("user_id") or 0)
+        )
         fees, commission_quote = self._fees(event, client=client, symbol=symbol, price=price)
         fees, commission_quote = self._incremental_fees(event, posted, delta, fees, commission_quote)
         commission, commission_ccy = self._fee_storage(fees)
@@ -779,7 +783,7 @@ class ExecutionEventProcessor:
             exchange_id=event.get("exchange_id") or "",
             market_type=event.get("market_type") or "swap",
         )
-        client = create_client(cfg, market_type=event.get("market_type") or "swap")
+        client = create_client(cfg, market_type=event.get("market_type") or "swap", user_id=int(sc.get("user_id") or 0))
         event = complete_snapshot(prepare_event(event, client, cfg))
         with get_db_transaction():
             lock_strategy_fills(strategy_id)
@@ -855,7 +859,7 @@ class ExecutionEventProcessor:
             exchange_id=event.get("exchange_id") or "",
             market_type=event.get("market_type") or "spot",
         )
-        client = create_client(config, market_type=event.get("market_type") or "spot")
+        client = create_client(config, market_type=event.get("market_type") or "spot", user_id=int(event.get("user_id") or 0))
         event = complete_snapshot(prepare_event(event, client, config))
         with get_db_transaction():
             with get_db_connection() as db:

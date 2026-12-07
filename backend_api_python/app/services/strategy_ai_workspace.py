@@ -209,6 +209,8 @@ def complete_strategy_discussion_turn(*, user_id: int, workspace: dict, answer: 
     source = workspace["source"]
     clean_answer = str(answer or "").strip()[:24000]
     metadata = {"intent": "discussion", "creates_candidate": False}
+    from app.services.ai_token_meter import current_receipt
+    metadata['ai_usage'] = current_receipt()
     with get_db_connection() as db:
         cur = db.cursor()
         ensure_tables(cur)
@@ -261,6 +263,8 @@ def complete_strategy_candidate_turn(
     }
     if assistant_message_key:
         summary["message_key"] = str(assistant_message_key)[:120]
+    from app.services.ai_token_meter import current_receipt
+    summary['ai_usage'] = current_receipt()
     with get_db_connection() as db:
         cur = db.cursor()
         ensure_tables(cur)

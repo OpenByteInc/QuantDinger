@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 from functools import lru_cache
 from datetime import date, datetime, timedelta, timezone
 from typing import Any, Mapping
@@ -11,6 +12,8 @@ import pandas as pd
 
 from app.utils.db import get_db_connection
 from app.utils.logger import get_logger
+
+from app.services.fundamental_fields import STATEMENT_FIELDS, statement_values
 
 logger = get_logger(__name__)
 
@@ -29,7 +32,7 @@ FUNDAMENTAL_FIELDS = (
     "return_on_equity",
     "revenue_growth",
     "debt_to_equity",
-)
+) + tuple(STATEMENT_FIELDS)
 
 _ANALYSIS_FIELD_ALIASES = {
     "return_on_equity": "roe",
@@ -51,6 +54,42 @@ _ANALYSIS_FIELD_UNITS = {
     "revenue_growth": "percent",
     "debt_to_equity": "multiple",
 }
+
+FINANCIAL_MONEY_FIELDS = ('revenue','net_income','net_income_ttm','book_value',
+                          'shareholder_equity','total_debt','free_cash_flow') + tuple(STATEMENT_FIELDS)
+_ANALYSIS_FIELD_UNITS.update({field: 'currency' for field in STATEMENT_FIELDS})
+_ANALYSIS_FIELD_UNITS['earnings_per_share'] = 'currency_per_share'
+
+
+def normalize_stored_observation(row):
+    """Apply the platform's field units and completeness rules to stored facts."""
+    result = dict(row)
+    metadata = _mapping_value(result.get('metadata_json'))
+    facts = metadata.get('providerStatements') or {}
+    if facts:
+        native_currency = facts.get('currency')
+        same_currency = bool(native_currency and native_currency == result.get('currency'))
+        fx = 1.0 if same_currency else metadata.get('financialToQuoteFxRate')
+        if not same_currency and metadata.get('currencyConversion') != 'financial_to_quote':
+            fx = None
+        for field, value in statement_values(facts, native=True, fx=fx).items():
+            if result.get(field) is None:
+                result[field] = value
+    legacy_collector = metadata.get('analysisPayload') and metadata.get('ratioUnit') != 'fraction'
+    if legacy_collector:
+        for field in ('return_on_equity','revenue_growth'):
+            value = _finite_or_none(result.get(field))
+            result[field] = value/100.0 if value is not None else None
+    if result.get('source') == 'yfinance_quarterly' and _finite_or_none(result.get('net_income_ttm')) is None:
+        result['return_on_equity'] = None
+    raw = metadata.get('analysisPayload') or {}
+    quote_currency = raw.get('quote_currency') or {'USStock':'USD','HKStock':'HKD','CNStock':'CNY'}.get(result.get('market'))
+    legacy_currency_mismatch = bool(legacy_collector and result.get('currency') and quote_currency
+                                    and result['currency'] != quote_currency)
+    if metadata.get('currencyConversion') == 'unavailable' or legacy_currency_mismatch:
+        for field in FINANCIAL_MONEY_FIELDS:
+            result[field] = None
+    return result
 
 
 class FundamentalDataService:
@@ -108,7 +147,11 @@ class FundamentalDataService:
         dates = pd.DatetimeIndex(pd.to_datetime(enriched.index, utc=True)).tz_localize(None).normalize()
         observations = pd.DataFrame(rows)
         observations["available_at"] = pd.to_datetime(observations["available_at"], utc=True).dt.tz_localize(None)
-        observations = observations.sort_values(["available_at", "period_end"]).drop_duplicates("available_at", keep="last")
+        observations["period_end"] = pd.to_datetime(observations["period_end"])
+        observations = observations.sort_values(["available_at", "period_end"], kind="stable")
+        # A later correction to an older report must not replace a newer period.
+        observations = observations.loc[observations.period_end >= observations.period_end.cummax()]
+        observations = observations.drop_duplicates("available_at", keep="last")
         observations = observations.set_index("available_at")
         for field in FUNDAMENTAL_FIELDS:
             source = observations[field] if field in observations.columns else pd.Series(index=observations.index, dtype=float)
@@ -129,21 +172,39 @@ class FundamentalDataService:
             cur = db.cursor()
             cur.execute(
                 f"""
-                SELECT period_end, available_at, {', '.join(FUNDAMENTAL_FIELDS)}
-                FROM qd_fundamental_snapshots
-                WHERE market = ? AND symbol = ? AND available_at <= ?
-                ORDER BY available_at, period_end, ingested_at
+                SELECT * FROM (
+                    SELECT s.market,s.currency,s.period_end,
+                      CASE WHEN v.sequence > 1 THEN
+                        GREATEST(s.available_at, (v.observed_at AT TIME ZONE 'UTC')::date + 1)
+                        ELSE s.available_at END AS available_at,
+                      {', '.join(f"CASE WHEN v.payload IS NULL THEN s.{field} ELSE (v.payload->>'{field}')::float8 END AS {field}" for field in FUNDAMENTAL_FIELDS)},
+                      COALESCE(v.payload->'metadata_json',s.metadata_json) AS metadata_json,
+                      s.ingested_at, v.id AS revision_id
+                    FROM qd_fundamental_snapshots s
+                    LEFT JOIN LATERAL (
+                      SELECT id,payload,observed_at,row_number() OVER (ORDER BY id) AS sequence
+                      FROM qd_fundamental_revisions WHERE snapshot_id=s.id
+                    ) v ON TRUE
+                    WHERE s.market = ? AND qd_equity_symbol(s.market,s.symbol) = qd_equity_symbol(s.market,?)
+                ) observations WHERE available_at <= ?
+                ORDER BY available_at, period_end, ingested_at, revision_id
                 """,
                 (market, symbol, pd.Timestamp(end).date()),
             )
             rows = cur.fetchall() or []
             cur.close()
-        return rows
+        return [normalize_stored_observation(row) for row in rows]
 
     @staticmethod
     def upsert(payload: dict) -> None:
-        FundamentalDataService.ensure_schema()
+        from app.services.market.data_scope import canonical_equity_symbol
         values = [payload.get(field) for field in FUNDAMENTAL_FIELDS]
+        if any(value is not None and (isinstance(value, bool) or not isinstance(value, (int,float))
+                                     or not math.isfinite(value)) for value in values):
+            raise ValueError('fundamentalSync.invalidFields')
+        FundamentalDataService.ensure_schema()
+        metadata = dict(payload.get('metadata') or {})
+        metadata.setdefault('ratioUnit','fraction')
         with get_db_connection() as db:
             cur = db.cursor()
             cur.execute(
@@ -162,7 +223,7 @@ class FundamentalDataService:
                 """,
                 (
                     str(payload.get("market") or ""),
-                    str(payload.get("symbol") or "").upper(),
+                    canonical_equity_symbol(payload.get("market"), payload.get("symbol")),
                     payload.get("period_end"),
                     payload.get("available_at"),
                     str(payload.get("frequency") or "quarterly"),
@@ -170,7 +231,7 @@ class FundamentalDataService:
                     *values,
                     str(payload.get("source") or "manual"),
                     str(payload.get("source_version") or ""),
-                    json.dumps(payload.get("metadata") or {}, ensure_ascii=False),
+                    json.dumps(metadata, ensure_ascii=False),
                 ),
             )
             db.commit()
@@ -222,7 +283,7 @@ class FundamentalDataService:
                        {', '.join(FUNDAMENTAL_FIELDS)}, source, source_version,
                        metadata_json, ingested_at
                 FROM qd_fundamental_snapshots
-                WHERE market = ? AND symbol = ? AND available_at <= ?
+                WHERE market = ? AND qd_equity_symbol(market,symbol) = qd_equity_symbol(market,?) AND available_at <= ?
                 ORDER BY CASE
                            WHEN jsonb_typeof(metadata_json -> 'analysisPayload') = 'object'
                             AND metadata_json -> 'analysisPayload' <> '{{}}'::jsonb
@@ -238,7 +299,7 @@ class FundamentalDataService:
         if not row:
             return None
 
-        row = dict(row)
+        row = normalize_stored_observation(row) if row.get('source') == 'yfinance_quarterly' else dict(row)
         metadata = _mapping_value(row.get("metadata_json"))
         stored_payload = metadata.get("analysisPayload")
         has_provider_payload = isinstance(stored_payload, dict) and bool(stored_payload)
@@ -259,7 +320,7 @@ class FundamentalDataService:
             analysis_key = _ANALYSIS_FIELD_ALIASES.get(field, field)
             from_provider_payload = payload.get(analysis_key) is not None
             if not from_provider_payload:
-                if is_history and field in {"return_on_equity", "revenue_growth"}:
+                if (is_history or metadata.get('ratioUnit') == 'fraction') and field in {"return_on_equity", "revenue_growth"}:
                     value *= 100.0
                 payload[analysis_key] = value
             field_metadata.setdefault(
@@ -320,7 +381,8 @@ class FundamentalDataService:
             raise ValueError("factor.fundamentalDataUnavailable")
 
         statements = raw.get("financial_statements") if isinstance(raw.get("financial_statements"), dict) else {}
-        latest_quarter = statements.get("latest_quarter") if isinstance(statements.get("latest_quarter"), dict) else {}
+        latest_quarter = next((statements[key] for key in ('latest_quarter', 'latest_report', 'latest_annual')
+                               if isinstance(statements.get(key), dict) and statements[key].get('period_end')), {})
         income = latest_quarter.get("income_statement") if isinstance(latest_quarter.get("income_statement"), dict) else {}
         balance = latest_quarter.get("balance_sheet") if isinstance(latest_quarter.get("balance_sheet"), dict) else {}
         cashflow = latest_quarter.get("cash_flow") if isinstance(latest_quarter.get("cash_flow"), dict) else {}
@@ -336,18 +398,25 @@ class FundamentalDataService:
             or cashflow.get("latest_date")
             or today
         )
+        # Do not combine a current quarter with older balance/cash-flow periods.
+        def matching_period(section):
+            section_date = section.get('period_end') or section.get('latest_date')
+            return {} if section_date and pd.Timestamp(section_date).date() != pd.Timestamp(period_end).date() else section
+
+        income, balance, cashflow = map(matching_period, (income, balance, cashflow))
+        has_statements = bool(statements)
         values = {
-            "revenue": income.get("total_revenue") if income.get("total_revenue") is not None else raw.get("revenue"),
-            "net_income": income.get("net_income") if income.get("net_income") is not None else raw.get("net_income"),
+            "revenue": income.get("total_revenue") if has_statements else raw.get("revenue"),
+            "net_income": income.get("net_income") if has_statements else raw.get("net_income"),
             "net_income_ttm": raw.get("net_income_ttm") if raw.get("net_income_ttm") is not None else raw.get("trailing_net_income"),
             "book_value": raw.get("book_value"),
             "shareholder_equity": _first_present(
-                raw.get("shareholder_equity"),
                 balance.get("total_equity"),
                 balance.get("stockholders_equity"),
+                raw.get("shareholder_equity") if not has_statements else None,
             ),
-            "total_debt": _first_present(raw.get("total_debt"), raw.get("debt"), balance.get("debt")),
-            "free_cash_flow": cashflow.get("free_cash_flow") if cashflow.get("free_cash_flow") is not None else raw.get("free_cash_flow"),
+            "total_debt": balance.get("debt") if has_statements else _first_present(raw.get("total_debt"), raw.get("debt")),
+            "free_cash_flow": cashflow.get("free_cash_flow") if has_statements else raw.get("free_cash_flow"),
             "shares_outstanding": raw.get("shares_outstanding"),
             "market_cap": raw.get("market_cap"),
             "pe_ratio": raw.get("pe_ratio"),
@@ -356,7 +425,19 @@ class FundamentalDataService:
             "revenue_growth": raw.get("revenue_growth"),
             "debt_to_equity": raw.get("debt_to_equity"),
         }
+        values.update(statement_values(dict(income_statement=income, balance_sheet=balance, cash_flow=cashflow)))
         usable = {key: _finite_or_none(value) for key, value in values.items()}
+        # Collector presentation fields use percentage points; factors use fractions.
+        for field in ('return_on_equity','revenue_growth'):
+            if usable[field] is not None:
+                usable[field] /= 100.0
+        financial_currency = latest_quarter.get('currency') or (statements.get('_meta') or {}).get('currency') or ''
+        quote_currency = raw.get('quote_currency') or {'USStock':'USD','HKStock':'HKD','CNStock':'CNY'}[normalized_market]
+        currency_mismatch = bool(financial_currency and financial_currency != quote_currency)
+        if currency_mismatch:
+            # Keep original financial values in analysisPayload; do not invent FX.
+            for field in FINANCIAL_MONEY_FIELDS:
+                usable[field] = None
         if not any(value is not None for value in usable.values()):
             raise ValueError("factor.fundamentalDataUnavailable")
         payload = {
@@ -364,14 +445,18 @@ class FundamentalDataService:
             "symbol": normalized_symbol,
             "period_end": pd.Timestamp(period_end).date(),
             "available_at": today,
-            "frequency": "quarterly" if latest_quarter else "snapshot",
-            "currency": latest_quarter.get("currency") or (statements.get("_meta") or {}).get("currency") or "",
+            "frequency": latest_quarter.get('period_type', 'quarterly') if latest_quarter else "snapshot",
+            "currency": quote_currency if currency_mismatch else financial_currency or quote_currency,
             "source": str(raw.get("source") or "market_data_collector")[:80],
             "source_version": today.isoformat(),
             "metadata": {
                 "pointInTime": True,
+                "ratioUnit": "fraction",
+                "financialCurrency": financial_currency,
+                "quoteCurrency": quote_currency,
+                "currencyConversion": "unavailable" if currency_mismatch else "not_required",
                 "collectedAt": pd.Timestamp.now(tz="UTC").isoformat(),
-                "periodBasis": "latest_reported_quarter" if latest_quarter else "provider_latest",
+                "periodBasis": latest_quarter.get('period_type', 'quarterly') if latest_quarter else "provider_latest",
                 "dataQuality": _json_safe(raw.get("data_quality") or {}),
                 "identity": _json_safe(raw.get("identity") or {}),
                 "analysisPayload": _json_safe(raw),
@@ -481,8 +566,7 @@ class FundamentalDataService:
             market_cap = close * shares if close is not None and shares is not None else None
             if conversion_required and not conversion_available:
                 market_cap = None
-            annual_income = net_income_ttm if net_income_ttm is not None else net_income * 4.0 if net_income is not None else None
-            roe = annual_income / equity if annual_income is not None and equity not in (None, 0.0) else None
+            roe = net_income_ttm / equity if net_income_ttm is not None and equity not in (None, 0.0) else None
             pe_ratio = market_cap / net_income_ttm if market_cap is not None and net_income_ttm not in (None, 0.0) else None
             pb_ratio = market_cap / equity if market_cap is not None and equity not in (None, 0.0) else None
             payload = {
@@ -510,10 +594,19 @@ class FundamentalDataService:
                 "source_version": date.today().isoformat(),
                 "metadata": {
                     "pointInTime": True,
+                    "ratioUnit": "fraction",
                     "availabilitySource": availability_source,
                     "marketCapMethod": "close_on_or_before_available_at_x_reported_shares",
                     "quoteCurrency": quote_currency or None,
                     "financialCurrency": financial_currency or None,
+                    "providerStatements": {
+                        "currency": financial_currency or None,
+                        "periodEnd": period.date().isoformat(),
+                        "frequency": "quarterly",
+                        "income_statement": _statement_observation(income, period),
+                        "balance_sheet": _statement_observation(balance, period),
+                        "cash_flow": _statement_observation(cashflow, period),
+                    },
                     "financialToQuoteFxRate": fx_rate if conversion_required else 1.0,
                     "currencyConversion": (
                         "financial_to_quote"
@@ -522,6 +615,11 @@ class FundamentalDataService:
                     ),
                 },
             }
+            payload.update(statement_values(payload['metadata']['providerStatements'], native=True,
+                           fx=fx_rate if conversion_required else 1.0))
+            if conversion_required and not conversion_available:
+                for field in FINANCIAL_MONEY_FIELDS:
+                    payload[field] = None
             if any(_finite_or_none(payload.get(field)) is not None for field in FUNDAMENTAL_FIELDS):
                 self.upsert(payload)
                 stored += 1
@@ -538,10 +636,21 @@ class FundamentalDataService:
         }
 
 
+def _statement_observation(frame, period):
+    """Retain provider-native facts for later typed mapping, not factor inputs."""
+    if frame is None or frame.empty or period not in frame.columns:
+        return {}
+    values = frame[period]
+    if not isinstance(values, pd.Series):
+        return {}
+    return {str(name): _finite_or_none(value) for name, value in values.items()}
+
+
 def _yfinance_history_symbol(market: str, symbol: str) -> str:
-    normalized = str(symbol or "").strip().upper()
+    from app.services.market.data_scope import canonical_equity_symbol
+    normalized = canonical_equity_symbol(market, symbol)
     if market != "HKStock":
-        return normalized
+        return normalized.replace('.', '-') if market == 'USStock' else normalized
     if normalized.endswith(".HK"):
         normalized = normalized[:-3]
     if normalized.startswith("HK") and normalized[2:].isdigit():
@@ -658,10 +767,12 @@ def _json_safe(value: Any) -> Any:
 
 
 def _finite_or_none(value: Any) -> float | None:
+    if isinstance(value, bool):
+        return None
     try:
         number = float(value)
         return number if number == number and abs(number) != float("inf") else None
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None
 
 

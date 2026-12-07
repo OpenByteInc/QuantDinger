@@ -64,6 +64,27 @@ def test_profit_factor_and_payoff_are_different():
     assert report["facts"]["payoff_ratio"] == 3
 
 
+def test_observed_outcomes_use_all_close_fills_and_do_not_claim_round_trips():
+    facts = evidence(rows=[trade(1, 6), trade(2, -2), trade(3, -4), trade(4, 0),
+                           trade(5, None), trade(6, 99, type='open_long')])["facts"]
+    assert facts['winning_close_count'] == 1
+    assert facts['losing_close_count'] == 2
+    assert facts['flat_close_count'] == 1
+    assert facts['missing_close_pnl_count'] == 1
+    assert facts['observed_win_rate'] == 0.25
+    assert facts['average_winning_close'] == 6
+    assert facts['average_losing_close_abs'] == 3
+    assert facts['payoff_implied_breakeven_win_rate'] == pytest.approx(1 / 3)
+    assert facts['outcome_basis'] == 'recorded_close_fills_not_round_trips'
+
+
+@pytest.mark.parametrize('rows', [[], [trade(1, 1)], [trade(1, -1)],
+                                 [trade(1, 6, commission_ccy='BNB'), trade(2, -2)],
+                                 [trade(1, 6), trade(2, -2, symbol='ETH/BTC', commission_ccy='BTC')]])
+def test_no_unsupported_breakeven_estimate(rows):
+    assert evidence(rows=rows)['facts']['payoff_implied_breakeven_win_rate'] is None
+
+
 def test_no_losses_is_not_currency_valued_profit_factor():
     report = evidence(rows=[trade(1, 20)], net=20)
     assert report["facts"]["profit_factor"] is None

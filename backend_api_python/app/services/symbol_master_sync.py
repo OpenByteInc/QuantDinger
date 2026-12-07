@@ -1009,4 +1009,7 @@ def sync_symbol_master(markets: Optional[Sequence[str]] = None) -> Dict[str, Dic
         except Exception as e:
             logger.warning("symbol master sync failed market=%s: %s", market, e)
             stats[market] = {"ok": False, "error": str(e), "rows": 0}
+            from app.services.market.hk_board_lots import HKEXDirectoryDateError
+            if isinstance(e, HKEXDirectoryDateError):
+                stats[market].update(error_code=e.error_code, error_params=e.error_params)
     return stats

@@ -66,6 +66,7 @@ def register_human_blueprints(api: Api) -> None:
     from app.routes.user import user_blp
     from app.routes.kline import kline_blp
     from app.routes.backtest_center import backtest_center_blp
+    from app.routes import backtest_review_routes  # noqa: F401
     from app.routes.strategy_evolution import strategy_evolution_blp
     from app.routes.market import market_blp
     from app.routes.universe import universe_blp
@@ -73,6 +74,7 @@ def register_human_blueprints(api: Api) -> None:
     import app.routes.fundamental_sync  # noqa: F401
     from app.routes.market_modules import market_modules_blp
     from app.routes.ai_chat import ai_chat_blp
+    from app.routes.copilot_research import blp as copilot_research_blp
     from app.routes.indicator import indicator_blp
     from app.routes.indicator_signal_alerts import indicator_signal_alerts_blp
     from app.routes.strategy import strategy_blp
@@ -102,6 +104,7 @@ def register_human_blueprints(api: Api) -> None:
         (factors_blp, "/api/factors"),
         (market_modules_blp, "/api/market-modules"),
         (ai_chat_blp, "/api/ai"),
+        (copilot_research_blp, "/api/ai"),
         (indicator_blp, "/api/indicator"),
         (indicator_signal_alerts_blp, "/api/indicator"),
         (strategy_blp, "/api"),

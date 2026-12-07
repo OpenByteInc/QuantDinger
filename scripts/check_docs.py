@@ -5,9 +5,10 @@ from __future__ import annotations
 
 import re
 import sys
+from collections import Counter
+from hashlib import sha256
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
-
 
 ROOT = Path(__file__).resolve().parents[1]
 DOCS = ROOT / "docs"
@@ -33,6 +34,7 @@ HTML_LINK_RE = re.compile(
 )
 FENCE_RE = re.compile(r"^\s*(`{3,}|~{3,})")
 WINDOWS_ABSOLUTE_RE = re.compile(r"^[A-Za-z]:[\\/]")
+README_LOCALES = ("CN", "TW", "JA", "KO", "DE", "FR", "RU", "AR", "TH", "VI")
 
 
 def iter_document_files() -> list[Path]:
@@ -113,6 +115,56 @@ def resolve_local_target(source: Path, raw_target: str) -> Path | None:
     return (source.parent / path_text).resolve()
 
 
+def canonical_readme_target(target: str) -> str:
+    path, separator, fragment = target.partition("#")
+    if path.startswith("docs/") and path.endswith("_CN.md"):
+        stem = path[:-6]
+        for suffix in (".md", "_EN.md"):
+            candidate = stem + suffix
+            if (ROOT / candidate).is_file():
+                return candidate + separator + fragment
+    return target
+
+
+def readme_structure(text: str) -> dict[str, object]:
+    prose = strip_fenced_blocks(text)
+    targets = [match.group(2) for match in MARKDOWN_LINK_RE.finditer(prose)]
+    targets.extend(match.group(3) for match in HTML_LINK_RE.finditer(prose))
+    targets.extend(re.findall(r"<(https?://[^<>\s]+)>", prose))
+    return {
+        "code blocks": re.findall(r"^```[^\n]*\n[\s\S]*?^```", text, re.MULTILINE),
+        "heading levels": re.findall(r"^(#{1,6})\s+", prose, re.MULTILINE),
+        "section anchors": re.findall(r'<a id="([^"]+)"></a>', prose),
+        "link and image targets": Counter(
+            canonical_readme_target(item) for item in targets
+        ),
+    }
+
+
+def validate_readme_translations() -> list[str]:
+    source = (ROOT / "README.md").read_text(encoding="utf-8")
+    marker = (
+        f"<!-- README source: sha256:{sha256(source.encode('utf-8')).hexdigest()} -->"
+    )
+    expected = readme_structure(source)
+    errors: list[str] = []
+    for locale in README_LOCALES:
+        path = ROOT / f"README_{locale}.md"
+        if not path.is_file():
+            errors.append(f"{path.name}: missing README translation")
+            continue
+        translated = path.read_text(encoding="utf-8")
+        if not translated.startswith(marker + "\n"):
+            errors.append(
+                f"{path.name}: translation has not been reviewed against the current README.md"
+            )
+        actual = readme_structure(translated)
+        for name, value in expected.items():
+            if actual[name] != value:
+                errors.append(f"{path.name}: {name} differ from README.md")
+    return errors
+
+
 def validate() -> list[str]:
     errors: list[str] = []
     referenced_assets: set[Path] = set()
@@ -141,7 +193,9 @@ def validate() -> list[str]:
         if source.suffix.lower() == ".md" and not has_balanced_fences(text):
             errors.append(f"{relative_source}: unbalanced fenced code block")
 
-        searchable_text = strip_fenced_blocks(text) if source.suffix.lower() == ".md" else text
+        searchable_text = (
+            strip_fenced_blocks(text) if source.suffix.lower() == ".md" else text
+        )
         references: list[tuple[str, bool]] = []
         references.extend(
             (match.group(2), bool(match.group(1)))
@@ -164,12 +218,15 @@ def validate() -> list[str]:
 
     screenshots = DOCS / "screenshots"
     if screenshots.exists():
-        for asset in sorted(path.resolve() for path in screenshots.rglob("*") if path.is_file()):
+        for asset in sorted(
+            path.resolve() for path in screenshots.rglob("*") if path.is_file()
+        ):
             if asset not in referenced_assets:
                 errors.append(
                     f"{asset.relative_to(ROOT)}: screenshot asset is not referenced"
                 )
 
+    errors.extend(validate_readme_translations())
     return errors
 
 

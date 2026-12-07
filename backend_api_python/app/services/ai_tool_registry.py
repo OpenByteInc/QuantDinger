@@ -607,25 +607,34 @@ MCP_AGENT_TOOLS: tuple[ToolDefinition, ...] = (
         risk_level="read",
         priority=75,
     ),
-    ToolDefinition(
-        id="mcp.cancel_open_paper_orders",
-        category="trading",
-        label_zh="Agent trading emergency stop",
-        label_en="Agent trading emergency stop",
-        description_zh="Compatibility alias for the tenant emergency stop: cancel agent orders and revoke T tokens.",
-        description_en="Compatibility alias for the tenant emergency stop: cancel agent orders and revoke T tokens.",
-        route="/api/agent/v1/quick-trade/kill-switch",
-        requires=("confirm_cancel",),
-        produces=("emergency_stop_result",),
-        risk_level="runtime_control",
-        read_only=False,
-        priority=88,
-        safety="Requires explicit user approval. Review every reported live cancellation failure.",
-    ),
+
 )
 
 
 _MCP_EXTENSION_ROUTES = {
+    "get_capabilities": "/api/agent/v1/capabilities",
+    "get_strategy_command": "/api/agent/v1/strategies/{strategy_id}/commands/{command_id}",
+    "search_assets": "/api/agent/v1/research/assets",
+    "get_asset_capabilities": "/api/agent/v1/assets/{asset_id}/capabilities",
+    "get_fundamentals": "/api/agent/v1/fundamentals",
+    "list_ai_models": "/api/agent/v1/billing/ai-models",
+    "list_ai_usage": "/api/agent/v1/billing/ai-usage",
+    "validate_factor_expression": "/api/agent/v1/research/custom-factors/validate",
+    "save_custom_factor": "/api/agent/v1/research/custom-factors",
+    "archive_custom_factor": "/api/agent/v1/research/custom-factors/{factor_id}",
+    "submit_factor_study": "/api/agent/v1/research/factor-studies",
+    "list_factor_runs": "/api/agent/v1/research/factor-runs",
+    "get_factor_run": "/api/agent/v1/research/factor-runs/{run_id}",
+    "list_backtest_runs": "/api/agent/v1/backtest/runs",
+    "get_backtest_evidence": "/api/agent/v1/backtest/runs/{run_id}/evidence",
+    "compare_backtest_runs": "/api/agent/v1/backtest/compare",
+    "submit_backtest_batch": "/api/agent/v1/backtest/batch",
+    "get_backtest_run": "/api/agent/v1/backtest/runs/{run_id}",
+    "get_job_result": "/api/agent/v1/jobs/{job_id}/result",
+    "get_evolution_parameter_space": "/api/agent/v1/research/evolution/parameter-space",
+    "estimate_evolution": "/api/agent/v1/research/evolution/estimate",
+    "submit_evolution": "/api/agent/v1/research/evolution",
+
     "emergency_stop_trading": "/api/agent/v1/quick-trade/kill-switch",
     "cancel_job": "/api/agent/v1/jobs/{job_id}/cancel",
     "link_indicator_config": "/api/agent/v1/indicators/link-config",
@@ -653,6 +662,12 @@ _MCP_EXTENSION_ROUTES = {
     "run_signal_alert": "/api/agent/v1/notifications/signal-alerts/{task_id}/run",
 }
 _MCP_EXTENSION_WRITES = {
+    "submit_backtest_batch",
+    "save_custom_factor",
+    "archive_custom_factor",
+    "submit_factor_study",
+    "submit_evolution",
+
     "emergency_stop_trading",
     "cancel_job",
     "link_indicator_config",
@@ -672,10 +687,16 @@ MCP_AGENT_TOOLS = MCP_AGENT_TOOLS + tuple(
             "research" if name in {
                 "list_universes", "get_universe", "list_universe_members",
                 "list_factors", "get_factor", "list_watchlist", "add_watchlist",
-                "remove_watchlist", "submit_factor_benchmark",
+                "remove_watchlist", "submit_factor_benchmark", "submit_factor_study",
+                "validate_factor_expression", "save_custom_factor", "archive_custom_factor",
+                "list_factor_runs", "get_factor_run", "get_evolution_parameter_space",
+                "estimate_evolution", "submit_evolution",
             }
             else "notifications" if "signal_alert" in name
-            else "jobs" if name == "cancel_job"
+            else "jobs" if name in {"cancel_job", "get_job_result"}
+            else "backtest" if name in {"list_backtest_runs", "get_backtest_run", "get_backtest_evidence", "compare_backtest_runs", "submit_backtest_batch"}
+            else "market" if name in {"search_assets", "get_asset_capabilities", "get_fundamentals"}
+            else "system" if name in {"get_capabilities", "list_ai_models", "list_ai_usage"}
             else "indicator" if name == "link_indicator_config"
             else "trading"
         ),

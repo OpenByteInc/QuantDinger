@@ -67,7 +67,7 @@ def runtime_overview():
             cur.close()
     except Exception as exc:
         logger.error(f"agent_v1/runtime overview failed: {exc}", exc_info=True)
-        return error(500, "runtime overview failed", details=str(exc), http=500)
+        return error(500, "runtime overview failed", http=500)
 
     running = [s for s in strategies if str(s.get("status") or "").lower() == "running"]
     counts = {
@@ -105,7 +105,7 @@ def runtime_overview():
 @agent_v1_bp.route("/strategies/<int:strategy_id>/stop", methods=["POST"])
 @agent_required(SCOPE_T)
 def stop_strategy(strategy_id: int):
-    """Stop one tenant strategy and verify persisted stopped status."""
+    """Submit a stop command; pending dispatch is not a confirmed stop."""
     user_id = current_user_id()
     strategy = _strategy_service.get_strategy(strategy_id, user_id=user_id)
     if not strategy:
@@ -114,30 +114,32 @@ def stop_strategy(strategy_id: int):
     if str(strategy.get("strategy_type") or "") == "PromptBasedStrategy":
         return error(400, "PromptBasedStrategy is not supported in local runtime")
 
-    if not _strategy_service.update_strategy_status(strategy_id, "stopped", user_id=user_id):
-        return error(500, "Failed to persist stopped status", http=500)
-
-    executor_ok = True
     try:
-        from app.routes.strategy_services import get_trading_executor
+        from app import get_trading_executor
 
-        executor_ok = bool(get_trading_executor().stop_strategy(strategy_id, persist_status=False))
-    except Exception as exc:
-        logger.warning(f"agent_v1 stop executor failed for strategy {strategy_id}: {exc}")
-        executor_ok = False
+        result = get_trading_executor().stop_strategy_with_policy(strategy_id, close_positions=False)
+    except Exception:
+        logger.exception("Agent strategy stop dispatch failed for %s", strategy_id)
+        return error(503, "Strategy stop dispatch failed", retriable=True, http=503)
+    if not result.get("success"):
+        return error(409, "Strategy stop failed", details=result, http=409)
+    status = str(result.get("status") or "")
+    if status not in {"stopped", "stopping"}:
+        return error(502, "Unexpected stop command status", http=502)
+    if status == "stopped":
+        _strategy_service.update_strategy_status(strategy_id, "stopped", user_id=user_id)
+    return envelope({"strategy_id": strategy_id, **result, "executor_stopped": status == "stopped"},
+                    message=status, status=202 if status == "stopping" else 200)
 
-    latest = _strategy_service.get_strategy(strategy_id, user_id=user_id)
-    status = str((latest or {}).get("status") or "").lower()
-    if status != "stopped":
-        return error(
-            500,
-            "Stop verification failed; strategy status is not stopped",
-            details={"status": status},
-            http=500,
-        )
 
-    return envelope({
-        "strategy_id": strategy_id,
-        "status": "stopped",
-        "executor_stopped": executor_ok,
-    }, message="stopped")
+@agent_v1_bp.route("/strategies/<int:strategy_id>/commands/<int:command_id>", methods=["GET"])
+@agent_required(SCOPE_R)
+def get_strategy_command(strategy_id: int, command_id: int):
+    if not _strategy_service.get_strategy(strategy_id, user_id=current_user_id()):
+        return error(404, "Strategy not found", http=404)
+    from app import get_trading_executor
+
+    result = get_trading_executor().get_command_status(strategy_id, command_id)
+    if result is None:
+        return error(404, "Command not found", http=404)
+    return envelope({"strategy_id": strategy_id, **result})

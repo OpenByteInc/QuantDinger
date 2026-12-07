@@ -5,6 +5,7 @@ from flask import g, jsonify, request
 
 from app.routes.strategy_blueprint import strategy_blp
 from app.routes.strategy_services import get_strategy_service
+from app.services.market.record_names import enrich_record_names
 from app.utils.auth import login_required
 from app.utils.db import get_db_connection
 from app.utils.logger import get_logger
@@ -63,7 +64,7 @@ def get_positions():
                     """
                     SELECT id, strategy_id, symbol, side, size, entry_price, current_price, highest_price,
                            unrealized_pnl, pnl_percent, equity, position_state, tradable_size,
-                           residual_reason, residual_classified_at, updated_at
+                           residual_reason, residual_classified_at, updated_at, market_type
                     FROM qd_strategy_positions
                     WHERE strategy_id = ?
                     ORDER BY id DESC
@@ -245,6 +246,7 @@ def get_positions():
             ),
         }
 
+        enrich_record_names(out, st)
         return jsonify({
             'code': 1,
             'msg': 'success',

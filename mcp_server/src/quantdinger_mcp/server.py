@@ -30,6 +30,29 @@ from .security import (
 
 # Registered tool names (for tests / docs drift checks).
 MCP_TOOL_NAMES = (
+    "get_capabilities",
+    "get_strategy_command",
+    "search_assets",
+    "get_asset_capabilities",
+    "get_fundamentals",
+    "list_ai_models",
+    "list_ai_usage",
+    "validate_factor_expression",
+    "save_custom_factor",
+    "archive_custom_factor",
+    "submit_factor_study",
+    "list_factor_runs",
+    "get_factor_run",
+    "list_backtest_runs",
+    "get_backtest_run",
+    "get_backtest_evidence",
+    "compare_backtest_runs",
+    "submit_backtest_batch",
+    "get_job_result",
+    "get_evolution_parameter_space",
+    "estimate_evolution",
+    "submit_evolution",
+
     "whoami",
     "check_health",
     "list_markets",
@@ -66,7 +89,6 @@ MCP_TOOL_NAMES = (
     "submit_backtest",
     "list_portfolio_positions",
     "list_paper_orders",
-    "cancel_open_paper_orders",
     "list_universes",
     "get_universe",
     "list_universe_members",
@@ -248,7 +270,7 @@ mcp = FastMCP(
         "Tools for the QuantDinger self-hosted quant platform. "
         "All tools are tenant-scoped via the configured agent token. "
         "Live order placement is available only through place_quick_order with "
-        "T scope, confirm_order=true, and confirm_live_trading=true when the "
+        "R and T scopes, verified token identity, confirm_order=true, and confirm_live_trading=true when the "
         "token is not paper-only. Server-side live trading flags still apply. "
         "Runtime overview is available, and stop_strategy can stop a tenant-owned "
         "strategy when the token has T scope. "
@@ -324,19 +346,22 @@ def get_klines(
     timeframe: str = "1D",
     limit: int = 300,
     before_time: int | None = None,
+    exchange_id: str = "",
+    market_type: str = "",
 ) -> Any:
     """Return OHLCV bars for a symbol."""
     limit = max(1, min(2000, int(limit)))
     params = {"market": market, "symbol": symbol, "timeframe": timeframe, "limit": limit}
     if before_time is not None:
         params["before_time"] = int(before_time)
+    params.update({key: value for key, value in {"exchange_id": exchange_id, "market_type": market_type}.items() if value})
     return _get("/api/agent/v1/klines", params=params)
 
 
 @_tool
-def get_price(market: str, symbol: str) -> Any:
+def get_price(market: str, symbol: str, exchange_id: str = "", market_type: str = "") -> Any:
     """Latest price for a symbol."""
-    return _get("/api/agent/v1/price", params={"market": market, "symbol": symbol})
+    return _get("/api/agent/v1/price", params={"market": market, "symbol": symbol, "exchange_id": exchange_id, "market_type": market_type})
 
 
 @_tool
@@ -402,7 +427,7 @@ def place_quick_order(
     confirm_order: bool = False,
     confirm_live_trading: bool = False,
 ) -> Any:
-    """Place a quick order through Agent Gateway (requires T scope)."""
+    """Place a quick order after identity verification (requires R and T scopes)."""
     if not confirm_order:
         return {
             "error": True,
@@ -416,7 +441,12 @@ def place_quick_order(
         }
 
     identity = _get("/api/agent/v1/whoami")
-    if isinstance(identity, dict) and identity.get("paper_only") is False and not confirm_live_trading:
+    if isinstance(identity, dict) and (identity.get("error") or identity.get("success") is False or identity.get("ok") is False):
+        return identity
+    if not isinstance(identity, dict) or not isinstance(identity.get("paper_only"), bool):
+        return {"error": True, "status": 502,
+                "body": {"message": "Unable to verify the token's paper-only status; no order was submitted."}}
+    if identity["paper_only"] is False and not confirm_live_trading:
         return {
             "error": True,
             "status": 400,
@@ -802,19 +832,23 @@ def restore_strategy_source_version(
 
 @_tool
 def submit_backtest(
-    code: str,
-    start_date: str,
-    end_date: str,
+    code: str = "",
+    start_date: str = "",
+    end_date: str = "",
     initial_capital: float = 10000,
-    commission: float = 0.001,
+    commission: float = 0.0005,
     slippage: float | None = None,
     leverage_enabled: bool = False,
     leverage: float = 1.0,
     params: dict | None = None,
     idempotency_key: str = "",
+    source_id: int | None = None,
+    version_id: int | None = None,
+    instrument_rules_snapshot_id: str = "",
 ) -> Any:
     """Submit a Strategy API V2 backtest; its manifest owns market data scope."""
-    assert_code_size(code, label="Strategy code")
+    if code:
+        assert_code_size(code, label="Strategy code")
     payload: dict[str, Any] = {
         "code": code,
         "startDate": start_date,
@@ -827,6 +861,15 @@ def submit_backtest(
     }
     if slippage is not None:
         payload["slippage"] = slippage
+    if source_id is not None:
+        if code:
+            raise ValueError("Provide source_id or code, exclusively")
+        payload.pop("code")
+        payload["sourceId"] = source_id
+    if version_id is not None:
+        payload["versionId"] = version_id
+    if instrument_rules_snapshot_id:
+        payload["instrumentRulesSnapshotId"] = instrument_rules_snapshot_id
     headers = _idempotency_headers(idempotency_key)
     return _post("/api/agent/v1/backtest/run", json=payload, headers=headers)
 
@@ -846,31 +889,223 @@ def list_paper_orders() -> Any:
     return _get("/api/agent/v1/portfolio/paper-orders")
 
 
-@_tool
-def cancel_open_paper_orders(
-    idempotency_key: str = "",
-    confirm_cancel: bool = False,
-) -> Any:
-    """Compatibility alias for the tenant emergency trading stop."""
-    if not confirm_cancel:
-        return {
-            "error": True,
-            "status": 400,
-            "body": {
-                "message": (
-                    "Cancelling open paper orders changes account state. Re-call with "
-                    "confirm_cancel=true after explicit user approval."
-                ),
-            },
-        }
-    return _post(
-        "/api/agent/v1/quick-trade/kill-switch",
-        json={"confirm": True},
-        headers=_idempotency_headers(idempotency_key),
-    )
-
-
 # Research workspace
+
+
+@_tool
+def get_capabilities() -> Any:
+    """Discover supported research workflows, scope requirements and billing behavior."""
+    return _get("/api/agent/v1/capabilities")
+
+
+@_tool
+def get_strategy_command(strategy_id: int, command_id: int) -> Any:
+    """Poll a durable runtime command. A stopping response is not a confirmed stop."""
+    return _get(f"/api/agent/v1/strategies/{int(strategy_id)}/commands/{int(command_id)}")
+
+
+@_tool
+def search_assets(market: str, keyword: str, limit: int = 20) -> Any:
+    """Search canonical asset IDs for watchlists and product capability discovery."""
+    return _get("/api/agent/v1/research/assets", params={"market": market, "keyword": keyword, "limit": limit})
+
+
+@_tool
+def get_asset_capabilities(asset_id: int, exchange_id: str = "") -> Any:
+    """Read catalog products and venue specifications for one asset."""
+    return _get(f"/api/agent/v1/assets/{int(asset_id)}/capabilities", params={"exchange_id": exchange_id})
+
+
+@_tool
+def get_fundamentals(market: str, symbol: str, as_of: str = "") -> Any:
+    """Read a persisted equity snapshot with provenance, availability and freshness; no synchronization."""
+    return _get("/api/agent/v1/fundamentals", params={"market": market, "symbol": symbol, "as_of": as_of})
+
+
+@_tool
+def list_ai_models() -> Any:
+    """Read enabled model IDs and actual token rates without provider credentials."""
+    return _get("/api/agent/v1/billing/ai-models")
+
+
+@_tool
+def list_ai_usage(page: int = 1, page_size: int = 20) -> Any:
+    """Read this user's paginated AI usage and settled charges; does not invoke AI."""
+    return _get("/api/agent/v1/billing/ai-usage", params={"page": page, "page_size": page_size})
+
+
+@_tool
+def validate_factor_expression(expression: str, default_params: dict | None = None) -> Any:
+    """Validate a custom factor expression and return fields, dependencies and warmup."""
+    return _post("/api/agent/v1/research/custom-factors/validate",
+                 json={"expression": expression, "defaultParams": assert_json_dict("default_params", default_params)})
+
+
+@_tool
+def save_custom_factor(name: str, expression: str, idempotency_key: str,
+                       default_params: dict | None = None, description: str = "",
+                       direction_hint: str = "neutral") -> Any:
+    """Save an owned custom factor to the same library as the web laboratory; no strategy generation."""
+    return _post("/api/agent/v1/research/custom-factors",
+                 json={"name": name, "expression": expression, "description": description,
+                       "directionHint": direction_hint, "defaultParams": assert_json_dict("default_params", default_params)},
+                 headers=_idempotency_headers(idempotency_key))
+
+
+@_tool
+def archive_custom_factor(factor_id: int, idempotency_key: str, confirm_archive: bool = False) -> Any:
+    """Archive an owned factor after explicit user authorization. Historical research remains readable."""
+    if not confirm_archive:
+        return {"error": True, "message": "confirm_archive=true is required"}
+    return _delete(f"/api/agent/v1/research/custom-factors/{int(factor_id)}", headers=_idempotency_headers(idempotency_key))
+
+
+@_tool
+def submit_factor_study(universe_id: int, factors: list[dict], start_date: str, end_date: str,
+                        idempotency_key: str, frequency: str = "1d", groups: int = 5,
+                        holding_period: int = 5, commission: float = 0.0005, slippage: float = 0.0005,
+                        evaluation_mode: str = "full", combine: bool = False,
+                        neutralize_industry: bool = False) -> Any:
+    """Submit 1–40 factors. Each definition has factorId, optional factorParams, direction (+1/-1), weight.
+
+    One factor runs an individual study; multiple factors compare on shared data. combine=true also
+    evaluates their weighted combination. Single-factor studies use full evaluation. Results persist
+    in web history. No AI call or automatic strategy creation. Use jobs to poll or cancel.
+    """
+    return _post("/api/agent/v1/research/factor-studies", json={
+        "universeId": universe_id, "factors": factors, "startDate": start_date, "endDate": end_date,
+        "frequency": frequency, "groups": groups, "holdingPeriod": holding_period,
+        "commission": commission, "slippage": slippage, "evaluationMode": evaluation_mode,
+        "combine": combine, "neutralizeIndustry": neutralize_industry,
+    }, headers=_idempotency_headers(idempotency_key))
+
+
+@_tool
+def list_factor_runs(limit: int = 20, offset: int = 0) -> Any:
+    """Read saved factor history, including studies run from the web UI."""
+    return _get("/api/agent/v1/research/factor-runs", params={"limit": limit, "offset": offset})
+
+
+@_tool
+def get_factor_run(run_id: int, section: str = "summary", limit: int = 50, offset: int = 0) -> Any:
+    """Read an owned factor result. Summary lists available sections; arrays are paginated."""
+    return _get(f"/api/agent/v1/research/factor-runs/{int(run_id)}", params={"section": section, "limit": limit, "offset": offset})
+
+
+@_tool
+def list_backtest_runs(limit: int = 20, offset: int = 0, source_id: int | None = None,
+                       strategy_id: int | None = None, symbol: str = "", market: str = "",
+                       timeframe: str = "", start_date: str = "", end_date: str = "",
+                       created_from: str = "", created_to: str = "") -> Any:
+    """Filter owned history. start/end select overlapping backtest dates; created_from/to are inclusive creation dates. No execution or charge."""
+    params = {"limit": limit, "offset": offset}
+    params.update({key: value for key, value in {
+        "source_id": source_id, "strategy_id": strategy_id, "symbol": symbol, "market": market,
+        "timeframe": timeframe, "start_date": start_date, "end_date": end_date,
+        "created_from": created_from, "created_to": created_to,
+    }.items() if value is not None and value != ""})
+    return _get("/api/agent/v1/backtest/runs", params=params)
+
+
+@_tool
+def get_backtest_evidence(run_id: int, include_source: bool = False) -> Any:
+    """Read frozen parameters, costs, manifest, coverage, data hashes and execution assumptions. Opt into source code; old records may report unavailable. No AI or charge."""
+    return _get(f"/api/agent/v1/backtest/runs/{int(run_id)}/evidence",
+                params={"include_source": "true" if include_source else "false"})
+
+
+@_tool
+def compare_backtest_runs(run_ids: list[int], baseline_id: int | None = None, sort_by: str = "return") -> Any:
+    """Compare 2–20 owned saved runs with metrics, deltas and comparability flags. First ID is default baseline; sort by return, sharpe or drawdown. No execution or charge."""
+    if not 2 <= len(run_ids) <= 20 or len(set(run_ids)) != len(run_ids) or any(value <= 0 for value in run_ids):
+        raise ValueError("run_ids must contain 2 to 20 distinct positive IDs")
+    if sort_by not in {"return", "sharpe", "drawdown"} or (baseline_id is not None and baseline_id not in run_ids):
+        raise ValueError("Invalid baseline_id or sort_by")
+    params = {"run_ids": ",".join(str(value) for value in run_ids), "sort_by": sort_by}
+    if baseline_id is not None:
+        params["baseline_id"] = baseline_id
+    return _get("/api/agent/v1/backtest/compare", params=params)
+
+
+@_tool
+def submit_backtest_batch(candidates: list[dict], start_date: str, end_date: str,
+                           idempotency_key: str, code: str = "", source_id: int | None = None,
+                           version_id: int | None = None, params: dict | None = None,
+                           initial_capital: float = 10000, commission: float = 0.0005,
+                           slippage: float = 0.0005, leverage_enabled: bool = False, leverage: float = 1,
+                           sort_by: str = "return", instrument_rules_snapshot_id: str = "") -> Any:
+    """Submit 1–20 explicit parameter objects on shared data/dates/costs, with no platform AI. Each overrides params; first candidate is baseline. Charges ordinary backtest price per candidate. Returns a job ID; read ranking via get_job_result and evidence via saved run IDs. Failed/cancelled batches refund unfinished candidates; completed candidates retain their charge and saved history."""
+    if not 1 <= len(candidates) <= 20:
+        raise ValueError("candidates must contain 1 to 20 parameter objects")
+    if sort_by not in {"return", "sharpe", "drawdown"}:
+        raise ValueError("Invalid sort_by")
+    payload = {"candidates": [assert_json_dict("candidate", value) for value in candidates],
+               "startDate": start_date, "endDate": end_date, "params": assert_json_dict("params", params),
+               "initialCapital": initial_capital, "commission": commission, "slippage": slippage,
+               "leverageEnabled": leverage_enabled, "leverage": leverage, "sortBy": sort_by}
+    if source_id is not None:
+        if code:
+            raise ValueError("Provide source_id or code, exclusively")
+        payload["sourceId"] = source_id
+    else:
+        assert_code_size(code, label="Strategy code")
+        payload["code"] = code
+    if version_id is not None:
+        payload["versionId"] = version_id
+    if instrument_rules_snapshot_id:
+        payload["instrumentRulesSnapshotId"] = instrument_rules_snapshot_id
+    return _post("/api/agent/v1/backtest/batch", json=payload, headers=_idempotency_headers(idempotency_key))
+
+
+@_tool
+def get_backtest_run(run_id: int, section: str = "summary", limit: int = 50, offset: int = 0) -> Any:
+    """Read saved metrics or a named paginated result section. Summary lists the available sections."""
+    return _get(f"/api/agent/v1/backtest/runs/{int(run_id)}", params={"section": section, "limit": limit, "offset": offset})
+
+
+@_tool
+def get_job_result(job_id: str, section: str = "summary", limit: int = 50, offset: int = 0) -> Any:
+    """Read compact job evidence or paginated candidates/curves. Summary lists section names."""
+    return _get(f"/api/agent/v1/jobs/{job_id}/result", params={"section": section, "limit": limit, "offset": offset})
+
+
+@_tool
+def get_evolution_parameter_space(source_id: int) -> Any:
+    """Read declared tunable parameters and constraints for an owned strategy source."""
+    return _get("/api/agent/v1/research/evolution/parameter-space", params={"source_id": source_id})
+
+
+@_tool
+def estimate_evolution(source_id: int, start_date: str, end_date: str, parameter_space: list[dict],
+                       config: dict | None = None) -> Any:
+    """Validate parameter domains; estimate actual candidate/backtest budget without AI or backtests.
+
+    config supports method (ai/random/grid/tpe), trials, objective (return/drawdown/balanced),
+    evaluationMode (full/segmented). Returns sourceHash to bind a later submission.
+    """
+    return _post("/api/agent/v1/research/evolution/estimate", json={
+        "sourceId": source_id, "startDate": start_date, "endDate": end_date,
+        "parameterSpace": parameter_space, "config": assert_json_dict("config", config),
+    })
+
+
+@_tool
+def submit_evolution(source_id: int, start_date: str, end_date: str, parameter_space: list[dict],
+                     idempotency_key: str, config: dict | None = None, source_hash: str = "",
+                     initial_capital: float = 10000, commission: float = 0.0005, slippage: float = 0.0005,
+                     goal: str = "", locale: str = "en-US", allow_ai_billing: bool = False) -> Any:
+    """Queue bounded strategy evolution using the web engine. Default: TPE, full selected period.
+
+    Estimate first. AI method requires explicit allow_ai_billing after the user authorizes metered
+    AI usage; random/grid/TPE do not invoke AI or charge evolution credits. The source is hash-bound.
+    Poll/cancel through jobs. This never saves candidate parameters or starts trading automatically.
+    """
+    return _post("/api/agent/v1/research/evolution", json={
+        "sourceId": source_id, "sourceHash": source_hash, "startDate": start_date, "endDate": end_date,
+        "parameterSpace": parameter_space, "config": assert_json_dict("config", config),
+        "initialCapital": initial_capital, "commission": commission, "slippage": slippage,
+        "goal": goal, "locale": locale, "allowAiBilling": allow_ai_billing,
+    }, headers=_idempotency_headers(idempotency_key))
 
 
 @_tool
@@ -970,17 +1205,19 @@ def list_watchlist(limit: int = 100, cursor: int = 0) -> Any:
 
 @_tool
 def add_watchlist(
-    market: str,
-    symbol: str,
+    market: str = "",
+    symbol: str = "",
     idempotency_key: str = "",
     name: str = "",
     exchange_id: str = "",
     market_type: str = "",
+    asset_id: int | None = None,
 ) -> Any:
-    """Add a validated symbol to the watchlist."""
+    """Add a catalog asset by asset_id, or resolve an exact legacy market/symbol."""
     return _post(
         "/api/agent/v1/research/watchlist",
         json={
+            **({"asset_id": asset_id} if asset_id is not None else {}),
             "market": market,
             "symbol": symbol,
             "name": name,
@@ -993,17 +1230,18 @@ def add_watchlist(
 
 @_tool
 def remove_watchlist(
-    market: str,
-    symbol: str,
+    market: str = "",
+    symbol: str = "",
     idempotency_key: str = "",
     confirm_remove: bool = False,
+    asset_id: int | None = None,
 ) -> Any:
     """Remove a watchlist symbol after confirmation."""
     if not confirm_remove:
         return {"error": True, "status": 400, "body": {"message": "confirm_remove=true is required"}}
     return _delete(
         "/api/agent/v1/research/watchlist",
-        json={"market": market, "symbol": symbol},
+        json={"market": market, "symbol": symbol, **({"asset_id": asset_id} if asset_id is not None else {})},
         headers=_idempotency_headers(idempotency_key),
     )
 

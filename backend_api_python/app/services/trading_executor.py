@@ -37,7 +37,11 @@ from app.services.strategy_runtime.price_freshness import (
     filter_execution_prices, daily_signal_wait_reason, execution_price_age_limit,
 )
 from app.services.strategy_runtime.quote_notices import EquityQuoteNotices
-from app.services.strategy_runtime.identity import ensure_strategy_run, finish_strategy_run
+from app.services.strategy_runtime.identity import (
+    ensure_strategy_run,
+    finish_active_strategy_runs,
+    finish_strategy_run,
+)
 from app.services.strategy_runtime.order_intents import OrderIntentService
 from app.services.strategy_runtime.scheduler import CooperativeRuntimeScheduler
 from app.services.strategy_runtime.state import RuntimeStateStore
@@ -47,7 +51,7 @@ from app.services.strategy_runtime.live_portfolio import refresh_members, positi
 from app.services.strategy_runtime.cancellations import persist_cancellations
 from app.services.strategy_runtime.timeframes import (
     LiveFrameWarningState,
-    completed_bar_token,
+    completed_bar_token as completed_bar_token,
     daily_equity_execution_policy,
     equity_daily_frames_ready,
     live_history_days,
@@ -340,7 +344,7 @@ class TradingExecutor:
 
                 client = None
                 try:
-                    client = create_client(exchange_config, market_type=market_type)
+                    client = create_client(exchange_config, market_type=market_type, user_id=user_id)
                     summary = (
                         client.get_account_summary()
                         if hasattr(client, "get_account_summary")
@@ -546,6 +550,14 @@ class TradingExecutor:
                 if self._runtime_stop_events.get(strategy_id) is stop_event:
                     self._runtime_stop_events.pop(strategy_id, None)
                 self._runtime_handoff_ids.discard(strategy_id)
+            if not preserve_run:
+                # The worker normally finalizes its own run in the thread
+                # cleanup path. Reconcile any additional stale active rows as
+                # well, including rows left behind by a previous worker.
+                finish_active_strategy_runs(
+                    strategy_id,
+                    reason="Strategy stop requested",
+                )
             append_strategy_log(
                 strategy_id,
                 "info",
@@ -657,7 +669,7 @@ class TradingExecutor:
                     result["close_errors"].append("strategyV2.closeOrderQueueFailed")
             except Exception as exc:
                 logger.exception("Failed to queue stop-and-close for strategy %s", sid)
-                result["close_errors"].append(str(exc or "strategyV2.closeOrderQueueFailed"))
+                result["close_errors"].append("strategyV2.closeOrderQueueFailed")
         if result["close_errors"]:
             result["success"] = False
         return result
@@ -750,7 +762,7 @@ class TradingExecutor:
                 result["close_orders_completed"] += 1
             except Exception as exc:
                 logger.exception("Failed to settle virtual stop-and-close for strategy %s", sid)
-                result["close_errors"].append(str(exc or "strategyV2.virtualCloseSettlementFailed"))
+                result["close_errors"].append("strategyV2.virtualCloseSettlementFailed")
         if result["close_errors"]:
             result["success"] = False
         return result

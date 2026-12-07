@@ -219,7 +219,7 @@ def sync_exchange_close_fills(
         recorded_ids = set(tracked.get("recorded_ids") or set())
         if not legs:
             return 0
-        client = create_exchange_client(config, market_type=market)
+        client = create_exchange_client(config, market_type=market, user_id=user_id)
         inserted = 0
         for leg in legs:
             quantity = float(leg.get("quantity") or 0)

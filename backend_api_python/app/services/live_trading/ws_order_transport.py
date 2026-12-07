@@ -18,7 +18,7 @@ import threading
 import time
 import uuid
 from collections import OrderedDict
-from typing import Any, Callable, Dict, Optional, Tuple
+from typing import Any, Callable, Dict, Optional
 from urllib.parse import urlencode, urlparse
 
 from app.services.live_trading.base import LiveTradingError, _get_requests_verify

@@ -16,3 +16,12 @@ b277e53750c68d560f439389f5f3d8cae0665635:backend_api_python/app/routes/settings.
 10afffae3f8cf430a486f9d398d5c6f467c41cd2:mcp_server/README.md:generic-api-key:67
 10afffae3f8cf430a486f9d398d5c6f467c41cd2:mcp_server/README.md:generic-api-key:68
 681b23c09bf701936c0eb9496d1b393817f10e80:backend_api_python/tests/test_registration_rate_limit.py:generic-api-key:194
+# Reviewed public SQL identifiers, token contract addresses and example idempotency keys.
+d4fbad25ad34d93b8c0e13033d52d54846543324:backend_api_python/app/services/market/provider_gate.py:generic-api-key:11
+d4fbad25ad34d93b8c0e13033d52d54846543324:backend_api_python/app/services/settings/schema/billing.py:generic-api-key:67
+d4fbad25ad34d93b8c0e13033d52d54846543324:backend_api_python/app/services/settings/schema/billing.py:generic-api-key:75
+d4fbad25ad34d93b8c0e13033d52d54846543324:backend_api_python/app/services/settings/schema/billing.py:generic-api-key:119
+d4fbad25ad34d93b8c0e13033d52d54846543324:mcp_server/README_CN.md:generic-api-key:165
+d4fbad25ad34d93b8c0e13033d52d54846543324:mcp_server/README_CN.md:generic-api-key:166
+# Reviewed README monitoring flow: public repository path and service names.
+39af5934784f6b7f488ed881603007b1770b1e2e:README.md:generic-api-key:525

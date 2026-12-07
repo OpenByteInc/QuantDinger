@@ -1,6 +1,6 @@
 # QuantDinger Backend API Dockerfile
 # BASE_IMAGE can be overridden from docker-compose (e.g. IMAGE_PREFIX for mirror pulls).
-ARG BASE_IMAGE=python:3.12-slim-bookworm@sha256:6a0e06f5ba0b373d051aabd3fffb9b873f27f9a2a3a14bcbe37dee6f0e3bbc70
+ARG BASE_IMAGE=python:3.12-slim-trixie@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
 FROM ${BASE_IMAGE}
 
 # BUILD_REGION switches apt/PyPI sources:
@@ -65,7 +65,17 @@ RUN set -eux; \
       python -m pip install --no-cache-dir --timeout 180 --retries 5 --upgrade "pip>=26.1.2,<27"; \
       pip install --no-cache-dir --prefer-binary --timeout 180 --no-deps -r requirements.lock; \
     fi; \
+    python -m pip check; \
     apt-get purge -y --auto-remove build-essential python3-dev libffi-dev libssl-dev; \
+    rm -rf /var/lib/apt/lists/*
+
+# Refresh runtime security updates independently of the expensive Python layer.
+# Bump this value (or override the build arg) for each security rebuild.
+ARG OS_PATCH_LEVEL=2026-12-07
+RUN set -eux; \
+    echo "OS patch level: ${OS_PATCH_LEVEL}"; \
+    apt-get update; \
+    apt-get upgrade -y --no-install-recommends; \
     rm -rf /var/lib/apt/lists/*
 
 COPY . .

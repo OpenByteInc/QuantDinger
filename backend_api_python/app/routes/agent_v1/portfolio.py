@@ -43,7 +43,7 @@ def positions():
         if "does not exist" in msg or "undefinedtable" in msg:
             return envelope([])
         logger.error(f"agent_v1/portfolio failed: {exc}", exc_info=True)
-        return error(500, "portfolio query failed", details=str(exc), http=500)
+        return error(500, "portfolio query failed", http=500)
 
 
 @agent_v1_bp.route("/portfolio/paper-orders", methods=["GET"])
@@ -68,4 +68,4 @@ def paper_orders():
         return envelope(rows)
     except Exception as exc:
         logger.error(f"agent_v1/paper_orders failed: {exc}", exc_info=True)
-        return error(500, "paper orders query failed", details=str(exc), http=500)
+        return error(500, "paper orders query failed", http=500)
