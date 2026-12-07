@@ -1,4 +1,4 @@
-<!-- README source: sha256:bb842521d9b20cdcff9f4204fff017f48f4dc214f381148866a5d21f3be71f18 -->
+<!-- README source: sha256:0798bbae1a9a7ebd3bf154cc016eaaa2ff93cfe87ec65ab15aafd988425273d3 -->
 
 <div align="center">
   <a href="https://github.com/OpenByteInc/QuantDinger">
@@ -55,9 +55,11 @@
 
 <a id="sponsors"></a>
 
-## Nhà tài trợ
+<div align="center">
 
-<table>
+<h2 align="center">Nhà tài trợ</h2>
+
+<table align="center">
   <tr>
     <td align="center" width="33.33%">
       <a href="https://www.atlascloud.ai/?utm_source=github&utm_medium=link&utm_campaign=quantdinger">
@@ -98,7 +100,7 @@
   </tr>
 </table>
 
-<p>
+<p align="center">
   <a href="https://www.nvidia.com/en-us/startups/" title="Open Byte Inc. has joined NVIDIA Inception">
     <picture>
       <source media="(prefers-color-scheme: dark)" srcset="docs/badges/nvidia-inception-member-dark.png">
@@ -109,9 +111,11 @@
   <strong>NVIDIA Inception</strong>
 </p>
 
-Cảm ơn [Atlas Cloud](https://www.atlascloud.ai/?utm_source=github&utm_medium=link&utm_campaign=quantdinger), [Amazon Web Services](https://aws.amazon.com/) và [OpenAI](https://openai.com/).
+<p align="center">Cảm ơn <a href="https://www.atlascloud.ai/?utm_source=github&utm_medium=link&utm_campaign=quantdinger">Atlas Cloud</a>, <a href="https://aws.amazon.com/">Amazon Web Services</a> và <a href="https://openai.com/">OpenAI</a>.</p>
 
-<sub>OpenAI và logo là nhãn hiệu của OpenAI. Việc hiển thị ghi nhận hỗ trợ, không hàm ý chứng nhận hay bảo chứng sản phẩm.</sub>
+<p align="center"><sub>OpenAI và logo là nhãn hiệu của OpenAI. Việc hiển thị ghi nhận hỗ trợ, không hàm ý chứng nhận hay bảo chứng sản phẩm.</sub></p>
+
+</div>
 
 [Bắt đầu nhanh](#quick-start) · [Tổng quan](#overview) · [Giới thiệu sản phẩm](#watch-quantdinger-in-action) · [AI Agent và MCP](#ai-agents-and-mcp) · [Tài liệu](#documentation) · [Cộng đồng và hỗ trợ](#community-and-support) · [Kiến trúc](#architecture)
 

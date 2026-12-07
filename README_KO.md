@@ -1,4 +1,4 @@
-<!-- README source: sha256:bb842521d9b20cdcff9f4204fff017f48f4dc214f381148866a5d21f3be71f18 -->
+<!-- README source: sha256:0798bbae1a9a7ebd3bf154cc016eaaa2ff93cfe87ec65ab15aafd988425273d3 -->
 
 <div align="center">
   <a href="https://github.com/OpenByteInc/QuantDinger">
@@ -55,9 +55,11 @@
 
 <a id="sponsors"></a>
 
-## 후원사
+<div align="center">
 
-<table>
+<h2 align="center">후원사</h2>
+
+<table align="center">
   <tr>
     <td align="center" width="33.33%">
       <a href="https://www.atlascloud.ai/?utm_source=github&utm_medium=link&utm_campaign=quantdinger">
@@ -98,7 +100,7 @@
   </tr>
 </table>
 
-<p>
+<p align="center">
   <a href="https://www.nvidia.com/en-us/startups/" title="Open Byte Inc. has joined NVIDIA Inception">
     <picture>
       <source media="(prefers-color-scheme: dark)" srcset="docs/badges/nvidia-inception-member-dark.png">
@@ -109,9 +111,11 @@
   <strong>NVIDIA Inception</strong>
 </p>
 
-[Atlas Cloud](https://www.atlascloud.ai/?utm_source=github&utm_medium=link&utm_campaign=quantdinger), [Amazon Web Services](https://aws.amazon.com/), [OpenAI](https://openai.com/)에 감사드립니다.
+<p align="center"><a href="https://www.atlascloud.ai/?utm_source=github&utm_medium=link&utm_campaign=quantdinger">Atlas Cloud</a>, <a href="https://aws.amazon.com/">Amazon Web Services</a>, <a href="https://openai.com/">OpenAI</a>에 감사드립니다.</p>
 
-<sub>OpenAI와 그 로고는 OpenAI의 상표입니다. 지원에 대한 감사 표시이며 제품 인증이나 보증을 의미하지 않습니다.</sub>
+<p align="center"><sub>OpenAI와 그 로고는 OpenAI의 상표입니다. 지원에 대한 감사 표시이며 제품 인증이나 보증을 의미하지 않습니다.</sub></p>
+
+</div>
 
 [빠른 시작](#quick-start) · [개요](#overview) · [제품 데모](#watch-quantdinger-in-action) · [AI 에이전트와 MCP](#ai-agents-and-mcp) · [문서](#documentation) · [커뮤니티와 지원](#community-and-support) · [아키텍처](#architecture)
 

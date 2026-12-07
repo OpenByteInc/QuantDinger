@@ -53,9 +53,11 @@
 
 <a id="sponsors"></a>
 
-## Sponsors
+<div align="center">
 
-<table>
+<h2 align="center">Sponsors</h2>
+
+<table align="center">
   <tr>
     <td align="center" width="33.33%">
       <a href="https://www.atlascloud.ai/?utm_source=github&utm_medium=link&utm_campaign=quantdinger">
@@ -96,7 +98,7 @@
   </tr>
 </table>
 
-<p>
+<p align="center">
   <a href="https://www.nvidia.com/en-us/startups/" title="Open Byte Inc. has joined NVIDIA Inception">
     <picture>
       <source media="(prefers-color-scheme: dark)" srcset="docs/badges/nvidia-inception-member-dark.png">
@@ -107,12 +109,14 @@
   <strong>NVIDIA Inception</strong>
 </p>
 
-We are grateful to [Atlas Cloud](https://www.atlascloud.ai/?utm_source=github&utm_medium=link&utm_campaign=quantdinger) for supporting AI
-model inference, to [Amazon Web Services](https://aws.amazon.com/) for cloud
-infrastructure support, and to [OpenAI](https://openai.com/) for open-source
-development tooling support that helps QuantDinger serve its community.
+<p align="center">We are grateful to <a href="https://www.atlascloud.ai/?utm_source=github&utm_medium=link&utm_campaign=quantdinger">Atlas Cloud</a> for supporting AI
+model inference, to <a href="https://aws.amazon.com/">Amazon Web Services</a> for cloud
+infrastructure support, and to <a href="https://openai.com/">OpenAI</a> for open-source
+development tooling support that helps QuantDinger serve its community.</p>
 
-<sub>OpenAI and the OpenAI logo are trademarks of OpenAI. Their inclusion acknowledges program and tooling support and does not imply product certification or endorsement.</sub>
+<p align="center"><sub>OpenAI and the OpenAI logo are trademarks of OpenAI. Their inclusion acknowledges program and tooling support and does not imply product certification or endorsement.</sub></p>
+
+</div>
 
 [Quick start](#quick-start) · [Overview](#overview) · [Product tour](#watch-quantdinger-in-action) · [AI agents and MCP](#ai-agents-and-mcp) · [Documentation](#documentation) · [Community and support](#community-and-support) · [Architecture](#architecture)
 

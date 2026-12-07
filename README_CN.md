@@ -1,4 +1,4 @@
-<!-- README source: sha256:bb842521d9b20cdcff9f4204fff017f48f4dc214f381148866a5d21f3be71f18 -->
+<!-- README source: sha256:0798bbae1a9a7ebd3bf154cc016eaaa2ff93cfe87ec65ab15aafd988425273d3 -->
 
 <div align="center">
   <a href="https://github.com/OpenByteInc/QuantDinger">
@@ -55,9 +55,11 @@
 
 <a id="sponsors"></a>
 
-## 赞助商
+<div align="center">
 
-<table>
+<h2 align="center">赞助商</h2>
+
+<table align="center">
   <tr>
     <td align="center" width="33.33%">
       <a href="https://www.atlascloud.ai/?utm_source=github&utm_medium=link&utm_campaign=quantdinger">
@@ -98,7 +100,7 @@
   </tr>
 </table>
 
-<p>
+<p align="center">
   <a href="https://www.nvidia.com/en-us/startups/" title="Open Byte Inc. has joined NVIDIA Inception">
     <picture>
       <source media="(prefers-color-scheme: dark)" srcset="docs/badges/nvidia-inception-member-dark.png">
@@ -109,11 +111,13 @@
   <strong>NVIDIA Inception</strong>
 </p>
 
-感谢 [Atlas Cloud](https://www.atlascloud.ai/?utm_source=github&utm_medium=link&utm_campaign=quantdinger)
-支持 AI 模型推理，感谢 [Amazon Web Services](https://aws.amazon.com/) 提供云基础设施支持，
-也感谢 [OpenAI](https://openai.com/) 提供开源开发工具支持，帮助 QuantDinger 服务社区。
+<p align="center">感谢 <a href="https://www.atlascloud.ai/?utm_source=github&utm_medium=link&utm_campaign=quantdinger">Atlas Cloud</a>
+支持 AI 模型推理，感谢 <a href="https://aws.amazon.com/">Amazon Web Services</a> 提供云基础设施支持，
+也感谢 <a href="https://openai.com/">OpenAI</a> 提供开源开发工具支持，帮助 QuantDinger 服务社区。</p>
 
-<sub>OpenAI 与 OpenAI Logo 是 OpenAI 的商标。此处展示用于说明项目与工具支持，不代表 OpenAI 对 QuantDinger 的产品认证或背书。</sub>
+<p align="center"><sub>OpenAI 与 OpenAI Logo 是 OpenAI 的商标。此处展示用于说明项目与工具支持，不代表 OpenAI 对 QuantDinger 的产品认证或背书。</sub></p>
+
+</div>
 
 [快速开始](#quick-start) · [产品概览](#overview) · [产品演示](#watch-quantdinger-in-action) · [AI Agent 与 MCP](#ai-agents-and-mcp) · [文档](#documentation) · [社区与支持](#community-and-support) · [系统架构](#architecture)
 
