@@ -252,6 +252,39 @@ def test_equity_reconciliation_upgrade_without_candle_storage():
             assert cur.fetchone() == (1,)
             cur.execute("SELECT to_regclass('qd_candle_series')")
             assert cur.fetchone() == (None,)
+
+            # At production catalog sizes, an index scan on market alone is
+            # too slow when the reconciliation performs a lookup per snapshot.
+            cur.execute("""
+                CREATE INDEX idx_equity_asset_symbol ON qd_market_assets(market,qd_equity_symbol(market,symbol));
+                INSERT INTO qd_market_assets
+                SELECT i + 10, 'USStock', 'T' || lpad(i::text, 6, '0'), NULL, now()
+                FROM generate_series(1, 60000) AS i;
+                INSERT INTO qd_market_assets VALUES
+                    (60011, 'USStock', 'BRK.B', NULL, now()),
+                    (60012, 'USStock', 'BRK-B', NULL, now());
+                INSERT INTO qd_fundamental_snapshots
+                SELECT 'USStock', 'T' || lpad(i::text, 6, '0'), NULL
+                FROM generate_series(1, 1200) AS i;
+                INSERT INTO qd_fundamental_snapshots VALUES
+                    ('USStock', 'BRK.B', NULL),
+                    ('USStock', 'UNMATCHED', NULL);
+                ANALYZE qd_market_assets;
+                SET LOCAL plan_cache_mode = force_generic_plan;
+                SET LOCAL statement_timeout = '10s';
+            """)
+            cur.execute("SELECT qd_reconcile_equity_identity()")
+            cur.execute("""
+                SELECT count(*) FROM qd_fundamental_snapshots s
+                JOIN qd_market_assets a ON a.id = s.asset_id AND a.market = s.market AND a.symbol = s.symbol
+                WHERE s.market = 'USStock'
+            """)
+            assert cur.fetchone() == (1200,)
+            cur.execute("""
+                SELECT count(*) FROM qd_fundamental_snapshots
+                WHERE market = 'USStock' AND asset_id IS NULL
+            """)
+            assert cur.fetchone() == (2,)
     finally:
         conn.rollback()
         conn.close()

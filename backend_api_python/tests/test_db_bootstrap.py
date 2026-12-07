@@ -240,6 +240,23 @@ def test_migration_component_skips_unchanged_checksum(tmp_path):
     assert conn.cursor_obj.closed
 
 
+def test_migration_skips_equivalent_checksum_without_replaying_sql(tmp_path):
+    sql_path = tmp_path / 'governance.sql'
+    sql_path.write_text('SELECT updated_plan();', encoding='utf-8')
+    conn = _MigrationConn(rows=[{'checksum': 'previous-equivalent-checksum'}])
+    result = db_module._apply_migration_component(
+        conn,
+        logging.getLogger('test'),
+        name='market-data-governance-20261205',
+        path=sql_path,
+        equivalent_checksums=('previous-equivalent-checksum',),
+    )
+
+    assert result == 'skipped'
+    assert len(conn.cursor_obj.calls) == 1
+    assert conn.commits == 0
+
+
 def test_migration_component_baselines_existing_large_catalogue(tmp_path):
     sql_path = tmp_path / 'market-seed.sql'
     sql_path.write_text('SELECT dangerous_large_seed();', encoding='utf-8')

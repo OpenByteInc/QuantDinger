@@ -219,6 +219,7 @@ def _apply_migration_component(
     baseline_table: str = "",
     baseline_min_rows: int = 1,
     baseline_column: str = "",
+    equivalent_checksums: tuple[str, ...] = (),
 ) -> str:
     """Apply one bootstrap component once per content checksum.
 
@@ -234,7 +235,7 @@ def _apply_migration_component(
     cur = conn.cursor()
     try:
         applied_checksum = _fetch_applied_checksum(cur, name)
-        if applied_checksum == checksum:
+        if applied_checksum == checksum or applied_checksum in equivalent_checksums:
             logger.info("Migration component %s unchanged; skipping", name)
             _migration_progress(f"{name}: unchanged, skipped")
             return "skipped"
@@ -467,6 +468,11 @@ def _apply_init_sql(logger, *, strict: bool = False):
             _apply_migration_component(
                 conn, logger, name="market-data-governance-20261205",
                 path=Path(__file__).resolve().parent.parent.parent / "migrations" / "20261205_market_data_governance.sql",
+                # The index fix is equivalent; rerunning the old migration would disable re-enabled schedules.
+                equivalent_checksums=(
+                    "66ffe70d38b22e12a2723bc86c097125ad85f91af3f294e3450db0a8a5cfe4cd",
+                    "21bf1f09d6fb4be3a6b0cbd923356dce3945717b626e296be0be88c5b6f0543e",
+                ),
             )
             _apply_migration_component(
                 conn, logger, name="equity-data-expansion-20261206",
