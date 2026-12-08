@@ -30,6 +30,9 @@ def test_partial_position_quotes_warn_immediately_and_include_diagnostics(monkey
     assert not ready and event[0] == "warning"
     assert "scope=positions, unavailable=1/1, max_age=960s" in event[1]
     assert "HKStock:00001.HK[source=tencent:quote,age=1020s]" in event[1]
+    assert "portfolio_risk=waiting_for_quotes" in event[1]
+    assert "daily_signals=per_symbol" in event[1]
+    assert "new entries and runtime exits are paused" not in event[1]
 
 
 def test_flapping_is_one_episode_with_bounded_reminders_and_stable_recovery():
