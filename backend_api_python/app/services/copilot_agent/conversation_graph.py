@@ -64,7 +64,10 @@ def parse_decision(raw):
         if decision.get('call') is not None or not isinstance(decision['answer'], str) or not decision['answer'].strip():
             raise ValueError('invalid_model_response')
     else:
-        normalize(decision.get('call'))
+        try:
+            normalize(decision.get('call'))
+        except ValueError as exc:
+            raise ValueError('invalid_model_response') from exc
     return decision
 
 

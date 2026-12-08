@@ -28,9 +28,11 @@ def integer(value):
 
 
 def normalize(call):
-    if not isinstance(call, dict) or call.get('tool') not in TOOLS or not isinstance(call.get('arguments'), dict):
+    if not isinstance(call, dict):
         raise ValueError('invalid_tool_call')
-    name, args = call['tool'], call['arguments']
+    name, args = call.get('tool'), call.get('arguments')
+    if not isinstance(name, str) or name not in TOOLS or not isinstance(args, dict):
+        raise ValueError('invalid_tool_call')
     if set(args) - set(TOOLS[name]['arguments']):
         raise ValueError('invalid_arguments')
     result = {}

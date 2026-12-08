@@ -148,6 +148,14 @@ def test_tools_reject_unregistered_actions_and_forged_authority(call):
         normalize(call)
 
 
+@pytest.mark.parametrize('tool', ['["backtest.read"]', '{"name":"backtest.read"}'])
+def test_model_tool_name_must_be_a_string(tool):
+    from app.services.copilot_agent.conversation_graph import parse_decision
+
+    with pytest.raises(ValueError, match='invalid_model_response'):
+        parse_decision('{"call":{"tool":' + tool + ',"arguments":{"run_id":1}}}')
+
+
 def test_tenant_identity_is_server_bound_for_reads(monkeypatch):
     from app.services.copilot_agent import conversation_tools as module
     owned = Mock(side_effect=ValueError('backtestChat.runUnavailable'))
