@@ -41,7 +41,7 @@ boto3==1.43.118
 botocore==1.43.118
 celery==5.6.3
 certifi==2026.10.19
-cffi==2.0.0
+cffi==2.1.1
 charset-normalizer==3.4.7
 click==8.4.2
 click-didyoumean==0.3.1
@@ -49,7 +49,7 @@ click-plugins==1.1.1.2
 click-repl==0.3.0
 confluent-kafka==2.16.0
 cryptography==50.0.2
-curl-cffi==0.15.0
+curl-cffi==0.17.0
 decorator==5.3.1
 delorean==2.0.0
 distro==1.9.0
@@ -58,14 +58,14 @@ et-xmlfile==2.0.0
 eventkit==1.0.3
 exchange-calendars==4.13.2
 fastuuid==0.14.0
-filelock==4.3.0
+filelock==4.3.3
 finnhub-python==2.4.29
 flask==3.1.3
 flask-cors==6.0.5
 flask-smorest==0.47.0
 frozenlist==1.8.0
 fsspec==2026.6.0
-gunicorn==26.2.0
+gunicorn==27.0.1
 getmac==0.9.6
 h11==0.16.0
 h2==4.4.1
@@ -98,7 +98,6 @@ marshmallow==4.3.1
 mdurl==0.1.2
 msgpack==1.2.3
 multidict==6.9.1
-multitasking==0.0.13
 nest-asyncio==1.6.0
 numpy==2.5.1
 openai==2.45.0
@@ -125,7 +124,7 @@ pyjwt==2.15.1
 pyluach==2.3.0
 pyotp==2.10.0
 pyasn1==0.6.5
-pypdf==6.21.4
+pypdf==7.3.0
 pysocks==1.7.1
 python-dateutil==2.9.0.post0
 python-dotenv==1.2.4
@@ -169,5 +168,5 @@ websockets==16.1
 werkzeug==3.1.9
 xlrd==2.0.2
 yarl==1.25.1
-yfinance==1.7.0
+yfinance==1.8.0
 zipp==4.1.0

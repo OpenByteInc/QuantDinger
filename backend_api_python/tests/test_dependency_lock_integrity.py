@@ -26,4 +26,4 @@ def test_legacy_sdk_transitive_dependencies_do_not_overlap_docopt_modules():
     assert "docopt-ng==0.9.0" in lock
     assert not any(line.startswith("docopt==") for line in lock)
     assert "litellm==1.112.2" in lock
-    assert "filelock==4.3.0" in lock
+    assert "filelock==4.3.3" in lock
