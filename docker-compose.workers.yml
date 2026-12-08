@@ -18,7 +18,7 @@ services:
       - worker
       - --loglevel=INFO
       - --pool=solo
-      - --queues=ai,maintenance,backtest
+      - --queues=celery,ai,maintenance,backtest
       - --hostname=qd-windows-worker
     stop_grace_period: 60s
 
