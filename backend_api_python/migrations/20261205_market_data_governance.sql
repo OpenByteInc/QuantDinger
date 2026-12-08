@@ -29,8 +29,34 @@ CREATE TRIGGER trg_universe_equity_asset BEFORE INSERT OR UPDATE OF market,symbo
 DROP TRIGGER IF EXISTS trg_fundamental_equity_asset ON qd_fundamental_snapshots;
 CREATE TRIGGER trg_fundamental_equity_asset BEFORE INSERT OR UPDATE OF market,symbol ON qd_fundamental_snapshots
  FOR EACH ROW EXECUTE FUNCTION qd_link_equity_asset();
-UPDATE qd_universe_members SET asset_id=qd_equity_asset(market,symbol) WHERE asset_id IS NULL;
-UPDATE qd_fundamental_snapshots SET asset_id=qd_equity_asset(market,symbol) WHERE asset_id IS NULL;
+-- Resolve all unique identities in set-based joins. Calling qd_equity_asset
+-- once per row caused quadratic work on the free PostgreSQL instance.
+WITH unique_assets AS (
+ SELECT market, qd_equity_symbol(market,symbol) AS normalized_symbol, MIN(id) AS asset_id
+ FROM qd_market_assets
+ WHERE market IN ('USStock','HKStock','CNStock')
+ GROUP BY market, qd_equity_symbol(market,symbol)
+ HAVING COUNT(*)=1
+)
+UPDATE qd_universe_members m
+SET asset_id=a.asset_id
+FROM unique_assets a
+WHERE m.asset_id IS NULL
+ AND m.market=a.market
+ AND qd_equity_symbol(m.market,m.symbol)=a.normalized_symbol;
+WITH unique_assets AS (
+ SELECT market, qd_equity_symbol(market,symbol) AS normalized_symbol, MIN(id) AS asset_id
+ FROM qd_market_assets
+ WHERE market IN ('USStock','HKStock','CNStock')
+ GROUP BY market, qd_equity_symbol(market,symbol)
+ HAVING COUNT(*)=1
+)
+UPDATE qd_fundamental_snapshots f
+SET asset_id=a.asset_id
+FROM unique_assets a
+WHERE f.asset_id IS NULL
+ AND f.market=a.market
+ AND qd_equity_symbol(f.market,f.symbol)=a.normalized_symbol;
 
 CREATE TABLE IF NOT EXISTS qd_asset_name_observations (
  asset_id bigint NOT NULL REFERENCES qd_market_assets(id), source text NOT NULL,
@@ -96,10 +122,30 @@ CREATE INDEX IF NOT EXISTS idx_fundamental_revision_sequence ON qd_fundamental_r
 CREATE OR REPLACE FUNCTION qd_reconcile_equity_identity() RETURNS void LANGUAGE plpgsql AS $$
 BEGIN
  IF NOT pg_try_advisory_xact_lock(61920261205) THEN RETURN; END IF;
- UPDATE qd_universe_members SET asset_id=qd_equity_asset(market,symbol)
- WHERE asset_id IS NULL AND market IN ('USStock','HKStock','CNStock');
- UPDATE qd_fundamental_snapshots SET asset_id=qd_equity_asset(market,symbol)
- WHERE asset_id IS NULL AND market IN ('USStock','HKStock','CNStock');
+ WITH unique_assets AS (
+  SELECT market, qd_equity_symbol(market,symbol) AS normalized_symbol, MIN(id) AS asset_id
+  FROM qd_market_assets
+  WHERE market IN ('USStock','HKStock','CNStock')
+  GROUP BY market, qd_equity_symbol(market,symbol)
+  HAVING COUNT(*)=1
+ )
+ UPDATE qd_universe_members m
+ SET asset_id=a.asset_id
+ FROM unique_assets a
+ WHERE m.asset_id IS NULL AND m.market=a.market
+  AND qd_equity_symbol(m.market,m.symbol)=a.normalized_symbol;
+ WITH unique_assets AS (
+  SELECT market, qd_equity_symbol(market,symbol) AS normalized_symbol, MIN(id) AS asset_id
+  FROM qd_market_assets
+  WHERE market IN ('USStock','HKStock','CNStock')
+  GROUP BY market, qd_equity_symbol(market,symbol)
+  HAVING COUNT(*)=1
+ )
+ UPDATE qd_fundamental_snapshots f
+ SET asset_id=a.asset_id
+ FROM unique_assets a
+ WHERE f.asset_id IS NULL AND f.market=a.market
+  AND qd_equity_symbol(f.market,f.symbol)=a.normalized_symbol;
  INSERT INTO qd_asset_name_observations(asset_id,source,name,locale)
  SELECT DISTINCT m.asset_id,'system_universe',m.name,'zh'
  FROM qd_universe_members m JOIN qd_universes u ON u.id=m.universe_id
