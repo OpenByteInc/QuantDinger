@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Any, Dict, List, Optional
 
+from app.services.live_trading.fill_accounting import PENDING_ORDER_HAS_UNPOSTED_FILL
 from app.utils.db import get_db_connection
 from app.services.strategy_lifecycle import record_pending_order_outcome
 from app.utils.logger import get_logger
@@ -39,14 +40,12 @@ class AlpacaOrderSyncPersistenceMixin:
             with get_db_connection() as db:
                 cur = db.cursor()
                 cur.execute(
-                    """
+                    f"""
                     SELECT *
                     FROM pending_orders
                     WHERE (
                             status = 'sent'
-                            OR (status IN ('filled', 'cancelled') AND COALESCE(filled, 0) >
-                                COALESCE((SELECT SUM(t.amount) FROM qd_strategy_trades t
-                                          WHERE t.pending_order_id = pending_orders.id), 0))
+                            OR (status IN ('filled', 'cancelled') AND {PENDING_ORDER_HAS_UNPOSTED_FILL})
                             OR (
                                 status IN ('filled', 'cancelled')
                                 AND COALESCE(filled, 0) > 0
@@ -84,7 +83,7 @@ class AlpacaOrderSyncPersistenceMixin:
             with get_db_connection() as db:
                 cur = db.cursor()
                 cur.execute(
-                    """
+                    f"""
                     UPDATE pending_orders
                     SET status = 'syncing',
                         dispatch_note = 'alpaca_fill_sync:syncing',
@@ -92,9 +91,7 @@ class AlpacaOrderSyncPersistenceMixin:
                     WHERE id = %s
                       AND (
                             status = 'sent'
-                            OR (status IN ('filled', 'cancelled') AND COALESCE(filled, 0) >
-                                COALESCE((SELECT SUM(t.amount) FROM qd_strategy_trades t
-                                          WHERE t.pending_order_id = pending_orders.id), 0))
+                            OR (status IN ('filled', 'cancelled') AND {PENDING_ORDER_HAS_UNPOSTED_FILL})
                             OR (
                                 status IN ('filled', 'cancelled')
                                 AND COALESCE(filled, 0) > 0

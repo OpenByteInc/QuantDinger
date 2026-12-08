@@ -89,6 +89,26 @@ def test_live_sent_sync_persists_only_incremental_partial_fill(monkeypatch):
     assert snapshots[0]["filled"] == pytest.approx(0.75)
 
 
+@pytest.mark.parametrize(("reported_filled", "has_new_fill"), [
+    (0.4, False),
+    (0.4000000000000001, False),
+    (0.40000002, True),
+])
+def test_live_reconciliation_logs_only_positive_fill_delta(monkeypatch, reported_filled, has_new_fill):
+    row = _row(filled=0.4, avg_price=100.0)
+    worker, _, persisted = _worker(monkeypatch, row, exchange_fill=(reported_filled, 100.0, "partial"))
+    logs = []
+    monkeypatch.setattr(worker_module, "append_strategy_log", lambda *args: logs.append(args))
+
+    worker._sync_one_live_sent_order(row)
+
+    assert len(persisted) == 1
+    fill_logs = [message for _, level, message in logs if level == "trade"]
+    assert bool(fill_logs) is has_new_fill
+    if has_new_fill:
+        assert float(fill_logs[0].split("filled=", 1)[1].split()[0]) > 0
+
+
 @pytest.mark.parametrize("reported_average", [210.5, 210.500001, 210.499999])
 @pytest.mark.parametrize("previous_filled", [1.0, 0.5, 1.0000000001, 0.99999998])
 def test_alpaca_filled_order_backfills_authoritative_zero_fee(monkeypatch, reported_average, previous_filled):

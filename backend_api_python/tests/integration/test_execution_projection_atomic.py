@@ -12,7 +12,9 @@ import pytest
 
 from app.services.execution_streams import processor as module
 from app.services.live_trading import records
+from app.services.live_trading.fill_accounting import posted_totals
 from app.services.live_trading.leg_context import LegContext
+from app.services.pending_order_worker import PendingOrderWorker
 from app.services.pending_orders import fill_records
 from app.utils import db_postgres as pg
 
@@ -254,6 +256,52 @@ def test_observed_fill_without_ledger_recovers_after_crash(projection):
     fill_records.persist_strategy_fill(**kwargs)
     assert float(query("SELECT size FROM qd_strategy_positions")[0]["size"]) == 1
     assert len(query("SELECT * FROM qd_strategy_trades")) == 1
+
+
+def test_posted_totals_accumulate_fractional_quantity_and_notional(projection):
+    _, _, _, query = projection
+    query("""INSERT INTO qd_strategy_trades (pending_order_id, amount, price, fee_status)
+        VALUES (1, 0.1, 101, 'actual_zero'), (1, 0.2, 103, 'actual_zero')""")
+
+    assert posted_totals("pending_order_id", 1) == {
+        "quantity": 0.3, "average": 102.33333333333333, "fees": {}, "quote": 0.0,
+    }
+
+
+@pytest.mark.parametrize(("exchange_id", "worker_path"), [("binance", "live"), ("alpaca", "alpaca")])
+@pytest.mark.parametrize(("status", "filled", "posted", "fee_status", "eligible"), [
+    ("filled", "0.4", "0.399999999999999960", "actual", False),
+    ("filled", "10000.00000001", "10000", "actual", False),
+    ("filled", "10000.00000002", "10000", "actual", True),
+    ("cancelled", "0.41", "0.4", "actual", True),
+    ("filled", "0.4", None, "actual", True),
+    ("filled", "0.4", "0.4", "pending", True),
+])
+def test_terminal_fill_reconciliation_uses_ledger_quantity_tolerance(
+    projection, exchange_id, worker_path, status, filled, posted, fee_status, eligible,
+):
+    _, _, _, query = projection
+    query("""UPDATE pending_orders SET exchange_id=%s, exchange_order_id='test-order',
+        status=%s, filled=%s, avg_price=100, updated_at=NOW() - INTERVAL '1 day' WHERE id=1""",
+        (exchange_id, status, filled))
+    if posted is not None:
+        # Preserve historical rounding drift in the isolated test schema.
+        query("ALTER TABLE qd_strategy_trades ALTER COLUMN amount TYPE numeric")
+        query("""INSERT INTO qd_strategy_trades (pending_order_id, amount, price, fee_status)
+            VALUES (1, %s, 100, %s)""", (posted, fee_status))
+    worker = object.__new__(PendingOrderWorker)
+    worker._stale_processing_sec = 0
+    worker._fee_sync_retry_sec = 60
+    fetch = getattr(worker, f"_fetch_{worker_path}_sent_orders")
+    claim = getattr(worker, f"_claim_{worker_path}_sent_order")
+
+    assert [row["id"] for row in fetch()] == ([1] if eligible else [])
+    claimed = claim(1)
+    if eligible:
+        assert claimed["status"] == "syncing"
+    else:
+        assert claimed is None
+    assert claim(1) is None
 
 
 def test_late_cumulative_fee_and_rebate_do_not_add_quantity(projection):

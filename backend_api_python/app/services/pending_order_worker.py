@@ -35,6 +35,7 @@ from app.services.live_trading.executors import (
     MarketOrderExecutor,
     RestingLimitExecutor,
 )
+from app.services.live_trading.fill_accounting import PENDING_ORDER_HAS_UNPOSTED_FILL
 from app.services.live_trading.leg_context import credential_id_from_exchange_config
 from app.services.live_trading.position_query import resolve_reduce_only_quantity
 from app.services.live_trading.position_ownership import supports_position_coexistence
@@ -690,7 +691,7 @@ class PendingOrderWorker(
                     )
                     db.commit()
                 cur.execute(
-                    """
+                    f"""
                     SELECT pending_orders.*,
                            EXISTS (
                                SELECT 1
@@ -703,8 +704,7 @@ class PendingOrderWorker(
                             (status = 'sent' AND (COALESCE(dispatch_note, '') <> 'live_fill_sync:retry_error'
                              OR updated_at < NOW() - (%s * INTERVAL '1 second')))
                             OR (
-                                status IN ('filled', 'cancelled') AND COALESCE(filled, 0) >
-                                (SELECT COALESCE(SUM(t.amount), 0) FROM qd_strategy_trades t WHERE t.pending_order_id = pending_orders.id)
+                                status IN ('filled', 'cancelled') AND {PENDING_ORDER_HAS_UNPOSTED_FILL}
                             )
                             OR (
                                 status = 'filled'
@@ -748,7 +748,7 @@ class PendingOrderWorker(
         with get_db_connection() as db:
             cur = db.cursor()
             cur.execute(
-                """
+                f"""
                 UPDATE pending_orders
                 SET status = 'syncing',
                     dispatch_note = 'live_fill_sync:syncing',
@@ -758,8 +758,7 @@ class PendingOrderWorker(
                         (status = 'sent' AND (COALESCE(dispatch_note, '') <> 'live_fill_sync:retry_error'
                          OR updated_at < NOW() - (%s * INTERVAL '1 second')))
                         OR (
-                            status IN ('filled', 'cancelled') AND COALESCE(filled, 0) >
-                            (SELECT COALESCE(SUM(t.amount), 0) FROM qd_strategy_trades t WHERE t.pending_order_id = pending_orders.id)
+                            status IN ('filled', 'cancelled') AND {PENDING_ORDER_HAS_UNPOSTED_FILL}
                         )
                         OR (
                             status = 'filled'
@@ -1001,11 +1000,12 @@ class PendingOrderWorker(
                     "native_protection": protection_result,
                 },
             )
-            append_strategy_log(
-                strategy_id,
-                "trade",
-                f"Exchange fill synced: {signal_type} {symbol} filled={delta:.6f} @ {delta_avg:.6f}",
-            )
+            if delta > 0:
+                append_strategy_log(
+                    strategy_id,
+                    "trade",
+                    f"Exchange fill synced: {signal_type} {symbol} filled={delta:.12g} @ {delta_avg:.12g}",
+                )
 
         if delta > ALPACA_FILL_DELTA_EPSILON and cumulative_avg <= 0:
             exchange_status = "fill_price_missing"
