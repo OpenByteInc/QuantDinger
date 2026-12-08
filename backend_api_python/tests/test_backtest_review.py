@@ -58,6 +58,26 @@ def test_frozen_pair_and_receipt_are_saved(setup):
     assert len(saved['conversation'][-1]['context']['runs']) == 2
 
 
+@pytest.mark.parametrize(('text', 'expected_status'), [
+    ('The observed drawdown is measured. Overfitting is still a hypothesis.', 'ok'),
+    ('{"answer": "truncated structured response', 'unavailable'),
+])
+def test_read_only_review_can_use_plain_prose_without_proposals(setup, monkeypatch, text, expected_status):
+    service, _, _, _, _ = setup
+    from app.services.llm import LLMService
+
+    model = SimpleNamespace(provider='test', get_default_model=lambda _: 'selected-model',
+                            call_llm_api=lambda *args, **kwargs: text)
+    model.safe_call_llm = LLMService.safe_call_llm.__get__(model)
+    monkeypatch.setattr(review, 'LLMService', lambda: model)
+
+    turn = service.review(user_id=7, run_id=1, message='Summarize existing evidence.')['conversation'][-1]
+
+    assert turn['status'] == expected_status
+    assert turn['content'] == (text if expected_status == 'ok' else '')
+    assert turn['experiments'] == []
+
+
 @pytest.mark.parametrize('owner,current,comparison', [(8, 1, 0), (7, 99, 0), (7, 1, 99)])
 def test_ownership_for_both_runs_precedes_inference(setup, owner, current, comparison):
     service, calls, sql, _, _ = setup
@@ -162,13 +182,13 @@ def test_large_universe_passes_real_meter_admission_without_charging(setup, monk
              'max_output': 4096, 'rates': {key: '1' for key in meter.RATE_KEYS}}
     monkeypatch.setattr(meter, 'runtime_catalog', lambda: {'max_attempts': 8, 'revision': 1,
         'run_budget': '1000', 'channels': [{'id': 'test', 'base_url': 'https://example.com', 'enabled': True, 'models': [model]}]})
-    reservations = []
-    monkeypatch.setattr(meter, 'reserve', lambda *args: reservations.append(args) or {'id': 'fixture'})
+    attempts = []
+    monkeypatch.setattr(meter, 'start_attempt', lambda *args: attempts.append(args) or {'id': 'fixture'})
     arguments = {'base_url': 'https://example.com', 'model': 'selected-model', 'messages': [
         {'role': 'system', 'content': calls[0]['system_prompt']}, {'role': 'user', 'content': calls[0]['user_prompt']}]}
     with meter.billing_actor(7, 'test'):
         assert meter.begin(SimpleNamespace(get_max_tokens=lambda: 4096), arguments, 'openai') == {'id': 'fixture'}
-    assert len(reservations) == 1
+    assert len(attempts) == 1
 
 
 def test_pair_budget_keeps_metrics_extremes_and_truthful_coverage():
@@ -341,3 +361,16 @@ def test_model_cannot_loop_retrieval(setup, monkeypatch):
     answer = service.review(user_id=7, run_id=1, message='Investigate')['conversation'][-1]
     assert len(calls) == 2
     assert answer['status'] == 'unavailable'
+
+
+def test_agent_final_review_keeps_answer_without_retrieving_new_evidence(setup, monkeypatch):
+    service, calls, _, _, _ = setup
+    monkeypatch.setattr(review, 'used_agent_wrap_up', lambda: True)
+    monkeypatch.setattr(review, 'LLMService', lambda: SimpleNamespace(provider='test', get_default_model=lambda _: 'model',
+        safe_call_llm=lambda **kwargs: calls.append(kwargs) or {
+            'answer': 'Current evidence is limited.',
+            'evidence_requests': [{'run_id': 1, 'group': 'closedTrades'}],
+        }))
+    answer = service.review(user_id=7, run_id=1, message='Summarize')['conversation'][-1]
+    assert len(calls) == 1
+    assert answer['status'] == 'ok' and answer['content'] == 'Current evidence is limited.'

@@ -1,5 +1,9 @@
 import base64
+from collections import defaultdict
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
+from threading import Event
+from time import time
 from types import SimpleNamespace
 
 import pytest
@@ -10,6 +14,7 @@ from cryptography.hazmat.primitives.asymmetric import padding, rsa
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from app.services.openapi_brokers.forthright import ForthrightClient, ForthrightConfig
+from app.services.openapi_brokers import forthright
 from app.services.openapi_brokers.clients import BrokerApiError
 from app.services.broker_market_policy import validate_strategy_config
 
@@ -26,6 +31,40 @@ def config():
 def client(config, monkeypatch):
     monkeypatch.setattr('app.services.market.hk_board_lots.board_lot_rule', lambda symbol: {"lot_size": 100})
     return ForthrightClient(config)
+
+
+def test_request_pacing_is_shared_per_app_without_blocking_other_apps(config, monkeypatch):
+    first = ForthrightClient(config)
+    same_app = ForthrightClient(replace(config, account_id="other-test-account"))
+    other_app = ForthrightClient(replace(config, app_id="OPA_other"))
+    sleeping = Event()
+    resume = Event()
+
+    def wait_for_slot(delay):
+        assert delay == pytest.approx(1.05)
+        sleeping.set()
+        assert resume.wait(5)
+
+    def post(*args, **kwargs):
+        return SimpleNamespace(ok=True, json=lambda: {"status": 0, "data": []})
+
+    monkeypatch.setattr(forthright, "_request_pacers", defaultdict(forthright._RequestPacer))
+    monkeypatch.setattr(forthright, "time", SimpleNamespace(
+        monotonic=lambda: 10.0, sleep=wait_for_slot, time=time,
+    ))
+    for api in (first, same_app, other_app):
+        monkeypatch.setattr(api.session, "post", post)
+
+    assert first.get_positions() == []
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        paced = executor.submit(same_app.get_positions)
+        try:
+            assert sleeping.wait(2)
+            assert executor.submit(other_app.get_positions).result(2) == []
+            assert not paced.done()
+        finally:
+            resume.set()
+        assert paced.result(2) == []
 
 
 @pytest.mark.parametrize('exchange,quantity,cost,price,expected', [

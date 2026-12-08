@@ -1,5 +1,7 @@
 """Regression tests for bounded Copilot memory and research orchestration."""
 
+import json
+
 from app.routes import ai_chat
 from app.routes.ai_chat import (
     _build_comparison_snapshots,
@@ -19,6 +21,28 @@ from app.services.ai_copilot_context import (
     select_relevant_memories,
 )
 from app.services.ai_copilot_store import get_report_message
+
+
+def test_recorded_quote_source_stays_with_its_assistant_turn():
+    snapshot = {
+        "market": "Crypto",
+        "symbol": "BTC/USDT",
+        "generated_at_utc": "2026-12-08T06:00:00+00:00",
+        "price": {"last": 47691.4, "source": "ticker"},
+    }
+    action = ai_chat._agent_usage_action({}, {"market_snapshot": snapshot}, "en-US")
+    history = [
+        {"role": "user", "content": "Price?", "actions_json": json.dumps([action])},
+        {"role": "assistant", "content": "BTC/USDT was 47691.4.", "actions_json": json.dumps([action])},
+    ]
+    messages = _build_llm_messages(history, "Which tool did you use?", [], {}, "en-US", "general", json_response=False)
+
+    assert "market_data.lookup" not in messages[1]["content"]
+    assert '"tool":"market_data.lookup"' in messages[2]["content"]
+    assert '"source":"ticker"' in messages[2]["content"]
+    assert '"snapshot_at_utc":"2026-12-08T06:00:00+00:00"' in messages[2]["content"]
+    assert "cite the exact tool ID" in messages[0]["content"]
+    assert "BTC/USDT prices are in USDT" in messages[0]["content"]
 
 
 class _RecordingCursor:

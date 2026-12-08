@@ -93,11 +93,109 @@ def test_supporting_gateway_keeps_requested_json_mode(monkeypatch, gateway, json
     assert ("response_format" in calls[0]["json_payload"]) is json_mode
 
 
+def test_agent_wrap_up_does_not_retry_unsupported_response_format(monkeypatch, gateway):
+    replies = [response(400, {"error": {"param": "response_format", "code": "unsupported_parameter"}})]
+    calls = transport(monkeypatch, gateway, replies)
+    monkeypatch.setattr(llm, 'is_agent_wrap_up_call', lambda: True)
+    with pytest.raises(LLMAPIError):
+        gateway.call_llm_api([], use_fallback=False, try_alternative_providers=False)
+    assert len(calls) == 1
+
+
+@pytest.mark.parametrize('base_url, model, limit, json_mode, temperature', [
+    ('https://api.openai.com/v1', 'o3', 'max_completion_tokens', True, None),
+    ('https://api.openai.com/v1', 'gpt-4o-mini', 'max_completion_tokens', True, 0.7),
+    ('https://openrouter.ai/api/v1', 'google/gemini', 'max_completion_tokens', True, 0.7),
+    ('https://api.minimax.io/v1', 'MiniMax-M3.1-Flash', 'max_completion_tokens', False, None),
+    ('https://api.deepseek.com/v1', 'deepseek-flash', 'max_tokens', True, 0.7),
+    ('https://api.x.ai/v1', 'grok-4.7', 'max_tokens', True, 0.7),
+    ('https://api.atlascloud.ai/v1', 'openai/gpt-6-sol', 'max_tokens', False, 1),
+    ('https://api.atlascloud.ai/v1', 'deepseek-ai/deepseek-v3.2', 'max_tokens', False, 0.7),
+    ('https://gateway.example/v1', 'openai/gpt-6-sol', 'max_tokens', True, 0.7),
+    ('http://127.0.0.1:11434/v1', 'qwen:latest', 'max_tokens', True, 0.7),
+])
+def test_provider_chat_and_stream_send_documented_options(monkeypatch, gateway, base_url, model, limit, json_mode, temperature):
+    stream = response()
+    stream.iter_lines = lambda **kwargs: [b'data: [DONE]']
+    stream.close = lambda: None
+    calls = transport(monkeypatch, gateway, [response(), stream])
+    assert gateway._call_openai_compatible([], model, 0.7, '', base_url, 10) == '{"ok": true}'
+    assert list(gateway._stream_openai_compatible([], model, 0.7, '', base_url, 10)) == []
+    chat, streaming = (call['json_payload'] for call in calls)
+    assert chat[limit] == streaming[limit] == 1000
+    assert chat.get('temperature') == streaming.get('temperature') == temperature
+    assert ('response_format' in chat) == json_mode
+    assert 'response_format' not in streaming
+    assert streaming['stream_options'] == {'include_usage': True}
+    if model.startswith('MiniMax-'):
+        assert chat['reasoning_split'] is streaming['reasoning_split'] is True
+
+
+@pytest.mark.parametrize('provider', [llm.LLMProvider.OPENAI, llm.LLMProvider.OPENROUTER, llm.LLMProvider.GROK])
+def test_structured_requests_retry_explicit_unsupported_format_on_same_provider(monkeypatch, gateway, provider):
+    rejected = response(400, {'error': {'param': 'response_format', 'code': 'unsupported_parameter'}})
+    rejected.close = lambda: None
+    calls = transport(monkeypatch, gateway, [rejected, response()])
+    gateway.call_llm_api([], model='test-model', provider=provider, use_fallback=False)
+    assert len(calls) == 2
+    assert calls[0]['json_payload'].pop('response_format') == {'type': 'json_object'}
+    assert calls[0] == calls[1]
+
+
+def test_minimax_success_status_with_business_error_is_not_a_valid_answer(monkeypatch, gateway):
+    calls = transport(monkeypatch, gateway, [response(200, {'base_resp': {'status_code': 1004}})])
+    with pytest.raises(LLMAPIError) as caught:
+        gateway._call_openai_compatible([], 'MiniMax-M3.1-Flash', 0.7, 'key', 'https://api.minimax.io/v1', 10)
+    assert caught.value.error_type == 'authentication'
+    assert caught.value.retryable is False
+    assert len(calls) == 1
+
+
+def test_atlas_json_mode_applies_only_to_the_advertised_model(monkeypatch, gateway):
+    base_url = 'https://api.atlascloud.ai/v1'
+    flash = 'deepseek-ai/deepseek-v4-flash'
+    sol = 'openai/gpt-5.6-sol'
+    monkeypatch.setattr(llm, 'selected_channel', lambda: {
+        'provider': 'atlascloud', 'base_url': base_url,
+        'models': [{'id': flash, 'json_mode': True}, {'id': sol}],
+    })
+    monkeypatch.setattr(gateway, 'get_base_url', lambda provider=None: base_url)
+    calls = transport(monkeypatch, gateway, [response(), response(), response()])
+    gateway.call_llm_api([], model=flash, provider=llm.LLMProvider.ATLASCLOUD)
+    gateway.call_llm_api([], model=sol, provider=llm.LLMProvider.ATLASCLOUD)
+    gateway.call_llm_api([], model=flash, provider=llm.LLMProvider.ATLASCLOUD, use_json_mode=False)
+    assert calls[0]['json_payload']['response_format'] == {'type': 'json_object'}
+    assert all('response_format' not in call['json_payload'] for call in calls[1:])
+
+
+@pytest.mark.parametrize('has_usage', [False, True])
+def test_atlas_format_rejection_is_only_retried_without_usage(monkeypatch, gateway, has_usage):
+    base_url = 'https://api.atlascloud.ai/v1'
+    model = 'deepseek-ai/deepseek-v4-flash'
+    monkeypatch.setattr(llm, 'selected_channel', lambda: {
+        'provider': 'atlascloud', 'base_url': base_url, 'models': [{'id': model, 'json_mode': True}],
+    })
+    monkeypatch.setattr(gateway, 'get_base_url', lambda provider=None: base_url)
+    payload = {'error': {'param': 'response_format', 'code': 'unsupported_parameter'}}
+    if has_usage:
+        payload['usage'] = {'total_tokens': 10}
+    calls = transport(monkeypatch, gateway, [response(400, payload), response()])
+    if has_usage:
+        with pytest.raises(LLMAPIError):
+            gateway.call_llm_api([], model=model, provider=llm.LLMProvider.ATLASCLOUD)
+        assert len(calls) == 1
+    else:
+        gateway.call_llm_api([], model=model, provider=llm.LLMProvider.ATLASCLOUD)
+        assert len(calls) == 2
+        assert 'response_format' not in calls[1]['json_payload']
+
+
 @pytest.mark.parametrize("status, payload", [
     (400, {"error": {"param": "temperature", "code": "unsupported_parameter"}}),
     (400, {"error": {"param": "response_format", "message": "JSON must appear in messages"}}),
     (400, {"error": {"message": "Invalid model"}}),
     (400, {"error": {"message": "The response_format value must be an object"}}),
+    (400, {"error": {"param": "response_format", "code": "unsupported_parameter"}, "choices": [{"index": 0}]}),
     (401, {"error": {"param": "response_format", "code": "unsupported_parameter"}}),
     (429, {"error": {"param": "response_format", "code": "unsupported_parameter"}}),
     (500, {"error": {"param": "response_format", "code": "unsupported_parameter"}}),

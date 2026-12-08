@@ -5,12 +5,12 @@ logger = get_logger(__name__)
 
 
 class PendingOrderLoops:
-    def _run_loop(self) -> None:
+    def _run_loop(self, live: bool) -> None:
         while not self._stop_event.is_set():
             try:
-                self._tick()
+                self._tick(live=live)
             except Exception as e:
-                logger.warning(f"PendingOrderWorker tick error: {e}")
+                logger.warning("PendingOrderWorker tick error: live=%s error=%s", live, e)
             self._stop_event.wait(self.poll_interval_sec)
 
     def _run_sync_loop(self) -> None:
@@ -35,10 +35,10 @@ class PendingOrderLoops:
                 logger.warning("Order batch reconciliation failed", exc_info=True)
             self._stop_event.wait(self.poll_interval_sec)
 
-    def _tick(self) -> None:
+    def _tick(self, *, live: bool) -> None:
         if self.lease_guard and not self.lease_guard():
             return
-        orders = self._fetch_pending_orders(limit=self.batch_size)
+        orders = self._fetch_pending_orders(limit=self.batch_size, live=live)
         if not orders:
             return
 

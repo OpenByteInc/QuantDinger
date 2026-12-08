@@ -11,7 +11,7 @@ def rejects_response_format(response) -> bool:
         payload = response.json()
     except (ValueError, TypeError):
         return False
-    if not isinstance(payload, dict):
+    if not isinstance(payload, dict) or payload.get("usage") or payload.get("choices"):
         return False
     error = payload.get("error", payload)
     if not isinstance(error, dict):

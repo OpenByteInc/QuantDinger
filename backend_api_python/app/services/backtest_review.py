@@ -7,7 +7,7 @@ import re
 from datetime import datetime, timezone
 
 from app.services.llm import LLMService
-from app.services.ai_token_meter import current_receipt
+from app.services.ai_token_meter import current_receipt, used_agent_wrap_up
 from app.services.ai_token_pricing import MeteringError
 from app.services.strategy_review_evidence import source_context
 from app.services.strategy_v2.storage import StrategyBacktestRepository
@@ -48,6 +48,8 @@ holdingSnapshots, rebalanceRecords, protectionEvents, liquidationEvents, logs.
 Request at most 3 pages (40 rows each). Only saved data is available, not unseen candle paths.
 After receiving evidence_results, answer without another retrieval request.
 Return JSON: {"answer":"Markdown answer", "experiments":[]}.
+If the channel cannot return structured output, give the read-only Markdown answer directly.
+Use JSON for evidence requests or experiment proposals.
 For adjustment questions you may propose up to 2 parameter experiments:
 {"title":"short title","hypothesis":"evidence-based reason","changes":{"declared_parameter":123},
 "validation":"what should improve and what could worsen"}. Use supplied parameter_domains only,
@@ -417,14 +419,16 @@ class BacktestReviewService:
             locale = language if re.fullmatch(r'[a-zA-Z-]{2,20}', language) else 'en-US'
             response = llm.safe_call_llm(system_prompt=SYSTEM_PROMPT + '\nAnswer in locale ' + locale + '.',
                                          user_prompt=prompt,
-                                         default_structure={}, model=model, provider=llm.provider)
-            if isinstance(response, dict) and response.get('evidence_requests'):
+                                         default_structure={}, model=model, provider=llm.provider,
+                                         allow_plain_answer=True)
+            if isinstance(response, dict) and response.get('evidence_requests') and not used_agent_wrap_up():
                 retrieved = retrieve_evidence([item for item in (run, other) if item], response['evidence_requests'])
                 followup = prompt[:-1] + ',"evidence_results":' + encode(retrieved) + '}'
                 if len(followup.encode()) > 150000:
                     raise ValueError('backtestChat.contextTooLarge')
                 response = llm.safe_call_llm(system_prompt=SYSTEM_PROMPT + '\nAnswer in locale ' + locale + '.',
-                                             user_prompt=followup, default_structure={}, model=model, provider=llm.provider)
+                                             user_prompt=followup, default_structure={}, model=model, provider=llm.provider,
+                                             allow_plain_answer=True)
             if isinstance(response, dict) and isinstance(response.get('answer'), str) and response['answer'].strip():
                 answer, status = response['answer'].strip()[:16000], 'ok'
                 proposals = experiments(response.get('experiments'), code, run.get('params') or {})

@@ -5,6 +5,8 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from decimal import Decimal
 from pathlib import Path
+from threading import Barrier
+from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
@@ -14,6 +16,7 @@ from psycopg2.extras import RealDictCursor
 
 from app.services import ai_token_meter as meter, ai_token_catalog as catalog, ai_token_admin as statements
 from app.services import ai_credit_statement as credit_statements
+from app.services import ai_copilot_store as copilot_store
 from app.services.ai_token_pricing import MeteringError
 from app.utils.db_postgres import PostgresCursor
 
@@ -75,9 +78,52 @@ def pg(monkeypatch):
         admin.close()
 
 
-def hold(key='one', ordinal=1, amount='10', uid=1, mode='enforced', rates=None):
-    return meter.reserve({'user_id': uid, 'key': key, 'feature': 'test', 'ordinal': ordinal}, mode, '50',
-                         'test-channel', 'test-model', {'rates': rates or dict(input='100',output='400',cache_read='10',cache_write='100')}, Decimal(amount))
+TEST_RATES = dict(input='100', output='400', cache_read='10', cache_write='100')
+
+
+def start(key='one', ordinal=1, uid=1, budget='50', rates=None, *, feature='test', routing_attempt_ids=()):
+    who = {'user_id': uid, 'key': key, 'feature': feature, 'ordinal': ordinal,
+           'routing_attempt_ids': routing_attempt_ids}
+    return meter.start_attempt(who, budget, 'test-channel', 'test-model', {'rates': rates or TEST_RATES})
+
+
+def hold(key='one', ordinal=1, amount='10', uid=1, rates=None):
+    # Seed a pre-upgrade reservation to exercise settlement of old ledger rows.
+    with meter.get_db_connection() as db:
+        cur = db.cursor()
+        cur.execute('''INSERT INTO qd_ai_meter_runs(id,user_id,request_key,feature,mode,budget,held)
+                       VALUES (?, ?, ?, 'test', 'enforced', 50, ?)
+                       ON CONFLICT (user_id,request_key) DO UPDATE SET held=qd_ai_meter_runs.held+EXCLUDED.held
+                       RETURNING id''', (str(uuid4()), uid, key, amount))
+        run_id = cur.fetchone()['id']
+        attempt_id = str(uuid4())
+        snapshot = {'rates': rates or TEST_RATES}
+        cur.execute('''INSERT INTO qd_ai_meter_attempts(id,run_id,ordinal,channel,model,price_snapshot,reserved)
+                       VALUES (?, ?, ?, 'test-channel', 'test-model', ?::jsonb, ?)''',
+                    (attempt_id, run_id, ordinal, json.dumps(snapshot), amount))
+        if Decimal(amount):
+            cur.execute('UPDATE qd_users SET credits=credits-? WHERE id=? RETURNING credits', (amount, uid))
+            meter.ledger(cur, uid, 'ai_hold', -Decimal(amount), cur.fetchone()['credits'], attempt_id, 'AI token reservation')
+        db.commit()
+    return {'id': attempt_id, 'snapshot': snapshot, 'usage': None}
+
+
+def test_concurrent_first_copilot_sessions_initialize_schema_once(pg):
+    ready = Barrier(4, timeout=10)
+
+    def create_session(index):
+        with meter.get_db_connection() as db:
+            cur = db.cursor()
+            ready.wait()
+            copilot_store.ensure_tables(cur)
+            session_id = copilot_store.create_session(cur, 1, f'Test {index}', {})
+            db.commit()
+            return session_id
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        sessions = list(pool.map(create_session, range(4)))
+    assert len(set(sessions)) == 4
+    assert pg('SELECT count(*) AS sessions FROM qd_ai_copilot_sessions')[0]['sessions'] == 4
 
 
 def usage(attempt, count=1000):
@@ -186,12 +232,13 @@ def test_atomic_hold_settle_and_duplicate(pg):
     assert pg('SELECT credits FROM qd_users WHERE id=1')[0]['credits'] == Decimal('99.9')
     assert pg('SELECT SUM(amount) AS total FROM qd_credits_log')[0]['total'] == Decimal('-.1')
     with pytest.raises(MeteringError, match='duplicate'):
-        hold()
+        start()
     assert len(pg('SELECT * FROM qd_ai_meter_attempts')) == 1
 
 
-def test_unknown_usage_recovery_and_late_completion(pg):
-    a = hold()
+@pytest.mark.parametrize('start_call', [hold, start])
+def test_unknown_usage_recovery_and_late_completion(pg, start_call):
+    a = start_call()
     meter.settle(a, True)
     assert pg('SELECT state FROM qd_ai_meter_attempts')[0]['state'] == 'unknown'
     assert meter.release_stale_holds() == 0
@@ -232,12 +279,12 @@ def test_unexpected_cache_usage_is_not_silently_free_and_hold_is_recoverable(pg)
 
 def test_parallel_same_request_claimed_once(pg):
     def submit(_):
-        try: return hold()['id']
+        try: return start()['id']
         except MeteringError: return None
     with ThreadPoolExecutor(max_workers=8) as pool:
         results = list(pool.map(submit, range(8)))
     assert sum(bool(r) for r in results) == 1
-    assert pg('SELECT credits FROM qd_users WHERE id=1')[0]['credits'] == Decimal('90')
+    assert pg('SELECT credits FROM qd_users WHERE id=1')[0]['credits'] == Decimal('100')
 
 
 def test_recovery_rechecks_freshness_under_lock(pg):
@@ -247,21 +294,116 @@ def test_recovery_rechecks_freshness_under_lock(pg):
     assert pg('SELECT state FROM qd_ai_meter_attempts')[0]['state'] == 'running'
 
 
-def test_parallel_wallet_never_overdraws(pg):
-    def submit(i):
-        try: return hold(key=str(i), amount='40')['id']
-        except MeteringError: return None
-    with ThreadPoolExecutor(max_workers=6) as pool:
-        results = list(pool.map(submit, range(6)))
-    assert sum(bool(r) for r in results) == 2
-    assert pg('SELECT credits FROM qd_users WHERE id=1')[0]['credits'] == Decimal('20')
+def test_parallel_settlement_never_overdraws_wallet(pg):
+    attempts = [start(key=str(i), budget='1000') for i in range(4)]
+    ready = Barrier(4, timeout=10)
+
+    def finish(attempt):
+        ready.wait()
+        return meter.settle(usage(attempt, 800000), True)
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        assert all(pool.map(finish, attempts))
+    charges = pg('SELECT charged FROM qd_ai_meter_attempts ORDER BY charged DESC')
+    assert [row['charged'] for row in charges] == [80, 20, 0, 0]
+    assert pg('SELECT credits FROM qd_users WHERE id=1')[0]['credits'] == 0
+    assert pg('SELECT SUM(amount) AS total FROM qd_credits_log')[0]['total'] == -100
 
 
-def test_task_budget_enforced_before_upstream(pg):
-    hold(ordinal=1, amount='30')
-    with pytest.raises(MeteringError, match='budget'):
-        hold(ordinal=2, amount='30')
-    assert pg('SELECT credits FROM qd_users WHERE id=1')[0]['credits'] == Decimal('70')
+def test_small_balance_can_start_and_only_pays_available_credits(pg, monkeypatch):
+    pg('UPDATE qd_users SET credits=150 WHERE id=1')
+    base_url = 'https://relay.example/v1'
+    rates = {**TEST_RATES, 'output': '20000'}
+    monkeypatch.setattr(meter, 'runtime_catalog', lambda: {
+        'revision': 1, 'run_budget': 1000, 'max_attempts': 20,
+        'channels': [{'id': 'test-channel', 'base_url': base_url, 'enabled': True, 'models': [{
+            'id': 'test-model', 'enabled': True, 'usage_verified': True, 'rates': rates,
+            'max_input': 271999, 'max_output': 131072,
+        }]}],
+    })
+    with meter.billing_actor(1, 'test'):
+        a = meter.begin(SimpleNamespace(get_max_tokens=lambda: 131072), {
+            'base_url': base_url, 'model': 'test-model', 'messages': [{'role': 'user', 'content': 'Hello'}],
+        }, 'openai')
+    assert pg('SELECT credits FROM qd_users WHERE id=1')[0]['credits'] == 150
+    assert not pg('SELECT * FROM qd_credits_log')
+    a['usage'] = dict(input=0, output=9000, cache_read=0, cache_write=0)
+    assert meter.settle(a, True)
+    assert meter.settle(a, True) is False
+    assert pg('SELECT reserved,quoted,charged FROM qd_ai_meter_attempts') == [
+        {'reserved': 0, 'quoted': 180, 'charged': 150},
+    ]
+    [entry] = credit_statements.credit_statement(1)['items']
+    assert entry['action'] == 'ai_charge'
+    assert entry['amount'] == '-150.000000' and entry['balance_after'] == '0.000000'
+    with pytest.raises(MeteringError, match='insufficient_credits'):
+        start(key='next-task', budget='1000')
+    assert start(key='free-task', budget='1000', rates=dict.fromkeys(TEST_RATES, '0'))['id']
+
+
+def test_postpaid_attempt_leaves_room_for_existing_hold_on_same_task(pg):
+    old = hold()
+    new = start(ordinal=2)
+    assert meter.settle(usage(new, 500_000), True)
+    assert meter.settle(usage(old, 110_000), True)
+    assert pg('SELECT spent,held FROM qd_ai_meter_runs')[0] == {'spent': 50, 'held': 0}
+    assert pg('SELECT credits FROM qd_users WHERE id=1')[0]['credits'] == 50
+
+
+def test_agent_gets_one_free_final_call_only_when_its_own_debit_exhausts_balance(pg):
+    active = start(key='active', feature='copilot_research', budget='1000')
+    other = start(key='other', feature='copilot_research', budget='1000')
+    assert meter.settle(usage(other), True)
+    assert meter.settle(usage(active, 1_100_000), True)
+    with pytest.raises(MeteringError, match='insufficient_credits'):
+        start(key='active', ordinal=2, feature='copilot_research')
+    with meter.agent_wrap_up():
+        for key, feature in [('other', 'copilot_research'), ('new', 'copilot_research'), ('chat', 'chat')]:
+            with pytest.raises(MeteringError, match='insufficient_credits'):
+                start(key=key, ordinal=2, feature=feature)
+        final = start(key='active', ordinal=2, feature='copilot_research')
+        assert final['snapshot']['agent_wrap_up'] is True
+        assert final['snapshot']['max_output'] == 2048
+        with pytest.raises(MeteringError, match='insufficient_credits'):
+            start(key='active', ordinal=3, feature='copilot_research')
+    pg('UPDATE qd_users SET credits=50 WHERE id=1')
+    assert meter.settle(usage(final, 20_000), True)
+    assert pg('SELECT credits FROM qd_users WHERE id=1')[0]['credits'] == 50
+    assert pg('SELECT quoted,charged FROM qd_ai_meter_attempts WHERE id=?', (final['id'],)) == [
+        {'quoted': 2, 'charged': 0},
+    ]
+    assert not pg('SELECT id FROM qd_credits_log WHERE reference_id=?', (final['id'],))
+
+
+def test_concurrent_replay_of_a_routing_receipt_grants_only_one_agent_final_call(pg):
+    routing = start(key='routing', budget='1000')
+    assert meter.settle(usage(routing, 1_100_000), True)
+    ready = Barrier(2, timeout=10)
+
+    def attempt(key):
+        ready.wait()
+        with meter.agent_wrap_up():
+            try:
+                return start(key=key, feature='copilot_research', routing_attempt_ids=(routing['id'],))
+            except MeteringError as exc:
+                assert str(exc) == 'insufficient_credits'
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        allowed = [item for item in pool.map(attempt, ('first', 'replay')) if item]
+    assert len(allowed) == 1
+    assert allowed[0]['snapshot']['agent_wrap_up'] is True
+
+
+def test_settlement_caps_task_and_blocks_further_calls_after_exhaustion(pg):
+    pg('UPDATE qd_users SET credits=2000 WHERE id=1')
+    a = start(budget='1000')
+    assert meter.settle(usage(a, 11_000_000), True)
+    assert pg('SELECT budget,spent FROM qd_ai_meter_runs')[0] == {'budget': 1000, 'spent': 1000}
+    assert pg('SELECT credits FROM qd_users WHERE id=1')[0]['credits'] == 1000
+    with pytest.raises(MeteringError, match='budget') as error:
+        start(ordinal=2, budget='1000')
+    assert error.value.details == {'remaining_credits': '0.000000'}
+    assert start(key='new-task', budget='1000')['id']
 
 
 def test_failed_attempt_not_charged_and_price_snapshot_immutable(pg):
@@ -283,10 +425,12 @@ def test_explicit_rejection_immediately_releases_without_inventing_usage(pg):
 
 
 def test_shadow_rejected_and_small_fraction_charged(pg):
-    with pytest.raises(MeteringError, match='obsolete_meter_mode'):
-        hold(mode='shadow')
+    pg('''INSERT INTO qd_ai_meter_runs (id,user_id,request_key,feature,mode,budget)
+          VALUES (?, 1, 'old-shadow', 'test', 'shadow', 50)''', (str(uuid4()),))
+    with pytest.raises(MeteringError, match='meter_mode_changed_for_request'):
+        start(key='old-shadow')
     assert not pg('SELECT * FROM qd_ai_meter_attempts')
-    a = hold()
+    a = start()
     meter.settle(usage(a, 1), True)
     row = pg('SELECT charged,quoted FROM qd_ai_meter_attempts')[0]
     assert row['charged'] == row['quoted'] == Decimal('.0001')
@@ -308,7 +452,20 @@ def test_catalog_optimistic_revision(pg):
         catalog.save_catalog(config)
 
 
-def test_optional_cache_roundtrip_and_runtime_reservation(pg, monkeypatch):
+def test_catalog_save_returns_its_own_revision_and_snapshot(pg, monkeypatch):
+    config = catalog.load_catalog()
+    config['markup'] = '2'
+    newer_config = {**config, 'revision': config['revision'] + 2, 'markup': '3'}
+    monkeypatch.setattr(catalog, 'load_catalog', lambda: newer_config)
+    saved = catalog.save_catalog(config)
+    assert saved['revision'] == config['revision'] + 1
+    assert saved['markup'] == '2'
+    [row] = pg('SELECT revision, config FROM qd_ai_meter_config')
+    assert row['revision'] == saved['revision']
+    assert row['config']['markup'] == saved['markup']
+
+
+def test_optional_cache_roundtrip_and_runtime_settlement(pg, monkeypatch):
     from types import SimpleNamespace
     config = catalog.load_catalog()
     config['channels'] = [dict(id='test', provider='custom', base_url='https://model.example/v1',
@@ -326,6 +483,7 @@ def test_optional_cache_roundtrip_and_runtime_reservation(pg, monkeypatch):
     with meter.billing_actor(1, 'test', 'optional-cache'):
         a = meter.begin(SimpleNamespace(get_max_tokens=lambda: 1000),
                         {'messages': [], 'model': 'test-model', 'base_url': 'https://model.example/v1'}, 'openai')
+    assert pg('SELECT credits FROM qd_users WHERE id=1')[0]['credits'] == 100
     meter.settle(usage(a), True)
     assert pg('SELECT state FROM qd_ai_meter_attempts')[0]['state'] == 'settled'
     assert pg('SELECT credits FROM qd_users WHERE id=1')[0]['credits'] == Decimal('99.9')

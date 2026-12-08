@@ -191,9 +191,16 @@ def test_unfamiliar_named_company_overrides_old_conversation(monkeypatch):
     assert result[0]["symbol"] == "SNOW"
 
 
-def test_malformed_model_plan_falls_back_to_registered_search():
+@pytest.mark.parametrize("plan", [
+    {"calls": {"not": "a list"}, "assessment": 123},
+    {"calls": [{"tool": "web.search", "arguments": {"domain": ["web_research"], "query": "Tesla"}}]},
+    {"calls": [{"tool": ["web.search"], "arguments": {"domain": "web_research"}}]},
+    {"assessment": [{"domain": {"name": "web_research"}, "status": "supported"}]},
+    {"assessment": [{"domain": "web_research", "status": ["supported"]}]},
+])
+def test_malformed_model_plan_falls_back_to_registered_search(plan):
     result = agent.execute_research(ENTITY, "unfamiliar research request", ["web_research"],
-        planner=lambda payload: {"calls": {"not": "a list"}, "assessment": 123},
+        planner=lambda payload: plan,
         search=lambda query: [{"title": "A real lead", "link": "https://example.com"}])
     assert result["tool_executions"][0]["tool"] == "web.search"
     assert result["coverage"][0]["status"] == "partial"

@@ -4,6 +4,8 @@ import json
 import time
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 from app.services.pending_order_worker import PendingOrderWorker
 from app.services.pending_orders import leverage_retry as leverage_retry_mod
 
@@ -54,10 +56,35 @@ def test_fetch_pending_orders_skips_leverage_retry_backoff():
             {"id": 2, "payload_json": ready_payload, "status": "pending"},
         ]
 
-        rows = worker._fetch_pending_orders(limit=10)
+        rows = worker._fetch_pending_orders(limit=10, live=True)
 
     assert len(rows) == 1
     assert rows[0]["id"] == 2
+
+
+@pytest.mark.parametrize("invalid_payload", [
+    '["not an order"]',
+    '{"leverage_retry_not_before":[1]}',
+    '{"leverage_retry_not_before":"NaN"}',
+])
+def test_invalid_retry_payload_does_not_block_other_orders(invalid_payload):
+    worker = PendingOrderWorker.__new__(PendingOrderWorker)
+    worker._stale_processing_sec = 0
+    worker._mark_failed = MagicMock()
+    worker._execute_live_order = MagicMock()
+    shared = {"status": "pending", "execution_mode": "live", "strategy_id": 11, "symbol": "BTC/USDT"}
+    invalid = {**shared, "id": 1, "payload_json": invalid_payload}
+    ready = {**shared, "id": 2, "payload_json": "{}"}
+
+    with patch("app.services.pending_order_worker.get_db_connection") as connection:
+        connection.return_value.__enter__.return_value.cursor.return_value.fetchall.return_value = [invalid, ready]
+        rows = worker._fetch_pending_orders(live=True)
+
+    assert rows == [invalid, ready]
+    with patch("app.services.pending_order_worker.load_strategy_configs", return_value={}):
+        worker._dispatch_one(invalid)
+    worker._mark_failed.assert_called_once_with(order_id=1, error="execution_contract:invalid_payload")
+    worker._execute_live_order.assert_not_called()
 
 
 def test_handle_derivatives_configuration_error_schedules_retry():

@@ -6,6 +6,7 @@ import json
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
 
+from app.services.live_trading.fill_accounting import GRID_ORDER_HAS_UNPROCESSED_FILL
 from app.utils.db import get_db_connection, get_db_transaction
 from app.utils.logger import get_logger
 
@@ -124,9 +125,9 @@ class GridRestingOrderRepository:
         """Rotate unresolved orders first, including terminal fills awaiting posting."""
         with get_db_connection() as db:
             cur = db.cursor()
-            cur.execute("""SELECT * FROM qd_grid_resting_orders
+            cur.execute(f"""SELECT * FROM qd_grid_resting_orders
                 WHERE strategy_id = %s AND (status = ANY(%s)
-                    OR processed_fill_qty + 1e-12 < filled_quantity)
+                    OR {GRID_ORDER_HAS_UNPROCESSED_FILL})
                 ORDER BY COALESCE(extra->'exchange_audit'->>'checked_at', ''), id
                 LIMIT 500""", (int(strategy_id), list(OPEN_STATUSES)))
             rows = cur.fetchall() or []
@@ -315,11 +316,11 @@ class GridRestingOrderRepository:
             with get_db_connection() as db:
                 cur = db.cursor()
                 cur.execute(
-                    """
+                    f"""
                     SELECT * FROM qd_grid_resting_orders
                     WHERE strategy_id = %s
                       AND filled_quantity > 0
-                      AND processed_fill_qty + 1e-12 < filled_quantity
+                      AND {GRID_ORDER_HAS_UNPROCESSED_FILL}
                     ORDER BY id ASC
                     """,
                     (int(strategy_id),),
@@ -335,9 +336,9 @@ class GridRestingOrderRepository:
         """Retry terminal orders with unposted fills or unsettled fees."""
         with get_db_connection() as db:
             cur = db.cursor()
-            cur.execute("""SELECT o.* FROM qd_grid_resting_orders o
+            cur.execute(f"""SELECT o.* FROM qd_grid_resting_orders o
                 WHERE o.status IN ('filled', 'cancelled') AND o.filled_quantity > 0
-                  AND (o.processed_fill_qty + 1e-12 < o.filled_quantity OR EXISTS (
+                  AND ({GRID_ORDER_HAS_UNPROCESSED_FILL} OR EXISTS (
                     SELECT 1 FROM qd_strategy_trades t WHERE t.grid_order_id = o.id
                     AND COALESCE(t.fee_status, 'pending') = 'pending'))
                 ORDER BY o.updated_at ASC, o.id ASC LIMIT %s""", (max(1, int(limit)),))

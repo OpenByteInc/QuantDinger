@@ -36,9 +36,16 @@ class EquityQuoteNotices:
                     observed = quote_timestamp(quote.get("quote_time"))
                     age = str(int(now.timestamp() - observed)) + "s" if observed else "unknown"
                     details.append(f"{key}[source={quote.get('quote_source') or 'unknown'},age={age}]")
-                return False, ("warning", "Live price is stale; new entries and runtime exits are paused until recovery; "
-                               f"scope={'positions' if held else 'execution'}, unavailable={len(missing)}/{len(required)}, "
-                               f"max_age={int(equity_quote_max_age_seconds())}s; " + ", ".join(details))
+                impact = []
+                if held:
+                    impact.append("portfolio_risk=waiting_for_quotes")
+                if daily:
+                    impact.append("daily_signals=per_symbol")
+                summary = (f"scope={'positions' if held else 'execution'}, unavailable={len(missing)}/{len(required)}, "
+                           f"max_age={int(equity_quote_max_age_seconds())}s")
+                return False, ("warning", "; ".join([
+                    "Live price is stale", summary, *impact, ", ".join(details),
+                ]))
             return False, None
         if self.warning_at is not None:
             if self.recovered_since is None:

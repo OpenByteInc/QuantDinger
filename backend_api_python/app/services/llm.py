@@ -10,13 +10,14 @@ import os
 import requests
 from typing import Dict, Any, Optional, List
 from enum import Enum
+from urllib.parse import urlsplit
 
 from app.utils.logger import get_logger
 from app.config import APIKeys
 from app.utils.config_loader import load_addon_config
 from app.utils.redaction import redact_secrets
 from app.services.llm_response_format import rejects_response_format
-from app.services.ai_token_meter import metered, capture_usage, output_limit
+from app.services.ai_token_meter import metered, capture_usage, is_agent_wrap_up_call, output_limit
 from app.services.ai_token_catalog import selected_channel, channel_key
 from app.services.ai_model_selection import requested_model
 from app.services.ai_reasoning import request_reasoning_payload
@@ -138,18 +139,18 @@ PROVIDER_CONFIGS = {
     },
     LLMProvider.GOOGLE: {
         "base_url": "https://generativelanguage.googleapis.com/v1beta",
-        "default_model": "gemini-1.5-flash",
-        "fallback_model": "gemini-1.5-flash",
+        "default_model": "gemini-3.5-flash-lite",
+        "fallback_model": "gemini-3.5-flash-lite",
     },
     LLMProvider.DEEPSEEK: {
         "base_url": "https://api.deepseek.com/v1",
-        "default_model": "deepseek-chat",
-        "fallback_model": "deepseek-chat",
+        "default_model": "deepseek-flash",
+        "fallback_model": "deepseek-flash",
     },
     LLMProvider.GROK: {
         "base_url": "https://api.x.ai/v1",
-        "default_model": "grok-beta",
-        "fallback_model": "grok-beta",
+        "default_model": "grok-4.7",
+        "fallback_model": "grok-4.7",
     },
     LLMProvider.ATLASCLOUD: {
         "base_url": "https://api.atlascloud.ai/v1",
@@ -163,8 +164,8 @@ PROVIDER_CONFIGS = {
     },
     LLMProvider.MINIMAX: {
         "base_url": "https://api.minimax.io/v1",
-        "default_model": "MiniMax-M2.7",
-        "fallback_model": "MiniMax-M2.7-highspeed",
+        "default_model": "MiniMax-M3.1-Flash",
+        "fallback_model": "MiniMax-M3",
     },
     LLMProvider.LITELLM: {
         "base_url": "",  # LiteLLM SDK handles routing
@@ -479,7 +480,8 @@ class LLMService:
     @metered('openai')
     def _call_openai_compatible(self, messages: list, model: str, temperature: float, 
                                  api_key: str, base_url: str, timeout: int,
-                                 use_json_mode: bool = True, allow_response_format_retry: bool = False) -> str:
+                                 use_json_mode: bool = True, allow_response_format_retry: bool = False,
+                                 atlas_json_mode: bool = False) -> str:
         """Call OpenAI-compatible API (OpenAI, DeepSeek, Grok, AtlasCloud, OpenRouter)."""
         url = f"{base_url}/chat/completions"
         
@@ -492,27 +494,18 @@ class LLMService:
             headers["HTTP-Referer"] = "https://quantdinger.com"
             headers["X-Title"] = "QuantDinger Analysis"
 
-        data = {
-            "model": model,
-            "messages": messages,
-            "temperature": self._compatible_temperature(model, base_url, temperature),
-            "max_tokens": self.get_max_tokens(),
-        }
-        
-        # AtlasCloud documents the OpenAI-compatible ChatCompletion shape, but
-        # its public parameter table currently lists model/messages/temperature/
-        # max_tokens/stream/top_p and not response_format. Keep prompts JSON-
-        # oriented while avoiding a provider-side 400 from an unsupported knob.
-        if use_json_mode and "atlascloud" not in (base_url or "").lower():
+        host = urlsplit(base_url).hostname
+        data = self._compatible_payload(messages, model, temperature, base_url, host)
+        atlascloud = "atlascloud" in (base_url or "").lower()
+        if use_json_mode and host != 'api.minimax.io' and (not atlascloud or atlas_json_mode):
             data["response_format"] = {"type": "json_object"}
 
-        data.update(request_reasoning_payload(model))
         response = self._llm_post(url, headers=headers, json_payload=data, timeout=timeout)
 
-        if allow_response_format_retry and "response_format" in data and rejects_response_format(response):
-            # Retry once on the same custom gateway and model; local JSON parsing still applies.
+        if (allow_response_format_retry or atlas_json_mode) and "response_format" in data and not is_agent_wrap_up_call() and rejects_response_format(response):
+            # Retry once only after an explicit parameter rejection without usage.
             response.close()
-            logger.info("Custom LLM gateway rejected response_format; retrying without that parameter")
+            logger.info("LLM gateway rejected response_format; retrying without that parameter")
             compatible_data = {key: value for key, value in data.items() if key != "response_format"}
             response = self._llm_post(url, headers=headers, json_payload=compatible_data, timeout=timeout)
         
@@ -544,8 +537,9 @@ class LLMService:
                             'payload_sha256': hashlib.sha256(request_bytes).hexdigest(),
                             'payload_bytes': len(request_bytes),
                             'roles': [m.get('role') for m in messages],
-                            'max_tokens': data['max_tokens'], 'temperature': data['temperature'],
-                            'optional_fields': sorted(set(data) - {'model', 'messages', 'max_tokens', 'temperature'})}),
+                            'max_tokens': data.get('max_completion_tokens', data.get('max_tokens')),
+                            'temperature': data.get('temperature'),
+                            'optional_fields': sorted(set(data) - {'model', 'messages', 'max_tokens', 'max_completion_tokens', 'temperature'})}),
             )
             metadata = [f"model={model}"]
             if request_id:
@@ -580,7 +574,16 @@ class LLMService:
         
         result = response.json()
         if isinstance(result, dict):
-            capture_usage(result)
+            capture_usage(result, 'grok' if host == 'api.x.ai' else 'openai')
+        if host == 'api.minimax.io':
+            code, error_type, message = self._minimax_error(result)
+            if code:
+                raise LLMAPIError(
+                    f"MiniMax API error {code} (model={model}): {message}",
+                    status_code=502,
+                    request_id=self._provider_request_id(response),
+                    error_type=error_type,
+                )
         if isinstance(result, dict) and isinstance(result.get('choices'), list) and result['choices']:
             choice = result["choices"][0]
             finish_reason = str(choice.get("finish_reason") or "").strip().lower()
@@ -665,13 +668,23 @@ class LLMService:
             return False
         return not explicit(payload) and not LLMService._provider_generation_id(response)
 
-    @staticmethod
-    def _compatible_temperature(model, base_url, temperature):
-        # AtlasCloud GPT-6 rejects non-default sampling with a generic HTTP 400.
-        # Keep the requested model and use its accepted default in both transports.
+    def _compatible_payload(self, messages, model, temperature, base_url, host):
+        limit_key = 'max_completion_tokens' if host in {'api.openai.com', 'api.minimax.io', 'openrouter.ai'} else 'max_tokens'
+        data = {'model': model, 'messages': messages, limit_key: self.get_max_tokens()}
+        data.update(request_reasoning_payload(model))
+
+        # Native OpenAI reasoning models can reject explicit sampling options.
+        openai_reasoning = host == 'api.openai.com' and model.startswith(('gpt-5', 'gpt-6', 'o1', 'o3', 'o4'))
+        if openai_reasoning:
+            return data
+        if host == 'api.minimax.io':
+            data['reasoning_split'] = True
+            return data
+        # AtlasCloud GPT-6 requires default sampling on Chat Completions.
         if 'atlascloud' in (base_url or '').lower() and str(model).startswith('openai/gpt-6-'):
-            return 1
-        return temperature
+            temperature = 1
+        data['temperature'] = temperature
+        return data
 
     @staticmethod
     def _provider_request_id(response) -> str:
@@ -730,7 +743,7 @@ class LLMService:
         return status_code
 
     @staticmethod
-    def _minimax_stream_error(payload) -> tuple[int, str, str]:
+    def _minimax_error(payload) -> tuple[int, str, str]:
         if not isinstance(payload, dict):
             return 0, "", ""
         base_resp = payload.get("base_resp")
@@ -791,11 +804,11 @@ class LLMService:
 
     @metered('google')
     def _call_google_gemini(self, messages: list, model: str, temperature: float,
-                           api_key: str, base_url: str, timeout: int) -> str:
+                           api_key: str, base_url: str, timeout: int, *, use_json_mode: bool = True) -> str:
         """Call Google Gemini API."""
         # The key travels in a header, not the query string: request URLs end up
         # inside requests' exception messages, which are logged.
-        url = f"{base_url}/models/{model}:generateContent"
+        url = f"{base_url}/models/{model.removeprefix('models/')}:generateContent"
         
         # Convert OpenAI message format to Gemini format
         contents = []
@@ -834,9 +847,10 @@ class LLMService:
             "generationConfig": {
                 "temperature": temperature,
                 "maxOutputTokens": self.get_max_tokens(),
-                "responseMimeType": "application/json",
             }
         }
+        if use_json_mode:
+            data['generationConfig']['responseMimeType'] = 'application/json'
         
         if system_instruction:
             data["systemInstruction"] = {"parts": [{"text": system_instruction}]}
@@ -896,10 +910,10 @@ class LLMService:
                     finish_reason=finish_reason.lower(),
                     retryable=False,
                 )
-            if "content" in candidate and "parts" in candidate["content"]:
-                text = candidate["content"]["parts"][0].get("text", "")
-                if text:
-                    return text
+            parts = (candidate.get('content') or {}).get('parts') or []
+            text = ''.join(part.get('text') or '' for part in parts if not part.get('thought'))
+            if text:
+                return text
 
         prompt_feedback = result.get("promptFeedback") or {}
         block_reason = str(prompt_feedback.get("blockReason") or "").strip()
@@ -935,6 +949,9 @@ class LLMService:
             "timeout": timeout,
             "drop_params": True,
         }
+        if is_agent_wrap_up_call():
+            kwargs["num_retries"] = 0
+            kwargs["max_retries"] = 0
 
         if use_json_mode:
             kwargs["response_format"] = {"type": "json_object"}
@@ -1050,16 +1067,12 @@ class LLMService:
             headers["HTTP-Referer"] = "https://quantdinger.com"
             headers["X-Title"] = "QuantDinger Analysis"
 
-        data = {
-            "model": model,
-            "messages": messages,
-            "temperature": temperature,
-            "max_tokens": self.get_max_tokens(),
+        host = urlsplit(base_url).hostname
+        data = self._compatible_payload(messages, model, temperature, base_url, host)
+        data.update({
             "stream": True,
             "stream_options": {"include_usage": True},
-        }
-        data['temperature'] = self._compatible_temperature(model, base_url, temperature)
-        data.update(request_reasoning_payload(model))
+        })
         response = self._llm_post(url, headers=headers, json_payload=data, timeout=timeout, stream=True)
         if response.status_code >= 400:
             err_text = self._extract_provider_error(response)
@@ -1123,7 +1136,7 @@ class LLMService:
                         finish_reason="error",
                     )
 
-                minimax_code, minimax_type, minimax_message = self._minimax_stream_error(payload)
+                minimax_code, minimax_type, minimax_message = self._minimax_error(payload)
                 if minimax_code:
                     raise LLMAPIError(
                         f"MiniMax stream error {minimax_code} (model={model}): {minimax_message}",
@@ -1133,7 +1146,7 @@ class LLMService:
                         error_type=minimax_type,
                     )
 
-                capture_usage(payload)
+                capture_usage(payload, 'grok' if host == 'api.x.ai' else 'openai')
                 choices = payload.get("choices") or []
                 if not choices:
                     continue
@@ -1322,10 +1335,11 @@ class LLMService:
         """
         cfg = load_addon_config()
         # Cross-provider routing must be explicit for metered traffic.
+        channel = selected_channel()
         if requested_model():
             model = requested_model()
-            provider = LLMProvider(selected_channel()['provider'])
-        if selected_channel():
+            provider = LLMProvider(channel['provider'])
+        if channel:
             try_alternative_providers = False
             use_fallback = False
         explicit_provider_name = str(
@@ -1345,7 +1359,7 @@ class LLMService:
                 override_provider = None
 
         # Infer a provider from the model only when no provider was selected explicitly.
-        provider_is_locked = provider is not None or override_provider is not None or explicit_provider is not None or selected_channel() is not None
+        provider_is_locked = provider is not None or override_provider is not None or explicit_provider is not None or channel is not None
         if model and not provider_is_locked:
             detected_provider = self._detect_provider_from_model(model)
             if detected_provider and detected_provider != LLMProvider.OPENROUTER:
@@ -1427,13 +1441,16 @@ class LLMService:
                 elif p == LLMProvider.GOOGLE:
                     result = self._call_google_gemini(
                         messages, current_model, temperature,
-                        api_key, base_url, timeout
+                        api_key, base_url, timeout, use_json_mode=use_json_mode
                     )
                 else:
                     # OpenAI-compatible providers
                     compatible_options = {"use_json_mode": use_json_mode}
-                    if p == LLMProvider.CUSTOM and use_json_mode:
+                    if use_json_mode and p in {LLMProvider.CUSTOM, LLMProvider.OPENAI, LLMProvider.OPENROUTER, LLMProvider.GROK}:
                         compatible_options["allow_response_format_retry"] = True
+                    if use_json_mode and p == LLMProvider.ATLASCLOUD and channel and channel.get('base_url') == base_url:
+                        if any(item['id'] == current_model and item.get('json_mode') is True for item in channel.get('models', [])):
+                            compatible_options["atlas_json_mode"] = True
                     result = self._call_openai_compatible(
                         messages, current_model, temperature,
                         api_key, base_url, timeout,
@@ -1632,7 +1649,9 @@ class LLMService:
 
     def safe_call_llm(self, system_prompt: str, user_prompt: str, default_structure: Dict[str, Any], 
                       model: str = None, provider: LLMProvider = None, *,
-                      timeout_seconds: float | None = None) -> Dict[str, Any]:
+                      timeout_seconds: float | None = None,
+                      raise_call_errors: bool = False,
+                      allow_plain_answer: bool = False) -> Dict[str, Any]:
         """Parse JSON safely with an optional per-request timeout, not a total deadline."""
         response_text = ""
         try:
@@ -1660,7 +1679,8 @@ class LLMService:
         except MeteringError:
             raise
         except json.JSONDecodeError:
-            logger.error(f"JSON parse failed. Raw text: {response_text[:200] if response_text else 'N/A'}")
+            if not raise_call_errors and not allow_plain_answer:
+                logger.error(f"JSON parse failed. Raw text: {response_text[:200] if response_text else 'N/A'}")
             
             # Try extracting JSON substring
             try:
@@ -1672,10 +1692,17 @@ class LLMService:
                         return result
             except:
                 pass
+
+            if allow_plain_answer and clean_text and not response_text.lstrip().startswith(("{", "[", "```")):
+                return {"answer": clean_text}
+            if allow_plain_answer:
+                logger.warning("LLM returned an invalid structured answer")
             
             default_structure['report'] = f"Failed to parse analysis result JSON. Raw output (partial): {response_text[:500] if response_text else 'N/A'}"
             return default_structure
         except Exception as e:
+            if raise_call_errors:
+                raise
             logger.error(f"LLM call failed: {redact_secrets(e)}")
             default_structure['report'] = f"Analysis failed: {redact_secrets(e)}"
             return default_structure

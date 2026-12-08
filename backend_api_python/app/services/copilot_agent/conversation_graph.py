@@ -8,7 +8,8 @@ from langgraph.graph import StateGraph, END
 from app.services.copilot_agent.graph import Envelope, ResearchGraph, Cancelled
 from app.services.copilot_agent.conversation_tools import TOOLS, normalize, json_native
 from app.services.llm import LLMService, LLMAPIError
-from app.services.ai_token_meter import output_budget
+from app.services.ai_token_meter import agent_balance_depleted, agent_wrap_up, output_budget
+from app.services.ai_token_pricing import MeteringError
 from app.services.copilot_agent.presentation import present_answer
 from app.utils.model_text import strip_code_fence
 
@@ -63,7 +64,10 @@ def parse_decision(raw):
         if decision.get('call') is not None or not isinstance(decision['answer'], str) or not decision['answer'].strip():
             raise ValueError('invalid_model_response')
     else:
-        normalize(decision.get('call'))
+        try:
+            normalize(decision.get('call'))
+        except ValueError as exc:
+            raise ValueError('invalid_model_response') from exc
     return decision
 
 
@@ -80,18 +84,37 @@ def decide(state):
         raise ValueError('context_budget_exceeded')
     with output_budget(2048):
         service = LLMService()
-        for attempt in range(2):
-            try:
-                raw = service.call_llm_api(messages, temperature=0.2, use_json_mode=True,
-                                          use_fallback=False, try_alternative_providers=False, timeout_seconds=90)
-                break
-            except LLMAPIError as exc:
-                if attempt or exc.error_type != 'opaque_request_rejection' or exc.status_code != 400:
-                    raise
-                # Re-enter metering: the rejected attempt settles before fresh admission.
-                # No tool, provider, model, sampling setting or message changes on retry.
-                logging.getLogger(__name__).warning('Retrying one opaque planner rejection: request_id=%s', exc.request_id)
-    return parse_decision(raw)
+        def call_model(prompt):
+            return service.call_llm_api(prompt, temperature=0.2, use_json_mode=True, use_fallback=False,
+                                        try_alternative_providers=False, timeout_seconds=90)
+
+        def final_answer():
+            instruction = (
+                '\nThis is the final response. Use only evidence already available and say what remains unverified. '
+                'Return only a non-empty "answer" and do not request a tool.'
+            )
+            closing_messages = [{'role': 'system', 'content': prefix + instruction}, *messages[1:]]
+            with agent_wrap_up():
+                decision = parse_decision(call_model(closing_messages))
+            if not decision.get('answer'):
+                raise ValueError('invalid_model_response')
+            return decision
+
+        try:
+            for attempt in range(2):
+                try:
+                    raw = call_model(messages)
+                    break
+                except LLMAPIError as exc:
+                    if attempt or exc.error_type != 'opaque_request_rejection' or exc.status_code != 400:
+                        raise
+                    logging.getLogger(__name__).warning('Retrying one opaque planner rejection: request_id=%s', exc.request_id)
+        except MeteringError as exc:
+            if str(exc) != 'insufficient_credits':
+                raise
+            return final_answer()
+        decision = parse_decision(raw)
+        return final_answer() if decision.get('call') and agent_balance_depleted() else decision
 
 
 class ConversationGraph(ResearchGraph):
@@ -141,6 +164,10 @@ class ConversationGraph(ResearchGraph):
             self.persist(state, inference_started='tool')
         try:
             result = json_native(self.skills.execute(state, call))
+        except RuntimeError as exc:
+            if str(exc) != 'insufficient_credits':
+                raise
+            result = {'error': 'insufficient_credits'}
         except ValueError as exc:
             result = {'error': str(exc)[:120]}
         if result.get('job_id'):

@@ -88,6 +88,20 @@ def test_specialist_budget_failure_stops_without_another_paid_decision():
     assert planner.call_count == 1
 
 
+def test_specialist_low_balance_leaves_evidence_for_final_answer():
+    current, tools, planner, graph = harness([
+        {'call': {'tool': 'backtest.analyze', 'arguments': {'run_id': 118, 'question': 'Why?'}}},
+        {'answer': 'The saved evidence is available but the specialist review stopped.'},
+    ])
+    tools.execute.side_effect = RuntimeError('insufficient_credits')
+    for _ in range(3):
+        graph.run(copy.deepcopy(current))
+    assert current['status'] == 'attention'
+    assert current['answer']
+    assert planner.call_args.args[0]['observations'][-1]['result'] == {'error': 'insufficient_credits'}
+    tools.execute.assert_called_once()
+
+
 def test_experiment_requires_exact_approval_then_returns_result_to_model():
     call = {'tool': 'backtest.experiment', 'arguments': {'run_id': 118, 'report_id': 5, 'proposal_id': 'p1'}}
     current, tools, planner, graph = harness([{'call': call, 'message': 'Test ATR 2'}, {'answer': 'Reject this adjustment: drawdown increased.'}])
@@ -132,6 +146,14 @@ def test_uncertain_paid_call_is_not_repeated_on_recovery():
 def test_tools_reject_unregistered_actions_and_forged_authority(call):
     with pytest.raises(ValueError):
         normalize(call)
+
+
+@pytest.mark.parametrize('tool', ['["backtest.read"]', '{"name":"backtest.read"}'])
+def test_model_tool_name_must_be_a_string(tool):
+    from app.services.copilot_agent.conversation_graph import parse_decision
+
+    with pytest.raises(ValueError, match='invalid_model_response'):
+        parse_decision('{"call":{"tool":' + tool + ',"arguments":{"run_id":1}}}')
 
 
 def test_tenant_identity_is_server_bound_for_reads(monkeypatch):
@@ -247,6 +269,31 @@ def test_retry_still_obeys_budget_admission(monkeypatch):
     with pytest.raises(MeteringError, match='meter_budget_exceeded'):
         module.decide(state())
     assert caller.call_count == 2
+
+
+@pytest.mark.parametrize('response, expected', [
+    ('{"answer":"Summary from saved results."}', {'answer': 'Summary from saved results.'}),
+    ('{"call":{"tool":"backtest.read","arguments":{"run_id":118}}}', None),
+])
+@pytest.mark.parametrize('depleted_during_call', [False, True])
+def test_low_balance_agent_only_uses_extra_call_for_final_answer(monkeypatch, response, expected, depleted_during_call):
+    from app.services.copilot_agent import conversation_graph as module
+    from app.services.ai_token_pricing import MeteringError
+    funded_decision = '{"call":{"tool":"backtest.read","arguments":{"run_id":118}}}'
+    first_result = funded_decision if depleted_during_call else MeteringError('insufficient_credits')
+    caller = Mock(side_effect=[first_result, response])
+    monkeypatch.setattr(module.LLMService, 'call_llm_api', caller)
+    monkeypatch.setattr(module, 'agent_balance_depleted', lambda: depleted_during_call)
+    current = state()
+    current['observations'] = [{'call': {'tool': 'backtest.list'}, 'result': {'items': [{'id': 118}]}}]
+    if expected is None:
+        with pytest.raises(ValueError, match='invalid_model_response'):
+            module.decide(current)
+    else:
+        assert module.decide(current) == expected
+    first, final = (call.args[0] for call in caller.call_args_list)
+    assert first[1:] == final[1:]
+    assert 'do not request a tool' in final[0]['content']
 
 
 @pytest.mark.parametrize('in_history', [False, True])

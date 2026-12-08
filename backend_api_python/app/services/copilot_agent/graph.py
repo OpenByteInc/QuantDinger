@@ -6,6 +6,7 @@ invocations; no in-memory LangGraph checkpointer is relied on for recovery.
 import time
 from typing import TypedDict
 from langgraph.graph import StateGraph, END
+from app.services.ai_token_meter import agent_balance_depleted, used_agent_wrap_up
 
 
 class Envelope(TypedDict):
@@ -59,6 +60,8 @@ class ResearchGraph:
                                 error=answer.get('error_code') or 'researchTask.analysisFailed')
         if compare:
             return self.persist(state, **changes, status='completed')
+        if agent_balance_depleted() or used_agent_wrap_up():
+            return self.persist(state, **changes, status='completed', outcome='analysis_only')
         proposals = answer.get('experiments') or []
         if not state['request']['validate'] or not proposals:
             return self.persist(state, **changes, status='completed', outcome='analysis_only' if not state['request']['validate'] else 'no_proposal')

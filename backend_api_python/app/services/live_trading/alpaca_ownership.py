@@ -2,6 +2,7 @@
 
 from contextlib import contextmanager
 import math
+import time
 
 from app.utils.db import get_db_connection
 from app.utils.logger import get_logger
@@ -159,6 +160,7 @@ def execute_guarded_alpaca_order(worker, **kwargs):
         return
     credential_id = credential_id_from_exchange_config(kwargs["exchange_config"])
     prepare_submission = kwargs.pop("prepare_submission", None)
+    preflight_started = time.monotonic()
     try:
         with alpaca_account_lock(credential_id):
             payload = dict(kwargs["payload"])
@@ -174,6 +176,11 @@ def execute_guarded_alpaca_order(worker, **kwargs):
             )
             if callable(prepare_submission):
                 prepare_submission()
+            if exchange_id == "forthright":
+                logger.info(
+                    "Forthright dispatch timing pending_id=%s preflight_ms=%.1f",
+                    order_id, (time.monotonic() - preflight_started) * 1000,
+                )
             worker._execute_alpaca_order_locked(**{**kwargs, "payload": payload, "exchange_id": exchange_id})
     except Exception as exc:
         reason = str(exc)

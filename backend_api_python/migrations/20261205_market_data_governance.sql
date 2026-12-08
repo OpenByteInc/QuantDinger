@@ -10,8 +10,9 @@ CREATE INDEX IF NOT EXISTS idx_equity_asset_symbol ON qd_market_assets(market,qd
 REINDEX INDEX idx_equity_asset_symbol;
 CREATE OR REPLACE FUNCTION qd_equity_asset(m text, s text) RETURNS bigint
 LANGUAGE sql STABLE AS $$
- SELECT CASE WHEN count(*)=1 THEN min(id) END FROM qd_market_assets
- WHERE market=m AND qd_equity_symbol(m,symbol)=qd_equity_symbol(m,s)
+ SELECT CASE WHEN count(*)=1 THEN min(a.id) END FROM qd_market_assets a
+ -- Match the indexed expression on the asset row, including its market column.
+ WHERE a.market=m AND qd_equity_symbol(a.market,a.symbol)=qd_equity_symbol(m,s)
  AND m IN ('USStock','HKStock','CNStock')
 $$;
 ALTER TABLE qd_universe_members ADD COLUMN IF NOT EXISTS asset_id bigint REFERENCES qd_market_assets(id);
@@ -29,27 +30,12 @@ CREATE TRIGGER trg_universe_equity_asset BEFORE INSERT OR UPDATE OF market,symbo
 DROP TRIGGER IF EXISTS trg_fundamental_equity_asset ON qd_fundamental_snapshots;
 CREATE TRIGGER trg_fundamental_equity_asset BEFORE INSERT OR UPDATE OF market,symbol ON qd_fundamental_snapshots
  FOR EACH ROW EXECUTE FUNCTION qd_link_equity_asset();
-UPDATE qd_universe_members SET asset_id=qd_equity_asset(market,symbol) WHERE asset_id IS NULL;
-UPDATE qd_fundamental_snapshots SET asset_id=qd_equity_asset(market,symbol) WHERE asset_id IS NULL;
 
 CREATE TABLE IF NOT EXISTS qd_asset_name_observations (
  asset_id bigint NOT NULL REFERENCES qd_market_assets(id), source text NOT NULL,
  name text NOT NULL, locale text NOT NULL, observed_at timestamptz NOT NULL DEFAULT now(),
  PRIMARY KEY(asset_id,source,locale,name)
 );
-INSERT INTO qd_asset_name_observations(asset_id,source,name,locale)
- SELECT DISTINCT m.asset_id,'system_universe',m.name,'zh'
- FROM qd_universe_members m JOIN qd_universes u ON u.id=m.universe_id
- WHERE u.is_system AND m.asset_id IS NOT NULL AND m.name ~ '[一-鿿]'
- ON CONFLICT DO NOTHING;
--- Only unambiguous supplements fill empty names; catalog names remain authoritative.
-UPDATE qd_market_assets a SET name_zh=n.name,updated_at=NOW()
- FROM (SELECT asset_id,MIN(name) AS name FROM qd_asset_name_observations
-       WHERE locale='zh' GROUP BY asset_id HAVING COUNT(DISTINCT name)=1) n
- WHERE a.id=n.asset_id AND COALESCE(a.name_zh,'')='';
-INSERT INTO qd_market_symbol_aliases(market,symbol,alias,is_active,sort_order)
- SELECT a.market,a.symbol,n.name,1,40 FROM qd_asset_name_observations n JOIN qd_market_assets a ON a.id=n.asset_id
- ON CONFLICT(market,symbol,alias) DO NOTHING;
 
 -- Keep source observations when providers revise existing financial records.
 CREATE TABLE IF NOT EXISTS qd_fundamental_revisions (
@@ -96,15 +82,29 @@ CREATE INDEX IF NOT EXISTS idx_fundamental_revision_sequence ON qd_fundamental_r
 CREATE OR REPLACE FUNCTION qd_reconcile_equity_identity() RETURNS void LANGUAGE plpgsql AS $$
 BEGIN
  IF NOT pg_try_advisory_xact_lock(61920261205) THEN RETURN; END IF;
- UPDATE qd_universe_members SET asset_id=qd_equity_asset(market,symbol)
- WHERE asset_id IS NULL AND market IN ('USStock','HKStock','CNStock');
- UPDATE qd_fundamental_snapshots SET asset_id=qd_equity_asset(market,symbol)
- WHERE asset_id IS NULL AND market IN ('USStock','HKStock','CNStock');
+ -- Resolve each unique market and symbol once for both backfills.
+ WITH unique_assets AS MATERIALIZED (
+   SELECT a.market, qd_equity_symbol(a.market,a.symbol) AS normalized_symbol, min(a.id) AS asset_id
+   FROM qd_market_assets a
+   WHERE a.market IN ('USStock','HKStock','CNStock')
+   GROUP BY a.market, qd_equity_symbol(a.market,a.symbol)
+   HAVING count(*)=1
+ ), linked_members AS (
+   UPDATE qd_universe_members m SET asset_id=a.asset_id
+   FROM unique_assets a
+   WHERE m.asset_id IS NULL AND m.market=a.market
+     AND qd_equity_symbol(m.market,m.symbol)=a.normalized_symbol
+ )
+ UPDATE qd_fundamental_snapshots s SET asset_id=a.asset_id
+ FROM unique_assets a
+ WHERE s.asset_id IS NULL AND s.market=a.market
+   AND qd_equity_symbol(s.market,s.symbol)=a.normalized_symbol;
  INSERT INTO qd_asset_name_observations(asset_id,source,name,locale)
  SELECT DISTINCT m.asset_id,'system_universe',m.name,'zh'
  FROM qd_universe_members m JOIN qd_universes u ON u.id=m.universe_id
  WHERE u.is_system AND m.asset_id IS NOT NULL AND m.name ~ '[一-鿿]'
  ON CONFLICT DO NOTHING;
+ -- Only unambiguous supplements fill empty names; catalog names remain authoritative.
  UPDATE qd_market_assets a SET name_zh=n.name,updated_at=NOW()
  FROM (SELECT asset_id,MIN(name) AS name FROM qd_asset_name_observations
        WHERE locale='zh' GROUP BY asset_id HAVING COUNT(DISTINCT name)=1) n
@@ -113,4 +113,6 @@ BEGIN
  SELECT a.market,a.symbol,n.name,1,40 FROM qd_asset_name_observations n JOIN qd_market_assets a ON a.id=n.asset_id
  ON CONFLICT(market,symbol,alias) DO NOTHING;
 END $$;
+-- Unlike the background reconcile, the initial backfill must not skip a busy lock.
+SELECT pg_advisory_xact_lock(61920261205);
 SELECT qd_reconcile_equity_identity();

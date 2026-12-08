@@ -14,6 +14,7 @@ import time
 import threading
 import uuid
 import requests
+from collections import defaultdict
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from decimal import Decimal, ROUND_DOWN
@@ -27,8 +28,21 @@ from .base import BrokerApiError, BrokerOrderResult, _HttpClient
 from .symbols import equity_symbol
 from app.utils.broker_order_validation import order_number
 
-_request_lock = threading.Lock()
-_next_request = {}
+class _RequestPacer:
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._next_request = 0.0
+
+    def wait(self) -> None:
+        with self._lock:
+            delay = self._next_request - time.monotonic()
+            if delay > 0:
+                time.sleep(delay)
+            self._next_request = time.monotonic() + 1.05
+
+
+_request_pacers_lock = threading.Lock()
+_request_pacers = defaultdict(_RequestPacer)
 
 GATEWAYS = {
     "sandbox": "https://test-openapi-gw.techfx88.com",
@@ -126,13 +140,10 @@ class ForthrightClient(_HttpClient):
     def _post(self, path: str, payload: dict):
         mutating = path.endswith(("/place_order", "/cancel_order"))
         error_key = "brokerAccounts.forthright." + ("executionUnknown" if mutating else "serviceUnavailable")
-        # Pace all clients sharing an application, including concurrent UI reads.
-        with _request_lock:
-            rate_key = (self.base_url, self.config.app_id)
-            delay = _next_request.get(rate_key, 0) - time.monotonic()
-            if delay > 0:
-                time.sleep(delay)
-            _next_request[rate_key] = time.monotonic() + 1.05
+        # Share pacing across clients for this gateway and application.
+        with _request_pacers_lock:
+            pacer = _request_pacers[self.base_url, self.config.app_id]
+        pacer.wait()
         body = json.dumps(payload, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode()
         try:
             response = self.session.post(self.base_url + path, data=body, headers=self._headers(path, body),

@@ -1,4 +1,5 @@
 from datetime import datetime, timezone
+from types import SimpleNamespace
 
 import pytest
 
@@ -27,16 +28,23 @@ class _Response:
         }
 
 
-def test_bitget_reality_public_candles_use_native_symbol_and_v3(monkeypatch):
+@pytest.mark.parametrize(("days_ago", "endpoint"), [
+    (1, "candles"),
+    (90, "history-candles"),
+])
+def test_bitget_reality_public_candles_use_native_symbol_and_v3(monkeypatch, days_ago, endpoint):
     calls = []
 
     def get(url, **kwargs):
         calls.append((url, kwargs))
         return _Response()
 
+    end_time = 1789000100
+    clock = SimpleNamespace(time=lambda: end_time + days_ago * 86400)
+    monkeypatch.setattr(bitget_reality_market, "time", clock)
     monkeypatch.setattr(bitget_reality_market.requests, "get", get)
     rows = bitget_reality_market.get_bitget_reality_klines(
-        "RAAPL/USDT", "1m", 20, before_time=1789000100, after_time=1788999900,
+        "RAAPL/USDT", "1m", 20, before_time=end_time, after_time=1788999900,
     )
 
     assert rows == [{
@@ -47,7 +55,7 @@ def test_bitget_reality_public_candles_use_native_symbol_and_v3(monkeypatch):
         "close": 102.0,
         "volume": 12.5,
     }]
-    assert calls[0][0].endswith("/api/v3/market/candles")
+    assert calls[0][0].endswith(f"/api/v3/market/{endpoint}")
     assert calls[0][1]["params"]["symbol"] == "RAAPLUSDT"
     assert calls[0][1]["params"]["category"] == "SPOT"
 

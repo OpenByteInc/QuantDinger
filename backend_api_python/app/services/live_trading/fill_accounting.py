@@ -13,6 +13,28 @@ from app.services.live_trading.base import LiveTradingError
 _CUMULATIVE_QUANTITY_ABS_TOLERANCE = Decimal("1e-12")
 _CUMULATIVE_QUANTITY_REL_TOLERANCE = Decimal("1e-12")
 
+PENDING_ORDER_HAS_UNPOSTED_FILL = f"""
+    EXISTS (
+        SELECT 1
+        FROM (
+            SELECT COALESCE(SUM(t.amount), 0) AS quantity
+            FROM qd_strategy_trades t
+            WHERE t.pending_order_id = pending_orders.id
+        ) posted
+        WHERE COALESCE(pending_orders.filled, 0) > posted.quantity + GREATEST(
+            {_CUMULATIVE_QUANTITY_ABS_TOLERANCE},
+            GREATEST(ABS(COALESCE(pending_orders.filled, 0)), ABS(posted.quantity))
+                * {_CUMULATIVE_QUANTITY_REL_TOLERANCE}
+        )
+    )
+"""
+
+GRID_ORDER_HAS_UNPROCESSED_FILL = f"""
+    filled_quantity > processed_fill_qty + GREATEST(
+        {_CUMULATIVE_QUANTITY_ABS_TOLERANCE},
+        GREATEST(ABS(filled_quantity), ABS(processed_fill_qty)) * {_CUMULATIVE_QUANTITY_REL_TOLERANCE}
+    )
+"""
 
 def positive_number(value: Any) -> float:
     try:
@@ -92,10 +114,13 @@ def posted_totals(owner_column: str, owner_id: int, exchange_order_id: str = "")
         )
         rows = cur.fetchall() or []
         cur.close()
-    quantity = sum(float(row.get("amount") or 0) for row in rows)
-    value = sum(float(row.get("amount") or 0) * float(row.get("price") or 0) for row in rows)
+    quantity = Decimal(0)
+    value = Decimal(0)
     fees = {}
     for row in rows:
+        amount = Decimal(str(row.get("amount") or 0))
+        quantity += amount
+        value += amount * Decimal(str(row.get("price") or 0))
         breakdown = row.get("commission_breakdown") or {}
         if isinstance(breakdown, str):
             breakdown = json.loads(breakdown)
@@ -107,7 +132,8 @@ def posted_totals(owner_column: str, owner_id: int, exchange_order_id: str = "")
         if currency:
             fees[currency] = fees.get(currency, 0.0) + float(row.get("commission") or 0)
     quote = sum(float(row.get("commission_quote") or 0) for row in rows)
-    return dict(quantity=quantity, average=value / quantity if quantity > 0 else 0.0, fees=fees, quote=quote)
+    return dict(quantity=float(quantity), average=float(value / quantity) if quantity > 0 else 0.0,
+                fees=fees, quote=quote)
 
 
 def lock_strategy_fills(strategy_id: int) -> None:

@@ -3,7 +3,8 @@ Flask==3.1.3
 Werkzeug>=3.1.9
 flask-cors==6.0.5
 finnhub-python>=2.4.29
-yfinance>=1.7.0
+# 1.8 requires curl_cffi >=0.17; keep its native dependency chain in the Linux lock.
+yfinance>=1.8.0,<2
 # GHSA-cq5v-8q36-5273 (C parser OOB read), GHSA-mfx4-hv73-q22v and
 # GHSA-mq44-7p77-q5h7 (WebSocket parsing); 3.14.3+
 aiohttp>=3.14.5,<3.15
@@ -12,9 +13,9 @@ openpyxl>=3.1.5,<4
 # Strategy API V2 technical indicator runtime. Wheels bundle the C library.
 TA-Lib==0.8.2
 exchange-calendars>=4.13.2,<5
-# 4.3.0 fixes the shared-lock protocol advisories published in November 2026.
+# 4.3.3 includes Unix symlink hardening and fixes async lock cleanup.
 # LiteLLM 1.112.2 supports filelock 4 without overriding its dependency contract.
-filelock>=4.3.0,<5
+filelock>=4.3.3,<5
 requests>=2.34.2
 # CVE-2026-97687 and related redirect/decompression advisories; 2.8.0+
 urllib3>=2.8.0,<3
@@ -52,15 +53,15 @@ redis>=6.4.0,<6.5
 msgpack>=1.2.3,<2
 # Durable background jobs and periodic maintenance
 celery[redis]>=5.6.3,<6
-# Production WSGI server
-gunicorn>=26.2.0
+# 27.0.1 preserves gthread keep-alive requests during worker rotation.
+gunicorn>=27.0.1,<28
 # OpenAPI generation (flask-smorest)
 flask-smorest>=0.47.0,<0.48
 marshmallow>=4.3.1,<5
 PyYAML>=6.0.3
 # Server-side PDF export for AI analysis reports
-# PDF parser security advisories through CVE-2026-119205; 6.21.4+
-pypdf>=6.21.4,<7
+# 7.x adds parser resource limits; 7.3 also fixes text/font and stream handling.
+pypdf>=7.3.0,<8
 reportlab>=5.0.1
 # Password hashing
 bcrypt>=5.0.0
