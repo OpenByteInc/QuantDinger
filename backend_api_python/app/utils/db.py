@@ -46,6 +46,8 @@ _CRITICAL_TABLES = (
     'qd_strategies_trading',
     'qd_analysis_memory',
     'qd_strategy_commands',
+    'qd_trade_approval_proposals',
+    'qd_trade_approval_events',
     'qd_strategy_runtime_leases',
     'qd_worker_heartbeats',
     'qd_grid_actor_state',
@@ -483,6 +485,10 @@ def _apply_init_sql(logger, *, strict: bool = False):
             _apply_migration_component(
                 conn, logger, name="ai-usage-pagination-20261206",
                 path=Path(__file__).resolve().parent.parent.parent / "migrations" / "20261206_ai_usage_pagination.sql",
+            )
+            _apply_migration_component(
+                conn, logger, name="trade-approval-workflow-20261208",
+                path=Path(__file__).resolve().parent.parent.parent / "migrations" / "20261208_trade_approval_workflow.sql",
             )
             _apply_migration_component(
                 conn, logger, name="backtest-ai-review-20261206",
