@@ -19,6 +19,16 @@ def test_google_thoughts_and_tool_tokens():
     assert usage == dict(input=80, output=60, cache_read=30, cache_write=0, total=170)
 
 
+@pytest.mark.parametrize('reported_completion', [9, 103])
+def test_grok_counts_reasoning_tokens_once(reported_completion):
+    usage = normalize_usage({'usage': {
+        'prompt_tokens': 32, 'completion_tokens': reported_completion, 'total_tokens': 135,
+        'prompt_tokens_details': {'cached_tokens': 6},
+        'completion_tokens_details': {'reasoning_tokens': 94},
+    }}, 'grok')
+    assert usage == dict(input=26, output=103, cache_read=6, cache_write=0, total=135)
+
+
 def test_deepseek_cache_hit():
     usage = normalize_usage({'usage': {'prompt_tokens': 100, 'completion_tokens': 20, 'prompt_cache_hit_tokens': 80}})
     assert usage['input'] == 20 and usage['cache_read'] == 80

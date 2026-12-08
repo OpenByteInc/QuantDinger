@@ -345,97 +345,6 @@ def _inherited_research_request(message: str, context: dict) -> tuple[list[str],
     return domains, visualization_requested
 
 
-def _fallback_agent_intent(
-    message: str,
-    has_image: bool,
-    context: dict | None = None,
-    language: str = "zh-CN",
-) -> dict:
-    """Conservative intent fallback used only when the configured LLM is unavailable."""
-    text = (message or "").lower()
-    base_intent = _detect_intent(message, has_image)
-    target_type = "none"
-    workflow = "chat"
-    should_execute = False
-    required_missing: list[str] = []
-
-    if base_intent == "strategy_build":
-        should_execute = any(k in text for k in (
-            "创建", "生成", "写", "做一个", "能跑", "可运行", "回测", "create",
-            "generate", "build", "write", "runnable", "backtest", "作成", "生成して",
-            "만들", "생성", "erstell", "generier", "crée", "génère", "созда",
-            "сгенер", "tạo", "viết", "สร้าง", "เขียน", "أنشئ", "اكتب"
-        ))
-        if any(k in text for k in (
-            "指标", "看图", "图表", "indicator", "chart-only", "visual", "overlay",
-            "インジケーター", "チャート", "지표", "차트", "indikator", "diagramm",
-            "indicateur", "graphique", "индикатор", "график", "chỉ báo", "biểu đồ",
-            "อินดิเคเตอร์", "กราฟ", "مؤشر", "مخطط",
-        )):
-            target_type = "indicator"
-            workflow = "indicator_ide"
-        elif any(k in text for k in ("机器人", "bot", "grid", "dca", "martingale", "网格", "马丁")):
-            target_type = "script"
-            workflow = "script_strategy"
-        elif any(k in text for k in ("脚本", "script", "python")):
-            target_type = "script"
-            workflow = "script_strategy"
-        else:
-            target_type = "script"
-            workflow = "script_strategy"
-    elif base_intent in ("market_analysis", "chart_image_analysis"):
-        workflow = "research"
-
-    selected_symbol = (context or {}).get("symbol") or (context or {}).get("resolved_symbol") or ""
-    if should_execute and not selected_symbol:
-        required_missing.append("symbol")
-
-    explicit_timeframes = _strategy_timeframes_from_text(message)
-    requested_timeframes = _normalize_strategy_timeframes(
-        explicit_timeframes or (context or {}).get("timeframes"),
-        fallback=(context or {}).get("timeframe"),
-    )
-    driving_timeframe = min(
-        requested_timeframes,
-        key=lambda item: _AGENT_STRATEGY_TIMEFRAME_SECONDS[item],
-        default=str((context or {}).get("timeframe") or ""),
-    )
-    research_domains = _heuristic_research_domains(message, base_intent)
-    inherited_domains, inherited_visualization = _inherited_research_request(message, context or {})
-    if inherited_domains:
-        research_domains = list(dict.fromkeys([*research_domains, *inherited_domains]))
-
-    return {
-        "intent": base_intent,
-        "confidence": 45,
-        "source": "fallback",
-        "should_execute": should_execute and not required_missing,
-        "target_type": target_type,
-        "workflow": workflow,
-        "required_missing": required_missing,
-        "entities": {
-            "symbol": selected_symbol,
-            "market": (context or {}).get("market") or (context or {}).get("resolved_market") or "",
-            "timeframe": driving_timeframe,
-            "timeframes": requested_timeframes,
-            "exchange_id": (context or {}).get("exchange_id") or (context or {}).get("exchangeId") or "",
-            "market_type": (context or {}).get("market_type") or (context or {}).get("marketType") or "",
-            "instrument_id": (context or {}).get("instrument_id") or (context or {}).get("instrumentId") or "",
-            "strategy_template": "",
-            "market_task": "",
-            "metrics": [],
-            "analysis_timeframes": [],
-            "needs_live_price": False,
-            "research_domains": research_domains,
-            "visualization_requested": inherited_visualization or any(k in text for k in ("图", "chart", "plot", "graph", "visualize")),
-        },
-        "skills": [skill.to_public(language) for skill in match_skills(message, base_intent, limit=5)],
-        "next_action": "ask_missing_fields" if required_missing else ("execute_workflow" if should_execute else "answer_chat"),
-        "reason": "LLM intent router unavailable; used conservative fallback.",
-        "research_request": {"question": message, "requirements": [], "years": 5},
-    }
-
-
 def _request_text(message: str) -> str:
     """Keep document evidence out of keyword-based routing and symbol discovery."""
     marker = "\n\n[QuantDinger pasted text attachments v1]\n"
@@ -508,6 +417,8 @@ def _normalize_agent_intent(raw: dict, message: str, has_image: bool, context: d
             *normalized_research_domains,
             *inherited_domains,
         ]))[:8]
+    metrics = entities.get("metrics")
+    analysis_timeframes = entities.get("analysis_timeframes")
     entities = {
         "symbol": str(entities.get("symbol") or selected_symbol or "").strip(),
         "entity_mention": str(entities.get("entity_mention") or "")[:100],
@@ -520,8 +431,12 @@ def _normalize_agent_intent(raw: dict, message: str, has_image: bool, context: d
         "strategy_template": str(entities.get("strategy_template") or "").strip(),
         "asset_class": str(entities.get("asset_class") or "").strip(),
         "market_task": str(entities.get("market_task") or "").strip() if str(entities.get("market_task") or "").strip() in MARKET_QUERY_ALLOWED_TASKS else "",
-        "metrics": [str(item) for item in entities.get("metrics") or [] if str(item) in MARKET_QUERY_ALLOWED_METRICS][:12],
-        "analysis_timeframes": [str(item) for item in entities.get("analysis_timeframes") or [] if str(item).strip()][:6],
+        "metrics": [
+            str(item) for item in metrics if str(item) in MARKET_QUERY_ALLOWED_METRICS
+        ][:12] if isinstance(metrics, list) else [],
+        "analysis_timeframes": [
+            str(item) for item in analysis_timeframes if str(item).strip()
+        ][:6] if isinstance(analysis_timeframes, list) else [],
         "needs_live_price": bool(entities.get("needs_live_price")),
         "research_domains": normalized_research_domains,
         "visualization_requested": bool(entities.get("visualization_requested")) or inherited_visualization,
@@ -529,12 +444,16 @@ def _normalize_agent_intent(raw: dict, message: str, has_image: bool, context: d
 
     missing = raw.get("required_missing") if isinstance(raw.get("required_missing"), list) else []
     missing = [str(item).strip() for item in missing if str(item).strip()]
-    should_execute = bool(raw.get("should_execute"))
+    read_only = workflow in {"chat", "research"}
+    should_execute = not read_only and raw.get("should_execute") is True
     if workflow != 'platform_agent' and should_execute and intent in {"strategy_build", "backtest", "monitor_setup"} and not entities["symbol"]:
         if "symbol" not in missing:
             missing.append("symbol")
         should_execute = False
 
+    next_action = raw.get("next_action")
+    if not should_execute and next_action == "execute_workflow":
+        next_action = None
     research_request = raw.get("research_request") if isinstance(raw.get("research_request"), dict) else {}
     local_answer = research_request.get("answer_mode") == "knowledge" and workflow in {"chat", "research"} and not should_execute
     matched_skills = [] if local_answer else [skill.to_public(language) for skill in match_skills(message, intent, limit=6)]
@@ -550,9 +469,13 @@ def _normalize_agent_intent(raw: dict, message: str, has_image: bool, context: d
         if sid and sid not in normalized_skill_ids:
             normalized_skill_ids.append(sid)
 
+    try:
+        confidence = int(float(raw.get("confidence", 50)))
+    except (TypeError, ValueError, OverflowError):
+        confidence = 50
     return {
         "intent": intent,
-        "confidence": max(0, min(100, int(raw.get("confidence") or 50))),
+        "confidence": max(0, min(100, confidence)),
         "source": str(raw.get("source") or "llm").strip() or "llm",
         "should_execute": should_execute,
         "target_type": target_type,
@@ -561,7 +484,7 @@ def _normalize_agent_intent(raw: dict, message: str, has_image: bool, context: d
         "entities": entities,
         "skills": normalized_skill_ids[:8],
         "skill_details": matched_skills,
-        "next_action": str(raw.get("next_action") or ("ask_missing_fields" if missing else ("execute_workflow" if should_execute else "answer_chat"))),
+        "next_action": str(next_action or ("ask_missing_fields" if missing else ("execute_workflow" if should_execute else "answer_chat"))),
         "reason": str(raw.get("reason") or "").strip(),
         "research_request": raw.get("research_request") if isinstance(raw.get("research_request"), dict) else {
             "question": message, "requirements": [], "years": 5,
@@ -577,7 +500,11 @@ def _classify_agent_intent(message: str, attachments: list[dict], context: dict,
     """Use the configured LLM as the canonical Agent intent router."""
     has_image = bool(attachments)
     request_text = _request_text(message)
-    fallback = _fallback_agent_intent(request_text, has_image, context, language)
+    available_intents = [
+        "general", "market_analysis", "chart_image_analysis", "strategy_build",
+        "strategy_optimize", "backtest", "monitor_setup", "diagnosis",
+        "opportunity_radar", "portfolio", "settings_help",
+    ]
     system_prompt = (
         "You are the QuantDinger Agent Intent Router. Classify the user's message into a "
         "workflow plan for a global quantitative trading terminal. Return JSON only. "
@@ -592,6 +519,7 @@ def _classify_agent_intent(message: str, attachments: list[dict], context: dict,
         "Preserve selected timeframe, exchange_id, market_type, and instrument_id in entities. Single-timeframe is the default: never add a selected chart timeframe or an invented confirmation timeframe when the user names only one. When the user explicitly requests multiple strategy timeframes, preserve all of them in the ordered timeframes array and put the fastest one in timeframe. Never collapse a multi-timeframe request to one period. A missing timeframe is not blocking for strategy creation because the source generator chooses one conservative source-owned default. "
         "If the user asks to create/build/write/generate a runnable strategy and enough target context "
         "is available, set should_execute=true. If required data is missing, list it in required_missing. "
+        "For chat and research always set should_execute=false, even when research needs data tools. "
         "Support every configured UI language and mixed multilingual prompts."
         " For market research, normalize paraphrases into entities.market_task, entities.metrics, "
         "entities.analysis_timeframes and entities.needs_live_price. For example, '站上前高了吗' is "
@@ -638,7 +566,7 @@ def _classify_agent_intent(message: str, attachments: list[dict], context: dict,
         "leave it empty for follow-ups. This permits resolving unfamiliar company names without overwriting the conversation target."
     )
     schema = {
-        "intent": fallback["intent"],
+        "intent": _detect_intent(request_text, has_image),
         "confidence": 50,
         "source": "llm",
         "should_execute": False,
@@ -666,8 +594,15 @@ def _classify_agent_intent(message: str, attachments: list[dict], context: dict,
         "skills": [],
         "next_action": "answer_chat",
         "reason": "",
-        "research_request": {"question": "", "requirements": [], "years": 5, "answer_mode": "research"},
+        "research_request": {"question": "", "requirements": [], "years": 5, "answer_mode": "knowledge"},
     }
+    system_prompt += (
+        "\nReturn exactly one JSON object using the field names and value types below. "
+        "Choose intent from available_intents and workflow from available_workflows. "
+        "For a greeting use general, chat, and should_execute=false. "
+        "Set confidence to an integer from 0 to 100. Do not include a report or answer.\n"
+        + _json_dumps({**schema, "intent": "general"})
+    )
     user_prompt = _json_dumps({
         "message": request_text,
         "has_document_excerpts": request_text != message,
@@ -685,11 +620,7 @@ def _classify_agent_intent(message: str, attachments: list[dict], context: dict,
             "market_type": context.get("market_type") or context.get("marketType") or "",
             "instrument_id": context.get("instrument_id") or context.get("instrumentId") or "",
         },
-        "available_intents": [
-            "general", "market_analysis", "chart_image_analysis", "strategy_build",
-            "strategy_optimize", "backtest", "monitor_setup", "diagnosis",
-            "opportunity_radar", "portfolio", "settings_help"
-        ],
+        "available_intents": available_intents,
         "available_workflows": [
             "chat", "research", "indicator_ide", "script_strategy",
             "scheduled_analysis", "backtest", "debug", "platform_agent"
@@ -699,16 +630,122 @@ def _classify_agent_intent(message: str, attachments: list[dict], context: dict,
         "available_market_metrics": sorted(MARKET_QUERY_ALLOWED_METRICS),
         "available_research_domains": sorted(RESEARCH_DATA_DOMAINS),
     })
+    service = None
     try:
         # Cap each classification request; model/provider fallbacks can take longer in total.
-        raw = LLMService().safe_call_llm(system_prompt, user_prompt, schema.copy(), timeout_seconds=20)
-        if not isinstance(raw, dict) or raw.get("report") or not raw.get('intent'):
+        service = LLMService()
+        raw = service.safe_call_llm(system_prompt, user_prompt, schema.copy(), timeout_seconds=20, raise_call_errors=True)
+        if not isinstance(raw, dict):
+            invalid_reason = "non_object"
+        elif raw.get("report"):
+            invalid_reason = "unusable_completion"
+        elif not isinstance(raw.get("intent"), str) or raw["intent"].strip() not in available_intents:
+            invalid_reason = "missing_or_invalid_intent"
+        else:
+            invalid_reason = None
+        if invalid_reason:
+            logger.warning("Copilot intent response rejected: reason=%s model=%s",
+                           invalid_reason, getattr(service, "last_model_used", ""))
             raise AgentRoutingUnavailable("researchTask.routingUnavailable")
-        return _normalize_agent_intent(raw, message, has_image, context, language)
-    except MeteringError:
+        return _normalize_agent_intent({**raw, 'source': 'llm'}, message, has_image, context, language)
+    except (MeteringError, AgentRoutingUnavailable):
         raise
     except Exception as exc:
+        logger.warning("Copilot intent processing failed: error_type=%s status=%s finish_reason=%s model=%s",
+                       getattr(exc, 'error_type', '') or type(exc).__name__, getattr(exc, 'status_code', None),
+                       getattr(exc, 'finish_reason', ''), getattr(service, 'last_model_used', ''))
         raise AgentRoutingUnavailable("researchTask.routingUnavailable") from exc
+
+
+def _resolve_agent_intent(message: str, attachments: list[dict], context: dict, language: str) -> dict:
+    try:
+        return _classify_agent_intent(message, attachments, context, language)
+    except AgentRoutingUnavailable as exc:
+        cause = exc.__cause__
+        provider_status = getattr(cause, 'status_code', None) or getattr(getattr(cause, 'response', None), 'status_code', None)
+        provider_error = getattr(cause, 'error_type', '')
+        if provider_status in {401, 402, 403, 404, 429} or provider_error in {
+            'authentication', 'payment_required', 'permission_denied', 'rate_limit_exceeded', 'content_policy_violation',
+        }:
+            raise
+
+    return _fallback_agent_intent(message, bool(attachments), context, language)
+
+
+def _fallback_agent_intent(message: str, has_image: bool, context: dict, language: str) -> dict:
+    """Choose a read-only response when the structured router cannot produce a plan."""
+    text = _request_text(message)
+    detected = _detect_intent(text, has_image)
+    domains = _heuristic_research_domains(text, detected)
+    inherited_domains, visualization = _inherited_research_request(text, context)
+    named_target = bool(_requested_symbol_candidates(text, limit=1))
+    asks_for_analysis = detected == 'market_analysis' or bool(re.search(r'\b(?:analy[sz]e|compare)\b', text, re.I))
+    market_signals = set(domains) - {'web_research'}
+    selected_market_request = bool(context.get('market') and context.get('symbol') and re.fullmatch(
+        r'(?:请|你)?分析(?:一下)?(?:这[个只](?:股票|标的|币|交易对))?[。.!！?？]*'
+        r'|(?:please )?analy[sz]e this (?:stock|asset|pair)[.!?]*',
+        text.strip(), re.I,
+    ))
+    research = has_image or bool(inherited_domains) or (
+        text == message and detected not in {'strategy_build', 'diagnosis'} and (
+            'macro' in market_signals or selected_market_request
+            or (named_target and (asks_for_analysis or market_signals))
+            or (asks_for_analysis and market_signals)
+        )
+    )
+    market_overview = research and not has_image and not market_signals and not inherited_domains
+    if market_overview:
+        domains = ['price', 'technical']
+    intent = 'market_analysis' if research else 'general'
+    if has_image:
+        intent = 'chart_image_analysis'
+    plan = _normalize_agent_intent({
+        'intent': intent,
+        'workflow': 'research' if research else 'chat',
+        'source': 'routing_fallback',
+        'should_execute': False,
+        'entities': {
+            'research_domains': domains if research else [], 'visualization_requested': visualization,
+            'needs_live_price': market_overview,
+        },
+        'research_request': {
+            'question': text, 'requirements': [], 'years': 5,
+            'answer_mode': 'research' if research else 'knowledge',
+        },
+    }, message, has_image, context, language)
+    logger.info('Copilot intent fallback selected: workflow=%s intent=%s', plan['workflow'], plan['intent'])
+    return plan
+
+
+def _mobile_diagnosis_plan(message: str, attachments: list[dict], context: dict, language: str) -> dict | None:
+    if attachments or context.get('mobile') is not True:
+        return None
+    market, symbol = context.get('market'), context.get('symbol')
+    if not isinstance(market, str) or not isinstance(symbol, str):
+        return None
+    label = f'{market}:{symbol}'
+    if not re.fullmatch(r'[A-Za-z][A-Za-z0-9]{0,19}:[A-Za-z0-9./_@^=:-]{1,80}', label):
+        return None
+    # Recognize the existing mobile shortcut even when the client sends no task ID.
+    if message not in {
+        f'请诊断 {label} 趋势，给出关键支撑阻力和失效条件。',
+        f'Diagnose {label}: trend, levels, and invalidation.',
+    }:
+        return None
+    return _normalize_agent_intent({
+        'intent': 'market_analysis',
+        'workflow': 'research',
+        'source': 'mobile_market_diagnosis',
+        'should_execute': False,
+        'entities': {
+            'market': market,
+            'symbol': symbol,
+            'market_task': 'support_resistance',
+            'metrics': ['trend', 'support_resistance'],
+            'research_domains': ['price', 'technical'],
+        },
+        'research_request': {'question': message, 'answer_mode': 'research', 'requirements': [], 'years': 5},
+    }, message, False, context, language)
 
 
 def _get_or_classify_agent_intent(message: str, attachments: list[dict], context: dict, language: str) -> dict:
@@ -722,7 +759,10 @@ def _get_or_classify_agent_intent(message: str, attachments: list[dict], context
     existing = context.get("agent_intent") if isinstance(context, dict) else None
     if isinstance(existing, dict) and existing.get("intent"):
         return _normalize_agent_intent(existing, message, bool(attachments), context, language)
-    return _classify_agent_intent(message, attachments, context, language)
+    shortcut = _mobile_diagnosis_plan(message, attachments, context, language)
+    if shortcut:
+        return shortcut
+    return _resolve_agent_intent(message, attachments, context, language)
 
 def _normalize_attachments(raw_attachments: Any) -> list[dict]:
     if not raw_attachments:
@@ -3002,9 +3042,28 @@ def _agent_usage_payload(agent_plan: dict | None, context: dict, language: str) 
             "risk_level": registry_item.get("risk_level") or "read",
         })
 
+    quote_provenance = []
+    snapshots = market_data.get("comparison_snapshots") or [
+        market_data.get("primary_snapshot") or context.get("market_snapshot") or market_data.get("selected_snapshot")
+    ]
+    for snapshot in snapshots[:3]:
+        if not isinstance(snapshot, dict) or snapshot.get("available") is False:
+            continue
+        price = snapshot.get("price")
+        if isinstance(price, dict) and price.get("last") is not None:
+            quote_provenance.append({
+                "tool": "market_data.lookup",
+                "symbol": snapshot.get("symbol"),
+                "market": snapshot.get("market"),
+                "price": price["last"],
+                "source": price.get("source"),
+                "snapshot_at_utc": snapshot.get("generated_at_utc"),
+            })
+
     return {
         "skills": skill_items[:6],
         "tools": tool_items[:6],
+        **({"quote_provenance": quote_provenance} if quote_provenance else {}),
         "intent": plan.get("intent") or context.get("intent") or "",
         "workflow": plan.get("workflow") or "",
         "research": {"coverage": research_agent.get("coverage") or [],
@@ -3237,7 +3296,11 @@ def _build_system_prompt(language: str, context: dict, intent: str, has_image: b
         "For strategy work, first clarify missing requirements, then propose design, then generate runnable code only when the user confirms or asks to generate. "
         "If the user asks for market/chart diagnosis, separate observable facts from inference. "
         "If market_snapshot is provided, use its actual numbers and avoid generic textbook checklists. "
+        "For a pair quoted as BASE/QUOTE, report its price per unit of BASE in QUOTE. "
+        "For example, BTC/USDT prices are in USDT. Only convert or relabel a quote when conversion evidence is supplied. "
         "Treat recent conversation history as active memory. Do not ask again for details already provided in the same session. "
+        "When asked where a previous price came from, cite the exact tool ID in the matching turn's recorded quote evidence "
+        "and name its source if known. The historical snapshot is not a new quote. "
         "Keep answers decision-first and compact: conclusion first, then evidence, then levels/plan/data gaps. Avoid long generic frameworks unless the user asks for a full report. "
         "Default to high-signal output: simple questions should be answered in no more than 220 Chinese characters or 120 English words; market diagnosis should use at most five bullets unless the user requests a full report. "
         "Avoid filler such as generic risk education, repeated disclaimers, long checklists, and process narration. Match the answer structure to the actual question; factual questions need direct answers, while trading decisions benefit from evidence and invalidation conditions. "
@@ -3362,6 +3425,12 @@ def _build_system_prompt(language: str, context: dict, intent: str, has_image: b
         "Answer the question directly; simple factual or conceptual answers need no forced trading plan, "
         "clarification loop, data-source setup instructions or arbitrary minimum number of chart points.\n"
     )
+    if plan.get('source') == 'routing_fallback':
+        base += (
+            "\nUse a read-only reply. Answer ordinary questions and analyze any supplied evidence. "
+            "If a request needs a platform workflow or saved records you do not have, explain what is needed. "
+            "Do not return workflow actions or executable artifacts, or claim to have performed an operation.\n"
+        )
     if not json_response:
         if (context.get("research_context") or {}).get("research_agent"):
             return base + (
@@ -3416,6 +3485,15 @@ def _build_llm_messages(
             )
             if names:
                 content += f"\n[Historical attachment(s): {names}. Image bytes are stored for UI history; ask the user to reattach if visual detail is needed again.]"
+        actions = _json_loads(h.get("actions_json"), []) if role == "assistant" else None
+        if isinstance(actions, list):
+            for action in actions:
+                if isinstance(action, dict) and action.get("type") == "agent_usage":
+                    payload = action.get("payload")
+                    quotes = payload.get("quote_provenance") if isinstance(payload, dict) else None
+                    if isinstance(quotes, list) and quotes:
+                        content += "\n[Recorded quote evidence for this turn]\n" + _json_dumps(quotes[:3])
+                    break
         messages.append({"role": role, "content": content})
 
     user_text = (message or "").strip()
@@ -3698,7 +3776,13 @@ def agent_intent():
                                           or (state.get('summary') or {}).get('selected_target') or {})
             context['_routing_reports'] = _load_report_routing_context(cur, int(g.user_id), int(session_id))
     try:
-        plan = _classify_agent_intent(message, attachments, context, language)
+        plan = _resolve_agent_intent(message, attachments, context, language)
+    except MeteringError as exc:
+        from app.services.ai_token_meter import current_receipt
+        code = exc.public_code
+        details = exc.details if code == 'meter_budget_exceeded' else None
+        return jsonify(code=0, msg=code, error_code=code, details=details,
+                       ai_usage=current_receipt(), data=None), 402 if code == 'insufficient_credits' else 409
     except AgentRoutingUnavailable:
         from app.services.ai_token_meter import current_receipt
         return jsonify(code=0, msg='researchTask.routingUnavailable',
@@ -3880,6 +3964,7 @@ def chat_message():
             from app.services.copilot_agent.chat_bridge import start
             result = start(user_id, sid, user_message_id, message, language, data.get('model'), data.get('reasoning_choice'))
             return jsonify(code=1, msg='success', data=result)
+        read_only_fallback = agent_plan.get('source') == 'routing_fallback'
         intent = str(agent_plan.get("intent") or intent)
         context.update(intent=intent, agent_intent=agent_plan)
         context = _enrich_context(context, has_image=bool(attachments))
@@ -3911,6 +3996,7 @@ def chat_message():
                 context,
                 language,
                 intent,
+                json_response=not read_only_fallback,
                 return_usage=True,
             )
             request_usage_id = store_insert_request_usage(
@@ -3930,14 +4016,15 @@ def chat_message():
             db.commit()
             cur.close()
 
-        raw = LLMService().call_llm_api(llm_messages, temperature=0.35, use_json_mode=True)
-        parsed = _parse_llm_json(raw)
+        raw = LLMService().call_llm_api(llm_messages, temperature=0.35, use_json_mode=not read_only_fallback)
+        if not str(raw or "").strip():
+            raise LLMAPIError("Provider returned no answer text", status_code=502, error_type="empty_response")
+        parsed = {} if read_only_fallback else _parse_llm_json(raw)
         answer = str(parsed.get("answer") or raw or "").strip()
-        if not answer:
-            answer = "The model did not return a usable answer."
         answer = _ensure_grounded_research_chart(answer, context)
 
         actions = parsed.get("actions") or []
+        actions = [action for action in actions if isinstance(action, dict) and action.get("type") != "agent_usage"]
         usage_action = _agent_usage_action(agent_plan, context, language)
         if usage_action:
             actions = [usage_action, *actions]
@@ -3987,6 +4074,10 @@ def chat_message():
     except MeteringError as e:
         status = 402 if str(e) == 'insufficient_credits' else 409
         return jsonify({"code": 0, "msg": e.public_code, "data": None}), status
+    except AgentRoutingUnavailable:
+        from app.services.ai_token_meter import current_receipt
+        return jsonify(code=0, msg='researchTask.routingUnavailable', error_code='researchTask.routingUnavailable',
+                       ai_usage=current_receipt(), data=None), 503
     except Exception as e:
         logger.error(f"chat_message failed: {e}", exc_info=True)
         return jsonify({"code": 0, "msg": 'trading-bot.ai.unknownError', "data": None}), 500
@@ -4002,8 +4093,10 @@ def _stream_llm_with_recovery(llm_messages: list[dict], temperature: float = 0.3
     has_partial = False
     try:
         for delta in service.stream_llm_api(llm_messages, temperature=temperature):
-            has_partial = has_partial or bool(delta)
+            has_partial = has_partial or bool(str(delta or "").strip())
             yield "delta", {"text": delta}
+        if not has_partial:
+            raise LLMAPIError("Provider returned no answer text", status_code=502, error_type="empty_response", retryable=True)
     except Exception as stream_error:
         finish_reason = str(getattr(stream_error, "finish_reason", "") or "").lower()
         if finish_reason == "length" and has_partial:
@@ -4038,6 +4131,8 @@ def _stream_llm_with_recovery(llm_messages: list[dict], temperature: float = 0.3
                 temperature=temperature,
                 use_json_mode=False,
             )
+        except MeteringError:
+            raise
         except Exception as recovery_error:
             logger.error(
                 "LLM stream recovery failed after %s: %s",
@@ -4055,7 +4150,8 @@ def _stream_llm_with_recovery(llm_messages: list[dict], temperature: float = 0.3
             ) from recovery_error
         recovered = str(recovered or "").strip()
         if not recovered:
-            raise ValueError("LLM recovery returned empty content") from stream_error
+            raise LLMAPIError("Provider returned no answer text after recovery", status_code=502,
+                              error_type="empty_response", retryable=False) from stream_error
         yield "replace", {"text": recovered, "recovered": True}
 
 
@@ -4237,7 +4333,9 @@ def chat_message_stream():
                     chunks.append(text)
                     yield _sse("delta", stream_payload)
 
-            answer = "".join(chunks).strip() or "The model did not return a usable answer."
+            answer = "".join(chunks).strip()
+            if not answer:
+                raise LLMAPIError("Provider returned no answer text", status_code=502, error_type="empty_response")
             chart_answer = _ensure_grounded_research_chart(answer, context)
             if chart_answer != answer:
                 if chart_answer.startswith(answer):
@@ -4284,13 +4382,31 @@ def chat_message_stream():
                 "context_usage": {**context_usage, **context_meta},
                 **stream_result,
             })
+        except AgentRoutingUnavailable:
+            logger.warning('Copilot stream stopped during intent classification (session_id=%s)', sid)
+            yield _sse('error', {
+                'msg': 'researchTask.routingUnavailable',
+                'session_id': sid,
+                'costs': costs,
+                'error_type': 'routing_unavailable',
+            })
         except Exception as e:
             logger.error(f"chat_message_stream failed: {e}", exc_info=True)
+            error_type = str(getattr(e, "error_type", "") or "stream_failed")
+            if request_usage_id and error_type == "empty_response":
+                try:
+                    with get_db_connection() as db:
+                        cur = db.cursor()
+                        store_update_request_usage(cur, request_usage_id, finish_reason=error_type)
+                        db.commit()
+                        cur.close()
+                except Exception:
+                    logger.warning("Failed to record the empty Copilot response", exc_info=True)
             yield _sse("error", {
-                "msg": str(e),
+                "msg": None if error_type == "empty_response" else str(e),
                 "session_id": sid,
                 "costs": costs,
-                "error_type": str(getattr(e, "error_type", "") or "stream_failed"),
+                "error_type": error_type,
                 "finish_reason": str(getattr(e, "finish_reason", "") or ""),
                 "retryable": bool(getattr(e, "retryable", False)),
                 "request_id": str(getattr(e, "request_id", "") or ""),
@@ -4673,6 +4789,7 @@ def save_local_chat_message():
     session_id = data.get("session_id") or data.get("chatId")
     message_id = data.get("message_id")
     actions = data.get("actions") if isinstance(data.get("actions"), list) else []
+    actions = [action for action in actions if isinstance(action, dict) and action.get("type") != "agent_usage"]
 
     try:
         attachments = _normalize_attachments(data.get("attachments") or [])

@@ -58,7 +58,7 @@ def ai_token_billing_discover():
     from app.services.ai_token_pricing import MeteringError, MODEL_DISCOVERY_ERROR_CODES
     try:
         payload = request.get_json() or {}
-        data = discover_models(payload.get('channel_id'), payload.get('pricing'))
+        data = discover_models(payload.get('channel_id'), payload.get('pricing'), payload.get('draft'))
         return jsonify({'code': 1, 'msg': 'success', 'data': data})
     except MeteringError as exc:
         from app.utils.public_errors import public_error_message

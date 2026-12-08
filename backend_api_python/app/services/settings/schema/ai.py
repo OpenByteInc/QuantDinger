@@ -149,10 +149,10 @@ SCHEMA = {
                 'key': 'GOOGLE_MODEL',
                 'label': 'Gemini Model',
                 'type': 'text',
-                'default': 'gemini-1.5-flash',
+                'default': 'gemini-3.5-flash-lite',
                 'link': 'https://ai.google.dev/gemini-api/docs/models',
                 'link_text': 'settings.link.viewModels',
-                'description': 'Model: gemini-1.5-flash, gemini-1.5-pro, gemini-2.0-flash-exp',
+                'description': 'Model: gemini-3.5-flash-lite',
                 'group': 'google'
             },
             # DeepSeek
@@ -170,10 +170,10 @@ SCHEMA = {
                 'key': 'DEEPSEEK_MODEL',
                 'label': 'DeepSeek Model',
                 'type': 'text',
-                'default': 'deepseek-chat',
+                'default': 'deepseek-flash',
                 'link': 'https://api-docs.deepseek.com/quick_start/pricing',
                 'link_text': 'settings.link.viewModels',
-                'description': 'Model: deepseek-chat, deepseek-coder',
+                'description': 'Model: deepseek-flash, deepseek-v4-pro',
                 'group': 'deepseek'
             },
             {
@@ -199,10 +199,10 @@ SCHEMA = {
                 'key': 'GROK_MODEL',
                 'label': 'Grok Model',
                 'type': 'text',
-                'default': 'grok-beta',
-                'link': 'https://docs.x.ai/docs/models',
+                'default': 'grok-4.7',
+                'link': 'https://docs.grok.com/developers/models',
                 'link_text': 'settings.link.viewModels',
-                'description': 'Model: grok-beta, grok-2',
+                'description': 'Model: grok-4.7',
                 'group': 'grok'
             },
             {
@@ -282,10 +282,10 @@ SCHEMA = {
                 'key': 'MINIMAX_MODEL',
                 'label': 'MiniMax Model',
                 'type': 'text',
-                'default': 'MiniMax-M2.7',
+                'default': 'MiniMax-M3.1-Flash',
                 'link': 'https://platform.minimax.io/docs',
                 'link_text': 'settings.link.viewModels',
-                'description': 'Model: MiniMax-M2.7, MiniMax-M2.7-highspeed',
+                'description': 'Model: MiniMax-M3.1-Flash, MiniMax-M3, MiniMax-M4',
                 'group': 'minimax'
             },
             {

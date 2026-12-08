@@ -94,6 +94,14 @@ def normalize_usage(payload, protocol='openai'):
         cached = count(details.get('cached_tokens', raw.get('prompt_cache_hit_tokens', 0)))
         write = count(details.get('cache_write_tokens', 0))
         tool = 0
+        if protocol == 'grok':
+            # xAI can report visible completion and reasoning as separate parts of total_tokens.
+            output_details = raw.get('completion_tokens_details') or {}
+            if not isinstance(output_details, dict):
+                raise MeteringError('invalid_usage')
+            reasoning = count(output_details.get('reasoning_tokens', 0))
+            if raw.get('total_tokens') == prompt + output + reasoning:
+                output += reasoning
     if cached + write > prompt:
         raise MeteringError('inconsistent_usage')
     return {'input': prompt - cached - write + tool, 'output': output,

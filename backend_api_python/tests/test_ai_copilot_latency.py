@@ -1,5 +1,6 @@
 from contextlib import contextmanager
 import inspect
+import json
 from threading import Barrier
 
 from flask import Flask, g
@@ -10,7 +11,10 @@ from app.routes import ai_chat
 
 @pytest.fixture
 def stream_harness(monkeypatch):
-    state = {"connections": 0, "events": [], "classifications": 0}
+    state = {
+        "connections": 0, "events": [], "classifications": 0,
+        "real_classifier": ai_chat._classify_agent_intent, "real_enrich": ai_chat._enrich_context,
+    }
 
     class Cursor:
         def execute(self, *args):
@@ -85,9 +89,9 @@ def stream_harness(monkeypatch):
             finally:
                 response.close()
 
-    def sync():
+    def sync(extra=None):
         with app.test_request_context("/api/ai/chat/message", method="POST", json={
-            "message": "Who is TSLA's CEO?", "language": "en-US",
+            "message": "Who is TSLA's CEO?", "language": "en-US", **(extra or {}),
         }):
             g.user_id = 7
             return inspect.unwrap(ai_chat.chat_message)()
@@ -111,6 +115,22 @@ def test_stream_accepts_before_slow_work_and_releases_database_during_io(stream_
     assert state["events"].count("user") == 1
     assert state["events"].count("assistant") == 1
     assert state["connections"] == 0
+
+
+def test_empty_stream_does_not_persist_a_successful_answer(stream_harness, monkeypatch):
+    state, stream = stream_harness
+    usage = []
+    monkeypatch.setattr(ai_chat, "_stream_llm_with_recovery", lambda *a, **k: iter(()))
+    monkeypatch.setattr(ai_chat, "store_update_request_usage", lambda *a, **k: usage.append(k))
+
+    with stream() as events:
+        frames = list(events)
+
+    assert not any("event: done" in event for event in frames)
+    assert "event: error" in frames[-1]
+    assert '"error_type":"empty_response"' in frames[-1]
+    assert "assistant" not in state["events"]
+    assert usage == [{"finish_reason": "empty_response"}]
 
 
 @pytest.mark.parametrize('transport', ['stream', 'json'])
@@ -149,6 +169,42 @@ def test_frontend_routing_result_cannot_override_server_conversation_routing(str
     assert state["classifications"] == 1
 
 
+@pytest.mark.parametrize(('message', 'language'), [
+    ('请诊断 Crypto:BTC/USDT 趋势，给出关键支撑阻力和失效条件。', 'zh-CN'),
+    ('Diagnose Crypto:BTC/USDT: trend, levels, and invalidation.', 'en-US'),
+])
+def test_mobile_diagnosis_shortcut_uses_one_answer_call(stream_harness, message, language):
+    state, stream = stream_harness
+    with stream({'mobile': True, 'market': 'Crypto', 'symbol': 'BTC/USDT', 'timeframe': '1H'}, {
+        'message': message, 'language': language,
+    }) as events:
+        output = list(events)
+    meta = next(event for event in output if event.startswith('event: meta'))
+    plan = json.loads(meta.splitlines()[1][6:])['agent_intent']
+    assert plan['source'] == 'mobile_market_diagnosis'
+    assert plan['workflow'] == 'research' and plan['should_execute'] is False
+    assert plan['entities']['timeframe'] == '1h'
+    assert plan['entities']['research_domains'] == ['price', 'technical']
+    assert state['classifications'] == 0 and state['events'].count('provider') == 1
+    assert 'event: done' in output[-1]
+
+
+@pytest.mark.parametrize(('context', 'suffix', 'attachments'), [
+    ({'symbol': 'ETH/USDT'}, '', []),
+    ({'mobile': False}, '', []),
+    ({}, ' 再生成交易策略。', []),
+    ({}, '', [{'data_url': 'data:image/png;base64,AA=='}]),
+])
+def test_mobile_diagnosis_shortcut_does_not_route_modified_requests(stream_harness, context, suffix, attachments):
+    state, stream = stream_harness
+    with stream({'mobile': True, 'market': 'Crypto', 'symbol': 'BTC/USDT', **context}, {
+        'message': '请诊断 Crypto:BTC/USDT 趋势，给出关键支撑阻力和失效条件。' + suffix,
+        'attachments': attachments,
+    }) as events:
+        assert 'event: done' in list(events)[-1]
+    assert state['classifications'] == 1
+
+
 def test_intent_endpoint_ticket_is_reused_by_chat_stream(stream_harness):
     state, stream = stream_harness
     data = {'message': 'Analyze SPCX trend and liquidity.', 'language': 'en-US'}
@@ -165,6 +221,9 @@ def test_intent_endpoint_ticket_is_reused_by_chat_stream(stream_harness):
 @pytest.mark.parametrize('raw', [
     {'intent': 'general', 'report': 'Analysis failed: private provider error'},
     {'intent': 'general', 'report': 'Failed to parse analysis result JSON.'},
+    {'workflow': 'chat', 'should_execute': False},
+    {'intent': ['general']},
+    {'intent': 'unsupported', 'workflow': 'platform_agent', 'should_execute': True},
     {}, [],
 ])
 def test_invalid_router_output_never_becomes_a_successful_chat_plan(monkeypatch, raw):
@@ -174,9 +233,40 @@ def test_invalid_router_output_never_becomes_a_successful_chat_plan(monkeypatch,
         ai_chat._classify_agent_intent('Compare saved backtests', [], {}, 'en-US')
 
 
-def test_router_failure_endpoint_does_not_issue_a_ticket(stream_harness, monkeypatch):
+def test_router_sends_plan_example_and_handles_optional_model_output(monkeypatch):
+    import json
+    from types import SimpleNamespace
+
+    def complete(system_prompt, user_prompt, default_structure, *, timeout_seconds, raise_call_errors):
+        assert raise_call_errors is True
+        example = json.loads(system_prompt.rsplit('\n', 1)[1])
+        assert example['intent'] == 'general'
+        assert example['workflow'] == 'chat'
+        assert example['should_execute'] is False
+        assert json.loads(user_prompt)['message'] == '你好'
+        return {
+            'intent': 'general',
+            'workflow': 'chat',
+            'should_execute': 'false',
+            'confidence': 'very high',
+            'entities': {'metrics': 1, 'analysis_timeframes': 2},
+            'research_request': {'answer_mode': 'knowledge'},
+        }
+
+    monkeypatch.setattr(ai_chat, 'LLMService', lambda: SimpleNamespace(safe_call_llm=complete))
+    plan = ai_chat._classify_agent_intent('你好', [], {}, 'zh-CN')
+    assert plan['workflow'] == 'chat'
+    assert plan['should_execute'] is False
+    assert plan['confidence'] == 50
+    assert plan['entities']['metrics'] == []
+    assert plan['entities']['analysis_timeframes'] == []
+
+
+def test_terminal_router_failure_endpoint_does_not_issue_a_ticket(monkeypatch):
     def fail(*args):
-        raise ai_chat.AgentRoutingUnavailable('researchTask.routingUnavailable')
+        raise ai_chat.AgentRoutingUnavailable('researchTask.routingUnavailable') from ai_chat.LLMAPIError(
+            'Forbidden', status_code=403,
+        )
     monkeypatch.setattr(ai_chat, '_classify_agent_intent', fail)
     app = Flask(__name__)
     with app.test_request_context('/api/ai/agent/intent', method='POST', json={'message': 'Compare runs'}):
@@ -189,21 +279,132 @@ def test_router_failure_endpoint_does_not_issue_a_ticket(stream_harness, monkeyp
     assert 'routing_ticket' not in str(body)
 
 
+@pytest.mark.parametrize('code,status', [('meter_budget_exceeded', 409), ('insufficient_credits', 402)])
+def test_router_forwards_metering_rejection_without_issuing_a_ticket(monkeypatch, code, status):
+    from app.services import ai_token_meter
+    details = {'required_credits': '150.000000', 'remaining_credits': '50.000000'}
+    receipt = {'charged_credits': 2.5}
+
+    def reject(*args):
+        raise ai_chat.MeteringError(code, details)
+
+    monkeypatch.setattr(ai_chat, '_classify_agent_intent', reject)
+    monkeypatch.setattr(ai_token_meter, 'current_receipt', lambda: receipt)
+    app = Flask(__name__)
+    with app.test_request_context('/api/ai/agent/intent', method='POST', json={'message': 'Analyze this stock'}):
+        g.user_id = 7
+        response, result_status = inspect.unwrap(ai_chat.agent_intent)()
+    assert result_status == status
+    assert response.get_json() == {
+        'code': 0, 'msg': code, 'error_code': code, 'data': None, 'ai_usage': receipt,
+        'details': details if code == 'meter_budget_exceeded' else None,
+    }
+
+
 @pytest.mark.parametrize('transport', ['stream', 'json'])
-def test_direct_chat_router_failure_does_not_call_a_second_model(stream_harness, monkeypatch, transport):
+@pytest.mark.parametrize('status,kind', [(403, 'authentication'), (429, 'rate_limit_exceeded'),
+                                         (400, 'content_policy_violation'), (502, 'payment_required')])
+def test_chat_terminal_router_failure_stops_before_answer(stream_harness, monkeypatch, transport, status, kind):
     state, stream = stream_harness
     def fail(*args):
-        raise ai_chat.AgentRoutingUnavailable('researchTask.routingUnavailable')
+        raise ai_chat.AgentRoutingUnavailable('researchTask.routingUnavailable') from ai_chat.LLMAPIError(
+            'Provider rejected the request', status_code=status, error_type=kind,
+        )
     monkeypatch.setattr(ai_chat, '_classify_agent_intent', fail)
     if transport == 'stream':
         with stream() as events:
             output = list(events)
         assert 'event: error' in output[-1]
+        assert json.loads(output[-1].splitlines()[1][6:])['error_type'] == 'routing_unavailable'
     else:
-        _, status = state['sync']()
-        assert status == 500
+        response, http_status = state['sync']()
+        assert http_status == 503
+        assert response.get_json()['error_code'] == 'researchTask.routingUnavailable'
     assert 'provider' not in state['events']
     assert 'enrich' not in state['events']
+
+
+def test_mobile_btc_chat_uses_research_after_malformed_router_reply(stream_harness, monkeypatch):
+    state, stream = stream_harness
+    service = ai_chat.LLMService()
+    calls = []
+    snapshots = []
+
+    def route(messages, **options):
+        calls.append(json.loads(messages[-1]['content'])['message'])
+        return 'A non-JSON classification'
+
+    def snapshot(candidate, options):
+        assert options['include_price'] is True
+        snapshots.append((candidate['market'], candidate['symbol']))
+        return {'symbol': candidate['symbol']}
+
+    monkeypatch.setattr(service, 'call_llm_api', route)
+    monkeypatch.setattr(ai_chat, 'LLMService', lambda: service)
+    monkeypatch.setattr(ai_chat, '_classify_agent_intent', state['real_classifier'])
+    monkeypatch.setattr(ai_chat, '_enrich_context', state['real_enrich'])
+    monkeypatch.setattr(ai_chat, '_snapshot_for_candidate', snapshot)
+    monkeypatch.setattr(ai_chat, '_build_research_context', lambda *args, **kwargs: {})
+    with stream({'mobile': True, 'market': 'Crypto', 'symbol': 'ETH/USDT', 'timeframe': '1h'}, {
+        'message': '你分析一下btc', 'language': 'zh-CN', 'model': 'deepseek-ai/deepseek-v4-flash',
+    }) as events:
+        output = list(events)
+    meta = next(json.loads(event.splitlines()[1][6:]) for event in output if event.startswith('event: meta\n'))
+    assert meta['agent_intent']['source'] == 'routing_fallback'
+    assert meta['agent_intent']['workflow'] == 'research'
+    assert not meta['agent_intent']['should_execute']
+    assert snapshots == [('Crypto', 'BTC/USDT')]
+    assert calls == ['你分析一下btc']
+    assert state['events'].count('provider') == 1
+    assert output[-1].startswith('event: done\n')
+
+
+def test_desktop_uses_fallback_ticket_and_preserves_routing_usage(stream_harness, monkeypatch):
+    from app.services import ai_token_meter
+
+    state, stream = stream_harness
+    receipt = {'charged_credits': 0.22}
+    calls = []
+
+    def fail(*args):
+        calls.append(args[0])
+        raise ai_chat.AgentRoutingUnavailable('researchTask.routingUnavailable')
+
+    monkeypatch.setattr(ai_chat, '_classify_agent_intent', fail)
+    monkeypatch.setattr(ai_token_meter, 'current_receipt', lambda: receipt)
+    data = {'message': '你好', 'language': 'zh-CN'}
+    app = Flask(__name__)
+    with app.test_request_context('/api/ai/agent/intent', method='POST', json=data):
+        g.user_id = 7
+        plan = inspect.unwrap(ai_chat.agent_intent)().get_json()['data']
+    assert plan['workflow'] == 'chat'
+    assert plan['research_request']['answer_mode'] == 'knowledge'
+    with stream(extra={**data, 'routing_ticket': plan['routing_ticket']}) as events:
+        assert list(events)[-1].startswith('event: done\n')
+        assert g.ai_routing_usage == receipt
+    assert calls == ['你好']
+    assert state['events'].count('provider') == 1
+
+
+def test_json_chat_answers_in_plain_text_if_routing_times_out(stream_harness, monkeypatch):
+    state, _ = stream_harness
+    service = ai_chat.LLMService()
+    calls = []
+
+    def call(messages, **options):
+        calls.append(options)
+        if len(calls) == 1:
+            raise ai_chat.requests.Timeout('routing took too long')
+        return 'Drawdown measures the decline from a portfolio peak.'
+
+    monkeypatch.setattr(service, 'call_llm_api', call)
+    monkeypatch.setattr(ai_chat, 'LLMService', lambda: service)
+    monkeypatch.setattr(ai_chat, '_classify_agent_intent', state['real_classifier'])
+    response = state['sync']({'message': 'Explain drawdown.'}).get_json()['data']
+    assert len(calls) == 2 and calls[-1]['use_json_mode'] is False
+    assert response['agent_intent']['workflow'] == 'chat'
+    assert response['reply'].startswith('Drawdown measures')
+    assert response['actions'] == []
 
 
 def test_grounded_chart_correction_replaces_stream_instead_of_appending_broken_suffix(stream_harness, monkeypatch):

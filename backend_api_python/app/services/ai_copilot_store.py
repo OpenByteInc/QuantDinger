@@ -87,6 +87,8 @@ def detect_memory_candidates(message: str, language: str) -> list[dict]:
 
 
 def ensure_tables(cur) -> None:
+    # Concurrent first requests can race on system catalogs even with IF NOT EXISTS.
+    cur.execute("SELECT pg_advisory_xact_lock(hashtextextended('qd_ai_copilot_schema:' || current_schema(), 0))")
     cur.execute(
         """
         CREATE TABLE IF NOT EXISTS qd_ai_copilot_sessions (

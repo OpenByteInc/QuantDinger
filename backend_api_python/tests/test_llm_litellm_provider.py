@@ -116,7 +116,8 @@ def test_atlascloud_openai_compatible_call_skips_response_format(monkeypatch):
     assert "response_format" not in captured["json"]
 
 
-def test_google_gemini_uses_uniform_max_tokens(monkeypatch):
+@pytest.mark.parametrize('use_json_mode', [False, True])
+def test_google_gemini_uses_uniform_max_tokens(monkeypatch, use_json_mode):
     captured = {}
 
     class FakeResponse:
@@ -126,7 +127,10 @@ def test_google_gemini_uses_uniform_max_tokens(monkeypatch):
         def json(self):
             return {
                 "candidates": [
-                    {"content": {"parts": [{"text": "{\"ok\": true}"}]}}
+                    {"content": {"parts": [
+                        {"text": "Internal thought", "thought": True},
+                        {"text": "{\"ok\": "}, {"text": "true}"},
+                    ]}}
                 ]
             }
 
@@ -141,15 +145,19 @@ def test_google_gemini_uses_uniform_max_tokens(monkeypatch):
 
     out = service._call_google_gemini(
         [{"role": "user", "content": "hello"}],
-        "gemini-1.5-flash",
+        "models/gemini-3.5-flash-lite",
         0.7,
         "google-key",
         "https://generativelanguage.googleapis.com/v1beta",
         30,
+        use_json_mode=use_json_mode,
     )
 
     assert out == "{\"ok\": true}"
-    assert captured["json_payload"]["generationConfig"]["maxOutputTokens"] == 16384
+    assert captured['url'].endswith('/models/gemini-3.5-flash-lite:generateContent')
+    config = captured['json_payload']['generationConfig']
+    assert config['maxOutputTokens'] == 16384
+    assert config.get('responseMimeType') == ('application/json' if use_json_mode else None)
 
 
 @pytest.mark.parametrize(
@@ -228,7 +236,7 @@ def test_openai_compatible_stream_uses_uniform_max_tokens(monkeypatch):
     )
 
     assert chunks == []
-    assert captured["json_payload"]["max_tokens"] == 16384
+    assert captured["json_payload"]["max_completion_tokens"] == 16384
 
 
 def test_openai_compatible_stream_rejects_provider_error_frame(monkeypatch):
@@ -685,7 +693,8 @@ def test_litellm_sdk_error_is_wrapped(monkeypatch):
     assert exc_info.value.retryable is True
 
 
-def test_litellm_response_content(monkeypatch):
+@pytest.mark.parametrize("wrap_up", [False, True])
+def test_litellm_response_content(monkeypatch, wrap_up):
     captured = {}
 
     class FakeLiteLLM:
@@ -697,6 +706,7 @@ def test_litellm_response_content(monkeypatch):
             )
 
     monkeypatch.setitem(sys.modules, "litellm", FakeLiteLLM)
+    monkeypatch.setattr("app.services.llm.is_agent_wrap_up_call", lambda: wrap_up)
     service = LLMService(provider="litellm")
     monkeypatch.setattr(service, "get_max_tokens", lambda: 16384)
 
@@ -712,6 +722,8 @@ def test_litellm_response_content(monkeypatch):
 
     assert out == "hello"
     assert captured["max_tokens"] == 16384
+    for key in ("num_retries", "max_retries"):
+        assert captured.get(key) == (0 if wrap_up else None)
 
 
 def test_google_gemini_sends_api_key_in_header_not_url(monkeypatch):

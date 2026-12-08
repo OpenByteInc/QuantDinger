@@ -2,7 +2,7 @@
 import requests
 
 from app.utils.db import get_db_connection
-from app.services.ai_token_catalog import load_catalog, channel_key
+from app.services.ai_token_catalog import load_catalog, channel_key, validate_channel_connection
 from app.services.ai_reasoning import discover_reasoning
 from app.services.ai_token_pricing import MeteringError, RATE_KEYS, MILLION, decimal_value, recommend_rates
 
@@ -11,6 +11,7 @@ def model_metadata(row, provider, assumptions):
     """Normalize advertised prices only when the source unit is explicit."""
     costs = {key: None for key in RATE_KEYS}
     limits = {'max_input': None, 'max_output': None}
+    json_mode = False
 
     def limit(key, value):
         if type(value) is int and 0 < value <= 2_000_000:
@@ -35,6 +36,16 @@ def model_metadata(row, provider, assumptions):
         if str(pricing.get('currency', 'USD')).upper() == 'USD':
             for key, source in dict(input='prompt', output='completion', cache_read='input_cache_read', cache_write='input_cache_write').items():
                 cost(key, pricing.get(source), unit)
+    if provider == 'grok':
+        for key, field in (('input', 'prompt_text_token_price'), ('output', 'completion_text_token_price'),
+                           ('cache_read', 'cached_prompt_text_token_price')):
+            value = row.get(field)
+            if type(value) is int and value >= 0:
+                # xAI uses USD cents per 100 million tokens.
+                cost(key, decimal_value(value) / 10_000, 'million_tokens')
+        threshold = row.get('long_context_threshold')
+        if type(threshold) is int and threshold > 1 and limits['max_input']:
+            limits['max_input'] = min(limits['max_input'], threshold - 1)
     if provider == 'atlascloud':
         price_candidates = {key: set() for key in RATE_KEYS}
         tier_bounds = []
@@ -43,6 +54,13 @@ def model_metadata(row, provider, assumptions):
             if not isinstance(modalities, list):
                 continue
             text = next((m for m in modalities if isinstance(m, dict) and m.get('type') == 'text'), {})
+            if side == 'output':
+                parameters = text.get('supported_parameters')
+                if isinstance(parameters, dict):
+                    json_mode = any(
+                        isinstance(parameters.get(name), dict) and parameters[name].get('type') == 'boolean'
+                        for name in ('json_mode', 'structured_outputs')
+                    )
             supported = text.get('supported_inputs') or {}
             bound = supported.get('max_context_length', {}) if side == 'input' and isinstance(supported, dict) else text.get('max_length', {})
             if isinstance(bound, dict) and bound.get('unit') == 'token':
@@ -82,21 +100,39 @@ def model_metadata(row, provider, assumptions):
         rates = {k: calculated[k] if costs[k] is not None else None for k in RATE_KEYS}
     except (MeteringError, KeyError, TypeError):
         pass
-    return {'costs': costs, 'rates': rates, **limits, 'reasoning': discover_reasoning(row, provider),
+    return {'costs': costs, 'rates': rates, **limits, 'reasoning': discover_reasoning(row, provider), 'json_mode': json_mode,
             'missing_fields': [k for k, value in {**rates, **limits}.items() if value is None]}
 
 
-def discover_models(channel_id, pricing=None):
+def discover_models(channel_id, pricing=None, draft=None):
     config = load_catalog()
     if pricing is not None and not isinstance(pricing, dict):
         raise MeteringError('invalid_pricing_assumption')
     assumptions = {k: (pricing or {}).get(k, config[k]) for k in ('credits_per_usd', 'markup', 'payment_fee_percent')}
     channel = next((c for c in config['channels'] if c['id'] == channel_id), None)
-    if not channel:
-        raise MeteringError('channel_not_found')
+    if draft is not None:
+        if not isinstance(draft, dict) or not isinstance(draft.get('api_key', ''), str):
+            raise MeteringError('model_discovery_failed')
+        provider = draft.get('provider')
+        try:
+            base_url = validate_channel_connection(draft)
+        except (MeteringError, ValueError):
+            raise MeteringError('model_discovery_url_required') from None
+        key = draft.get('api_key', '').strip()
+        if not key and channel and provider == channel['provider'] and base_url == channel['base_url'].rstrip('/'):
+            key = channel_key(channel)
+        elif not key and not channel:
+            preset = next((entry for entry in import_configured_channels()
+                           if provider == entry['provider'] and base_url == entry['base_url'].rstrip('/')), None)
+            if preset:
+                key = channel_key(preset)
+        channel = {'provider': provider, 'base_url': base_url}
+    else:
+        if not channel:
+            raise MeteringError('channel_not_found')
+        key = channel_key(channel) if channel['base_url'] else ''
     if not channel['base_url']:
         raise MeteringError('native_model_discovery_unavailable' if channel['provider'] == 'litellm' else 'model_discovery_url_required')
-    key = channel_key(channel)
     headers = ({'x-goog-api-key': key} if channel['provider'] == 'google' else {'Authorization': f'Bearer {key}'}) if key else {}
     # Never follow a redirect with credentials or accept an unbounded catalogue.
     try:
@@ -135,16 +171,30 @@ def discover_models(channel_id, pricing=None):
     if not isinstance(rows, list):
         raise MeteringError('invalid_model_catalog')
     found = []
+    seen = set()
+    saw_model_id = False
     for row in rows[:500]:
         if not isinstance(row, dict):
             continue
         model_id = row.get('id') or row.get('name') or ''
-        if isinstance(model_id, str) and model_id.strip():
-            model_id = model_id.removeprefix('models/')
+        if not isinstance(model_id, str):
+            continue
+        model_id = model_id.strip().removeprefix('models/').strip()
+        if not 1 <= len(model_id) <= 200:
+            continue
+        saw_model_id = True
+        methods = row.get('supportedGenerationMethods')
+        if channel['provider'] == 'google' and isinstance(methods, list) and 'generateContent' not in methods:
+            continue
+        if model_id not in seen:
+            seen.add(model_id)
             found.append({'id': model_id, **model_metadata(row, channel['provider'], assumptions)})
-    if rows and not found:
+    if rows and not saw_model_id:
         raise MeteringError('invalid_model_catalog')
-    return {'items': found, 'truncated': len(rows) > 500 or bool(payload.get('nextPageToken'))}
+    result = {'items': found, 'truncated': len(rows) > 500 or bool(payload.get('nextPageToken'))}
+    if draft is not None:
+        result['draft'] = True
+    return result
 
 
 def usage_pagination_options(args):

@@ -55,6 +55,52 @@ def test_public_catalog_discovery_does_not_send_empty_bearer(monkeypatch):
     assert calls[0][1]['headers'] == {}
 
 
+def test_google_discovery_excludes_models_without_generate_content(monkeypatch):
+    rows = [{'name': 'models/embedding', 'supportedGenerationMethods': ['embedContent']},
+            {'name': 'models/gemini-chat', 'supportedGenerationMethods': ['generateContent', 'countTokens']}]
+    discovery_fixture(monkeypatch, 'google', payload={'models': rows})
+    assert [row['id'] for row in ai_token_admin.discover_models('test')['items']] == ['gemini-chat']
+    discovery_fixture(monkeypatch, 'google', payload={'models': rows[:1]})
+    assert ai_token_admin.discover_models('test') == {'items': [], 'truncated': False}
+
+
+def test_discovery_skips_invalid_and_duplicate_model_ids(monkeypatch):
+    discovery_fixture(monkeypatch, payload={'data': [
+        {'id': 'models/'}, {'id': 'a' * 201}, {'id': ' model-a '}, {'id': 'models/model-a'}, {'id': 'model-b'},
+    ]})
+    assert [row['id'] for row in ai_token_admin.discover_models('test')['items']] == ['model-a', 'model-b']
+
+
+@pytest.mark.parametrize('base,key,expected', [
+    ('https://provider.test/v1', '', {'Authorization': 'Bearer saved-key'}),
+    ('https://other.test/v1', '', {}),
+    ('https://other.test/v1', 'draft-key', {'Authorization': 'Bearer draft-key'}),
+])
+def test_draft_discovery_uses_only_credentials_for_its_target(monkeypatch, base, key, expected):
+    calls = discovery_fixture(monkeypatch, key='saved-key')
+    result = ai_token_admin.discover_models('test', draft={'provider': 'deepseek', 'base_url': base, 'api_key': key})
+    assert result['draft'] is True and result['items']
+    assert calls[0][0] == base + '/models'
+    assert calls[0][1]['headers'] == expected
+    assert ai_token_admin.load_catalog()['channels'][0]['base_url'] == 'https://provider.test/v1/'
+
+
+def test_discovery_can_preview_new_provider_connection(monkeypatch):
+    calls = discovery_fixture(monkeypatch)
+    result = ai_token_admin.discover_models('new', draft={
+        'provider': 'google', 'base_url': 'https://provider.test/google', 'api_key': 'test-key',
+    })
+    assert result['draft'] and result['items']
+    assert calls[0][1]['headers'] == {'x-goog-api-key': 'test-key'}
+
+
+def test_draft_discovery_validates_connection_before_contacting_provider(monkeypatch):
+    calls = discovery_fixture(monkeypatch)
+    with pytest.raises(MeteringError, match='model_discovery_url_required'):
+        ai_token_admin.discover_models('test', draft={'provider': 'openai', 'base_url': 'http://provider.test/v1'})
+    assert calls == []
+
+
 @pytest.mark.parametrize('status,key,code', [
     (401, '', 'key_required'), (403, '', 'key_required'),
     (401, 'test-key', 'unauthorized'), (403, 'test-key', 'forbidden'),
@@ -135,6 +181,16 @@ def test_atlas_nested_pricing_and_limits():
     assert result['rates'] == dict(input='52.000000', output='76.000000', cache_read='26.000000', cache_write=None)
     assert result['max_input'] == result['max_output'] == 163840
     assert result['missing_fields'] == ['cache_write']
+    assert result['json_mode'] is False
+
+
+@pytest.mark.parametrize('capability', ['json_mode', 'structured_outputs'])
+def test_atlas_advertised_text_json_capability_is_discovered(capability):
+    row = {'output_modalities': [
+        {'type': 'text', 'supported_parameters': {capability: {'type': 'boolean'}}},
+    ]}
+    assert model_metadata(row, 'atlascloud', assumptions())['json_mode'] is True
+    assert model_metadata(row, 'custom', assumptions())['json_mode'] is False
 
 
 def test_openrouter_uses_administrator_multiplier_not_fixed_margin():
@@ -146,6 +202,17 @@ def test_openrouter_uses_administrator_multiplier_not_fixed_margin():
         assert result['rates']['cache_read'] == '0.000000'
         assert result['rates']['cache_write'] is None
         assert result['max_output'] == 4096
+
+
+def test_grok_normalizes_official_text_prices_and_respects_long_context_tier():
+    result = model_metadata({
+        'context_length': 256000, 'long_context_threshold': 128000,
+        'prompt_text_token_price': 20000, 'cached_prompt_text_token_price': 2000,
+        'completion_text_token_price': 80000,
+    }, 'grok', assumptions())
+    assert result['costs'] == dict(input='2', output='8', cache_read='0.2', cache_write=None)
+    assert result['max_input'] == 127999
+    assert result['max_output'] is None
 
 
 def test_unknown_units_and_unconfigured_exchange_do_not_become_free():

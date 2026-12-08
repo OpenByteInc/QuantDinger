@@ -1,6 +1,7 @@
 """Research task lifecycle and worker boundary."""
 import os
 import re
+from contextlib import nullcontext
 from decimal import Decimal, InvalidOperation
 
 from app.services.copilot_agent import store
@@ -83,7 +84,7 @@ def cancel(task_id, user_id):
 def advance(task_id, user_id):
     from app.services.copilot_agent.graph import ResearchGraph, Cancelled
     from app.services.copilot_agent.skills import ResearchSkills
-    from app.services.ai_token_meter import billing_actor
+    from app.services.ai_token_meter import agent_wrap_up, billing_actor
     with store.worker_lock(task_id) as acquired:
         if not acquired:
             return
@@ -107,11 +108,14 @@ def advance(task_id, user_id):
         graph = graph_class(skills, store.save, lambda: bool(store.get(task_id, user_id)['cancelled']))
         try:
             if state['phase'] in ('analyze', 'compare', 'decide', 'tool'):
+                routing_usage = request.get('routing_usage') or {}
+                remaining_budget = max(Decimal(0), Decimal(request['budget']) - Decimal(str(routing_usage.get('charged_credits') or 0)))
                 with model_context(request['model'], request['channel_id'], request.get('reasoning')):
                     with billing_actor(user_id, 'copilot_research', 'copilot:' + task_id,
-                                       budget=max(Decimal(0), Decimal(request['budget']) - Decimal(str((request.get('routing_usage') or {}).get('charged_credits') or 0))),
+                                       budget=remaining_budget, routing_attempt_ids=routing_usage.get('attempt_ids', ()),
                                        ordinal=store.meter_ordinal(user_id, task_id)):
-                        graph.run(state)
+                        with agent_wrap_up() if state['phase'] in ('analyze', 'compare') else nullcontext():
+                            graph.run(state)
             else:
                 graph.run(state)
         except Cancelled:

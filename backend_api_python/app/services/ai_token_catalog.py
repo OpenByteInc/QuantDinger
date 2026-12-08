@@ -35,6 +35,22 @@ def public_catalog(config):
     return result
 
 
+def validate_channel_connection(channel):
+    provider = channel.get('provider')
+    if provider not in PROVIDERS:
+        raise MeteringError('invalid_provider')
+    base_url = channel.get('base_url', '')
+    if not isinstance(base_url, str):
+        raise MeteringError('invalid_channel_url')
+    native_litellm = provider == 'litellm' and not base_url
+    url = urlsplit(base_url)
+    if not native_litellm and (url.scheme not in {'https', 'http'} or not url.hostname or url.username or url.password or url.query or url.fragment):
+        raise MeteringError('invalid_channel_url')
+    if url.scheme == 'http' and url.hostname not in {'localhost', '127.0.0.1', '::1'}:
+        raise MeteringError('https_required')
+    return base_url.rstrip('/')
+
+
 def validate_catalog(data):
     if not isinstance(data, dict):
         raise MeteringError('invalid_catalog')
@@ -59,15 +75,7 @@ def validate_catalog(data):
         if not re.fullmatch(r'[a-zA-Z0-9_-]{1,60}', cid) or cid in ids:
             raise MeteringError('invalid_channel_id')
         ids.add(cid)
-        if channel.get('provider') not in PROVIDERS:
-            raise MeteringError('invalid_provider')
-        native_litellm = channel['provider'] == 'litellm' and not channel.get('base_url')
-        url = urlsplit(channel.get('base_url', ''))
-        if not native_litellm and (url.scheme not in {'https', 'http'} or not url.hostname or url.username or url.password or url.query or url.fragment):
-            raise MeteringError('invalid_channel_url')
-        if url.scheme == 'http' and url.hostname not in {'localhost', '127.0.0.1', '::1'}:
-            raise MeteringError('https_required')
-        base = channel['base_url'].rstrip('/')
+        base = validate_channel_connection(channel)
         if base in endpoints:
             raise MeteringError('duplicate_channel_endpoint')
         endpoints.add(base)
@@ -143,10 +151,11 @@ def save_catalog(payload):
                 channel['encrypted_key'] = encrypt_credential_blob(str(key))
             elif channel['id'] in previous:
                 channel['encrypted_key'] = previous[channel['id']].get('encrypted_key', '')
-        cur.execute('UPDATE qd_ai_meter_config SET config = ?::jsonb, revision = revision + 1, updated_at = NOW() WHERE id = 1',
+        cur.execute('UPDATE qd_ai_meter_config SET config = ?::jsonb, revision = revision + 1, updated_at = NOW() WHERE id = 1 RETURNING revision',
                     (json.dumps(data),))
+        data['revision'] = cur.fetchone()['revision']
         db.commit()
-    return public_catalog(load_catalog())
+    return public_catalog(data)
 
 
 def channel_key(channel):

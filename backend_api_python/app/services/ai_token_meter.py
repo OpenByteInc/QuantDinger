@@ -1,7 +1,7 @@
-"""Per-attempt metering with durable holds and idempotent settlement.
+"""Per-attempt metering with idempotent, balance-capped settlement.
 
-Wallet credits are available credits. A hold debits available credits and a
-release returns the unused part; the immutable ledger always balances.
+New calls debit at settlement. Outstanding reservations from older versions
+continue to settle against their original holds.
 """
 import hashlib
 import inspect
@@ -9,7 +9,7 @@ import json
 from contextlib import contextmanager
 from contextvars import ContextVar
 from functools import wraps
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from app.utils.db import get_db_connection
 from app.services.ai_token_catalog import runtime_catalog
@@ -18,11 +18,12 @@ from app.services.ai_token_pricing import MeteringError, money, decimal_value, p
 _attempt = ContextVar('ai_meter_attempt', default=None)
 _actor = ContextVar('ai_meter_actor', default=None)
 _output_cap = ContextVar('ai_output_cap', default=None)
+_agent_wrap_up = ContextVar('ai_agent_wrap_up', default=False)
 
 
 @contextmanager
 def output_budget(tokens):
-    """Apply the same request-local output cap to admission and provider calls."""
+    """Apply a request-local output cap to provider calls."""
     token = _output_cap.set(min(tokens, _output_cap.get() or tokens))
     try:
         yield
@@ -31,11 +32,34 @@ def output_budget(tokens):
 
 
 @contextmanager
-def billing_actor(user_id, feature, request_key=None, *, budget=None, ordinal=0):
+def agent_wrap_up():
+    token = _agent_wrap_up.set(True)
+    try:
+        yield
+    finally:
+        _agent_wrap_up.reset(token)
+
+
+def used_agent_wrap_up():
+    return bool((_actor.get() or {}).get('wrap_up_used'))
+
+
+def agent_balance_depleted():
+    return bool((_actor.get() or {}).get('balance_depleted'))
+
+
+def is_agent_wrap_up_call():
+    return (_attempt.get() or {}).get('snapshot', {}).get('agent_wrap_up') is True
+
+
+@contextmanager
+def billing_actor(user_id, feature, request_key=None, *, budget=None, ordinal=0, routing_attempt_ids=()):
     state = {'user_id': int(user_id), 'feature': feature,
              'key': request_key or uuid4().hex, 'ordinal': ordinal}
     if budget is not None:
         state['budget'] = money(budget)
+    if routing_attempt_ids:
+        state['routing_attempt_ids'] = routing_attempt_ids
     token = _actor.set(state)
     try:
         yield state
@@ -92,8 +116,8 @@ def begin(service, arguments, protocol):
     if not config:
         return None
     who = actor(service)
-    who['ordinal'] += 1
-    if who['ordinal'] > int(config['max_attempts']):
+    ordinal = who['ordinal'] + 1
+    if ordinal > int(config['max_attempts']):
         raise MeteringError('meter_attempt_limit')
     base = str(arguments.get('base_url', '')).rstrip('/')
     model = str(arguments.get('model', ''))
@@ -101,30 +125,54 @@ def begin(service, arguments, protocol):
     item = next((m for m in (channel or {}).get('models', []) if m['id'] == model and m.get('enabled')), None)
     if not item or not item.get('usage_verified'):
         raise MeteringError('meter_model_not_priced')
-    rates = (item or {}).get('rates', {k: '0' for k in RATE_KEYS})
-    max_input = (item or {}).get('max_input', 65536)
-    max_output = min(service.get_max_tokens(), (item or {}).get('max_output', service.get_max_tokens()))
+    rates = item.get('rates', {k: '0' for k in RATE_KEYS})
+    max_input = item.get('max_input', 65536)
+    output_cap = service.get_max_tokens()
+    max_output = min(output_cap, item.get('max_output', output_cap))
     messages = arguments.get('messages', [])
-    # Text bytes plus framing are a conservative admission bound, not a bill.
-    # Images require reserving the full configured input window.
+    # Text bytes plus framing enforce a conservative input limit.
+    # Image token counts are provider-specific; use the configured window.
     serialized = json.dumps(messages, ensure_ascii=False)
     image = 'image_url' in serialized or 'inline_data' in serialized
     bound = max_input if image else len(serialized.encode('utf-8')) + 512 + len(messages) * 32
-    if item and bound > max_input:
+    if bound > max_input:
         raise MeteringError('meter_input_limit')
-    hold = price_usage({'input': bound, 'output': max_output, 'cache_read': 0, 'cache_write': 0},
-                       {**rates, 'input': max(decimal_value(rates[k]) for k in ('input','cache_read','cache_write') if rates.get(k) is not None)})
-    snapshot = {'revision': config['revision'], 'rates': rates, 'priced': bool(item),
+    snapshot = {'revision': config['revision'], 'rates': rates, 'priced': True,
                 'protocol': protocol, 'max_output': max_output}
     budget = min(money(config['run_budget']), who.get('budget', money(config['run_budget'])))
-    return reserve(who, 'enforced', budget, channel['id'], model, snapshot, hold)
+    current = start_attempt({**who, 'ordinal': ordinal}, budget, channel['id'], model, snapshot)
+    who['ordinal'] = ordinal
+    if current.get('snapshot', {}).get('agent_wrap_up') is True:
+        who['wrap_up_used'] = True
+    return current
 
 
-def reserve(who, mode, budget, channel, model, snapshot, hold):
-    if mode != 'enforced':
-        raise MeteringError('obsolete_meter_mode')
+def _claim_agent_wrap_up(cur, who, run_id):
+    # The debit that exhausted the wallet may come from this task or its intent routing.
+    # Consume its allowance in the same transaction so replaying a routing receipt cannot grant it twice.
+    cur.execute('''SELECT action, balance_after, reference_id FROM qd_credits_log
+                   WHERE user_id=? AND amount<>0 ORDER BY id DESC LIMIT 1''', (who['user_id'],))
+    debit = cur.fetchone()
+    if not debit or debit['action'] != 'ai_charge' or debit['balance_after'] != 0:
+        return False
+    try:
+        source = str(UUID(debit['reference_id']))
+    except (TypeError, ValueError, AttributeError):
+        return False
+    cur.execute('''UPDATE qd_ai_meter_attempts
+                   SET price_snapshot=price_snapshot || '{"agent_wrap_up_claimed":true}'::jsonb
+                   WHERE id=? AND (run_id=? OR id::text=ANY(?::text[]))
+                     AND NOT price_snapshot @> '{"agent_wrap_up_claimed":true}'::jsonb
+                     AND NOT EXISTS (SELECT 1 FROM qd_ai_meter_attempts
+                                     WHERE run_id=? AND price_snapshot @> '{"agent_wrap_up":true}'::jsonb)
+                   RETURNING id''', (source, run_id, list(who.get('routing_attempt_ids', ())), run_id))
+    return cur.fetchone() is not None
+
+
+def start_attempt(who, budget, channel, model, snapshot):
     rid, aid = str(uuid4()), str(uuid4())
-    held = hold
+    snapshot = {**snapshot, 'debit_on_settlement': True}
+    billable = any(rate is not None and decimal_value(rate) > 0 for rate in snapshot['rates'].values())
     with get_db_connection() as db:
         cur = db.cursor()
         # Consistent lock order: wallet -> run -> attempt.
@@ -138,34 +186,36 @@ def reserve(who, mode, budget, channel, model, snapshot, hold):
             raise MeteringError('meter_pending_limit')
         cur.execute('''INSERT INTO qd_ai_meter_runs(id,user_id,request_key,feature,mode,budget)
                        VALUES (?,?,?,?,?,?) ON CONFLICT (user_id,request_key) DO NOTHING''',
-                    (rid, who['user_id'], who['key'], who['feature'], mode, money(budget)))
+                    (rid, who['user_id'], who['key'], who['feature'], 'enforced', money(budget)))
         cur.execute('SELECT * FROM qd_ai_meter_runs WHERE user_id = ? AND request_key = ? FOR UPDATE',
                     (who['user_id'], who['key']))
         run = cur.fetchone()
-        if run['mode'] != mode:
+        if run['mode'] != 'enforced':
             raise MeteringError('meter_mode_changed_for_request')
         cur.execute('SELECT id FROM qd_ai_meter_attempts WHERE run_id = ? AND ordinal = ?', (run['id'], who['ordinal']))
         if cur.fetchone():
             raise MeteringError('meter_duplicate_request')
-        if money(run['spent']) + money(run['held']) + held > money(run['budget']):
-            raise MeteringError('meter_budget_exceeded')
-        if money(wallet['credits']) < held:
-            raise MeteringError('insufficient_credits')
-        cur.execute('''INSERT INTO qd_ai_meter_attempts(id,run_id,ordinal,channel,model,price_snapshot,reserved)
-                       VALUES (?,?,?,?,?,?::jsonb,?)''',
-                    (aid, run['id'], who['ordinal'], channel, model, json.dumps(snapshot), held))
-        if held:
-            cur.execute('UPDATE qd_users SET credits = credits - ? WHERE id = ?', (held, who['user_id']))
-            ledger(cur, who['user_id'], 'ai_hold', -held, money(wallet['credits']) - held, aid)
-        cur.execute('UPDATE qd_ai_meter_runs SET held = held + ? WHERE id = ?', (held, run['id']))
+        if billable and money(run['budget']) <= money(run['spent']) + money(run['held']):
+            raise MeteringError('meter_budget_exceeded', {
+                'remaining_credits': '0.000000',
+            })
+        if billable and (wallet['credits'] or 0) <= 0:
+            if (wallet['credits'] != 0 or who['feature'] != 'copilot_research' or not _agent_wrap_up.get()
+                    or not _claim_agent_wrap_up(cur, who, run['id'])):
+                raise MeteringError('insufficient_credits')
+            snapshot['agent_wrap_up'] = True
+            snapshot['max_output'] = min(snapshot.get('max_output', 2048), 2048)
+        cur.execute('''INSERT INTO qd_ai_meter_attempts(id,run_id,ordinal,channel,model,price_snapshot)
+                       VALUES (?,?,?,?,?,?::jsonb)''',
+                    (aid, run['id'], who['ordinal'], channel, model, json.dumps(snapshot)))
         db.commit()
     return {'id': aid, 'snapshot': snapshot, 'usage': None, 'upstream_id': '', 'response_model': '', 'invalid': False}
 
 
-def ledger(cur, uid, action, amount, balance, aid):
+def ledger(cur, uid, action, amount, balance, aid, remark):
     cur.execute('''INSERT INTO qd_credits_log(user_id,action,amount,balance_after,feature,reference_id,remark,created_at)
                    VALUES (?,?,?,?,?,?,?,NOW())''',
-                (uid, action, amount, balance, 'ai_tokens', aid, 'AI token reservation' if action == 'ai_hold' else 'AI token release'))
+                (uid, action, amount, balance, 'ai_tokens', aid, remark))
 
 
 def capture_usage(payload, protocol='openai'):
@@ -242,12 +292,20 @@ def settle(current, success, *, release_unknown=False):
                 return
             quoted = money(0)
         reserved = money(attempt['reserved'])
-        # Provider overruns and failed attempts are platform costs, never overdrafts.
-        charged = min(quoted, reserved) if success and run['mode'] == 'enforced' else money(0)
-        returned = reserved - charged
+        debit_on_settlement = snapshot.get('debit_on_settlement') is True
+        balance = wallet['credits'] or money(0)
+        limit = reserved
+        if debit_on_settlement and not snapshot.get('agent_wrap_up'):
+            remaining_budget = money(run['budget']) - money(run['spent']) - money(run['held'])
+            limit = max(min(balance, remaining_budget), money(0))
+        charged = min(quoted, limit) if success and run['mode'] == 'enforced' else money(0)
+        returned = reserved if debit_on_settlement else reserved - charged
+        if debit_on_settlement and charged:
+            cur.execute('UPDATE qd_users SET credits = credits - ? WHERE id = ?', (charged, owner['user_id']))
+            ledger(cur, owner['user_id'], 'ai_charge', -charged, balance - charged, aid, attempt['model'])
         if returned:
             cur.execute('UPDATE qd_users SET credits = credits + ? WHERE id = ?', (returned, owner['user_id']))
-            ledger(cur, owner['user_id'], 'ai_release', returned, money(wallet['credits']) + returned, aid)
+            ledger(cur, owner['user_id'], 'ai_release', returned, balance + returned, aid, 'AI token release')
         cur.execute('UPDATE qd_ai_meter_runs SET held = held - ?, spent = spent + ? WHERE id = ?',
                     (reserved, charged, run['id']))
         state = 'released' if release_unknown else ('settled' if success else 'failed')
@@ -256,6 +314,9 @@ def settle(current, success, *, release_unknown=False):
                        upstream_id = ?, response_model = ?, updated_at = NOW() WHERE id = ?''',
                     (state, charged, quoted, json.dumps(usage), current.get('upstream_id', ''), current.get('response_model', ''), aid))
         db.commit()
+        who = _actor.get()
+        if who and debit_on_settlement and charged and balance == charged:
+            who['balance_depleted'] = True
         return True
 
 
@@ -361,7 +422,7 @@ def combine_receipts(*receipts):
 
 
 def release_stale_holds():
-    """No inferred bills: abandoned attempts are released after 30 minutes.
+    """Abandoned attempts expire after 30 minutes; refund any historical hold.
 
     Late completions cannot re-debit a released attempt. Keep usage for audit.
     The worker and the admin action share this bounded, idempotent operation.

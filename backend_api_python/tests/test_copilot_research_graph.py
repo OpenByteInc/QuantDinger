@@ -67,6 +67,17 @@ def test_ambiguous_model_call_is_not_repeated(harness):
     skills.analyze.assert_not_called()
 
 
+def test_analysis_that_exhausts_balance_saves_report_without_starting_validation(harness, monkeypatch):
+    from app.services.copilot_agent import graph as module
+    graph, skills, snapshots = harness
+    monkeypatch.setattr(module, 'agent_balance_depleted', lambda: True)
+    graph.run(initial())
+    saved = snapshots[-1]
+    assert saved['status'] == 'completed' and saved['outcome'] == 'analysis_only'
+    assert saved['report']['history_id'] == 3
+    skills.submit.assert_not_called()
+
+
 def test_inference_intent_is_saved_before_call(harness):
     graph, skills, snapshots = harness
     def analyze(*args, **kwargs):

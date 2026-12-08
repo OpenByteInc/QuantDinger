@@ -70,13 +70,14 @@ def test_background_actor_limits_budget_and_continues_ordinals(monkeypatch):
                   {'id': 'test', 'enabled': True, 'usage_verified': True, 'max_input': 10000, 'max_output': 10,
                    'rates': {'input': '1', 'output': '2', 'cache_read': None, 'cache_write': None}}]}]}
     monkeypatch.setattr(ai_token_meter, 'runtime_catalog', lambda: config)
-    reserve = Mock()
-    monkeypatch.setattr(ai_token_meter, 'reserve', reserve)
+    start_attempt = Mock()
+    monkeypatch.setattr(ai_token_meter, 'start_attempt', start_attempt)
     with ai_token_meter.billing_actor(7, 'copilot_research', 'copilot:test', budget='100', ordinal=2):
         ai_token_meter.begin(SimpleNamespace(get_max_tokens=lambda: 10), {'base_url': 'https://example.test', 'model': 'test', 'messages': []}, 'openai')
-    assert reserve.call_args.args[0]['ordinal'] == 3
-    assert reserve.call_args.args[0]['key'] == 'copilot:test'
-    assert reserve.call_args.args[2] == 100
+    actor, budget, *_ = start_attempt.call_args.args
+    assert actor['ordinal'] == 3
+    assert actor['key'] == 'copilot:test'
+    assert budget == 100
 
 
 def test_unauthenticated_task_access_rejected(monkeypatch):

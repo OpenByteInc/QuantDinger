@@ -59,9 +59,13 @@ HTTP status is often `400`, `401`, `403`, or `500` depending on the route.
 
 ### AI usage receipts
 
-Admin model discovery (`POST /api/settings/ai-token-billing/discover`) is read-only
-and uses the saved channel connection. It returns `{items, truncated}` inside
-the success envelope. Unknown prices remain null. Empty credentials are omitted
+Admin model discovery (`POST /api/settings/ai-token-billing/discover`) is read-only.
+Pass a saved `channel_id` or include a `draft` with the provider, API address
+(`base_url`), and optional `api_key`. Draft discovery reuses a saved credential
+only for the same provider and API address. The response contains
+`{items, truncated}` and includes `draft: true` when discovery used the draft.
+The connection and its models are published together by the settings save.
+Unknown prices remain null. Empty credentials are omitted
 from request headers, allowing public catalogues without pretending all providers
 support anonymous discovery. Error `msg` values distinguish missing keys,
 401/403 authorization failures, 404/405 endpoints, 429 throttling, 5xx upstream
@@ -113,7 +117,11 @@ Human AI responses may include an additive `ai_usage` object at the envelope
 level and inside object-shaped `data`. It summarizes all model calls in that
 request: `total_tokens`, disjoint `input_tokens`, `output_tokens`,
 `cache_read_tokens`, `cache_write_tokens`, `calls`, and decimal-string
-`charged_credits`. Charges are settled debits, not reserved credits.
+`charged_credits`. New calls settle from actual usage up to the available
+wallet balance and remaining task budget. The platform absorbs any excess.
+An Agent task that exhausted its own wallet balance can make one final inference
+from the evidence it already collected, without a debit. This allowance is tied
+to the debit that brought the balance to zero and never starts another task.
 `usage_complete: false` means at least one provider did not return usable usage;
 `total_tokens` is then null and `known_tokens` contains only verified usage.
 `pending` identifies unresolved calls. Do not render unknown usage as zero.
@@ -129,6 +137,11 @@ an opaque `routing_ticket`. Both chat transports accept this ticket at the top
 level to reuse the server-authored route for the same user, session, message,
 attachments, model and language for five minutes. Invalid or expired tickets
 fall back to server classification; client-authored plans grant no authority.
+When classification returns an unusable plan or has a recoverable failure,
+both chat transports and the preflight use a server-authored read-only route.
+Plain chat can answer directly, and market questions can use available research
+data. This route cannot start platform workflows. Metering and terminal provider
+rejections still stop the request.
 The original classification receipt is included in the chat receipt. Background
 conversation tasks persist that receipt and return combined routing/worker usage,
 deduplicated by attempt ID. Task failures expose an allowlisted `failure` object
