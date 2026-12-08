@@ -1,0 +1,43 @@
+services:
+  celery-worker:
+    build:
+      context: ./backend_api_python
+      dockerfile: Dockerfile
+    image: quantdinger-local-worker:dev
+    init: true
+    restart: unless-stopped
+    env_file:
+      - .env.worker.local
+    environment:
+      QD_PROCESS_ROLE: celery
+      PYTHONUNBUFFERED: "1"
+    command:
+      - celery
+      - -A
+      - app.celery_app:celery_app
+      - worker
+      - --loglevel=INFO
+      - --pool=solo
+      - --queues=ai,maintenance,backtest
+      - --hostname=qd-windows-worker
+    stop_grace_period: 60s
+
+  celery-beat:
+    image: quantdinger-local-worker:dev
+    init: true
+    restart: unless-stopped
+    depends_on:
+      - celery-worker
+    env_file:
+      - .env.worker.local
+    environment:
+      QD_PROCESS_ROLE: celery
+      PYTHONUNBUFFERED: "1"
+    command:
+      - celery
+      - -A
+      - app.celery_app:celery_app
+      - beat
+      - --loglevel=INFO
+      - --pidfile=
+    stop_grace_period: 30s
