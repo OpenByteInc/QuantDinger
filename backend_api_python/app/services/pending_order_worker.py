@@ -97,6 +97,7 @@ from app.services.pending_orders.broker_order_status import FINAL_BROKER_STATUSE
 from app.services.pending_orders.claims import claim_pending_order
 from app.services.pending_orders.execution_contract import (
     ExecutionContractError,
+    decode_queued_execution_payload,
     resolve_queued_execution_contract,
     validate_persisted_strategy_mode,
 )
@@ -133,9 +134,7 @@ class PendingOrderWorker(
         self.poll_interval_sec = float(poll_interval_sec)
         self.batch_size = int(batch_size)
         self._stop_event = threading.Event()
-        self._thread: Optional[threading.Thread] = None
-        self._sync_thread: Optional[threading.Thread] = None
-        self._batch_thread: Optional[threading.Thread] = None
+        self._threads: Dict[str, threading.Thread] = {}
         self.lease_guard = None
         self._lock = threading.Lock()
         self._notifier = SignalNotifier()
@@ -174,35 +173,37 @@ class PendingOrderWorker(
 
     def start(self) -> bool:
         with self._lock:
-            if all(thread and thread.is_alive() for thread in (self._thread, self._sync_thread, self._batch_thread)):
+            targets = (
+                ("PendingOrderLive", self._run_loop, (True,)),
+                ("PendingOrderSignal", self._run_loop, (False,)),
+                ("PendingOrderReconciliation", self._run_sync_loop, ()),
+                ("PendingOrderBatches", self._run_batch_loop, ()),
+            )
+            running = {name for name, thread in self._threads.items() if thread.is_alive()}
+            if self._stop_event.is_set() and running:
+                return False
+            if all(name in running for name, _, _ in targets):
                 return True
             try:
                 ensure_position_ledger_schema()
             except Exception as e:
                 logger.warning("ensure_position_ledger_schema failed: %s", e)
             self._stop_event.clear()
-            if not self._thread or not self._thread.is_alive():
-                self._thread = threading.Thread(target=self._run_loop, name="PendingOrderWorker", daemon=True)
-                self._thread.start()
-            if not self._sync_thread or not self._sync_thread.is_alive():
-                self._sync_thread = threading.Thread(target=self._run_sync_loop, name="PendingOrderReconciliation", daemon=True)
-                self._sync_thread.start()
-            if not self._batch_thread or not self._batch_thread.is_alive():
-                self._batch_thread = threading.Thread(target=self._run_batch_loop, name="PendingOrderBatches", daemon=True)
-                self._batch_thread.start()
+            for name, target, args in targets:
+                if name not in running:
+                    thread = threading.Thread(target=target, args=args, name=name, daemon=True)
+                    self._threads[name] = thread
+                    thread.start()
             logger.info("PendingOrderWorker started")
             return True
 
     def stop(self, timeout_sec: float = 5.0) -> None:
         with self._lock:
             self._stop_event.set()
-            th = self._thread
-        if th and th.is_alive():
-            th.join(timeout=timeout_sec)
-        if self._sync_thread and self._sync_thread.is_alive():
-            self._sync_thread.join(timeout=timeout_sec)
-        if self._batch_thread and self._batch_thread.is_alive():
-            self._batch_thread.join(timeout=timeout_sec)
+            threads = tuple(self._threads.values())
+        for thread in threads:
+            if thread.is_alive():
+                thread.join(timeout=timeout_sec)
         logger.info("PendingOrderWorker stopped")
 
     def _sync_quick_trade_orders(self, limit: int = 50) -> None:
@@ -219,8 +220,8 @@ class PendingOrderWorker(
                             OR raw_result->'_quick_trade'->>'protection_status' IN ('pending_fill', 'dispatching')
                             OR (
                                 raw_result->'_quick_trade'->>'protection_status' = 'attached'
-                                AND COALESCE(filled_amount, 0) > COALESCE(
-                                    (raw_result->'_quick_trade'->>'protected_filled_qty')::numeric, 0)
+                                AND COALESCE(filled_amount, 0) > GREATEST(0, COALESCE(
+                                    (raw_result->'_quick_trade'->>'protected_filled_qty')::numeric, 0)) + %s
                             )
                             OR (
                                 status = 'filled'
@@ -237,7 +238,7 @@ class PendingOrderWorker(
                     ORDER BY created_at ASC, id ASC
                     LIMIT %s
                     """,
-                    (int(limit),),
+                    (ALPACA_FILL_DELTA_EPSILON, int(limit)),
                 )
                 rows = cur.fetchall() or []
                 cur.close()
@@ -1232,7 +1233,7 @@ class PendingOrderWorker(
             db.commit()
             cur.close()
 
-    def _fetch_pending_orders(self, limit: int = 50) -> List[Dict[str, Any]]:
+    def _fetch_pending_orders(self, limit: int = 50, *, live: bool) -> List[Dict[str, Any]]:
         try:
             # Best-effort: requeue stale "processing" rows to avoid deadlocks after crashes.
             try:
@@ -1240,7 +1241,8 @@ class PendingOrderWorker(
             except Exception:
                 stale_sec = 0
             if stale_sec > 0:
-                self._recover_stale_submissions(stale_sec)
+                if live:
+                    self._recover_stale_submissions(stale_sec)
                 with get_db_connection() as db:
                     cur = db.cursor()
                     cur.execute(
@@ -1259,14 +1261,15 @@ class PendingOrderWorker(
                                 ELSE dispatch_note
                             END
                         WHERE status = 'processing'
+                          AND (LOWER(BTRIM(COALESCE(execution_mode, ''))) = 'live') = %s
                           AND COALESCE(client_order_id, '') = ''
-                          AND (updated_at IS NULL OR updated_at < NOW() - INTERVAL '%s seconds')
+                          AND (updated_at IS NULL OR updated_at < NOW() - (%s * INTERVAL '1 second'))
                           AND (
                               attempts < max_attempts
                               OR COALESCE(payload_json, '') LIKE '%%leverage_retry%%'
                           )
                         """,
-                        (stale_sec,),
+                        (live, stale_sec),
                     )
                     db.commit()
                     cur.close()
@@ -1278,6 +1281,7 @@ class PendingOrderWorker(
                     SELECT *
                     FROM pending_orders
                     WHERE status = 'pending'
+                      AND (LOWER(BTRIM(COALESCE(execution_mode, ''))) = 'live') = %s
                       AND COALESCE(last_error, '') <> 'strategyV2.cancellationNeedsReconciliation'
                       AND (attempts < max_attempts)
                       AND (COALESCE(last_error, '') NOT IN
@@ -1286,21 +1290,18 @@ class PendingOrderWorker(
                     ORDER BY priority DESC, id ASC
                     LIMIT %s
                     """,
-                    (int(limit),),
+                    (live, int(limit)),
                 )
                 rows = cur.fetchall() or []
                 cur.close()
             now_ts = time.time()
             eligible: List[Dict[str, Any]] = []
             for row in rows:
-                payload_json = row.get("payload_json") or ""
-                payload_obj: Dict[str, Any] = {}
-                if payload_json and isinstance(payload_json, str):
-                    try:
-                        payload_obj = json.loads(payload_json) or {}
-                    except Exception:
-                        payload_obj = {}
-                not_before = float(payload_obj.get("leverage_retry_not_before") or 0)
+                try:
+                    _, not_before = decode_queued_execution_payload(row.get("payload_json"))
+                except ExecutionContractError:
+                    # Reject this row only after the dispatch loop claims it.
+                    not_before = 0.0
                 if not_before > now_ts:
                     continue
                 eligible.append(row)
@@ -1315,17 +1316,14 @@ class PendingOrderWorker(
     @_serialized_live_dispatch
     def _dispatch_one(self, order_row: Dict[str, Any]) -> None:
         from app.services.strategy_runtime.cancellations import intercept_cancelled_dispatch
+        order_id = int(order_row["id"])
+        try:
+            payload, _retry_at = decode_queued_execution_payload(order_row.get("payload_json"))
+        except ExecutionContractError as exc:
+            self._mark_failed(order_id=order_id, error=f"execution_contract:{exc.code}")
+            return
         if intercept_cancelled_dispatch(order_row):
             return
-        order_id = int(order_row["id"])
-        payload_json = order_row.get("payload_json") or ""
-
-        payload: Dict[str, Any] = {}
-        if payload_json and isinstance(payload_json, str):
-            try:
-                payload = json.loads(payload_json) or {}
-            except Exception:
-                payload = {}
 
         try:
             contract = resolve_queued_execution_contract(order_row, payload)
@@ -1648,6 +1646,17 @@ class PendingOrderWorker(
             resolved_credential_id=int(credential_id_from_exchange_config(ctx.exchange_config) or 0),
         )
 
+    @staticmethod
+    def _connect_live_order_client(ctx, order_id: int):
+        started = time.monotonic()
+        client = create_client(ctx.exchange_config, market_type=ctx.market_type, user_id=ctx.strategy_user_id)
+        if ctx.exchange_id == "forthright":
+            logger.info(
+                "Forthright dispatch timing pending_id=%s connect_ms=%.1f",
+                order_id, (time.monotonic() - started) * 1000,
+            )
+        return client
+
     def _execute_live_order(self, *, order_id: int, order_row: Dict[str, Any], payload: Dict[str, Any]) -> None:
         """
         Execute a pending order using direct exchange REST clients.
@@ -1701,9 +1710,8 @@ class PendingOrderWorker(
         live_notifier = self._live_order_notifier(order_id, order_row, payload, ctx)
         _notify_live_best_effort = live_notifier.notify
 
-        client = None
         try:
-            client = create_client(exchange_config, market_type=market_type, user_id=ctx.strategy_user_id)
+            client = self._connect_live_order_client(ctx, order_id)
         except Exception as e:
             self._mark_failed(order_id=order_id, error=f"create_client_failed:{e}")
             _console_print(f"[worker] create_client_failed: strategy_id={strategy_id} pending_id={order_id} err={e}")
@@ -2705,6 +2713,7 @@ class PendingOrderWorker(
                     "stop_loss_price": stop_price,
                     "take_profit_price": take_price,
                 }
+            submit_started = time.monotonic()
             result = submit_broker_order(
                 client, symbol=symbol, side=action, quantity=amount,
                 market_type=market_type_for_client, client_order_id=client_order_id,
@@ -2716,6 +2725,7 @@ class PendingOrderWorker(
                     f"{broker_name} order retry {attempt}: {category}; waiting {delay:.2f}s",
                 ),
             )
+            submit_finished = time.monotonic()
 
             if not result.success:
                 if self._is_ambiguous_submit_error(result.message):
@@ -2763,6 +2773,13 @@ class PendingOrderWorker(
                 final_filled=is_final_fill(amount, filled, avg_price, result.status),
                 client_order_id=str((result.raw or {}).get("client_order_id") or client_order_id),
             )
+            if broker_name == "forthright":
+                logger.info(
+                    "Forthright dispatch timing pending_id=%s submit_ms=%.1f post_submit_ms=%.1f",
+                    order_id,
+                    (submit_finished - submit_started) * 1000,
+                    (time.monotonic() - submit_finished) * 1000,
+                )
             _console_print(
                 f"[worker] {broker_name} order sent: strategy_id={strategy_id} pending_id={order_id} "
                 f"order_id={exchange_order_id} filled={filled} avg={avg_price}"

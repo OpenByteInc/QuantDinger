@@ -42,8 +42,10 @@ def serialized_live_dispatch(func, *, strategy_loader: Callable[[int], Dict[str,
     def wrapped(worker, order_row: Dict[str, Any], *args, **kwargs):
         try:
             payload = json.loads(str(order_row.get("payload_json") or "{}")) or {}
-        except Exception:
-            payload = {}
+        except (TypeError, ValueError):
+            return func(worker, order_row, *args, **kwargs)
+        if not isinstance(payload, dict):
+            return func(worker, order_row, *args, **kwargs)
         mode = str(
             order_row.get("execution_mode") or payload.get("execution_mode") or "signal"
         ).strip().lower()

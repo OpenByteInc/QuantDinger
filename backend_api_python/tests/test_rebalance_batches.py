@@ -403,7 +403,7 @@ def test_slow_email_never_blocks_order_dispatch_or_reconciliation(monkeypatch):
     try:
         assert entered.wait(1)
         assert synced.wait(1)
-        worker._tick()
+        worker._tick(live=True)
         assert dispatched.is_set()
     finally:
         worker._stop_event.set()

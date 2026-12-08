@@ -29,6 +29,12 @@ PENDING_ORDER_HAS_UNPOSTED_FILL = f"""
     )
 """
 
+GRID_ORDER_HAS_UNPROCESSED_FILL = f"""
+    filled_quantity > processed_fill_qty + GREATEST(
+        {_CUMULATIVE_QUANTITY_ABS_TOLERANCE},
+        GREATEST(ABS(filled_quantity), ABS(processed_fill_qty)) * {_CUMULATIVE_QUANTITY_REL_TOLERANCE}
+    )
+"""
 
 def positive_number(value: Any) -> float:
     try:

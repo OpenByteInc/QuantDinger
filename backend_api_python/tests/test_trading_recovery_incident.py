@@ -126,6 +126,31 @@ def test_pool_outage_cannot_extend_local_lease_deadline(monkeypatch):
     assert not heartbeat.strategy_valid(20)
 
 
+def test_worker_lease_loss_logs_only_lost_strategy_ownership(monkeypatch):
+    database = LeaseDatabase()
+    monkeypatch.setenv('QD_WORKER_ID', 'test-worker')
+    monkeypatch.setattr('app.workers.lease_heartbeat.time.monotonic', lambda: database.now)
+    logs = Mock()
+    monkeypatch.setattr('app.workers.trading.append_strategy_log', logs)
+    worker = TradingWorker(SimpleNamespace(running_strategies={20: object(), 21: object()}), Mock())
+    heartbeat = worker._lease_heartbeat
+    heartbeat._connect = lambda: database
+    heartbeat.watch_global('global')
+    heartbeat.watch_strategy(20)
+    heartbeat.watch_strategy(21)
+    database.strategies = {20: 130, 21: 150}
+    database.now = 131
+
+    heartbeat.renew()
+    worker._renew_runtime_leases()
+    worker._renew_runtime_leases()
+
+    assert worker._stop.is_set()
+    assert not heartbeat.strategy_valid(20)
+    assert heartbeat.strategy_valid(21)
+    logs.assert_called_once_with(20, 'error', 'strategyRuntime.leaseLost')
+
+
 def test_long_command_is_renewed_and_loss_is_detected(monkeypatch):
     database = LeaseDatabase()
     monkeypatch.setattr('app.workers.lease_heartbeat.time.monotonic', lambda: database.now)
@@ -159,7 +184,7 @@ def test_close_dispatch_continues_while_exchange_sync_blocks(monkeypatch):
     thread.start()
     try:
         assert blocked.wait(1)
-        worker._tick()
+        worker._tick(live=True)
         assert dispatched.is_set()
     finally:
         worker._stop_event.set()
@@ -167,12 +192,52 @@ def test_close_dispatch_continues_while_exchange_sync_blocks(monkeypatch):
         thread.join(2)
 
 
-def test_consumer_does_not_claim_after_global_lease_loss():
+@pytest.mark.parametrize("live", [True, False])
+def test_consumer_does_not_claim_after_global_lease_loss(live):
     worker = PendingOrderWorker()
     worker.lease_guard = lambda: False
     worker._fetch_pending_orders = Mock()
-    worker._tick()
+    worker._tick(live=live)
     worker._fetch_pending_orders.assert_not_called()
+
+
+def test_live_dispatch_continues_while_signal_dispatch_is_blocked(monkeypatch):
+    signal_entered = threading.Event()
+    release_signal = threading.Event()
+    live_dispatched = threading.Event()
+    worker = PendingOrderWorker(poll_interval_sec=0.01)
+    orders = {False: [{"id": 1}], True: [{"id": 2}]}
+
+    def fetch(*, limit, live):
+        if live and not signal_entered.is_set():
+            return []
+        return orders.pop(live, [])
+
+    def dispatch(order):
+        if order["id"] == 1:
+            signal_entered.set()
+            release_signal.wait(5)
+        else:
+            live_dispatched.set()
+
+    monkeypatch.setattr("app.services.pending_order_worker.ensure_position_ledger_schema", Mock())
+    worker._run_sync_loop = worker._stop_event.wait
+    worker._run_batch_loop = worker._stop_event.wait
+    worker._fetch_pending_orders = fetch
+    worker._mark_processing = Mock(return_value=True)
+    worker._dispatch_one = dispatch
+    try:
+        assert worker.start()
+        assert signal_entered.wait(2)
+        assert live_dispatched.wait(2)
+        running = tuple(worker._threads.values())
+        assert worker.start()
+        assert tuple(worker._threads.values()) == running
+        assert [call.kwargs["order_id"] for call in worker._mark_processing.call_args_list] == [1, 2]
+    finally:
+        release_signal.set()
+        worker.stop()
+    assert not any(thread.is_alive() for thread in running)
 
 
 @pytest.mark.parametrize('client_class,path', [

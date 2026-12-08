@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+import math
 from dataclasses import dataclass
 from typing import Any, Callable, Mapping
 
@@ -15,6 +17,24 @@ class ExecutionContractError(ValueError):
     def __init__(self, code: str):
         self.code = str(code or "invalid_execution_contract")
         super().__init__(self.code)
+
+
+def decode_queued_execution_payload(payload_json: str | None) -> tuple[dict, float]:
+    if payload_json is None or (isinstance(payload_json, str) and not payload_json.strip()):
+        return {}, 0.0
+    try:
+        payload = json.loads(payload_json)
+        if not isinstance(payload, dict):
+            raise ValueError
+        retry_value = payload.get("leverage_retry_not_before")
+        if isinstance(retry_value, bool):
+            raise ValueError
+        retry_at = 0.0 if retry_value is None else float(retry_value)
+        if not math.isfinite(retry_at) or retry_at < 0:
+            raise ValueError
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ExecutionContractError("invalid_payload") from exc
+    return payload, retry_at
 
 
 @dataclass(frozen=True)

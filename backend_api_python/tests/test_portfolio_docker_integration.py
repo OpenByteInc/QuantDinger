@@ -80,7 +80,7 @@ def test_cancel_is_scoped_and_durable_then_broker_confirmation_closes_it(owner, 
     monkeypatch.setattr(worker_module, 'create_client', lambda *a, **kw: Broker())
     monkeypatch.setattr(worker_module, 'resolve_exchange_config', lambda *a, **kw: config)
     monkeypatch.setattr(worker_module, 'load_strategy_configs', lambda sid: dict(user_id=owner[0], exchange_config=config, market_category='USStock'))
-    worker = object.__new__(worker_module.PendingOrderWorker)
+    worker = worker_module.PendingOrderWorker()
     worker._sync_one_alpaca_sent_order(sent_row)
     actual = query('SELECT status, filled FROM pending_orders WHERE id=%s', (sent['id'],))
     assert actual['status'] == 'cancelled'
@@ -95,8 +95,8 @@ def test_cancel_is_scoped_and_durable_then_broker_confirmation_closes_it(owner, 
 
 def test_new_universe_members_refresh_without_losing_owned_old_member(owner):
     from app.services.strategy_runtime.live_portfolio import refresh_members
-    query('''INSERT INTO qd_strategy_positions(strategy_id,symbol,side,size,entry_price,current_price)
-             VALUES (%s,'OLD','long',2,100,100)''', (owner[1],))
+    query('''INSERT INTO qd_strategy_positions(user_id,strategy_id,symbol,side,size,entry_price,current_price)
+             VALUES (%s,%s,'OLD','long',2,100,100)''', owner)
     fresh = dict(key='USStock:NEW', symbol='NEW', market='USStock', market_type='spot')
     service = SimpleNamespace(resolve_candidates=lambda **kwargs: ([fresh], 1))
     manifest = SimpleNamespace(universe=SimpleNamespace(kind='dynamic'), markets=('USStock',))
@@ -122,7 +122,9 @@ def test_cancel_arriving_during_claim_never_resubmits_uncertain_order(owner, att
     if expected == 'pending':
         assert actual['last_error'] == 'strategyV2.cancellationNeedsReconciliation'
         worker._stale_processing_sec = 0
-        assert row['id'] not in {order['id'] for order in worker._fetch_pending_orders()}
+        assert row['id'] not in {
+            order['id'] for order in worker._fetch_pending_orders(live=row['execution_mode'] == 'live')
+        }
 
 
 def test_previous_attempt_without_broker_id_is_not_locally_confirmed_cancelled(owner):
