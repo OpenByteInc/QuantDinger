@@ -29,6 +29,13 @@ from app.utils.strategy_runtime_logs import format_market_data_log, parse_market
         ("HTTP 429 too many requests", "rate_limited"),
         ("Incomplete K-line coverage", "incomplete_market_data"),
         ("request timed out", "exchange_unavailable"),
+        ("HTTP 451", "region_restricted"),
+        ("HTTP 429", "rate_limited"),
+        ('{"status":429}', "rate_limited"),
+        ("HTTP: 418", "rate_limited"),
+        ("HTTP 502", "exchange_unavailable"),
+        ("HTTP 503", "exchange_unavailable"),
+        ("HTTP 504", "exchange_unavailable"),
     ],
 )
 def test_market_data_failure_classification(detail, expected):
@@ -43,6 +50,22 @@ def test_market_data_failure_classification(detail, expected):
     assert failure.code == expected
     assert failure.technical_detail == detail
     assert failure.exchange_id == "binance"
+
+
+@pytest.mark.parametrize("timestamp", [
+    1796742900000, 1796745100000, 1796750200000, 1796750300000, 1796750400000,
+])
+@pytest.mark.parametrize(("prefix", "expected"), [
+    ("Incomplete K-line history", "incomplete_market_data"),
+    ("No candles returned", "no_market_data"),
+])
+def test_timestamp_digits_are_not_http_status_codes(timestamp, prefix, expected):
+    detail = f"{prefix}: expected_last={timestamp}, actual_last={timestamp - 900000}"
+
+    failure = classify_market_data_failure(detail)
+
+    assert failure.code == expected
+    assert failure.technical_detail == detail
 
 
 def test_market_data_strategy_log_round_trip():
