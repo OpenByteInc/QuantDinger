@@ -17,13 +17,13 @@ PENDING_ORDER_HAS_UNPOSTED_FILL = f"""
     EXISTS (
         SELECT 1
         FROM (
-            SELECT COALESCE(SUM(t.amount::numeric), 0) AS quantity
+            SELECT COALESCE(SUM(t.amount), 0) AS quantity
             FROM qd_strategy_trades t
             WHERE t.pending_order_id = pending_orders.id
         ) posted
-        WHERE COALESCE(pending_orders.filled::numeric, 0) > posted.quantity + GREATEST(
+        WHERE COALESCE(pending_orders.filled, 0) > posted.quantity + GREATEST(
             {_CUMULATIVE_QUANTITY_ABS_TOLERANCE},
-            GREATEST(ABS(COALESCE(pending_orders.filled::numeric, 0)), ABS(posted.quantity))
+            GREATEST(ABS(COALESCE(pending_orders.filled, 0)), ABS(posted.quantity))
                 * {_CUMULATIVE_QUANTITY_REL_TOLERANCE}
         )
     )

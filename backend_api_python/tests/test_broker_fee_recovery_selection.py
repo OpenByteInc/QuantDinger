@@ -9,6 +9,7 @@ from app.services.pending_orders import alpaca_sync_persistence as persistence
 @pytest.mark.parametrize('broker', ['alpaca', 'tiger', 'webull', 'forthright'])
 def test_settled_partial_cancel_can_be_claimed_for_late_fee_without_reopening_other_orders(monkeypatch, broker):
     db = sqlite3.connect(':memory:')
+    db.create_function('GREATEST', -1, max)
     db.row_factory = lambda cursor, row: dict(zip([column[0] for column in cursor.description], row))
     db.executescript('''
         CREATE TABLE pending_orders (id INTEGER PRIMARY KEY, status TEXT, filled REAL,

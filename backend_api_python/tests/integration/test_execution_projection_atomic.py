@@ -285,8 +285,6 @@ def test_terminal_fill_reconciliation_uses_ledger_quantity_tolerance(
         status=%s, filled=%s, avg_price=100, updated_at=NOW() - INTERVAL '1 day' WHERE id=1""",
         (exchange_id, status, filled))
     if posted is not None:
-        # Preserve historical rounding drift in the isolated test schema.
-        query("ALTER TABLE qd_strategy_trades ALTER COLUMN amount TYPE numeric")
         query("""INSERT INTO qd_strategy_trades (pending_order_id, amount, price, fee_status)
             VALUES (1, %s, 100, %s)""", (posted, fee_status))
     worker = object.__new__(PendingOrderWorker)
