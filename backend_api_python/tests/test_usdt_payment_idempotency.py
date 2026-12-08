@@ -75,7 +75,7 @@ class _MemCursor:
             return
         if sql_norm.startswith("INSERT INTO QD_USDT_ORDERS"):
             (
-                user_id, plan, chain, currency, final_amount, suffix, address, expires_at
+                user_id, plan, chain, currency, final_amount, suffix, address, expires_at, purchase_snapshot
             ) = params
             row = _MemRow(
                 id=self.db._next_id(),
@@ -93,6 +93,7 @@ class _MemCursor:
                 paid_at=None,
                 confirmed_at=None,
                 expires_at=expires_at,
+                purchase_snapshot=purchase_snapshot,
                 created_at=datetime.now(timezone.utc),
                 updated_at=datetime.now(timezone.utc),
             )
@@ -290,3 +291,26 @@ def test_pending_order_for_other_user_not_reused(monkeypatch, mem_db, isolate_ch
     assert ok1 and ok2
     assert out2["order_id"] != out1["order_id"]
     assert out2["reused"] is False
+
+
+def test_custom_amount_and_rate_changes_do_not_reuse_another_quote(mem_db, isolate_chain_env):
+    import json
+    isolate_chain_env.setenv("USDT_PAY_ENABLED", "true")
+    isolate_chain_env.setenv("USDT_PAY_ENABLED_CHAINS", "BEP20")
+    isolate_chain_env.setenv("USDT_BEP20_ADDRESS", "0xMainWallet")
+    isolate_chain_env.setenv("CREDITS_TOPUP_ENABLED", "true")
+    isolate_chain_env.setenv("CREDITS_TOPUP_PER_USD", "500")
+    isolate_chain_env.setenv("CREDITS_TOPUP_MIN_USD", "10")
+    isolate_chain_env.setenv("CREDITS_TOPUP_MAX_USD", "1000")
+    db, ctx = mem_db
+    with _patch_db(ctx), _patch_billing_plans():
+        service = UsdtPaymentService()
+        first = service.create_order(42, "credits_custom", chain="BEP20", amount_usd="10")[2]
+        again = service.create_order(42, "credits_custom", chain="BEP20", amount_usd="10")[2]
+        changed = service.create_order(42, "credits_custom", chain="BEP20", amount_usd="20")[2]
+        isolate_chain_env.setenv("CREDITS_TOPUP_PER_USD", "600")
+        new_rate = service.create_order(42, "credits_custom", chain="BEP20", amount_usd="20")[2]
+    assert first["order_id"] == again["order_id"]
+    assert changed["order_id"] != first["order_id"]
+    assert new_rate["order_id"] != changed["order_id"]
+    assert [json.loads(row["purchase_snapshot"])["credits_once"] for row in db.rows] == [5000, 10000, 12000]

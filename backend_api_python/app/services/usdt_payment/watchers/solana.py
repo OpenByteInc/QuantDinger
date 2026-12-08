@@ -223,6 +223,8 @@ def find_incoming(address: str, amount: Decimal, created_at: Optional[datetime],
     for sig_entry in signatures:
         try:
             sig = str(sig_entry.get("signature") or "")
+            if sig in token_meta.get("excluded_tx_hashes", ()):
+                continue
             block_time = int(sig_entry.get("blockTime") or 0)
             if not sig:
                 parse_err += 1
@@ -251,7 +253,7 @@ def find_incoming(address: str, amount: Decimal, created_at: Optional[datetime],
                 pre, post, mint=mint, watched_account_index=target_idx,
             )
             scanned += 1
-            if delta < target - 1 or delta > target + 1:
+            if delta != target:
                 wrong_amount += 1
                 continue
             transfer = IncomingTransfer(

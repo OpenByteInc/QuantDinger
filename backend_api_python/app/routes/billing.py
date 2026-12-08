@@ -13,6 +13,7 @@ from app.openapi.schemas.high_risk import BillingOrderRequestSchema
 from app.utils.auth import login_required, admin_required
 from app.utils.logger import get_logger
 from app.services.billing_service import get_billing_service
+from app.services.billing_purchase import topup_config
 from app.services.usdt_payment_service import get_usdt_payment_service
 from app.services.stripe_payment_service import get_stripe_payment_service
 from app.services.referral_reward_service import get_referral_reward_service
@@ -68,15 +69,17 @@ def get_membership_plans():
             methods.append({"code": "USDT", "kind": "crypto"})
         if crypto.list_chains("USDC"):
             methods.append({"code": "USDC", "kind": "crypto"})
+        topup = topup_config()
         stripe_enabled = get_stripe_payment_service().enabled()
-        if stripe_enabled and any(float(plan.get("price_usd") or 0) > 0 for plan in plans.values()):
+        topup["stripe_enabled"] = stripe_enabled
+        if stripe_enabled and (topup["enabled"] or any(float(plan.get("price_usd") or 0) > 0 for plan in plans.values())):
             methods.append({"code": "STRIPE", "kind": "card"})
         safe_plans = {}
         for code, plan in plans.items():
             public_plan = {k: v for k, v in plan.items() if k != "stripe_price_id"}
             public_plan["stripe_enabled"] = bool(stripe_enabled and float(plan.get("price_usd") or 0) > 0)
             safe_plans[code] = public_plan
-        return jsonify({"code": 1, "msg": "success", "data": {"plans": safe_plans, "billing": billing_info, "payment_methods": methods}})
+        return jsonify({"code": 1, "msg": "success", "data": {"plans": safe_plans, "topup": topup, "billing": billing_info, "payment_methods": methods}})
     except Exception as e:
         logger.error(f"get_membership_plans failed: {e}", exc_info=True)
         return jsonify({"code": 0, "msg": str(e), "data": None}), 500
@@ -116,6 +119,7 @@ def crypto_create_order(data):
             (data.get("plan") or "").strip().lower(),
             chain=(data.get("chain") or "").strip().upper() or None,
             currency=(data.get("currency") or "USDT").strip().upper(),
+            amount_usd=data.get("amount_usd"),
         )
         return (jsonify({"code": 1, "msg": "success", "data": out}) if ok else
                 (jsonify({"code": 0, "msg": msg, "data": out}), 400))
@@ -177,7 +181,7 @@ def usdt_create_order(data):
         if not get_billing_service().is_billing_enabled():
             return jsonify({"code": 0, "msg": "billing_disabled", "data": None}), 403
 
-        ok, msg, out = get_usdt_payment_service().create_order(user_id, plan, chain=chain, currency="USDT")
+        ok, msg, out = get_usdt_payment_service().create_order(user_id, plan, chain=chain, currency="USDT", amount_usd=data.get("amount_usd"))
         if ok:
             return jsonify({"code": 1, "msg": "success", "data": out})
         return jsonify({"code": 0, "msg": msg, "data": out}), 400
@@ -215,7 +219,7 @@ def stripe_create_checkout():
     if not get_billing_service().is_billing_enabled():
         return jsonify({"code": 0, "msg": "billing_disabled", "data": None}), 403
     client = str(data.get("client") or "pc").strip().lower()
-    ok, msg, out = get_stripe_payment_service().create_checkout(getattr(g, "user_id", None), plan, client=client)
+    ok, msg, out = get_stripe_payment_service().create_checkout(getattr(g, "user_id", None), plan, client=client, amount_usd=data.get("amount_usd"))
     return (jsonify({"code": 1, "msg": "success", "data": out}) if ok else
             (jsonify({"code": 0, "msg": msg, "data": out}), 400))
 

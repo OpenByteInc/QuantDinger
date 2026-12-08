@@ -3527,3 +3527,8 @@ CREATE TABLE IF NOT EXISTS qd_backtest_ai_reviews (
 );
 CREATE INDEX IF NOT EXISTS idx_backtest_ai_review_owner
     ON qd_backtest_ai_reviews (user_id, run_id, comparison_run_id, id DESC);
+
+-- Separate credit products and freeze paid-order entitlements at checkout.
+ALTER TABLE qd_billing_plans ADD COLUMN IF NOT EXISTS product_type VARCHAR(20) NOT NULL DEFAULT 'membership';
+ALTER TABLE qd_stripe_orders ADD COLUMN IF NOT EXISTS purchase_snapshot TEXT;
+ALTER TABLE qd_usdt_orders ADD COLUMN IF NOT EXISTS purchase_snapshot TEXT;

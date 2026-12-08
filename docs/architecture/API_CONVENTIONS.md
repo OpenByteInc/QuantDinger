@@ -368,3 +368,41 @@ credential creation and deletion, billing order creation, and quick-trade order
 and close operations. Remaining read models and lower-risk mutations should be
 migrated incrementally without changing compatibility paths.
 
+
+## Billing products and custom credit top-ups
+
+`GET /api/billing/plans` returns `plans`, `billing`, `payment_methods` and `topup`.
+Plan `product_type` is `membership` (default for existing plans) or `credits`.
+Credit products add credits only; they do not mutate VIP dates, plan, lifetime
+status or strategy limits. Referenced membership plans cannot be converted in
+place; create a new credit product and disable the old offer instead.
+
+`topup` contains `enabled`, `code` (`credits_custom`), `credits_per_usd`,
+`min_usd`, `max_usd` and `stripe_enabled`. Administrators configure
+`CREDITS_TOPUP_ENABLED`, `CREDITS_TOPUP_PER_USD`, `CREDITS_TOPUP_MIN_USD` and
+`CREDITS_TOPUP_MAX_USD`. Defaults are enabled, 500 credits/USD, USD 10 minimum
+and USD 1,000 maximum. Custom top-ups are excluded from referral rewards.
+
+To create a custom top-up, POST `plan: "credits_custom"` and `amount_usd`
+(a positive whole-dollar amount, for example `"20"`) to `/api/billing/stripe/create`
+or `/api/billing/crypto/create`. The latter also accepts `currency` and `chain`.
+The legacy `/usdt/create` route supports the same amount. Fixed products accept
+only their plan code, not an overridden amount. The server computes credits,
+rounds down to two decimal places, and stores a purchase snapshot on the order.
+Payment retries use that snapshot even if catalogue prices or the conversion
+rate change. Credit and fulfillment ledger writes commit atomically.
+
+Custom top-up amounts and their configured minimum/maximum must be positive
+integers; fractional inputs are rejected rather than rounded. Stablecoin orders
+still add their unique fractional payment suffix. Customers must transfer that
+exact displayed amount; credits are calculated from the integer base amount.
+
+Stablecoin matching requires an exact smallest-unit amount. Scans exclude
+transfers already credited to other orders, and a PostgreSQL transaction-level
+advisory lock serializes claims of the same currency/chain/transaction. Only a
+persisted `paid` order may be fulfilled. The shared scheduler starts when either
+USDT or USDC payments are enabled; deploy the updated API and scheduler together.
+
+Apply the additive columns in `backend_api_python/migrations/init.sql` when
+upgrading the backend before publishing the updated clients. Existing records
+remain membership products; no historical entitlements or prices are rewritten.

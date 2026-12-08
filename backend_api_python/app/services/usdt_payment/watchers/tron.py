@@ -98,6 +98,8 @@ def find_incoming(address: str, amount: Decimal, created_at: Optional[datetime],
 
             for it in items:
                 try:
+                    if str(it.get("transaction_id") or "").lower() in token_meta.get("excluded_tx_hashes", ()):
+                        continue
                     if (it.get("to") or "").strip() != address:
                         wrong_to += 1
                         continue
@@ -106,10 +108,8 @@ def find_incoming(address: str, amount: Decimal, created_at: Optional[datetime],
                         before_order += 1
                         continue
                     val = int(it.get("value") or 0)
-                    # Exact-match: amount-suffix demands no slop. Allow a tiny
-                    # rounding tolerance (1 micro-unit) for wallets that
-                    # truncate trailing zeros.
-                    if val < target - 1 or val > target + 1:
+                    # Adjacent suffixes identify different orders, so match exactly.
+                    if val != target:
                         wrong_amount += 1
                         continue
                     transfer = IncomingTransfer(

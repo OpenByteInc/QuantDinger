@@ -277,6 +277,8 @@ def _scan_explorer(
         for it in items:
             scanned += 1
             try:
+                if str(it.get("hash") or "").lower() in (token_meta or {}).get("excluded_tx_hashes", ()):
+                    continue
                 if (it.get("to") or "").lower() != address.lower():
                     wrong_to += 1
                     continue
@@ -285,7 +287,7 @@ def _scan_explorer(
                     before_order += 1
                     continue
                 val = int(it.get("value") or 0)
-                if val < target - 1 or val > target + 1:
+                if val != target:
                     wrong_amount += 1
                     continue
                 transfer = IncomingTransfer(
@@ -461,9 +463,11 @@ def _scan_rpc(
         for log in logs:
             scanned += 1
             try:
+                if str(log.get("transactionHash") or "").lower() in (token_meta or {}).get("excluded_tx_hashes", ()):
+                    continue
                 data = log.get("data") or "0x0"
                 val = int(data, 16)
-                if val < target - 1 or val > target + 1:
+                if val != target:
                     wrong_amount += 1
                     continue
                 topics = log.get("topics") or []

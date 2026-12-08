@@ -87,12 +87,12 @@ def test_resolves_ata_and_matches_transfer_to_existing_ata(monkeypatch):
 
     handlers = {
         "getTokenAccountsByOwner": {"result": {"value": [{"pubkey": ATA}]}},
-        "getSignaturesForAddress": {"result": [{"signature": SIG, "blockTime": 1_700_000_000}]},
+        "getSignaturesForAddress": {"result": [{"signature": "claimed", "blockTime": 1_700_000_000}, {"signature": SIG, "blockTime": 1_700_000_000}]},
         "getTransaction": {"result": _normal_tx(amount_raw)},
     }
     monkeypatch.setattr(solana, "_rpc", _make_rpc_stub(handlers))
 
-    tx, note = solana.find_incoming(WALLET, amount, None)
+    tx, note = solana.find_incoming(WALLET, amount, None, {"excluded_tx_hashes": {"claimed"}})
 
     assert tx is not None, f"watcher must match the transfer; got note: {note}"
     assert tx.tx_hash == SIG
@@ -103,12 +103,13 @@ def test_resolves_ata_and_matches_transfer_to_existing_ata(monkeypatch):
     assert "ok scanned=1" in note
 
 
-def test_wrong_amount_does_not_match(monkeypatch):
+@pytest.mark.parametrize("difference", [-1, 1, 100])
+def test_wrong_amount_does_not_match(monkeypatch, difference):
     amount_raw = 19_991_234
     handlers = {
         "getTokenAccountsByOwner": {"result": {"value": [{"pubkey": ATA}]}},
         "getSignaturesForAddress": {"result": [{"signature": SIG, "blockTime": 1_700_000_000}]},
-        "getTransaction": {"result": _normal_tx(amount_raw + 100)},
+        "getTransaction": {"result": _normal_tx(amount_raw + difference)},
     }
     monkeypatch.setattr(solana, "_rpc", _make_rpc_stub(handlers))
 

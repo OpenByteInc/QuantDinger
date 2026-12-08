@@ -70,6 +70,21 @@ def test_api_startup_does_not_launch_process_local_services(monkeypatch):
     startup.run_startup_hooks(Flask(__name__))
 
 
+@pytest.mark.parametrize("usdt,usdc,expected", [("false", "true", 1), ("true", "false", 1), ("false", "false", 0)])
+def test_payment_worker_starts_for_either_stablecoin(monkeypatch, usdt, usdc, expected):
+    from unittest.mock import Mock
+    from app import startup
+    import app.services.usdt_payment_service as payment_module
+
+    worker = Mock()
+    monkeypatch.setenv("USDT_PAY_ENABLED", usdt)
+    monkeypatch.setenv("USDC_PAY_ENABLED", usdc)
+    monkeypatch.setattr(startup, "_is_debug_reloader_parent", lambda: False)
+    monkeypatch.setattr(payment_module, "get_usdt_order_worker", lambda: worker)
+    startup.start_usdt_order_worker()
+    assert worker.start.call_count == expected
+
+
 def test_pending_order_worker_cannot_be_disabled_by_legacy_env(monkeypatch):
     from app import startup
 
