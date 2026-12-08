@@ -53,7 +53,7 @@ Open PowerShell in the repository root and run:
 docker compose -f docker-compose.workers.yml up -d --build
 ```
 
-The first build can take several minutes. The worker consumes the `ai`, `maintenance`, and `backtest` queues. Beat dispatches the periodic tasks.
+The first build can take several minutes. The worker consumes the default `celery` queue plus the `ai`, `maintenance`, and `backtest` queues. Beat dispatches the periodic tasks.
 
 ## 6. Check status and logs
 
