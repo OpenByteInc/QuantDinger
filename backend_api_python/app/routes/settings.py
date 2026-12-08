@@ -379,8 +379,7 @@ def save_settings():
 
         if any(key.startswith('CREDITS_TOPUP_') for key in updates):
             from app.services.billing_purchase import topup_config
-            candidate = topup_config({**os.environ, **current_env, **updates})
-            if 'credits_per_usd' not in candidate:
+            if 'credits_per_usd' not in topup_config({**os.environ, **current_env, **updates}):
                 return jsonify({'code': 0, 'msg': 'settings.invalidPositiveValue'}), 400
 
         if 'REFERRAL_REWARD_RATES' in updates:
