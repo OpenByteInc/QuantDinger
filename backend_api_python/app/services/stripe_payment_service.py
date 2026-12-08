@@ -20,6 +20,7 @@ from typing import Any, Dict, Tuple
 import requests
 
 from app.services.billing_service import get_billing_service
+from app.services.billing_purchase import quote_purchase, encode_snapshot, decode_snapshot
 from app.utils.db import get_db_connection
 from app.utils.logger import get_logger
 
@@ -66,6 +67,7 @@ class StripePaymentService:
             """
         )
         cur.execute("ALTER TABLE qd_stripe_orders ADD COLUMN IF NOT EXISTS expires_at TIMESTAMP")
+        cur.execute("ALTER TABLE qd_stripe_orders ADD COLUMN IF NOT EXISTS purchase_snapshot TEXT")
 
     @staticmethod
     def _checkout_line_item(plan: Dict[str, Any], plan_code: str) -> Dict[str, str]:
@@ -97,14 +99,12 @@ class StripePaymentService:
             "line_items[0][quantity]": "1",
         }
 
-    def create_checkout(self, user_id: int, plan_code: str, client: str = "pc") -> Tuple[bool, str, Dict[str, Any]]:
+    def create_checkout(self, user_id: int, plan_code: str, client: str = "pc", amount_usd=None) -> Tuple[bool, str, Dict[str, Any]]:
         if not self.enabled():
             return False, "stripe_pay_disabled", {}
         plan_code = (plan_code or "").strip().lower()
-        plan = self.billing.get_membership_plans().get(plan_code)
-        if not plan:
-            return False, "invalid_plan", {}
         try:
+            plan = quote_purchase(self.billing, plan_code, amount_usd)
             line_item = self._checkout_line_item(plan, plan_code)
         except ValueError as exc:
             return False, str(exc), {}
@@ -117,10 +117,10 @@ class StripePaymentService:
             cur.execute(
                 """
                 INSERT INTO qd_stripe_orders
-                    (user_id, plan, amount_usd, status, expires_at, created_at, updated_at)
-                VALUES (?, ?, ?, 'pending', ?, NOW(), NOW()) RETURNING id
+                    (user_id, plan, amount_usd, status, expires_at, purchase_snapshot, created_at, updated_at)
+                VALUES (?, ?, ?, 'pending', ?, ?, NOW(), NOW()) RETURNING id
                 """,
-                (user_id, plan_code, float(plan.get("price_usd") or 0), expires_at),
+                (user_id, plan_code, float(plan.get("price_usd") or 0), expires_at, encode_snapshot(plan)),
             )
             order_id = (cur.fetchone() or {}).get("id")
             db.commit()
@@ -206,7 +206,7 @@ class StripePaymentService:
         except Exception:
             return False, "invalid_payload"
         event_type = event.get("type")
-        if event_type not in ("checkout.session.completed", "checkout.session.expired"):
+        if event_type not in ("checkout.session.completed", "checkout.session.async_payment_succeeded", "checkout.session.expired"):
             return True, "ignored"
         session = ((event.get("data") or {}).get("object") or {})
         metadata = session.get("metadata") or {}
@@ -238,16 +238,28 @@ class StripePaymentService:
         with get_db_connection() as db:
             cur = db.cursor()
             self._ensure_schema(cur)
-            cur.execute("SELECT id, user_id, plan, status FROM qd_stripe_orders WHERE id=?", (order_id,))
+            cur.execute("SELECT id, user_id, plan, status, stripe_session_id, amount_usd, currency, purchase_snapshot FROM qd_stripe_orders WHERE id=?", (order_id,))
             order = cur.fetchone() or {}
             cur.close()
         if not order:
             return False, "order_not_found"
+        if order.get("purchase_snapshot"):
+            if order.get("stripe_session_id") != session.get("id"):
+                return False, "session_mismatch"
+            expected_cents = int(Decimal(str(order["amount_usd"])) * 100)
+            if session.get("currency") != "usd" or session.get("amount_total") != expected_cents:
+                return False, "payment_amount_mismatch"
+            if session.get("payment_status") != "paid":
+                return False, "not_paid"
+        fulfillment_options = {}
+        if order.get("purchase_snapshot"):
+            fulfillment_options["plan_snapshot"] = decode_snapshot(order["purchase_snapshot"])
         if order.get("status") == "paid":
             return True, "already_paid"
         ok, msg, _ = self.billing.purchase_membership(
             int(order["user_id"]), str(order["plan"]), record_membership_order=False,
             fulfillment_ref=f"stripe_session:{session.get('id') or order_id}",
+            **fulfillment_options,
         )
         if not ok:
             return False, msg

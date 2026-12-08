@@ -98,6 +98,7 @@ class CredentialCreateRequestSchema(Schema):
 
 
 class BillingOrderRequestSchema(Schema):
+    amount_usd = fields.Decimal(allow_none=True, load_default=None, as_string=True)
     plan = fields.String(
         required=True,
         validate=validate.Length(min=1, max=64),

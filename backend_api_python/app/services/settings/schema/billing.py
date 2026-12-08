@@ -7,6 +7,38 @@ SCHEMA = {
         'icon': 'dollar',
         'order': 11,
         'items': [
+            {
+                'key': 'CREDITS_TOPUP_ENABLED',
+                'label': 'settings.field.CREDITS_TOPUP_ENABLED',
+                'type': 'boolean',
+                'default': True,
+                'description': 'settings.desc.CREDITS_TOPUP_ENABLED'
+            },
+            {
+                'key': 'CREDITS_TOPUP_PER_USD',
+                'label': 'settings.field.CREDITS_TOPUP_PER_USD',
+                'type': 'number',
+                'default': 500,
+                'description': 'settings.desc.CREDITS_TOPUP_PER_USD'
+            },
+            {
+                'key': 'CREDITS_TOPUP_MIN_USD',
+                'label': 'settings.field.CREDITS_TOPUP_MIN_USD',
+                'type': 'number',
+                'default': 10,
+                'min': 1,
+                'precision': 0,
+                'description': 'settings.desc.CREDITS_TOPUP_MIN_USD'
+            },
+            {
+                'key': 'CREDITS_TOPUP_MAX_USD',
+                'label': 'settings.field.CREDITS_TOPUP_MAX_USD',
+                'type': 'number',
+                'default': 1000,
+                'min': 1,
+                'precision': 0,
+                'description': 'settings.desc.CREDITS_TOPUP_MAX_USD'
+            },
             # ===== USDT Pay (v3.0.6+: one fixed address per chain + amount-suffix matching) =====
             # Model: each chain has a single receiving address. Orders are
             # disambiguated by a unique amount suffix in the low decimals

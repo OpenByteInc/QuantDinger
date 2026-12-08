@@ -472,6 +472,10 @@ components:
     BillingOrderRequest:
       type: object
       properties:
+        amount_usd:
+          type: number
+          default: null
+          nullable: true
         plan:
           type: string
           minLength: 1

@@ -102,21 +102,22 @@ def start_execution_stream_supervisor():
 
 
 def start_usdt_order_worker():
-    """Start the USDT order background worker."""
+    """Start the shared USDT/USDC order background worker."""
     raw_enabled = os.getenv("USDT_PAY_ENABLED", "")
-    enabled = raw_enabled.strip().lower() in ("1", "true", "yes")
+    usdc_enabled = os.getenv("USDC_PAY_ENABLED", "")
+    enabled = any(value.strip().lower() in ("1", "true", "yes") for value in (raw_enabled, usdc_enabled))
     enabled_chains = os.getenv("USDT_PAY_ENABLED_CHAINS", "")
     poll_interval = os.getenv("USDT_WORKER_POLL_INTERVAL", "30")
 
     logger.info(
-        "USDT pay boot check: USDT_PAY_ENABLED=%r (parsed=%s) chains=%r poll=%ss",
-        raw_enabled, enabled, enabled_chains, poll_interval,
+        "Crypto pay boot check: USDT_PAY_ENABLED=%r USDC_PAY_ENABLED=%r (parsed=%s) chains=%r poll=%ss",
+        raw_enabled, usdc_enabled, enabled, enabled_chains, poll_interval,
     )
     if not enabled:
         logger.info(
-            "USDT order worker NOT started; USDT_PAY_ENABLED is %r. "
-            "Set USDT_PAY_ENABLED=true in .env and restart the container.",
-            raw_enabled,
+            "Crypto order worker NOT started; USDT_PAY_ENABLED=%r USDC_PAY_ENABLED=%r. "
+            "Enable a supported payment currency and restart the scheduler worker.",
+            raw_enabled, usdc_enabled,
         )
         return
     if _is_debug_reloader_parent():

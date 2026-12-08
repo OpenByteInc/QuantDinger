@@ -27,6 +27,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from app.utils.db import get_db_connection
 from app.utils.logger import get_logger
 from app.services.billing_service import get_billing_service
+from app.services.billing_purchase import quote_purchase, encode_snapshot, decode_snapshot
 
 from .chains import (
     CHAIN_SPECS,
@@ -110,6 +111,7 @@ class UsdtPaymentService:
                 "VARCHAR(10) NOT NULL DEFAULT 'USDT'"
             )
             cur.execute("ALTER TABLE qd_usdt_orders ALTER COLUMN plan TYPE VARCHAR(64)")
+            cur.execute("ALTER TABLE qd_usdt_orders ADD COLUMN IF NOT EXISTS purchase_snapshot TEXT")
             # v3.0.6 cleanup: drop the legacy unique index on (chain, address)
             # that came from the pre-v3.0.6 per-order xpub-derived address
             # scheme. Under the current "single fixed receiving address per
@@ -141,6 +143,7 @@ class UsdtPaymentService:
         plan: str,
         chain: Optional[str] = None,
         currency: str = "USDT",
+        amount_usd=None,
     ) -> Tuple[bool, str, Dict[str, Any]]:
         currency = (currency or "USDT").strip().upper()
         if currency not in ("USDT", "USDC"):
@@ -150,9 +153,10 @@ class UsdtPaymentService:
             return False, f"{currency.lower()}_pay_disabled", {}
 
         plan = (plan or "").strip().lower()
-        plans = self.billing.get_membership_plans()
-        if plan not in plans:
-            return False, "invalid_plan", {}
+        try:
+            product = quote_purchase(self.billing, plan, amount_usd)
+        except ValueError as exc:
+            return False, str(exc), {}
 
         # Default to the first enabled chain when caller didn't specify one.
         enabled = self.list_chains(currency)
@@ -165,7 +169,7 @@ class UsdtPaymentService:
         if meta is None:
             return False, "chain_not_available", {"chain": chain}
 
-        base_amount = Decimal(str(plans.get(plan, {}).get("price_usd") or 0))
+        base_amount = Decimal(str(product.get("price_usd") or 0))
         if base_amount <= 0:
             return False, "invalid_amount", {}
 
@@ -177,7 +181,7 @@ class UsdtPaymentService:
         # reopening it" path — otherwise we'd leak rows in the DB and the
         # user would see a fresh amount suffix every time the modal opens.
         existing = self._find_active_order(user_id, plan, chain, currency, now)
-        if existing is not None:
+        if existing is not None and decode_snapshot(existing.get("purchase_snapshot")) == product:
             out = self._row_to_dict(existing)
             out["reused"] = True
             out["decimals"] = meta["decimals"]
@@ -200,8 +204,8 @@ class UsdtPaymentService:
                         INSERT INTO qd_usdt_orders
                           (user_id, plan, chain, currency, amount_usdt, amount_suffix,
                            address, payment_uri, matched_via, status,
-                           expires_at, created_at, updated_at)
-                        VALUES (?, ?, ?, ?, ?, ?, ?, '', 'amount_suffix', 'pending', ?, NOW(), NOW())
+                           expires_at, purchase_snapshot, created_at, updated_at)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, '', 'amount_suffix', 'pending', ?, ?, NOW(), NOW())
                         RETURNING id
                         """,
                         (
@@ -213,6 +217,7 @@ class UsdtPaymentService:
                             suffix,
                             meta["address"],
                             expires_at,
+                            encode_snapshot(product),
                         ),
                     )
                     row = cur.fetchone() or {}
@@ -308,7 +313,7 @@ class UsdtPaymentService:
                     """
                     SELECT id, user_id, plan, chain, currency, amount_usdt, amount_suffix,
                            address, payment_uri, status, tx_hash, matched_via,
-                           paid_at, confirmed_at, expires_at, created_at, updated_at
+                           paid_at, confirmed_at, expires_at, created_at, updated_at, purchase_snapshot
                     FROM qd_usdt_orders
                     WHERE user_id = ? AND plan = ? AND chain = ? AND currency = ?
                       AND status = 'pending'
@@ -343,7 +348,7 @@ class UsdtPaymentService:
                     """
                     SELECT id, user_id, plan, chain, currency, amount_usdt, amount_suffix,
                            address, payment_uri, status, tx_hash, matched_via,
-                           paid_at, confirmed_at, expires_at, created_at, updated_at
+                           paid_at, confirmed_at, expires_at, created_at, updated_at, purchase_snapshot
                     FROM qd_usdt_orders
                     WHERE id = ? AND user_id = ?
                     """,
@@ -367,7 +372,7 @@ class UsdtPaymentService:
                         """
                         SELECT id, user_id, plan, chain, currency, amount_usdt, amount_suffix,
                                address, payment_uri, status, tx_hash, matched_via,
-                               paid_at, confirmed_at, expires_at, created_at, updated_at
+                               paid_at, confirmed_at, expires_at, created_at, updated_at, purchase_snapshot
                         FROM qd_usdt_orders
                         WHERE id = ? AND user_id = ?
                         """,
@@ -403,7 +408,7 @@ class UsdtPaymentService:
                     """
                     SELECT id, user_id, plan, chain, currency, amount_usdt, amount_suffix,
                            address, payment_uri, status, tx_hash, matched_via,
-                           paid_at, confirmed_at, expires_at, created_at, updated_at
+                           paid_at, confirmed_at, expires_at, created_at, updated_at, purchase_snapshot
                     FROM qd_usdt_orders
                     WHERE status IN ('pending', 'paid')
                     ORDER BY created_at ASC
@@ -483,6 +488,16 @@ class UsdtPaymentService:
         if meta is None:
             logger.warning("%s refresh: token or chain is not configured for %s", currency, chain)
             return
+        with get_db_connection() as db:
+            cur = db.cursor()
+            cur.execute(
+                "SELECT tx_hash FROM qd_usdt_orders WHERE currency=? AND chain=? AND amount_usdt=? "
+                "AND id<>? AND tx_hash IS NOT NULL AND tx_hash<>''",
+                (currency, chain, amount, order_id),
+            )
+            claimed_hashes = [item["tx_hash"] for item in cur.fetchall()]
+            cur.close()
+        meta = dict(meta, excluded_tx_hashes={value if chain == "SOL" else value.lower() for value in claimed_hashes})
         tx, note = watcher(address, amount, row.get("created_at"), meta)
 
         if cfg.get("debug_reconcile_log"):
@@ -493,18 +508,38 @@ class UsdtPaymentService:
             )
 
         if tx is not None:
-            tx_hash = tx.tx_hash
+            tx_hash = (tx.tx_hash or "").strip()
+            if not tx_hash:
+                return
             paid_at = datetime.now(timezone.utc)
             try:
                 with get_db_connection() as db:
                     cur = db.cursor()
+                    # Serialize claims of one chain transfer across orders and workers.
+                    receipt_hash = tx_hash if chain == "SOL" else tx_hash.lower()
+                    cur.execute("SELECT pg_advisory_xact_lock(hashtextextended(?, 0))",
+                                (f"crypto-receipt:{chain}:{currency}:{receipt_hash}",))
+                    hash_column = "tx_hash" if chain == "SOL" else "LOWER(tx_hash)"
+                    cur.execute(
+                        f"SELECT id FROM qd_usdt_orders WHERE currency=? AND chain=? AND {hash_column}=? "
+                        "AND amount_usdt=? AND id<>? LIMIT 1",
+                        (currency, chain, receipt_hash, amount, order_id),
+                    )
+                    if cur.fetchone():
+                        db.rollback()
+                        cur.close()
+                        logger.warning("Crypto transfer already claimed: chain=%s order=%s tx=%s", chain, order_id, tx_hash)
+                        return
                     cur.execute(
                         "UPDATE qd_usdt_orders SET status='paid', tx_hash=?, paid_at=?, updated_at=NOW() "
-                        "WHERE id=? AND status IN ('pending','expired')",
+                        "WHERE id=? AND status IN ('pending','expired') RETURNING id",
                         (tx_hash, paid_at, order_id),
                     )
+                    marked_paid = cur.fetchone()
                     db.commit()
                     cur.close()
+                if not marked_paid:
+                    return
             except Exception as exc:
                 logger.error("USDT mark_paid UPDATE failed order_id=%s: %s", order_id, exc)
                 return
@@ -540,17 +575,21 @@ class UsdtPaymentService:
         try:
             with get_db_connection() as db:
                 cur = db.cursor()
-                cur.execute("SELECT status, currency FROM qd_usdt_orders WHERE id = ?", (order_id,))
+                cur.execute("SELECT status, currency, purchase_snapshot FROM qd_usdt_orders WHERE id = ?", (order_id,))
                 current = cur.fetchone() or {}
                 cur.close()
-            if (current.get("status") or "").lower() == "confirmed":
+            if (current.get("status") or "").lower() != "paid":
                 return
             currency = (current.get("currency") or "USDT").lower()
+            fulfillment_options = {}
+            if current.get("purchase_snapshot"):
+                fulfillment_options["plan_snapshot"] = decode_snapshot(current["purchase_snapshot"])
             ok, msg, _ = self.billing.purchase_membership(
                 int(user_id),
                 str(plan),
                 record_membership_order=False,
                 fulfillment_ref=f"{currency}_order:{order_id}",
+                **fulfillment_options,
             )
             if not ok:
                 logger.error("%s activate membership failed: order=%s user=%s plan=%s msg=%s", currency, order_id, user_id, plan, msg)

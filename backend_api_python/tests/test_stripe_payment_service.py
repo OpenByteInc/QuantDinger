@@ -184,3 +184,45 @@ def test_expired_webhook_marks_pending_order_expired(monkeypatch):
     assert ok
     assert message == "expired"
     assert any("SET status='expired'" in sql for sql, _ in database.cursor_instance.executed)
+
+
+def test_custom_checkout_uses_server_amount_and_saves_entitlements(monkeypatch):
+    monkeypatch.setenv("CREDITS_TOPUP_ENABLED", "true")
+    monkeypatch.setenv("CREDITS_TOPUP_PER_USD", "500")
+    monkeypatch.setenv("CREDITS_TOPUP_MIN_USD", "10")
+    monkeypatch.setenv("CREDITS_TOPUP_MAX_USD", "1000")
+    database = _FakeDb({"id": 8})
+    captured = {}
+    service = StripePaymentService()
+    monkeypatch.setattr(service, "enabled", lambda: True)
+    monkeypatch.setattr(stripe_module, "get_db_connection", lambda: database)
+    response = type("Response", (), {"status_code": 200, "content": b"{}", "json": lambda _: {"id": "cs_test_8", "url": "https://checkout.stripe.test/8"}})()
+    monkeypatch.setattr(stripe_module.requests, "post", lambda *args, **kwargs: captured.update(kwargs) or response)
+    assert service.create_checkout(3, "credits_custom", amount_usd="20")[0]
+    assert captured["data"]["line_items[0][price_data][unit_amount]"] == "2000"
+    inserts = [params for sql, params in database.cursor_instance.executed if "INSERT INTO qd_stripe_orders" in sql]
+    assert json.loads(inserts[0][-1])["credits_once"] == 10000
+
+
+def test_webhook_validates_payment_and_passes_stored_snapshot(monkeypatch):
+    snapshot = {"product_type": "credits", "credits_once": 5000, "price_usd": 10}
+    database = _FakeDb({"id": 9, "user_id": 3, "plan": "credits_custom", "status": "pending",
+        "stripe_session_id": "cs_9", "amount_usd": 10, "purchase_snapshot": json.dumps(snapshot)})
+    captured = []
+    service = StripePaymentService()
+    service.billing = type("Billing", (), {"purchase_membership": lambda self, *args, **kwargs: captured.append(kwargs) or (True, "success", {})})()
+    monkeypatch.setattr(service, "verify_webhook", lambda *_: True)
+    monkeypatch.setattr(stripe_module, "get_db_connection", lambda: database)
+    session = {"id": "cs_9", "payment_status": "paid", "currency": "usd", "amount_total": 1000, "metadata": {"order_id": "9"}}
+    def send():
+        return service.handle_webhook(json.dumps({"type": "checkout.session.async_payment_succeeded", "data": {"object": session}}).encode(), "valid")
+    session["amount_total"] = 100
+    assert send() == (False, "payment_amount_mismatch")
+    session["amount_total"] = 1000
+    session["id"] = "cs_another"
+    assert send() == (False, "session_mismatch")
+    assert not captured
+    session["id"] = "cs_9"
+    assert send()[0]
+    assert captured[0]["plan_snapshot"] == snapshot
+    assert captured[0]["fulfillment_ref"] == "stripe_session:cs_9"
