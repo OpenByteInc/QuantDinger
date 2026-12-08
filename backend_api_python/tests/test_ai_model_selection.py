@@ -91,7 +91,8 @@ def test_settings_schema_has_only_advanced_ai_behavior():
     from app.routes.settings import _effective_schema
     items = _effective_schema({})['ai']['items']
     keys = {item['key'] for item in items}
-    assert {'OPENROUTER_TEMPERATURE', 'AI_ANALYSIS_CONSENSUS_TIMEFRAMES', 'JEV_ENABLED'} <= keys
+    assert {'AI_ANALYSIS_CONSENSUS_TIMEFRAMES', 'JEV_ENABLED'} <= keys
+    assert 'OPENROUTER_TEMPERATURE' not in keys
     assert not {'LLM_PROVIDER', 'AI_CODE_GEN_MODEL', 'LLM_MAX_TOKENS', 'ATLASCLOUD_MODEL', 'ATLASCLOUD_API_KEY'} & keys
 
 

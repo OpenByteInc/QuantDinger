@@ -102,19 +102,21 @@ def test_agent_wrap_up_does_not_retry_unsupported_response_format(monkeypatch, g
     assert len(calls) == 1
 
 
-@pytest.mark.parametrize('base_url, model, limit, json_mode, temperature', [
-    ('https://api.openai.com/v1', 'o3', 'max_completion_tokens', True, None),
-    ('https://api.openai.com/v1', 'gpt-4o-mini', 'max_completion_tokens', True, 0.7),
-    ('https://openrouter.ai/api/v1', 'google/gemini', 'max_completion_tokens', True, 0.7),
-    ('https://api.minimax.io/v1', 'MiniMax-M3.1-Flash', 'max_completion_tokens', False, None),
-    ('https://api.deepseek.com/v1', 'deepseek-flash', 'max_tokens', True, 0.7),
-    ('https://api.x.ai/v1', 'grok-4.7', 'max_tokens', True, 0.7),
-    ('https://api.atlascloud.ai/v1', 'openai/gpt-6-sol', 'max_tokens', False, 1),
-    ('https://api.atlascloud.ai/v1', 'deepseek-ai/deepseek-v3.2', 'max_tokens', False, 0.7),
-    ('https://gateway.example/v1', 'openai/gpt-6-sol', 'max_tokens', True, 0.7),
-    ('http://127.0.0.1:11434/v1', 'qwen:latest', 'max_tokens', True, 0.7),
+@pytest.mark.parametrize('base_url, model, limit, json_mode', [
+    ('https://api.openai.com/v1', 'o3', 'max_completion_tokens', True),
+    ('https://api.openai.com/v1', 'gpt-4o-mini', 'max_completion_tokens', True),
+    ('https://openrouter.ai/api/v1', 'google/gemini', 'max_completion_tokens', True),
+    ('https://api.minimax.io/v1', 'MiniMax-M3.1-Flash', 'max_completion_tokens', False),
+    ('https://api.deepseek.com/v1', 'deepseek-flash', 'max_tokens', True),
+    ('https://api.x.ai/v1', 'grok-4.7', 'max_tokens', True),
+    ('https://api.atlascloud.ai/v1', 'openai/gpt-5.6-sol', 'max_tokens', False),
+    ('https://api.atlascloud.ai/v1', 'openai/gpt-6-sol', 'max_tokens', False),
+    ('https://api.atlascloud.ai/v1', 'deepseek-ai/deepseek-v3.2', 'max_tokens', False),
+    ('https://gateway.example/v1', 'openai/gpt-6-sol', 'max_tokens', True),
+    ('https://gateway.example/v1', 'openai/gpt-5.6-sol', 'max_tokens', True),
+    ('http://127.0.0.1:11434/v1', 'qwen:latest', 'max_tokens', True),
 ])
-def test_provider_chat_and_stream_send_documented_options(monkeypatch, gateway, base_url, model, limit, json_mode, temperature):
+def test_provider_chat_and_stream_send_documented_options(monkeypatch, gateway, base_url, model, limit, json_mode):
     stream = response()
     stream.iter_lines = lambda **kwargs: [b'data: [DONE]']
     stream.close = lambda: None
@@ -123,7 +125,7 @@ def test_provider_chat_and_stream_send_documented_options(monkeypatch, gateway, 
     assert list(gateway._stream_openai_compatible([], model, 0.7, '', base_url, 10)) == []
     chat, streaming = (call['json_payload'] for call in calls)
     assert chat[limit] == streaming[limit] == 1000
-    assert chat.get('temperature') == streaming.get('temperature') == temperature
+    assert 'temperature' not in chat and 'temperature' not in streaming
     assert ('response_format' in chat) == json_mode
     assert 'response_format' not in streaming
     assert streaming['stream_options'] == {'include_usage': True}

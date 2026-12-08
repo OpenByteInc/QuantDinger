@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import os
 from typing import Any, Callable, Dict, List, Mapping
 
 from app.services.ai_code_edits import (
@@ -147,11 +146,9 @@ def generate_indicator_code_candidate(
         json.dumps(budget_debug, ensure_ascii=False, default=str),
     )
 
-    temperature = float(os.getenv("OPENROUTER_TEMPERATURE", "0.7") or 0.7)
     content = llm.call_llm_api(
         messages=messages,
         model=current_model,
-        temperature=0.2 if use_patch_response else temperature,
         use_json_mode=use_patch_response,
     )
     if use_patch_response:
@@ -174,7 +171,6 @@ def generate_indicator_code_candidate(
                     {"role": "user", "content": fallback_prompt},
                 ],
                 model=current_model,
-                temperature=0.25,
                 use_json_mode=False,
             )
             plan = {
