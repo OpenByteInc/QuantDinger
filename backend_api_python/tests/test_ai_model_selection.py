@@ -69,13 +69,6 @@ def test_unsupported_route_does_not_accept_model_override(app):
         assert selection.requested_model() is None
 
 
-def test_atlas_gpt6_sampling_compatibility_is_provider_scoped():
-    adapt = llm.LLMService._compatible_temperature
-    assert adapt('openai/gpt-6-sol', 'https://api.atlascloud.ai/api/v1', 0.2) == 1
-    assert adapt('deepseek-ai/deepseek-v3.2', 'https://api.atlascloud.ai/api/v1', 0.2) == 0.2
-    assert adapt('openai/gpt-6-sol', 'https://other.example/v1', 0.2) == 0.2
-
-
 @pytest.mark.parametrize('billing', ['true', 'false'])
 def test_default_routing_and_limits_do_not_depend_on_billing(monkeypatch, billing):
     channel = {'id': 'relay', 'enabled': True, 'provider': 'custom',

@@ -110,6 +110,8 @@ def test_agent_wrap_up_does_not_retry_unsupported_response_format(monkeypatch, g
     ('https://api.deepseek.com/v1', 'deepseek-flash', 'max_tokens', True, 0.7),
     ('https://api.x.ai/v1', 'grok-4.7', 'max_tokens', True, 0.7),
     ('https://api.atlascloud.ai/v1', 'openai/gpt-6-sol', 'max_tokens', False, 1),
+    ('https://api.atlascloud.ai/v1', 'deepseek-ai/deepseek-v3.2', 'max_tokens', False, 0.7),
+    ('https://gateway.example/v1', 'openai/gpt-6-sol', 'max_tokens', True, 0.7),
     ('http://127.0.0.1:11434/v1', 'qwen:latest', 'max_tokens', True, 0.7),
 ])
 def test_provider_chat_and_stream_send_documented_options(monkeypatch, gateway, base_url, model, limit, json_mode, temperature):

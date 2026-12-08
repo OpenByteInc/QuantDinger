@@ -23,5 +23,12 @@ d4fbad25ad34d93b8c0e13033d52d54846543324:backend_api_python/app/services/setting
 d4fbad25ad34d93b8c0e13033d52d54846543324:backend_api_python/app/services/settings/schema/billing.py:generic-api-key:119
 d4fbad25ad34d93b8c0e13033d52d54846543324:mcp_server/README_CN.md:generic-api-key:165
 d4fbad25ad34d93b8c0e13033d52d54846543324:mcp_server/README_CN.md:generic-api-key:166
+# The merge commit records the same reviewed lines under new fingerprints.
+cc9fe13c30e55472d60018c9f4b1765e4f13a788:backend_api_python/app/services/market/provider_gate.py:generic-api-key:11
+cc9fe13c30e55472d60018c9f4b1765e4f13a788:backend_api_python/app/services/settings/schema/billing.py:generic-api-key:67
+cc9fe13c30e55472d60018c9f4b1765e4f13a788:backend_api_python/app/services/settings/schema/billing.py:generic-api-key:75
+cc9fe13c30e55472d60018c9f4b1765e4f13a788:backend_api_python/app/services/settings/schema/billing.py:generic-api-key:119
+cc9fe13c30e55472d60018c9f4b1765e4f13a788:mcp_server/README_CN.md:generic-api-key:165
+cc9fe13c30e55472d60018c9f4b1765e4f13a788:mcp_server/README_CN.md:generic-api-key:166
 # Reviewed README monitoring flow: public repository path and service names.
 39af5934784f6b7f488ed881603007b1770b1e2e:README.md:generic-api-key:525
