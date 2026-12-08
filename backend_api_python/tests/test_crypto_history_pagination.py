@@ -185,6 +185,8 @@ def test_strategy_date_only_end_respects_history_coverage(venue, days, monkeypat
 
 @pytest.mark.parametrize('fault', [None, 'right_edge', 'internal_gap', 'unconfirmed'])
 def test_closed_history_uses_aligned_end_and_still_rejects_missing_bars(fault, monkeypatch):
+    # Reproduce the CI window whose candle timestamps contain the digits 429.
+    monkeypatch.setattr(time, 'time', lambda: datetime(2026, 12, 8, 16, 11, tzinfo=timezone.utc).timestamp())
     source = make_source('okx', 'spot', monkeypatch)
     end, _ = mock_public_api(source.exchange, 900000, monkeypatch)
     before = end // 1000 - 900 - 1

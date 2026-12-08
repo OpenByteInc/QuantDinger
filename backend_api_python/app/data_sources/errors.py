@@ -72,8 +72,7 @@ def classify_market_data_failure(
         detail,
     )
     text = detail.lower()
-    if any(token in text for token in (
-        "451",
+    if re.search(r"\b451\b", text) or any(token in text for token in (
         "restricted location",
         "legal reasons",
         "region restricted",
@@ -91,7 +90,7 @@ def classify_market_data_failure(
         code = "symbol_not_found"
         message = "The trading pair does not exist for this exchange and market type."
         retryable = False
-    elif any(token in text for token in ("429", "too many requests", "rate limit", "ratelimit")) or re.search(r"http[ :]+418\b", text):
+    elif any(token in text for token in ("too many requests", "rate limit", "ratelimit")) or re.search(r"\b429\b|http[ :]+418\b", text):
         code = "rate_limited"
         message = "The exchange rate limit was reached. Market data will be retried."
         retryable = True
@@ -108,7 +107,7 @@ def classify_market_data_failure(
             "The missing interval will be retried."
         )
         retryable = True
-    elif any(token in text for token in ("timeout", "timed out", "network error", "connection reset", "connection refused", "exchange not available", "service unavailable", "502", "503", "504")):
+    elif any(token in text for token in ("timeout", "timed out", "network error", "connection reset", "connection refused", "exchange not available", "service unavailable")) or re.search(r"\b50[234]\b", text):
         code = "exchange_unavailable"
         message = "The exchange market-data service is temporarily unreachable."
         retryable = True
