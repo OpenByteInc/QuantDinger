@@ -199,7 +199,7 @@ def decide_trade_approval_proposal(
                     (proposal_id,),
                 )
                 conn.commit()
-                raise TradeApprovalError("Proposal has expired.")
+                return {"proposal_id": proposal_id, "status": "expired"}
 
             cur.execute(
                 """
