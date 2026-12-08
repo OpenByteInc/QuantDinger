@@ -495,7 +495,7 @@ class LLMService:
             headers["X-Title"] = "QuantDinger Analysis"
 
         host = urlsplit(base_url).hostname
-        data = self._compatible_payload(messages, model, temperature, base_url, host)
+        data = self._compatible_payload(messages, model, host)
         atlascloud = "atlascloud" in (base_url or "").lower()
         if use_json_mode and host != 'api.minimax.io' and (not atlascloud or atlas_json_mode):
             data["response_format"] = {"type": "json_object"}
@@ -538,8 +538,7 @@ class LLMService:
                             'payload_bytes': len(request_bytes),
                             'roles': [m.get('role') for m in messages],
                             'max_tokens': data.get('max_completion_tokens', data.get('max_tokens')),
-                            'temperature': data.get('temperature'),
-                            'optional_fields': sorted(set(data) - {'model', 'messages', 'max_tokens', 'max_completion_tokens', 'temperature'})}),
+                            'optional_fields': sorted(set(data) - {'model', 'messages', 'max_tokens', 'max_completion_tokens'})}),
             )
             metadata = [f"model={model}"]
             if request_id:
@@ -668,22 +667,13 @@ class LLMService:
             return False
         return not explicit(payload) and not LLMService._provider_generation_id(response)
 
-    def _compatible_payload(self, messages, model, temperature, base_url, host):
+    def _compatible_payload(self, messages, model, host):
         limit_key = 'max_completion_tokens' if host in {'api.openai.com', 'api.minimax.io', 'openrouter.ai'} else 'max_tokens'
         data = {'model': model, 'messages': messages, limit_key: self.get_max_tokens()}
         data.update(request_reasoning_payload(model))
 
-        # Native OpenAI reasoning models can reject explicit sampling options.
-        openai_reasoning = host == 'api.openai.com' and model.startswith(('gpt-5', 'gpt-6', 'o1', 'o3', 'o4'))
-        if openai_reasoning:
-            return data
         if host == 'api.minimax.io':
             data['reasoning_split'] = True
-            return data
-        # AtlasCloud GPT-6 requires default sampling on Chat Completions.
-        if 'atlascloud' in (base_url or '').lower() and str(model).startswith('openai/gpt-6-'):
-            temperature = 1
-        data['temperature'] = temperature
         return data
 
     @staticmethod
@@ -845,7 +835,6 @@ class LLMService:
         data = {
             "contents": contents,
             "generationConfig": {
-                "temperature": temperature,
                 "maxOutputTokens": self.get_max_tokens(),
             }
         }
@@ -944,7 +933,6 @@ class LLMService:
         kwargs = {
             "model": model,
             "messages": messages,
-            "temperature": temperature,
             "max_tokens": self.get_max_tokens(),
             "timeout": timeout,
             "drop_params": True,
@@ -1068,7 +1056,7 @@ class LLMService:
             headers["X-Title"] = "QuantDinger Analysis"
 
         host = urlsplit(base_url).hostname
-        data = self._compatible_payload(messages, model, temperature, base_url, host)
+        data = self._compatible_payload(messages, model, host)
         data.update({
             "stream": True,
             "stream_options": {"include_usage": True},
@@ -1316,7 +1304,7 @@ class LLMService:
         Args:
             messages: List of message dicts with 'role' and 'content'
             model: Model name (uses provider default if not specified). Supports OpenRouter format (e.g., 'openai/gpt-5.4')
-            temperature: Sampling temperature
+            temperature: Legacy argument retained for callers. The provider uses its own default.
             use_fallback: Whether to try fallback model on failure
             provider: Override the service's default provider
             use_json_mode: Whether to request JSON output format (default True for analysis, False for code generation)

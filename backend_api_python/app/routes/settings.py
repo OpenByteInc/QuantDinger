@@ -143,7 +143,7 @@ def _effective_schema(env_values=None):
     ai_runtime_keys = {
         'JEV_ENABLED', 'JEV_API_KEY', 'JEV_BASE_URL', 'JEV_MODEL',
         'JEV_TIMEOUT', 'JEV_TIMEOUT_SECONDS', 'JEV_MIN_CONFIDENCE',
-        'AI_DECISION_TIMEOUT_SECONDS', 'OPENROUTER_TEMPERATURE',
+        'AI_DECISION_TIMEOUT_SECONDS',
         'AI_ANALYSIS_CONSENSUS_TIMEFRAMES', 'ENABLE_AI_ENSEMBLE', 'AI_ENSEMBLE_MODELS',
     }
     if 'ai' in schema:

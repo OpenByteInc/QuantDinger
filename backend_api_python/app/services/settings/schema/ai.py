@@ -342,13 +342,6 @@ SCHEMA = {
             },
             # Common settings
             {
-                'key': 'OPENROUTER_TEMPERATURE',
-                'label': 'Temperature',
-                'type': 'number',
-                'default': '0.7',
-                'description': 'Model creativity (0-1). Lower = more deterministic'
-            },
-            {
                 'key': 'LLM_MAX_TOKENS',
                 'label': 'settings.field.LLM_MAX_TOKENS',
                 'type': 'number',

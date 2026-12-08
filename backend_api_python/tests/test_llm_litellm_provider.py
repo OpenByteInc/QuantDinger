@@ -157,6 +157,7 @@ def test_google_gemini_uses_uniform_max_tokens(monkeypatch, use_json_mode):
     assert captured['url'].endswith('/models/gemini-3.5-flash-lite:generateContent')
     config = captured['json_payload']['generationConfig']
     assert config['maxOutputTokens'] == 16384
+    assert 'temperature' not in config
     assert config.get('responseMimeType') == ('application/json' if use_json_mode else None)
 
 
@@ -722,6 +723,7 @@ def test_litellm_response_content(monkeypatch, wrap_up):
 
     assert out == "hello"
     assert captured["max_tokens"] == 16384
+    assert "temperature" not in captured
     for key in ("num_retries", "max_retries"):
         assert captured.get(key) == (0 if wrap_up else None)
 
