@@ -134,7 +134,7 @@ def test_partial_data_warnings_change_only_with_failures_and_reset_on_recovery()
     args = dict(
         service=SimpleNamespace(fetch_frequency_frames=fetch), candidates=[],
         manifest=SimpleNamespace(warmup_bars=30, frequencies=("1d",), driving_frequency="1d",
-                                 fundamental_dependencies=()),
+                                 fundamental_dependencies=(), universe=SimpleNamespace(kind="index")),
         end_date=datetime.now(timezone.utc), warn=warn, warning_state=state,
     )
     load_live_frequency_frames(**args)

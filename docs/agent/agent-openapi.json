@@ -1032,11 +1032,11 @@
           "200": {
             "description": "Stopped"
           },
-          "404": {
-            "description": "Strategy not found"
-          },
           "202": {
             "description": "Stop accepted, pending executor confirmation"
+          },
+          "404": {
+            "description": "Strategy not found"
           },
           "409": {
             "description": "Stop rejected"
@@ -2596,7 +2596,7 @@
     },
     "/api/agent/v1/admin/tokens": {
       "post": {
-        "summary": "Issue a new agent token (admin only; full token shown ONCE)",
+        "summary": "Issue a token owned by the calling human admin (full token shown ONCE)",
         "security": [
           {
             "HumanJWT": []
@@ -2626,7 +2626,7 @@
         }
       },
       "get": {
-        "summary": "List tokens for tenant (admin only; no secrets)",
+        "summary": "List all users' Agent tokens (human admin only; no secrets)",
         "security": [
           {
             "HumanJWT": []
@@ -2634,14 +2634,170 @@
         ],
         "responses": {
           "200": {
-            "description": "OK"
+            "description": "Agent envelope with safe metadata and owner identity.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "code",
+                    "message",
+                    "data",
+                    "pagination"
+                  ],
+                  "properties": {
+                    "code": {
+                      "type": "integer",
+                      "enum": [
+                        0
+                      ]
+                    },
+                    "message": {
+                      "type": "string"
+                    },
+                    "data": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "required": [
+                          "id",
+                          "user_id",
+                          "username"
+                        ],
+                        "properties": {
+                          "id": {
+                            "type": "integer"
+                          },
+                          "user_id": {
+                            "type": "integer"
+                          },
+                          "username": {
+                            "type": "string",
+                            "nullable": true
+                          }
+                        }
+                      }
+                    },
+                    "pagination": {
+                      "type": "object",
+                      "required": [
+                        "page",
+                        "page_size",
+                        "total"
+                      ],
+                      "properties": {
+                        "page": {
+                          "type": "integer"
+                        },
+                        "page_size": {
+                          "type": "integer"
+                        },
+                        "total": {
+                          "type": "integer"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid pagination or Agent filter"
+          },
+          "401": {
+            "description": "Human JWT missing or invalid"
+          },
+          "403": {
+            "description": "Platform administrator role required"
           }
-        }
+        },
+        "description": "Platform-wide administrative view. Personal /me endpoints remain tenant-scoped. data remains an array; pagination is additive. Without page or page_size, legacy callers receive the full token list. Expired active tokens display status=expired. All supplied filters combine with AND, before counting and pagination.",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "page",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "default": 1
+            }
+          },
+          {
+            "in": "query",
+            "name": "page_size",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 500
+            },
+            "description": "Server page size; default 20 for tokens when page is supplied, 100 for audit. Values above 500 are capped."
+          },
+          {
+            "in": "query",
+            "name": "search",
+            "schema": {
+              "type": "string",
+              "maxLength": 200
+            },
+            "description": "Literal case-insensitive username or Agent name substring, or exact user ID."
+          },
+          {
+            "in": "query",
+            "name": "user_id",
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "description": "Restrict to this owner."
+          },
+          {
+            "in": "query",
+            "name": "scope",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "R",
+                "W",
+                "B",
+                "N",
+                "C",
+                "T"
+              ]
+            },
+            "description": "Token includes this permission class (exact membership). Empty or omitted means no filter."
+          },
+          {
+            "in": "query",
+            "name": "status",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "active",
+                "revoked",
+                "expired"
+              ]
+            },
+            "description": "Effective token status, including active tokens whose expiry has passed. Empty or omitted means no filter."
+          },
+          {
+            "in": "query",
+            "name": "paper_only",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "true",
+                "false"
+              ]
+            },
+            "description": "Filter paper-only or live-eligible tokens. Empty or omitted means no filter."
+          }
+        ]
       }
     },
     "/api/agent/v1/admin/tokens/{token_id}": {
       "delete": {
-        "summary": "Revoke a token (admin only)",
+        "summary": "Revoke any user's token (human admin only)",
         "security": [
           {
             "HumanJWT": []
@@ -2666,7 +2822,7 @@
     },
     "/api/agent/v1/admin/audit": {
       "get": {
-        "summary": "Recent agent audit log entries (admin only)",
+        "summary": "List all users' Agent audit records (human admin only; no secrets)",
         "security": [
           {
             "HumanJWT": []
@@ -2675,19 +2831,186 @@
         "parameters": [
           {
             "in": "query",
-            "name": "limit",
-            "required": false,
+            "name": "page",
             "schema": {
               "type": "integer",
-              "default": 100
+              "minimum": 1,
+              "default": 1
             }
+          },
+          {
+            "in": "query",
+            "name": "page_size",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 500
+            },
+            "description": "Server page size; default 20 for tokens when page is supplied, 100 for audit. Values above 500 are capped."
+          },
+          {
+            "in": "query",
+            "name": "search",
+            "schema": {
+              "type": "string",
+              "maxLength": 200
+            },
+            "description": "Literal case-insensitive username or Agent name substring, or exact user ID. Also matches API route substrings."
+          },
+          {
+            "in": "query",
+            "name": "user_id",
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "description": "Restrict to this owner."
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "default": 100,
+              "maximum": 500
+            },
+            "description": "Legacy page_size alias; ignored if page_size is supplied."
+          },
+          {
+            "in": "query",
+            "name": "scope",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "R",
+                "W",
+                "B",
+                "N",
+                "C",
+                "T"
+              ]
+            },
+            "description": "Operation permission class. Empty or omitted means no filter."
+          },
+          {
+            "in": "query",
+            "name": "method",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "GET",
+                "POST",
+                "PUT",
+                "PATCH",
+                "DELETE",
+                "HEAD",
+                "OPTIONS"
+              ]
+            },
+            "description": "Exact HTTP request method. Empty or omitted means no filter."
+          },
+          {
+            "in": "query",
+            "name": "result",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "2xx",
+                "3xx",
+                "4xx",
+                "5xx",
+                "429"
+              ]
+            },
+            "description": "HTTP status family, or exactly 429 for rate limiting. 4xx includes 429. Empty or omitted means no filter."
           }
         ],
         "responses": {
           "200": {
-            "description": "OK"
+            "description": "Agent envelope with safe metadata and owner identity.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "code",
+                    "message",
+                    "data",
+                    "pagination"
+                  ],
+                  "properties": {
+                    "code": {
+                      "type": "integer",
+                      "enum": [
+                        0
+                      ]
+                    },
+                    "message": {
+                      "type": "string"
+                    },
+                    "data": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "required": [
+                          "id",
+                          "user_id",
+                          "username"
+                        ],
+                        "properties": {
+                          "id": {
+                            "type": "integer"
+                          },
+                          "user_id": {
+                            "type": "integer"
+                          },
+                          "username": {
+                            "type": "string",
+                            "nullable": true
+                          },
+                          "agent_token_id": {
+                            "type": "integer",
+                            "nullable": true
+                          }
+                        }
+                      }
+                    },
+                    "pagination": {
+                      "type": "object",
+                      "required": [
+                        "page",
+                        "page_size",
+                        "total"
+                      ],
+                      "properties": {
+                        "page": {
+                          "type": "integer"
+                        },
+                        "page_size": {
+                          "type": "integer"
+                        },
+                        "total": {
+                          "type": "integer"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid pagination or Agent filter"
+          },
+          "401": {
+            "description": "Human JWT missing or invalid"
+          },
+          "403": {
+            "description": "Platform administrator role required"
           }
-        }
+        },
+        "description": "Platform-wide administrative view. Personal /me endpoints remain tenant-scoped. data remains an array; pagination is additive. Without page_size, limit remains supported (default 100). All supplied filters combine with AND, before counting and pagination."
       }
     },
     "/api/agent/v1/capabilities": {
@@ -3332,6 +3655,9 @@
           "200": {
             "description": "Success; Agent envelope"
           },
+          "202": {
+            "description": "Queued durable job; poll or cancel with jobs API"
+          },
           "400": {
             "description": "Invalid request"
           },
@@ -3343,9 +3669,6 @@
           },
           "404": {
             "description": "Owned resource not found"
-          },
-          "202": {
-            "description": "Queued durable job; poll or cancel with jobs API"
           }
         },
         "requestBody": {
@@ -3859,6 +4182,9 @@
           "200": {
             "description": "Success; Agent envelope"
           },
+          "202": {
+            "description": "Queued durable job; poll or cancel with jobs API"
+          },
           "400": {
             "description": "Invalid request"
           },
@@ -3870,9 +4196,6 @@
           },
           "404": {
             "description": "Owned resource not found"
-          },
-          "202": {
-            "description": "Queued durable job; poll or cancel with jobs API"
           }
         },
         "requestBody": {

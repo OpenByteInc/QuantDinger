@@ -1,5 +1,11 @@
 # Live-trading safety guide
 
+## Partial market-data throttling in fixed universes
+
+When some fixed-universe instruments or subscribed timeframes are unavailable because of throttling, the live loader preserves the structured rate-limit failure. Startup uses the existing deferred-start cooldown; running sessions wait before retrying without consuming the repeated-runtime-failure budget. Signal evaluation resumes only after the complete bundle passes the existing readiness checks. Dynamic-universe member exclusion and fixed-universe contract/warm-up failures retain their existing behavior.
+
+This applies to both provider rate limits and local request-guard cooldowns; a `rate_limited` classification alone does not prove that the exchange returned HTTP 429. Deploy the updated backend image to the API, trading and evaluator workers. No migration is required. Strategies already marked stopped remain stopped and require operator review before restart; this fix does not cancel orders or close positions.
+
 ## IBKR shared gateway access
 
 TWS/IB Gateway authenticates broker accounts at the server session, not by a QuantDinger user's client ID, host, port or account string. IBKR access is therefore restricted to active administrators and must also be enabled in the supported-venue policy. This includes connection/status, account reads, orders, credential creation/testing, Agent/Quick Trade calls and background execution. Workers pass the persisted owner separately from broker configuration; requests cannot override their authenticated identity. Cached clients re-check the owner's current role and status before broker operations.
