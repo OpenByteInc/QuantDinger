@@ -8,6 +8,7 @@ import hmac
 import re
 import os
 from contextlib import contextmanager
+from functools import lru_cache
 from typing import Optional, Dict, Any, List
 from app.utils.db import get_db_connection
 from app.utils.logger import get_logger
@@ -185,13 +186,22 @@ class UserService:
 
     @classmethod
     def _configured_admin_password_is_default(cls) -> bool:
-        return cls._is_bootstrap_default_plain_password(cls._configured_admin_password())
+        password = cls._configured_admin_password()
+        return not password.strip() or cls._is_bootstrap_default_plain_password(password)
+
+    @staticmethod
+    @lru_cache(maxsize=256)
+    def is_unsafe_bootstrap_password_hash(password_hash: str) -> bool:
+        """Cache by hash so a password rotation immediately changes the result."""
+        return bool(password_hash) and UserService().verify_password(
+            UserService.BOOTSTRAP_DEFAULT_PASSWORD, password_hash,
+        )
 
     def _password_hash_matches_bootstrap_default(self, password_hash: str) -> bool:
         password_hash = str(password_hash or '').strip()
         if not password_hash:
             return False
-        return self.verify_password(self.BOOTSTRAP_DEFAULT_PASSWORD, password_hash)
+        return self.is_unsafe_bootstrap_password_hash(password_hash)
 
     def _initial_password_state(self, password_hash: str, password_changed_at: Any) -> str:
         """
@@ -233,7 +243,8 @@ class UserService:
                 cur.execute(
                     """
                     UPDATE qd_users
-                    SET password_hash = ?, password_changed_at = NOW(), updated_at = NOW()
+                    SET password_hash = ?, password_changed_at = NOW(), updated_at = NOW(),
+                        token_version = COALESCE(token_version, 1) + 1
                     WHERE id = ?
                     """,
                     (new_hash, user_id),
@@ -508,8 +519,7 @@ class UserService:
             if state == 'must_change':
                 return True
             if state == 'sync_env_password':
-                self._sync_bootstrap_admin_password_from_env(int(user_id), password_hash)
-                return False
+                return not self._sync_bootstrap_admin_password_from_env(int(user_id), password_hash)
             if state == 'mark_changed':
                 self.mark_password_changed(int(user_id))
             return False
@@ -686,6 +696,9 @@ class UserService:
             return None
         
         password_hash = user.get('password_hash', '')
+
+        if user.get('role') == 'admin' and self._is_bootstrap_default_plain_password(password):
+            return None
         
         # Check if user has no password (code-login user)
         if not password_hash or password_hash.strip() == '':
@@ -1286,6 +1299,11 @@ class UserService:
                 admin_user = os.getenv('ADMIN_USER', Config.ADMIN_USER)
                 admin_password = os.getenv('ADMIN_PASSWORD', Config.ADMIN_PASSWORD)
                 admin_email = os.getenv('ADMIN_EMAIL', 'admin@example.com')
+
+                if not admin_password.strip() or self._is_bootstrap_default_plain_password(admin_password):
+                    raise ValueError(
+                        "Set a unique ADMIN_PASSWORD or run scripts/bootstrap_env.py before creating the administrator"
+                    )
 
                 self.create_user({
                     'username': admin_user,

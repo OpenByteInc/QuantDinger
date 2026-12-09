@@ -68,7 +68,7 @@ class EmailService:
         """Generate a random numeric verification code"""
         return ''.join(random.choices(string.digits, k=self.code_length))
     
-    def create_verification_code(self, email: str, code_type: str, 
+    def create_verification_code(self, email: str, code_type: str,
                                   ip_address: str = None) -> Tuple[bool, str]:
         """
         Create and store a new verification code.
@@ -81,10 +81,16 @@ class EmailService:
         Returns:
             (success, code_or_message)
         """
+        from app.services.security_service import get_security_service, VerificationCodeRateLimitError
+
+        email = email.strip().lower()
+        ip_address = str(ip_address or '').strip() or 'unknown'
         try:
             code = self.generate_code()
             with get_db_connection() as db:
                 cur = db.cursor()
+
+                get_security_service().lock_verification_code_slot(cur, email, ip_address)
                 
                 # Invalidate any existing unused codes of the same type for this email
                 cur.execute(
@@ -120,6 +126,8 @@ class EmailService:
             
             return True, code
             
+        except VerificationCodeRateLimitError:
+            raise
         except Exception as e:
             logger.error(f"Failed to create verification code: {e}")
             return False, 'Failed to generate verification code'

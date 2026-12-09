@@ -689,9 +689,13 @@ def send_verification_code():
                 return jsonify({'code': 1, 'msg': 'If the email exists, a verification code has been sent', 'data': None})
         
         # Send verification code
-        success, msg = email_service.send_verification_code(
-            email, code_type, ip_address, language=detect_request_language(request, data),
-        )
+        from app.services.security_service import VerificationCodeRateLimitError
+        try:
+            success, msg = email_service.send_verification_code(
+                email, code_type, ip_address, language=detect_request_language(request, data),
+            )
+        except VerificationCodeRateLimitError as exc:
+            return jsonify({'code': 0, 'msg': str(exc), 'data': None}), 429
         
         if success:
             security.log_security_event('verification_code_sent', None, ip_address, 

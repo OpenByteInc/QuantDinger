@@ -192,6 +192,8 @@ def bootstrap_environment(
     _set_value(env_file, "POSTGRES_PASSWORD", postgres_password)
 
     values = _read_values(env_file)
+    if values.get("ADMIN_PASSWORD", "").strip() in {"", "123456"}:
+        _set_value(env_file, "ADMIN_PASSWORD", secrets.token_urlsafe(24))
     secret_key = values.get("SECRET_KEY", "").strip()
     if secret_key in _INSECURE_SECRET_KEYS or len(secret_key.encode("utf-8")) < 10:
         _set_value(env_file, "SECRET_KEY", secrets.token_hex(32))

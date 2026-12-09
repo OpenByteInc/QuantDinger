@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import logging
 import random
+import threading
 import time
 from functools import wraps
 from typing import Any, Callable, Optional, Tuple, Type
@@ -85,24 +86,24 @@ class RateLimiter:
         self.jitter_min = jitter_min
         self.jitter_max = jitter_max
         self._last_request_time: Optional[float] = None
+        self._lock = threading.Lock()
 
     def wait(self) -> float:
         """Wait until the next request is allowed and return slept seconds."""
-        wait_time = 0.0
-        if self._last_request_time is not None:
-            elapsed = time.time() - self._last_request_time
-            if elapsed < self.min_interval:
-                wait_time = self.min_interval - elapsed
-                time.sleep(wait_time)
-
-        jitter = random.uniform(self.jitter_min, self.jitter_max)
-        time.sleep(jitter)
-        wait_time += jitter
-        self._last_request_time = time.time()
+        with self._lock:
+            now = time.monotonic()
+            slot = now if self._last_request_time is None else max(
+                now, self._last_request_time + self.min_interval,
+            )
+            slot += random.uniform(self.jitter_min, self.jitter_max)
+            self._last_request_time = slot
+        wait_time = max(0.0, slot - time.monotonic())
+        time.sleep(wait_time)
         return wait_time
 
     def reset(self) -> None:
-        self._last_request_time = None
+        with self._lock:
+            self._last_request_time = None
 
 
 def retry_with_backoff(
