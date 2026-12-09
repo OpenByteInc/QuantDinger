@@ -331,3 +331,114 @@ def list_agent_audit(user_id: int, limit: int = 100) -> list[dict[str, Any]]:
         rows = cur.fetchall() or []
         cur.close()
     return rows
+
+
+def list_admin_agent_records(
+    kind: str, *, page: int = 1, page_size: int | None = 20,
+    search: str = "", user_id: int | None = None,
+    scope: str = "", status: str = "",
+    paper_only: bool | None = None, method: str = "", result: str = "",
+) -> dict[str, Any]:
+    """Platform-wide metadata for human administrators, never token secrets.
+
+    Keep this separate from the tenant-scoped self-service functions above.
+    Route authorization must run before calling this administrative service.
+    """
+    if kind == "tokens":
+        table, name = "qd_agent_tokens", "name"
+        columns = """
+            r.id, r.user_id, u.username, r.name, r.token_prefix, r.scopes,
+            r.markets, r.instruments, r.paper_only, r.rate_limit_per_min,
+            r.max_order_notional, r.max_daily_notional,
+            CASE WHEN r.status = 'active' AND r.expires_at <= CURRENT_TIMESTAMP
+                 THEN 'expired' ELSE r.status END AS status,
+            r.expires_at, r.last_used_at, r.created_at
+        """
+    elif kind == "audit":
+        table, name = "qd_agent_audit", "agent_name"
+        columns = """
+            r.id, r.user_id, u.username, r.agent_token_id, r.agent_name,
+            r.route, r.method, r.scope_class, r.status_code,
+            r.idempotency_key, r.duration_ms, r.created_at
+        """
+    else:
+        raise ValueError("Unknown agent record kind")
+
+    ensure_agent_gateway_schema()
+    page = max(1, int(page))
+    if page_size is not None:
+        page_size = max(1, min(int(page_size), 500))
+    conditions, params = [], []
+    if user_id is not None:
+        conditions.append("r.user_id = %s")
+        params.append(int(user_id))
+    search = search.strip()
+    if search:
+        escaped = search.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        conditions.append(
+            f"(u.username ILIKE %s OR r.{name} ILIKE %s OR CAST(r.user_id AS TEXT) = %s)"
+        )
+        params.extend([f"%{escaped}%", f"%{escaped}%", search])
+        if kind == "audit":
+            conditions[-1] = conditions[-1][:-1] + " OR r.route ILIKE %s)"
+            params.append(f"%{escaped}%")
+    if scope:
+        conditions.append("%s = ANY(string_to_array(r.scopes, ','))" if kind == "tokens" else "r.scope_class = %s")
+        params.append(scope)
+    if kind == "tokens":
+        if status:
+            conditions.append("(CASE WHEN r.status = 'active' AND r.expires_at <= CURRENT_TIMESTAMP "
+                              "THEN 'expired' ELSE r.status END) = %s")
+            params.append(status)
+        if paper_only is not None:
+            conditions.append("r.paper_only = %s")
+            params.append(paper_only)
+    else:
+        if method:
+            conditions.append("r.method = %s")
+            params.append(method)
+        if result == "429":
+            conditions.append("r.status_code = %s")
+            params.append(429)
+        elif result:
+            conditions.append("r.status_code >= %s AND r.status_code < %s")
+            lower = int(result[0]) * 100
+            params.extend([lower, lower + 100])
+    source = f"FROM {table} r LEFT JOIN qd_users u ON u.id = r.user_id"
+    where = " WHERE " + " AND ".join(conditions) if conditions else ""
+    with get_db_connection() as db:
+        cur = db.cursor()
+        try:
+            cur.execute(f"SELECT COUNT(*) AS total {source}{where}", tuple(params))
+            total = int(cur.fetchone()["total"])
+            query = f"SELECT {columns} {source}{where} ORDER BY r.id DESC"
+            if page_size is not None:
+                query += " LIMIT %s OFFSET %s"
+                params.extend([page_size, (page - 1) * page_size])
+            cur.execute(query, tuple(params))
+            items = cur.fetchall() or []
+        finally:
+            cur.close()
+    return {"items": items, "total": total, "page": page, "page_size": page_size or total}
+
+
+def revoke_admin_agent_token(actor_user_id: int, token_id: int) -> bool:
+    """Revoke any owner's token after the route verifies the human admin role."""
+    ensure_agent_gateway_schema()
+    with get_db_connection() as db:
+        cur = db.cursor()
+        try:
+            cur.execute(
+                "UPDATE qd_agent_tokens SET status = 'revoked' WHERE id = %s RETURNING user_id",
+                (int(token_id),),
+            )
+            row = cur.fetchone()
+            db.commit()
+        finally:
+            cur.close()
+    if row:
+        logger.info(
+            "agent token revoked by admin actor_user_id=%s token_id=%s owner_user_id=%s",
+            actor_user_id, token_id, row["user_id"],
+        )
+    return bool(row)
