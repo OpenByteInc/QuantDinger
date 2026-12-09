@@ -1,4 +1,4 @@
-<!-- README source: sha256:807350319444f29155e3ce7ee143402cfe0a484c83d92e28b168f4f0dca04db3 -->
+<!-- README source: sha256:b208c208ada5ed80a3e33fa28f910f3ee2d1913f61fef0eb2173cd91d9cbe78a -->
 
 <div align="center">
   <a href="https://github.com/OpenByteInc/QuantDinger">

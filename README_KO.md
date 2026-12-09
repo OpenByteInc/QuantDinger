@@ -1,4 +1,4 @@
-<!-- README source: sha256:807350319444f29155e3ce7ee143402cfe0a484c83d92e28b168f4f0dca04db3 -->
+<!-- README source: sha256:b208c208ada5ed80a3e33fa28f910f3ee2d1913f61fef0eb2173cd91d9cbe78a -->
 
 <div align="center">
   <a href="https://github.com/OpenByteInc/QuantDinger">
@@ -140,6 +140,13 @@ irm https://raw.githubusercontent.com/OpenByteInc/QuantDinger/main/install.ps1 |
 ### Docker 관리자와 설정
 
 새 DB의 초기 관리자는 `ADMIN_USER`, `ADMIN_PASSWORD` 및 선택 항목 `ADMIN_EMAIL`로 설정합니다. 강한 비밀번호를 사용하세요. 저장 시 해시를 사용하며 기존 계정은 유지됩니다. 초기 동기화는 지원 해시를 쓰는 변경되지 않은 기본 관리자에게만 적용됩니다.
+
+`python scripts/bootstrap_env.py`는 `ADMIN_PASSWORD`가 비어 있거나 `123456`이면 무작위 비밀번호를
+생성하여 로컬 `.env`에 저장합니다. 기존에 설정한 사용자 지정 비밀번호는 유지됩니다.
+생성된 비밀번호는 서버에서 해당 파일을 직접 확인하세요. 설정 로그에는 출력되지 않습니다.
+백엔드는 이전 기본 비밀번호를 사용하는 관리자 생성과 인증을 거부하며, 기존 JWT 세션도 차단합니다.
+이전 기본 계정을 복구하려면 `.env`에 고유한 비밀번호를 설정하고 백엔드 컨테이너를 다시 생성하여
+기존 초기 자격 증명 복구 절차를 적용하세요.
 
 설정 UI는 `/app/.env`에 쓰므로 UID 10001 권한을 확인하세요. 운영 구성은 읽기 전용으로 마운트합니다. 호스트에서 파일을 수정한 뒤 서비스를 다시 만드세요. [영문 가이드](docs/deployment/ADMIN_AND_SETTINGS_TROUBLESHOOTING_EN.md)와 [중문 가이드](docs/deployment/ADMIN_AND_SETTINGS_TROUBLESHOOTING_CN.md)를 참고하세요.
 

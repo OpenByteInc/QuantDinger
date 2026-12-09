@@ -1,4 +1,4 @@
-<!-- README source: sha256:807350319444f29155e3ce7ee143402cfe0a484c83d92e28b168f4f0dca04db3 -->
+<!-- README source: sha256:b208c208ada5ed80a3e33fa28f910f3ee2d1913f61fef0eb2173cd91d9cbe78a -->
 
 <div align="center">
   <a href="https://github.com/OpenByteInc/QuantDinger">
@@ -140,6 +140,13 @@ Trình cài đặt cấu hình quản trị viên và khởi động image GHCR.
 ### Quản trị viên và cài đặt Docker
 
 Cơ sở dữ liệu mới dùng `ADMIN_USER`, `ADMIN_PASSWORD` và tùy chọn `ADMIN_EMAIL` để tạo quản trị viên đầu tiên. Dùng mật khẩu mạnh. Hệ thống lưu mã băm và giữ các tài khoản hiện có. Đồng bộ chỉ áp dụng cho tài khoản quản trị mặc định chưa thay đổi, với mã băm được hỗ trợ.
+
+Lệnh `python scripts/bootstrap_env.py` tạo `ADMIN_PASSWORD` ngẫu nhiên nếu giá trị trống hoặc vẫn là
+`123456`, rồi lưu vào tệp `.env` cục bộ. Mật khẩu tùy chỉnh hiện có được giữ nguyên.
+Đọc trực tiếp tệp này trên máy chủ để lấy mật khẩu; mật khẩu không được ghi vào nhật ký thiết lập.
+Backend từ chối tạo hoặc xác thực quản trị viên dùng mật khẩu mặc định cũ, kể cả các phiên JWT hiện có.
+Để khôi phục tài khoản mặc định cũ, hãy đặt mật khẩu riêng trong `.env` và tạo lại container backend
+để áp dụng quy trình khôi phục thông tin xác thực khởi tạo hiện có.
 
 Trang cài đặt ghi vào `/app/.env`. Kiểm tra quyền của UID 10001. Bản triển khai production gắn tệp ở chế độ chỉ đọc. Sửa trên máy chủ rồi tạo lại dịch vụ. Xem hướng dẫn [tiếng Anh](docs/deployment/ADMIN_AND_SETTINGS_TROUBLESHOOTING_EN.md) và [tiếng Trung](docs/deployment/ADMIN_AND_SETTINGS_TROUBLESHOOTING_CN.md).
 

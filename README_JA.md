@@ -1,4 +1,4 @@
-<!-- README source: sha256:807350319444f29155e3ce7ee143402cfe0a484c83d92e28b168f4f0dca04db3 -->
+<!-- README source: sha256:b208c208ada5ed80a3e33fa28f910f3ee2d1913f61fef0eb2173cd91d9cbe78a -->
 
 <div align="center">
   <a href="https://github.com/OpenByteInc/QuantDinger">
@@ -140,6 +140,13 @@ irm https://raw.githubusercontent.com/OpenByteInc/QuantDinger/main/install.ps1 |
 ### Docker の管理者と設定
 
 新規データベースの初期管理者には `ADMIN_USER`、`ADMIN_PASSWORD`、任意の `ADMIN_EMAIL` を設定します。推測されにくいパスワードを使用してください。既存アカウントは保持されます。初期設定との同期対象は、対応するハッシュを持つ未変更の既定管理者だけです。
+
+`python scripts/bootstrap_env.py` は、`ADMIN_PASSWORD` が空または `123456` の場合に
+ランダムなパスワードを生成し、ローカルの `.env` に保存します。設定済みの独自パスワードは保持されます。
+生成されたパスワードはサーバー上でこのファイルを確認して取得してください。設定ログには出力されません。
+バックエンドは旧既定パスワードを使う管理者の作成と認証を拒否し、既存の JWT セッションも拒否します。
+旧既定アカウントを復旧するには、`.env` に固有のパスワードを設定してバックエンドコンテナを再作成し、
+既存の初期認証情報の復旧処理を適用してください。
 
 設定画面は `/app/.env` に書き込みます。UID 10001 で権限を確認してください。本番オーバーレイでは読み取り専用のため、ホストで設定を編集してサービスを再作成します。[英語ガイド](docs/deployment/ADMIN_AND_SETTINGS_TROUBLESHOOTING_EN.md)と[中国語ガイド](docs/deployment/ADMIN_AND_SETTINGS_TROUBLESHOOTING_CN.md)を参照してください。
 
