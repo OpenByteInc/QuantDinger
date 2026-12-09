@@ -4860,7 +4860,7 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/HumanSuccessEnvelope'
-      summary: Serve generated marketplace preview images.
+      summary: Serve only the current preview of a visible indicator.
       tags:
       - Indicator
       operationId: getApiIndicatorPreviewImagesFilename
