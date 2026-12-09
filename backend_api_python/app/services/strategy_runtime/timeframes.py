@@ -158,7 +158,7 @@ def load_live_frequency_frames(
     )
     driving_frequency = manifest.driving_frequency
     driving_frames = bundles.get(driving_frequency, {})
-    if not driving_frames:
+    if not driving_frames or (skipped and manifest.universe.kind == "static"):
         structured = [
             item.get("market_data_error")
             for item in skipped
@@ -178,15 +178,19 @@ def load_live_frequency_frames(
                 structured,
                 key=lambda value: priority.get(str(value.get("code") or ""), 99),
             )
-            raise MarketDataUnavailableError(MarketDataFailure.from_mapping(selected))
-        detail = "; ".join(str(item.get("reason") or "") for item in skipped[:3])
-        raise MarketDataUnavailableError(
-            classify_market_data_failure(
-                detail or "No usable market data",
-                symbol=str(candidates[0].get("symbol") or "") if candidates else "",
-                timeframe=driving_frequency,
+            # Fixed universes cannot run a partial bundle. Preserve throttling
+            # here before the completeness check turns it into a contract error.
+            if not driving_frames or selected.get("code") == "rate_limited":
+                raise MarketDataUnavailableError(MarketDataFailure.from_mapping(selected))
+        if not driving_frames:
+            detail = "; ".join(str(item.get("reason") or "") for item in skipped[:3])
+            raise MarketDataUnavailableError(
+                classify_market_data_failure(
+                    detail or "No usable market data",
+                    symbol=str(candidates[0].get("symbol") or "") if candidates else "",
+                    timeframe=driving_frequency,
+                )
             )
-        )
 
     changed = warning_state.changed(skipped) if warning_state is not None else True
     if skipped and warn and changed:
