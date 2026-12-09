@@ -1,4 +1,4 @@
-<!-- README source: sha256:807350319444f29155e3ce7ee143402cfe0a484c83d92e28b168f4f0dca04db3 -->
+<!-- README source: sha256:b208c208ada5ed80a3e33fa28f910f3ee2d1913f61fef0eb2173cd91d9cbe78a -->
 
 <div align="center">
   <a href="https://github.com/OpenByteInc/QuantDinger">
@@ -140,6 +140,13 @@ Der Installer fragt Administrator-Zugangsdaten ab, erzeugt Geheimnisse und start
 ### Docker-Administrator und Einstellungen
 
 Für eine neue Datenbank legen `ADMIN_USER`, `ADMIN_PASSWORD` und optional `ADMIN_EMAIL` den ersten Administrator fest. Setzen Sie ein starkes Kennwort. Das System speichert Passwort-Hashes und behält bestehende Konten. Die Bootstrap-Synchronisierung gilt nur für den unveränderten Standardadministrator mit unterstütztem Hash.
+
+`python scripts/bootstrap_env.py` erzeugt ein zufälliges `ADMIN_PASSWORD`, wenn der Wert leer oder noch
+`123456` ist, und speichert es in der lokalen `.env`. Benutzerdefinierte Passwörter bleiben erhalten.
+Lesen Sie das erzeugte Passwort lokal aus dieser Datei; es wird nicht in den Installationsprotokollen ausgegeben.
+Das Backend verweigert die Erstellung und Authentifizierung von Administratoren mit dem alten Standardpasswort,
+einschließlich bestehender JWT-Sitzungen. Setzen Sie für ein solches Altkonto ein eindeutiges Passwort in `.env`
+und erstellen Sie den Backend-Container neu, damit die vorhandene Wiederherstellung der Bootstrap-Zugangsdaten greift.
 
 Die Einstellungen schreiben in die eingebundene `/app/.env`. Prüfen Sie den Zugriff als UID 10001. Die Produktionskonfiguration bindet die Datei schreibgeschützt ein. Ändern Sie sie auf dem Host und starten Sie die Dienste neu. Siehe [englische Anleitung](docs/deployment/ADMIN_AND_SETTINGS_TROUBLESHOOTING_EN.md) oder [chinesische Anleitung](docs/deployment/ADMIN_AND_SETTINGS_TROUBLESHOOTING_CN.md).
 

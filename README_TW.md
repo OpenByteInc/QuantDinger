@@ -1,4 +1,4 @@
-<!-- README source: sha256:807350319444f29155e3ce7ee143402cfe0a484c83d92e28b168f4f0dca04db3 -->
+<!-- README source: sha256:b208c208ada5ed80a3e33fa28f910f3ee2d1913f61fef0eb2173cd91d9cbe78a -->
 
 <div align="center">
   <a href="https://github.com/OpenByteInc/QuantDinger">
@@ -146,6 +146,12 @@ irm https://raw.githubusercontent.com/OpenByteInc/QuantDinger/main/install.ps1 |
 ### Docker 管理員與設置說明
 
 對于全新資料庫，后端會根據 `ADMIN_USER`、`ADMIN_PASSWORD` 和可選的 `ADMIN_EMAIL` 創建初始管理員。部署前請設置強密碼。密碼以哈希形式存儲，已存在的 PostgreSQL 資料卷會保留原有帳號。初始化憑據同步僅適用于仍未修改過、且使用受支持的密碼哈希的初始預設管理員。
+
+執行 `python scripts/bootstrap_env.py` 時，如果 `ADMIN_PASSWORD` 為空或仍是
+`123456`，腳本會產生隨機密碼並儲存在本機 `.env` 中，已設定的自訂密碼會被保留。
+請在伺服器本機查看該檔案以取得密碼，初始化日誌不會輸出密碼。後端拒絕建立或驗證
+使用舊預設密碼的管理員，既有 JWT 工作階段也會被拒絕。舊預設管理員可在 `.env` 設定
+獨有密碼並重新建立後端容器，觸發既有的初始化憑據復原流程。
 
 設置頁面會將運行時設定寫入 `/app/.env`；無論 GHCR 還是源碼部署，它都對應宿主機專案根目錄的
 `.env`。當前后端鏡像會自動把文件所有者設置為運行時

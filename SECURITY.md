@@ -206,6 +206,7 @@ is appropriate for public release.
 | goranai | Credential redaction in agent-facing interfaces | November 2026 |
 | [Liam Giannini](https://github.com/Liam-G), [webcracy.ch](https://webcracy.ch) | Role authorization for trading operations; credited as finder | November 2026 |
 | Aleff | Strategy and indicator sandbox process and file-access isolation | November 2026 |
+| Siva Prasath L | Administrator bootstrap credentials, indicator preview access control, and concurrent request throttling | December 2026 |
 
 ---
 

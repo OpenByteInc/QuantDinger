@@ -61,6 +61,26 @@ def test_bootstrap_preserves_existing_credentials(tmp_path: Path) -> None:
     assert values["CREDENTIAL_ENCRYPTION_KEY"] == "existing-credential-secret"
 
 
+@pytest.mark.parametrize("password", ["", "123456", "chosen-password-with-symbols!"])
+@pytest.mark.parametrize("existing", [False, True])
+def test_bootstrap_admin_password_is_safe_and_stable(tmp_path, password, existing):
+    template = _template(tmp_path / ".env.example")
+    template.write_text(template.read_text() + f"ADMIN_PASSWORD={password}\n", encoding="utf-8")
+    env_file = tmp_path / ".env"
+    if existing:
+        env_file.write_text(f"POSTGRES_PASSWORD=existing-db-secret\nADMIN_PASSWORD={password}\n", encoding="utf-8")
+    args = (env_file, template, tmp_path / "compose.yml")
+    result = bootstrap_env.bootstrap_environment(*args, probe_docker=False)
+    generated = bootstrap_env._read_values(env_file)["ADMIN_PASSWORD"]
+    if password not in ("", "123456"):
+        assert generated == password
+    else:
+        assert len(generated) >= 32 and generated != "123456"
+    assert generated not in str(result)
+    bootstrap_env.bootstrap_environment(*args, probe_docker=False)
+    assert bootstrap_env._read_values(env_file)["ADMIN_PASSWORD"] == generated
+
+
 def test_bootstrap_recovers_password_from_legacy_database_url(tmp_path: Path) -> None:
     env_file = tmp_path / ".env"
     env_file.write_text(

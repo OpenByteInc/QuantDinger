@@ -148,6 +148,14 @@ Open the [local web or mobile client](#local-endpoints) after installation.
 
 On a fresh database, the backend creates the first administrator from `ADMIN_USER`, `ADMIN_PASSWORD` and optional `ADMIN_EMAIL`. Set a strong password before deployment. Passwords are stored as hashes. An existing PostgreSQL volume retains its accounts. The limited bootstrap credential sync applies only to the initial, untouched default administrator with a supported password hash.
 
+`python scripts/bootstrap_env.py` generates a random `ADMIN_PASSWORD` when it is
+empty or still `123456`, saves it in the local `.env`, and preserves custom
+passwords. Retrieve the generated password locally from that file; it is never
+printed in setup logs. The backend refuses to create or authenticate an
+administrator using the old default password, including existing JWT sessions.
+For a legacy default account, set a unique password in `.env` and recreate the
+backend container so the existing bootstrap credential recovery can apply.
+
 The Settings UI writes runtime configuration to `/app/.env`, which is the
 project-root `.env` on the host for both GHCR and source deployments. Current backend images automatically give runtime UID
 `10001` ownership and keep mode `600`. Do not use `chmod 755` or recursive `777`:

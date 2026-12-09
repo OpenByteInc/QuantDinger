@@ -52,7 +52,7 @@ class MetaConfig(type):
 
     @property
     def ADMIN_PASSWORD(cls):
-        return os.getenv('ADMIN_PASSWORD', '123456')
+        return os.getenv('ADMIN_PASSWORD', '')
 
     
     @property

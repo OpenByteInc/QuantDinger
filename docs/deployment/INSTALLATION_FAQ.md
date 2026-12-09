@@ -26,6 +26,28 @@ Check port collisions and the backend health endpoint. A visible frontend with f
 
 There is no universal default password. The installer creates an administrator. Use password recovery or administrator troubleshooting; never copy purported default credentials or edit password hashes directly.
 
+For source installs, `python scripts/bootstrap_env.py` generates a random
+administrator password in `.env` if the value is empty or the old `123456`.
+Existing custom passwords are retained. Old default-password administrator
+logins and JWT sessions are blocked. Set a unique `ADMIN_PASSWORD` and recreate
+the backend container to recover an untouched legacy default account.
+
+## Are generated indicator previews public?
+
+Only previews of publicly visible marketplace indicators are public. Other
+previews require an owner or administrator Bearer token. Each request checks the
+original indicator and its current image binding; responses are not cacheable.
+When upgrading from versions that publicly cached previews, purge existing
+`/api/indicator/preview-images/` entries from any CDN or reverse-proxy cache.
+Previously downloaded or browser-cached copies cannot be recalled.
+
+## Why must I wait after a failed verification email?
+
+Creating a verification code reserves the email cooldown and IP hourly quota
+in one PostgreSQL transaction before sending mail. Failed deliveries retain
+that reservation until the normal window expires, so retries cannot bypass
+the limits. Database failures block sending.
+
 ## Where is data stored?
 
 PostgreSQL, Redis, and Kafka use Docker named volumes; configuration is in the installation `.env`. Removing containers normally keeps volumes, but `docker compose down -v` deletes them. Back up both database data and required configuration before moving hosts.

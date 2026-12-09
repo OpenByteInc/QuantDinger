@@ -47,6 +47,10 @@ def get_security_service():
     return _security_service
 
 
+class VerificationCodeRateLimitError(Exception):
+    """The atomic verification-code reservation exceeded its quota."""
+
+
 class SecurityService:
     """Security service for authentication protection"""
     
@@ -397,55 +401,49 @@ class SecurityService:
     # =========================================================================
     
     def can_send_verification_code(self, email: str, ip_address: str) -> Tuple[bool, str]:
-        """
-        Check if we can send a verification code to this email from this IP.
-        
-        Returns:
-            (allowed, message)
-        """
+        """Preflight only; code creation rechecks under transaction-level locks."""
         try:
             with get_db_connection() as db:
                 cur = db.cursor()
-                
-                # Check email rate limit (one code per minute per email).
-                # The database clock also writes created_at, so keep both sides
-                # of the comparison in the database timezone.
-                cur.execute(
-                    """
-                    SELECT COUNT(*) as count FROM qd_verification_codes
-                    WHERE email = ?
-                      AND created_at > NOW() - make_interval(secs => ?)
-                    """,
-                    (email, self.code_rate_limit_seconds)
-                )
-                row = cur.fetchone()
-                if row and row['count'] > 0:
-                    db.rollback()
-                    cur.close()
-                    return False, f'Please wait {self.code_rate_limit_seconds} seconds before requesting another code'
-                
-                # Check IP hourly limit
-                cur.execute(
-                    """
-                    SELECT COUNT(*) as count FROM qd_verification_codes
-                    WHERE ip_address = ?
-                      AND created_at > NOW() - INTERVAL '1 hour'
-                    """,
-                    (ip_address,)
-                )
-                row = cur.fetchone()
-                if row and row['count'] >= self.code_ip_hourly_limit:
-                    db.rollback()
-                    cur.close()
-                    return False, 'Too many verification code requests from this IP. Try again later.'
-                
+                result = self.check_verification_code_limits(cur, email, ip_address)
                 db.rollback()
                 cur.close()
-                return True, 'allowed'
-                
+                return result
         except Exception as e:
             logger.error(f"Failed to check verification code rate limit: {e}")
-            return True, 'allowed'  # Fail open on DB errors
+            return False, 'Verification code protection is temporarily unavailable. Try again later.'
+
+    def check_verification_code_limits(self, cur, email: str, ip_address: str) -> Tuple[bool, str]:
+        """Check persisted reservations using the caller's transaction."""
+        cur.execute(
+            """
+            SELECT COUNT(*) as count FROM qd_verification_codes
+            WHERE LOWER(email) = ?
+              AND created_at > NOW() - make_interval(secs => ?)
+            """,
+            (email.strip().lower(), self.code_rate_limit_seconds),
+        )
+        if cur.fetchone()['count'] > 0:
+            return False, f'Please wait {self.code_rate_limit_seconds} seconds before requesting another code'
+        cur.execute(
+            """
+            SELECT COUNT(*) as count FROM qd_verification_codes
+            WHERE ip_address = ?
+              AND created_at > NOW() - INTERVAL '1 hour'
+            """,
+            (str(ip_address or '').strip() or 'unknown',),
+        )
+        if cur.fetchone()['count'] >= self.code_ip_hourly_limit:
+            return False, 'Too many verification code requests from this IP. Try again later.'
+        return True, 'allowed'
+
+    def lock_verification_code_slot(self, cur, email: str, ip_address: str) -> None:
+        """Serialize email then IP across processes until code insertion commits."""
+        for namespace, key in ((2401, email.strip().lower()), (2402, ip_address)):
+            cur.execute("SELECT pg_advisory_xact_lock(?, hashtext(?))", (namespace, key))
+        allowed, message = self.check_verification_code_limits(cur, email, ip_address)
+        if not allowed:
+            raise VerificationCodeRateLimitError(message)
 
     def reserve_registration_slot(
         self,

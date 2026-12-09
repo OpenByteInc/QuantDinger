@@ -42,7 +42,7 @@ from app.services.indicator_versions import (
     list_versions as list_indicator_code_versions,
     restore_version as restore_indicator_code_version,
 )
-from app.utils.auth import login_required
+from app.utils.auth import login_required, verify_token
 from app.services.indicator_validation import (
     generate_mock_df,
     indicator_debug_summary,
@@ -789,14 +789,53 @@ def upload_indicator_preview_image():
 
 @indicator_blp.route("/preview-images/<filename>", methods=["GET"])
 def get_indicator_preview_image(filename: str):
-    """Serve generated marketplace preview images."""
+    """Serve only the current preview of a visible indicator."""
+    match = re.fullmatch(r"u([1-9][0-9]*)-i([1-9][0-9]*)-[0-9a-f]{16}\.(jpg|png|webp)", filename)
+    image_url = f"/api/indicator/preview-images/{filename}"
+    row = None
+    if match:
+        try:
+            with get_db_connection() as db:
+                cur = db.cursor()
+                cur.execute(
+                    """
+                    SELECT user_id, publish_to_community, review_status
+                    FROM qd_indicator_codes
+                    WHERE id = ? AND user_id = ? AND preview_image = ?
+                      AND (is_buy IS NULL OR is_buy = 0)
+                    """,
+                    (int(match.group(2)), int(match.group(1)), image_url),
+                )
+                row = cur.fetchone()
+                cur.close()
+        except Exception:
+            logger.exception("Unable to authorize indicator preview")
+            return jsonify(code=0, msg="Preview temporarily unavailable", data=None), 503, {
+                "Cache-Control": "no-store",
+            }
+
+    allowed = bool(row and row.get('publish_to_community') and row.get('review_status') in (None, '', 'approved'))
+    if row and not allowed:
+        parts = request.headers.get('Authorization', '').split()
+        payload = verify_token(parts[1]) if len(parts) == 2 and parts[0].lower() == 'bearer' else None
+        allowed = bool(payload and (
+            payload.get('user_id') == row.get('user_id')
+            or payload.get('_verified_user_role') == 'admin'
+        ))
+    if not allowed:
+        return jsonify(code=0, msg="Preview not found", data=None), 404, {
+            "Cache-Control": "no-store", "Vary": "Authorization",
+        }
+
     response = send_from_directory(
         str(preview_image_root()),
         filename,
-        conditional=True,
-        max_age=86400,
+        conditional=False,
+        etag=False,
+        max_age=0,
     )
-    response.headers["Cache-Control"] = "public, max-age=86400, immutable"
+    response.headers["Cache-Control"] = "private, no-store"
+    response.vary.add("Authorization")
     return response
 
 

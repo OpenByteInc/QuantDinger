@@ -173,13 +173,14 @@ jobs:
             --cov-report="xml:coverage-${{ matrix.shard_index }}.xml" \
             -q
 
-      - name: Verify password persistence and session revocation
+      - name: Verify password persistence, session revocation and verification quotas
         if: matrix.shard_index == 0
         working-directory: ./backend_api_python
         env:
           QD_TEST_POSTGRES_DSN: ${{ env.DATABASE_URL }}
         run: |
           python -m pytest tests/test_password_postgres.py \
+            tests/test_verification_code_postgres.py \
             --cov=. \
             --cov-append \
             --cov-branch \

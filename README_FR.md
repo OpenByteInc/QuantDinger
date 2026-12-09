@@ -1,4 +1,4 @@
-<!-- README source: sha256:807350319444f29155e3ce7ee143402cfe0a484c83d92e28b168f4f0dca04db3 -->
+<!-- README source: sha256:b208c208ada5ed80a3e33fa28f910f3ee2d1913f61fef0eb2173cd91d9cbe78a -->
 
 <div align="center">
   <a href="https://github.com/OpenByteInc/QuantDinger">
@@ -140,6 +140,13 @@ L’installateur configure l’administrateur et démarre les images GHCR. Ouvre
 ### Administrateur et configuration Docker
 
 Sur une base neuve, `ADMIN_USER`, `ADMIN_PASSWORD` et, facultativement, `ADMIN_EMAIL` créent le premier administrateur. Choisissez un mot de passe fort. La base stocke des hachages et conserve les comptes existants. La synchronisation concerne uniquement le compte initial resté intact avec un hachage pris en charge.
+
+`python scripts/bootstrap_env.py` génère un `ADMIN_PASSWORD` aléatoire si la valeur est vide ou reste
+`123456`, puis l’enregistre dans le fichier `.env` local. Les mots de passe personnalisés sont conservés.
+Consultez ce fichier localement pour récupérer le mot de passe ; il n’apparaît jamais dans les journaux d’installation.
+Le backend refuse de créer ou d’authentifier un administrateur utilisant l’ancien mot de passe par défaut,
+y compris via une session JWT existante. Pour restaurer un ancien compte par défaut, définissez un mot de passe
+unique dans `.env` et recréez le conteneur backend afin d’appliquer la procédure existante de récupération des identifiants initiaux.
 
 Les paramètres écrivent dans `/app/.env`. Vérifiez les droits de l’UID 10001. En production, le montage est en lecture seule. Modifiez le fichier sur l’hôte, puis recréez les services. Guides [anglais](docs/deployment/ADMIN_AND_SETTINGS_TROUBLESHOOTING_EN.md) et [chinois](docs/deployment/ADMIN_AND_SETTINGS_TROUBLESHOOTING_CN.md).
 

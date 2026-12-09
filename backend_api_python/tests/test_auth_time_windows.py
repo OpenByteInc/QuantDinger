@@ -141,7 +141,7 @@ def test_verification_code_attempt_limit_spans_reissued_codes(monkeypatch):
 
 
 def test_verification_code_expiration_uses_database_clock(monkeypatch):
-    connection = ScriptedConnection()
+    connection = ScriptedConnection(rows=[{"count": 0}, {"count": 0}])
     _patch_connection(
         monkeypatch,
         "app.services.email_service.get_db_connection",

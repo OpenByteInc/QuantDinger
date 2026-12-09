@@ -195,6 +195,11 @@ def verify_token(token: str) -> dict:
         from app.services.user_service import UserService
 
         role = UserService.normalize_role(auth_user.get('role'))
+        if role == 'admin' and UserService.is_unsafe_bootstrap_password_hash(
+            str(auth_user.get('password_hash') or ''),
+        ):
+            logger.warning("Rejecting administrator session with an unsafe bootstrap password")
+            return None
         if role not in ('admin', 'user', 'viewer'):
             logger.warning("Rejecting user %s with invalid database role", user_id)
             return None
@@ -222,7 +227,7 @@ def _get_user_auth_state(user_id: int) -> dict:
             cur = db.cursor()
             cur.execute(
                 """
-                SELECT username, role, status, token_version
+                SELECT username, role, status, token_version, password_hash
                 FROM qd_users WHERE id = ?
                 """,
                 (user_id,),
@@ -405,7 +410,10 @@ def authenticate_legacy(username: str, password: str) -> dict:
     Legacy single-user authentication (for backward compatibility).
     Uses ADMIN_USER and ADMIN_PASSWORD from environment.
     """
-    if username == Config.ADMIN_USER and password == Config.ADMIN_PASSWORD:
+    configured_password = Config.ADMIN_PASSWORD
+    if not configured_password.strip() or configured_password == '123456':
+        return None
+    if username == Config.ADMIN_USER and password == configured_password:
         return {
             'user_id': 1,
             'username': username,
