@@ -368,6 +368,8 @@ class ExecutionEventProcessor:
             queue_status = "filled" if status == "filled" else "sent"
             if status == "cancelled":
                 queue_status = "cancelled"
+            if status == "rejected":
+                queue_status = "failed"
             cur.execute(
                 """
                 UPDATE pending_orders
@@ -375,6 +377,7 @@ class ExecutionEventProcessor:
                     avg_price = CASE WHEN %s > 0 THEN %s ELSE avg_price END,
                     status = CASE
                         WHEN %s = 'filled' THEN 'filled'
+                        WHEN %s = 'failed' AND status NOT IN ('filled','cancelled') THEN 'failed'
                         WHEN status = 'failed' AND %s > 0 THEN 'sent'
                         WHEN status IN ('failed','cancelled') THEN status
                         ELSE status
@@ -389,6 +392,7 @@ class ExecutionEventProcessor:
                     target,
                     aggregate_avg,
                     aggregate_avg,
+                    queue_status,
                     queue_status,
                     target,
                     str(event.get("fee_status") or "pending"),
@@ -405,13 +409,22 @@ class ExecutionEventProcessor:
                             WHEN status = 'filled' OR %s = 'filled' THEN 'filled'
                             WHEN %s > 0 THEN 'partially_filled'
                             WHEN %s = 'cancelled' THEN 'cancelled'
+                            WHEN %s = 'failed' THEN 'rejected'
                             ELSE status
                         END,
                         updated_at = NOW()
                     WHERE id = %s
                     """,
-                    (queue_status, target, queue_status, order_intent_id),
+                    (queue_status, target, queue_status, queue_status, order_intent_id),
                 )
+            from app.services.strategy_lifecycle import record_pending_order_outcome
+
+            if target > 0:
+                record_pending_order_outcome(cur, {**pending, "filled": target}, accepted=True)
+            elif status == "rejected" and pending.get("status") not in {"failed", "filled", "cancelled"}:
+                from app.services.pending_orders.error_classification import order_rejection_reason
+                record_pending_order_outcome(cur, pending, accepted=False,
+                                             reason=order_rejection_reason(event))
             cur.execute(
                 """
                 UPDATE qd_live_order_bindings
@@ -674,6 +687,9 @@ class ExecutionEventProcessor:
             if cumulative >= observed_previous and event.get("cumulative_average_price"):
                 avg = event["cumulative_average_price"]
             status = str(event.get("order_status") or "")
+            rejected = status == "rejected" and row.get("status") not in {"filled", "cancelled"}
+            if status == "rejected":
+                status = "cancelled"
             if cumulative + 1e-12 < observed_previous:
                 return
             if status not in {"filled", "cancelled"} and row.get("status") in {"filled", "cancelled"}:
@@ -706,6 +722,12 @@ class ExecutionEventProcessor:
         runner = event.get("_runner") or get_runner(strategy_id)
         if not runner:
             return
+        if rejected:
+            from app.utils.db_postgres import run_after_commit
+            from app.services.pending_orders.error_classification import order_rejection_reason
+
+            run_after_commit(runner.engine._record_order_error, str(row.get("purpose") or ""),
+                             RuntimeError(order_rejection_reason(event)))
         exchange_config = runner.exchange_config
         client = event.get("_client") or create_client(
             exchange_config, market_type=str(event.get("market_type") or "swap")
@@ -908,8 +930,8 @@ class ExecutionEventProcessor:
                         currency,
                         posted["quote"] + quote if quote is not None else current.get("commission_quote"),
                         json.dumps(raw),
-                        event.get("order_status"),
-                        event.get("order_status"),
+                        "cancelled" if event.get("order_status") == "rejected" else event.get("order_status"),
+                        "cancelled" if event.get("order_status") == "rejected" else event.get("order_status"),
                         trade_id,
                     ),
                 )

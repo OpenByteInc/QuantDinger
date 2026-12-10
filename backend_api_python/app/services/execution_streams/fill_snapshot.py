@@ -60,6 +60,8 @@ def complete_snapshot(event):
     from app.services.pending_orders.fee_reconciliation import fee_breakdown_snapshot
     from app.services.execution_streams.events import normalize_status
 
+    if event.get("order_status") == "rejected" and not event.get("quantity") and not event.get("cumulative_quantity"):
+        return event
     if float(event.get("cumulative_quantity") or 0) > 0 and float(event.get("cumulative_average_price") or 0) > 0:
         return event
     owner = (event.get("exchange_id"), event.get("credential_id"), event.get("market_type"))
@@ -146,7 +148,7 @@ def combine_pending_snapshot(event, pending):
             for currency, amount in (leg.get("fees_by_ccy") or {}).items():
                 other_fees[currency] = other_fees.get(currency, 0.0) + float(amount)
     status = event.get("order_status")
-    if matching is not legs[-1] and status in {"filled", "cancelled"}:
+    if matching is not legs[-1] and status in {"filled", "cancelled", "rejected"}:
         status = "partial"
     return dict(
         event,

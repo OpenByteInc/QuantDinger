@@ -75,6 +75,50 @@ def test_okx_trade_history_uses_exchange_fills(monkeypatch):
     assert fill["realized_pnl"] == pytest.approx(1.5)
 
 
+@pytest.mark.parametrize("subtype,side", [("3", "buy"), ("4", "sell")])
+def test_okx_open_fill_is_not_inferred_from_truncated_net_history(monkeypatch, subtype, side):
+    client = object.__new__(OkxClient)
+    monkeypatch.setattr(trade_history, "contract_multiplier", lambda *args: 0.01)
+    common = {
+        "instId": "BTC-USDT-SWAP", "posSide": "net", "fillSz": "1",
+        "fillPx": "48000", "fillPnl": "0",
+    }
+    rows = [
+        dict(common, tradeId="prior-close", side="sell" if side == "buy" else "buy",
+             subType="5" if side == "buy" else "6", fillTime="1796915100000"),
+        dict(common, tradeId="new-open", side=side, subType=subtype, fillTime="1796915101000"),
+    ]
+    monkeypatch.setattr(client, "_signed_request", lambda *args, **kwargs: {"data": rows})
+
+    fills = trade_history.okx_trade_history(client, "BTC/USDT", "swap", 50)["trades"]
+
+    assert fills[0]["is_close"] is False
+    assert fills[0]["close_side"] == ""
+    assert fills[0]["realized_pnl"] is None
+    assert fills[1]["is_close"] is True
+    assert fills[1]["close_side"] == ("long" if side == "buy" else "short")
+
+
+@pytest.mark.parametrize("subtype,side,close_side", [
+    ("5", "sell", "long"), ("6", "buy", "short"),
+    ("125", "sell", "long"), ("126", "buy", "short"),
+])
+def test_okx_zero_pnl_close_is_identified_without_opening_history(monkeypatch, subtype, side, close_side):
+    client = object.__new__(OkxClient)
+    monkeypatch.setattr(trade_history, "contract_multiplier", lambda *args: 0.01)
+    monkeypatch.setattr(client, "_signed_request", lambda *args, **kwargs: {"data": [{
+        "tradeId": "close-fill", "instId": "BTC-USDT-SWAP", "side": side,
+        "posSide": "net", "subType": subtype, "fillSz": "1", "fillPx": "48000",
+        "fillPnl": "0", "fillTime": "1796915100000",
+    }]})
+
+    fill = trade_history.okx_trade_history(client, "BTC/USDT", "swap", 50)["trades"][0]
+
+    assert fill["is_close"] is True
+    assert fill["close_side"] == close_side
+    assert fill["realized_pnl"] == 0
+
+
 def test_bitget_trade_history_uses_uta_v3_fills(monkeypatch):
     client = object.__new__(BitgetMixClient)
     monkeypatch.setattr(
@@ -107,6 +151,53 @@ def test_bitget_trade_history_uses_uta_v3_fills(monkeypatch):
     assert fill["is_close"] is True
     assert fill["close_side"] == "short"
     assert fill["realized_pnl"] == pytest.approx(1.5)
+
+
+def test_okx_net_fill_does_not_invent_position_effect_from_partial_history(monkeypatch):
+    client = object.__new__(OkxClient)
+    monkeypatch.setattr(trade_history, "contract_multiplier", lambda *args: 0.01)
+    rows = [
+        {"tradeId": "old-sell", "side": "sell", "subType": "2", "fillTime": "1796915100000"},
+        {"tradeId": "new-buy", "side": "buy", "subType": "1", "fillTime": "1796915101000"},
+    ]
+    for row in rows:
+        row.update(instId="BTC-USDT-SWAP", posSide="net", fillSz="1", fillPx="48000", fillPnl="0")
+    monkeypatch.setattr(client, "_signed_request", lambda *args, **kwargs: {"data": rows})
+
+    fills = trade_history.okx_trade_history(client, "BTC/USDT", "swap", 50)["trades"]
+
+    assert all(fill["position_effect"] == "unknown" for fill in fills)
+    assert all(fill["is_close"] is False for fill in fills)
+
+
+@pytest.mark.parametrize("is_close", [False, True])
+def test_ambiguous_fill_uses_matching_account_order_intent(monkeypatch, is_close):
+    monkeypatch.setattr(trade_history, "build_exchange_config", lambda *args, **kwargs: {})
+    monkeypatch.setattr(trade_history, "create_exchange_client", lambda *args, **kwargs: object())
+    fills = [{"exchange_order_id": "same-order", "side": "buy", "position_effect": "unknown"}]
+    monkeypatch.setattr(trade_history, "exchange_trade_history", lambda *args, **kwargs: {"supported": True, "trades": fills})
+    local = {"credential_id": 17, "symbol": "BTC/USDT", "market_type": "swap", "status": "filled",
+             "exchange_order_id": "same-order", "side": "buy", "is_close": is_close,
+             "close_side": "short" if is_close else ""}
+
+    fill = trade_history.resolve_trade_history([local], 1, 17, "BTC/USDT", "swap", 50, 0)["trades"][0]
+
+    assert fill["is_close"] is is_close
+    assert fill["position_effect"] == ("close" if is_close else "open")
+    assert fill["close_side"] == ("short" if is_close else "")
+
+
+def test_ambiguous_fill_does_not_use_other_account_intent(monkeypatch):
+    monkeypatch.setattr(trade_history, "build_exchange_config", lambda *args, **kwargs: {})
+    monkeypatch.setattr(trade_history, "create_exchange_client", lambda *args, **kwargs: object())
+    fills = [{"exchange_order_id": "same-order", "side": "buy", "position_effect": "unknown"}]
+    monkeypatch.setattr(trade_history, "exchange_trade_history", lambda *args, **kwargs: {"supported": True, "trades": fills})
+    local = {"credential_id": 18, "symbol": "BTC/USDT", "market_type": "swap", "status": "filled",
+             "exchange_order_id": "same-order", "side": "buy", "is_close": False}
+
+    fill = trade_history.resolve_trade_history([local], 1, 17, "BTC/USDT", "swap", 50, 0)["trades"][0]
+
+    assert fill["position_effect"] == "unknown"
 
 
 def test_bitget_trade_history_pages_until_requested_symbol_is_found(monkeypatch):

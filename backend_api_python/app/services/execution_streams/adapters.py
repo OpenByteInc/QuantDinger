@@ -929,7 +929,7 @@ class IBKRExecutionAdapter:
         try:
             from app.services.live_trading.factory import create_ibkr_client
 
-            self._client = create_ibkr_client(self.config, user_id=self.user_id)
+            self._client = create_ibkr_client(self.config, user_id=self.user_id, shared_session=False)
             if not self._client.connected and not self._client.connect():
                 raise RuntimeError("IBKR connection failed")
             ib = self._client._ib

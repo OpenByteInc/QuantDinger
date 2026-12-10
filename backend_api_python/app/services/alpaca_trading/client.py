@@ -7,6 +7,7 @@ Supports US stocks, ETFs, and crypto on both paper and live accounts.
 
 import time
 import threading
+from collections import OrderedDict
 from dataclasses import dataclass, field
 from decimal import Decimal, ROUND_HALF_UP
 import re
@@ -222,6 +223,9 @@ class AlpacaClient:
         self._stock_data_client = None
         self._crypto_data_client = None
         self._account_id: Optional[str] = None
+        self._connect_lock = threading.RLock()
+        self._asset_lock = threading.Lock()
+        self._assets = OrderedDict()
 
     @property
     def connected(self) -> bool:
@@ -236,6 +240,12 @@ class AlpacaClient:
         return base_url or f"https://{expected_host}"
 
     def connect(self) -> bool:
+        with self._connect_lock:
+            if self.connected:
+                return True
+            return self._connect()
+
+    def _connect(self) -> bool:
         """Initialize Alpaca client and verify credentials by fetching account."""
         try:
             api_key = (self.config.api_key or "").strip()
@@ -267,6 +277,9 @@ class AlpacaClient:
                 secret_key=secret_key,
                 sandbox=data_sandbox,
             )
+            from app.services.alpaca_trading.prepared import prepare_sdk_transport
+            for sdk in (self._trading_client, self._stock_data_client, self._crypto_data_client):
+                prepare_sdk_transport(sdk)
             # Verify by fetching account
             account = self._trading_client.get_account()
             self._account_id = _as_str_id(account.id)
@@ -294,6 +307,26 @@ class AlpacaClient:
         if not self.connected:
             if not self.connect():
                 raise RuntimeError("Not connected to Alpaca")
+
+    def prepare_order(self, symbol, market_type="USStock"):
+        """Warm immutable symbol rules; never cache balances or positions."""
+        self._ensure_connected()
+        sym, asset_class = parse_symbol(symbol, market_hint=_market_hint_from_type(market_type))
+        if asset_class == "us_equity":
+            return self._asset(sym)
+
+    def _asset(self, symbol):
+        with self._asset_lock:
+            entry = self._assets.get(symbol)
+            if entry and time.monotonic() < entry[0]:
+                self._assets.move_to_end(symbol)
+                return entry[1]
+            asset = self._trading_client.get_asset(symbol)
+            self._assets[symbol] = (time.monotonic() + 60, asset)
+            self._assets.move_to_end(symbol)
+            while len(self._assets) > 128:
+                self._assets.popitem(last=False)
+            return asset
 
     # ==================== Order Methods ====================
 
@@ -380,6 +413,7 @@ class AlpacaClient:
         notional: float = 0.0,
     ) -> OrderResult:
         """Place a market order. market_type: 'USStock' or 'crypto'."""
+        started = time.monotonic()
         try:
             quantity = order_number(quantity, allow_zero=True)
             requested_quantity = quantity
@@ -392,7 +426,7 @@ class AlpacaClient:
             modules = _ensure_alpaca()
             sym, asset_class = parse_symbol(symbol, market_hint=_market_hint_from_type(market_type))
             if asset_class == "us_equity":
-                asset = self._trading_client.get_asset(sym)
+                asset = self._asset(sym)
                 if not bool(getattr(asset, "tradable", False)):
                     raise ValueError("quickTrade.alpacaAssetNotTradable")
                 if requested_notional > 0 and not bool(getattr(asset, "fractionable", False)):
@@ -440,11 +474,16 @@ class AlpacaClient:
             req = modules["MarketOrderRequest"](
                 **request_kwargs,
             )
+            prepared_at = time.monotonic()
             order = self._trading_client.submit_order(order_data=req)
+            acknowledged_at = time.monotonic()
+            logger.info("Alpaca order timing symbol=%s prepare_ms=%.1f ack_ms=%.1f", sym,
+                        (prepared_at - started) * 1000, (acknowledged_at - prepared_at) * 1000)
 
-            # Brief poll for fill status
-            time.sleep(2)
-            order = self._refresh_accepted_order(order, protection=take_profit_price > 0 or stop_loss_price > 0)
+            # Submission already carries the broker acknowledgement. Fills and
+            # protection legs can arrive later and are reconciled independently.
+            if take_profit_price > 0 or stop_loss_price > 0:
+                order = self._refresh_accepted_order(order, protection=True)
 
             filled_qty = float(order.filled_qty or 0)
             avg_price = float(order.filled_avg_price or 0)
@@ -489,6 +528,7 @@ class AlpacaClient:
         client_order_id: str = "",
     ) -> OrderResult:
         """Place a limit order. extended_hours=True for pre/post-market."""
+        started = time.monotonic()
         try:
             quantity = order_number(quantity)
             price = order_number(price)
@@ -539,10 +579,13 @@ class AlpacaClient:
                 if stop_loss_price > 0:
                     request_kwargs["stop_loss"] = modules["StopLossRequest"](stop_price=stop_loss_price)
             req = modules["LimitOrderRequest"](**request_kwargs)
+            prepared_at = time.monotonic()
             order = self._trading_client.submit_order(order_data=req)
-            time.sleep(1)
-            order = self._refresh_accepted_order(order, protection=take_profit_price > 0 or stop_loss_price > 0)
-
+            acknowledged_at = time.monotonic()
+            logger.info("Alpaca limit timing symbol=%s prepare_ms=%.1f ack_ms=%.1f", sym,
+                        (prepared_at - started) * 1000, (acknowledged_at - prepared_at) * 1000)
+            if take_profit_price > 0 or stop_loss_price > 0:
+                order = self._refresh_accepted_order(order, protection=True)
             filled_qty = float(order.filled_qty or 0)
             avg_price = float(order.filled_avg_price or 0)
             status = str(order.status.value) if hasattr(order.status, 'value') else str(order.status)

@@ -55,6 +55,7 @@ def build_exchange_config(
         for key, value in overrides.items():
             if value is not None and (not isinstance(value, str) or value.strip()):
                 base[key] = value
+    base["credential_id"] = int(credential_id)
     return base
 
 

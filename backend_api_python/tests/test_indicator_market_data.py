@@ -127,3 +127,30 @@ def test_context_request_limit_applies_to_typed_requests():
 
     with pytest.raises(ValueError, match="at most 8"):
         normalize_indicator_data_requests(requests)
+
+
+def test_replay_context_fetches_before_historical_cutoff_and_filters_provider_overrun():
+    class OverrunKline(_FakeKlineService):
+        def get_kline(self, **kwargs):
+            rows = super().get_kline(**kwargs)
+            return rows + [{**rows[-1], "time": kwargs["before_time"]}]
+
+    fake = OverrunKline()
+    context = IndicatorMarketDataService(fake).build_context(
+        market="Crypto", symbol="BTC/USDT", base_timeframe="1H",
+        base_count=1500, requests=[{"timeframe": "1D"}], before_time=1750000000,
+    )
+    assert fake.calls[0]["before_time"] == 1750000000
+    assert all(row["time"] < 1750000000 for row in context["series"]["1D"])
+    assert len(context["series"]["1D"]) <= 1000
+
+
+@pytest.mark.parametrize("cutoff", [-1, 0, float("nan"), float("inf")])
+def test_invalid_replay_cutoff_never_falls_back_to_latest_data(cutoff):
+    fake = _FakeKlineService()
+    with pytest.raises(ValueError):
+        IndicatorMarketDataService(fake).build_context(
+            market="Crypto", symbol="BTC/USDT", base_timeframe="1H", base_count=100,
+            requests=[{"timeframe": "1D"}], before_time=cutoff,
+        )
+    assert not fake.calls

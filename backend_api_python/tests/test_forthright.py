@@ -818,6 +818,7 @@ def test_recorded_authorization_is_tenant_scoped_and_survives_reload(app, client
     from contextlib import contextmanager
     from flask import g
     from app.routes import openapi_brokers as routes
+    from app.services.openapi_brokers import forthright_authorization as authorization
     stored = {"encrypted_config": json.dumps(asdict(client.config))}
     statements = []
     class Cursor:
@@ -834,8 +835,9 @@ def test_recorded_authorization_is_tenant_scoped_and_survives_reload(app, client
     @contextmanager
     def connection():
         yield SimpleNamespace(cursor=Cursor, commit=lambda: None)
-    monkeypatch.setattr(routes, "get_db_connection", connection)
-    monkeypatch.setattr(routes, "encrypt_credential_blob", lambda text: text)
+    monkeypatch.setattr(authorization, "get_db_connection", connection)
+    monkeypatch.setattr(authorization, "encrypt_credential_blob", lambda text: text)
+    monkeypatch.setattr(authorization, "decrypt_credential_blob", lambda text: text)
     monkeypatch.setattr(routes, "decrypt_credential_blob", lambda text: text)
     monkeypatch.setattr(routes, "_rows", lambda user, broker: [{"id": 18, **stored}] if user == 101 else [])
     monkeypatch.setattr(routes, "_broker_id", lambda value: value)

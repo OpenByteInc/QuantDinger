@@ -18,7 +18,7 @@ from tests.test_order_failure_stop import ledger  # noqa: F401
 
 def add_batch(ledger, group, ids, *, sealed=True, mode="live", user=3, run=11, token=0):
     for order_id in ids:
-        ledger.add(order_id, user_id=user, strategy_run_id=run, execution_mode=mode,
+        ledger.add(order_id, user_id=user, strategy_run_id=run, execution_mode=mode, symbol=f"LEG-{order_id}",
                    payload_json=json.dumps({"rebalance_group_id": group}))
         with ledger.connect() as db:
             with db.cursor() as cur:

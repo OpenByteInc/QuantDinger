@@ -197,6 +197,9 @@ class AlpacaOrderSyncPersistenceMixin:
                 ),
             )
             if filled > 0 or exchange_status in {"new", "open", "accepted", "partially_filled", "filled"}:
-                record_pending_order_outcome(cur, previous, accepted=True)
+                record_pending_order_outcome(cur, {**previous, "filled": filled}, accepted=True)
+            elif exchange_status in {"rejected", "inactive"} and previous.get("status") not in {"failed", "cancelled", "filled"}:
+                from app.services.pending_orders.error_classification import order_rejection_reason
+                record_pending_order_outcome(cur, previous, accepted=False, reason=order_rejection_reason(exchange_response_json))
             db.commit()
             cur.close()

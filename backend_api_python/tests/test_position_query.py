@@ -17,6 +17,32 @@ def test_symbols_equivalent_compact_and_slash():
     assert not symbols_equivalent("ETH/USDT", "DOGE/USDT")
 
 
+@pytest.mark.parametrize("quantity,expected", [(0, 0), (3, 1), (8, 3)])
+def test_reduce_reuses_same_order_read_and_preserves_other_allocations(monkeypatch, quantity, expected):
+    import app.services.live_trading.position_query as module
+    monkeypatch.setattr(module, "fetch_position_size_for_side", lambda *a: 3)
+    monkeypatch.setattr(module, "fetch_allocated_position_size", lambda **kw: 5)
+    read = MagicMock(side_effect=AssertionError("duplicate exchange read"))
+    monkeypatch.setattr(module, "query_exchange_position_size", read)
+    amount, _ = resolve_reduce_only_quantity(
+        strategy_id=1, symbol="BTC/USDT", pos_side="long", requested_amount=7,
+        client=object(), market_type="spot", credential_id=8,
+        exchange_position_qty=quantity,
+    )
+    assert amount == expected
+    read.assert_not_called()
+
+
+@pytest.mark.parametrize("quantity", [float("nan"), float("inf"), -1])
+def test_reduce_rejects_invalid_preflight_quantity(monkeypatch, quantity):
+    monkeypatch.setattr("app.services.live_trading.position_query.fetch_position_size_for_side", lambda *a: 3)
+    with pytest.raises(ValueError, match="Invalid preflight"):
+        resolve_reduce_only_quantity(
+            strategy_id=1, symbol="BTC/USDT", pos_side="long", requested_amount=1,
+            client=object(), market_type="spot", exchange_position_qty=quantity,
+        )
+
+
 @pytest.mark.parametrize("exchange", ["binance", "okx", "bybit", "bitget", "gate", "htx"])
 @pytest.mark.parametrize("payload_kind", ["missing", "malformed", "invalid_quantity", "empty"])
 def test_strict_snapshot_never_treats_invalid_payload_as_flat(exchange, payload_kind):

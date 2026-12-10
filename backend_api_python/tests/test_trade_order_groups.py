@@ -77,6 +77,20 @@ def test_close_profit_and_fees_sum_but_reported_order_pnl_is_not_multiplied():
     assert result["price_deviation_pct"] == pytest.approx(-(result["price"] / 60.19 - 1) * 100)
 
 
+@pytest.mark.parametrize('query', ['/', '/?page=1&page_size=1', '/?group_by=order&page=2&page_size=1'])
+def test_win_rate_uses_all_net_exit_fills_before_pagination_and_grouping(query):
+    rows = [
+        fill(5, 1, 60, type='close_long', profit=0.0055, net_pnl=-0.0121469),
+        fill(4, 1, 60, type='close_long', profit=1, net_pnl=0.9),
+        fill(3, 1, 60, type='reduce_long', profit=0, net_pnl=0),
+        fill(2, 1, 60),
+        fill(1, 1, 60, type='bad_debt', profit=50),
+    ]
+    with Flask(__name__).test_request_context(query):
+        payload = _trade_payload(rows, leverage=1, market_type='spot')
+    assert payload['trade_stats'] == {'completed_trades': 3, 'wins': 1, 'win_rate': 1 / 3}
+
+
 def test_incomplete_fees_or_references_stay_unknown():
     rows = [fill(2, 1, 61, commission=1, commission_quote=1, fee_status="actual"),
             fill(1, 1, 60, fee_status="pending", reference_price=None)]

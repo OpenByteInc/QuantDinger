@@ -15,11 +15,14 @@ from app.utils import auth, local_brokers
 
 @pytest.fixture
 def owners(monkeypatch):
+    from app.services.ibkr_trading.session import close_sessions
+    close_sessions()
     users = {1: {"role": "admin", "status": "active"}, 7: {"role": "user", "status": "active"}}
     monkeypatch.setattr(local_brokers, "_get_user_auth_state", lambda uid: users.get(uid))
     monkeypatch.setattr(local_brokers, "is_trading_venue_enabled", lambda venue: True)
     monkeypatch.setattr(factory, "is_trading_venue_enabled", lambda venue: True)
-    return users
+    yield users
+    close_sessions()
 
 
 @pytest.mark.parametrize("uid", [None, 0, -1, True, "1", 7, 99])
@@ -218,7 +221,7 @@ def test_background_account_snapshot_preserves_owner(owners, monkeypatch, owner_
     from app.services.live_trading import account_snapshot
 
     monkeypatch.setattr(account_snapshot, "resolve_exchange_config", lambda *args, **kwargs: {"exchange_id": "ibkr"})
-    client_class = Mock()
+    client_class = Mock(spec=IBKRClient)
     client_class.return_value.connect.return_value = True
     client_class.return_value.is_futures = False
     client_class.return_value.get_positions.return_value = []
@@ -270,7 +273,7 @@ def test_execution_stream_rechecks_disabled_owner_and_disconnects(owners, monkey
         credential_id=42, user_id=1, config={}, on_event=Mock(), on_state=Mock(),
     )
     adapter._run()
-    assert create.call_args.kwargs == {"user_id": 1}
+    assert create.call_args.kwargs == {"user_id": 1, "shared_session": False}
     assert adapter._stop.is_set()
     client.disconnect.assert_called_once()
 

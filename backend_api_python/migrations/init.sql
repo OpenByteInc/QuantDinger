@@ -3532,3 +3532,14 @@ CREATE INDEX IF NOT EXISTS idx_backtest_ai_review_owner
 ALTER TABLE qd_billing_plans ADD COLUMN IF NOT EXISTS product_type VARCHAR(20) NOT NULL DEFAULT 'membership';
 ALTER TABLE qd_stripe_orders ADD COLUMN IF NOT EXISTS purchase_snapshot TEXT;
 ALTER TABLE qd_usdt_orders ADD COLUMN IF NOT EXISTS purchase_snapshot TEXT;
+
+CREATE TABLE IF NOT EXISTS qd_manual_order_requests (
+    user_id INTEGER NOT NULL,
+    route VARCHAR(200) NOT NULL,
+    request_id VARCHAR(100) NOT NULL,
+    request_hash CHAR(64) NOT NULL,
+    response_body TEXT,
+    response_status INTEGER,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    PRIMARY KEY (user_id, route, request_id)
+);

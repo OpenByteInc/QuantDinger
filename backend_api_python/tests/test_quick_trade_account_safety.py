@@ -18,7 +18,11 @@ def test_balance_refresh_never_configures_leverage_or_margin(monkeypatch, venue)
     configure = Mock(side_effect=AssertionError("GET must not change settings"))
     monkeypatch.setattr(account_warmup, "configure_derivatives_account", configure)
     monkeypatch.setattr(account_warmup, "warm_websocket_order_client", Mock())
-    client = SimpleNamespace(prepare_ws_order_entry=Mock())
+    client = SimpleNamespace(prepare_ws_order_entry=Mock(), get_balance=Mock(return_value={
+        "data": [{"details": [{"ccy": "USDT", "availBal": "100", "cashBal": "200", "availEq": "100", "eq": "200"}]}],
+    }))
+    warmup = Mock()
+    monkeypatch.setattr(quick_trade, "schedule_order_warmup", warmup)
     config = {"exchange_id": venue}
     monkeypatch.setattr(quick_trade, "build_exchange_config", lambda *a, **k: config)
     monkeypatch.setattr(quick_trade, "_build_product_aware_config", lambda *a, **k: (config, {}))
@@ -31,7 +35,10 @@ def test_balance_refresh_never_configures_leverage_or_margin(monkeypatch, venue)
             response = inspect.unwrap(quick_trade.get_balance)()
             assert response.json["data"]["available"] == 100
     configure.assert_not_called()
-    assert client.prepare_ws_order_entry.call_count == 3
+    assert warmup.call_count == 3
+    client.prepare_ws_order_entry.assert_not_called()
+    if venue == "okx":
+        assert client.get_balance.call_count == 3
 
 
 def test_order_configuration_rechecks_after_switching_back(monkeypatch):

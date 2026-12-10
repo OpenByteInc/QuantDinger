@@ -1,5 +1,6 @@
 """Strategy ledger, equity curve, and performance routes."""
 from datetime import datetime, timezone
+import math
 import time
 import traceback
 
@@ -32,11 +33,30 @@ def _trade_page(rows: list[dict]) -> tuple[list[dict], dict]:
 
 
 def _trade_payload(rows: list[dict], *, leverage: float, market_type: str, strategy=None, **extra) -> dict:
+    from app.utils.trade_close_reason import is_exit_trade_type
+
+    settled = []
+    for row in rows:
+        if not is_exit_trade_type(str(row.get('type') or '')):
+            continue
+        value = row.get('net_pnl') if row.get('net_pnl') is not None else row.get('profit')
+        try:
+            value = float(value)
+        except (TypeError, ValueError):
+            continue
+        if math.isfinite(value):
+            settled.append(value)
+    wins = sum(value > 0 for value in settled)
+    trade_stats = {
+        'completed_trades': len(settled),
+        'wins': wins,
+        'win_rate': wins / len(settled) if settled else 0.0,
+    }
     rows = _trade_display_rows(rows)
     page_rows, pagination = _trade_page(rows)
     items = [_normalize_trade_row_for_api(row, leverage=leverage, market_type=market_type) for row in page_rows]
     enrich_record_names(items, strategy or {})
-    payload = {'items': items, **pagination, **extra}
+    payload = {'items': items, 'trade_stats': trade_stats, **pagination, **extra}
     if not pagination:
         payload['trades'] = items
     return payload

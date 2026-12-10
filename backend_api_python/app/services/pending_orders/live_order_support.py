@@ -15,7 +15,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, Optional, Tuple
 
 from app.services.live_trading.base import LiveTradingError
-from app.services.pending_orders.error_classification import exit_retry_rejection_kind
+from app.services.pending_orders.error_classification import exit_retry_rejection_kind, is_forthright_authorization_rejection
 from app.utils.db import get_db_connection
 from app.utils.pnl import calc_notional_value
 from app.utils.logger import get_logger
@@ -226,12 +226,15 @@ class LiveOrderNotifier:
     def _claim_exit_failure_notice(self, error: str, exchange_id: str) -> tuple[str, str] | None:
         kind = exit_retry_rejection_kind(error)
         run_id, prefix = self._exit_notice_scope(exchange_id)
+        if is_forthright_authorization_rejection(error):
+            kind = "authorization"
+            run_id, prefix = 0, self._authorization_notice_prefix(exchange_id)
         if not kind or not prefix or self.strategy_id <= 0:
             return "", ""
         # Retries and restarts do not warrant another identical failure alert.
         # A successful submission clears the claim so a later incident can alert.
         quantity = float(self.payload.get("amount") or self.order_row.get("amount") or 0)
-        identity = kind if kind == "client_unavailable" else f"{kind}:{quantity:.12g}"
+        identity = kind if kind in {"client_unavailable", "authorization"} else f"{kind}:{quantity:.12g}"
         fingerprint = hashlib.sha256(identity.encode()).hexdigest()[:32]
         key, token = prefix + fingerprint, uuid.uuid4().hex
         try:
@@ -254,6 +257,15 @@ class LiveOrderNotifier:
         except Exception:
             logger.warning("Exit notification deduplication unavailable: strategy=%s", self.strategy_id, exc_info=True)
             return "", ""
+
+    def _authorization_notice_prefix(self, exchange_id: str) -> str:
+        venue = self.resolved_exchange_id or self.order_row.get("exchange_id") or exchange_id or ""
+        credential_id = self.resolved_credential_id or self.order_row.get("credential_id") or self.payload.get("credential_id") or 0
+        if venue != "forthright" or not credential_id:
+            return ""
+        scope = [self.order_row.get("user_id", 0), credential_id, venue]
+        digest = hashlib.sha256(json.dumps(scope, default=str).encode()).hexdigest()[:32]
+        return f"auth_notice:{digest}:"
 
     def _release_exit_failure_notice(self, claim: tuple[str, str] | None) -> None:
         if not claim or not claim[0]:
@@ -285,12 +297,17 @@ class LiveOrderNotifier:
         try:
             with get_db_connection() as db:
                 cur = db.cursor()
+                prefixes = [close_prefix + "%", reduce_prefix + "%"]
+                auth_prefix = self._authorization_notice_prefix(exchange_id)
+                if auth_prefix:
+                    prefixes.append(auth_prefix + "%")
+                predicates = " OR ".join("state_key LIKE %s" for _ in prefixes)
                 cur.execute(
-                    """DELETE FROM strategy_runtime_state
-                       WHERE strategy_run_id = %s AND strategy_id = %s
-                         AND (state_key LIKE %s OR state_key LIKE %s)
-                         AND (state_json->>'order_id')::bigint <= %s""",
-                    (run_id, self.strategy_id, close_prefix + "%", reduce_prefix + "%", self.order_id),
+                    f"""DELETE FROM strategy_runtime_state
+                        WHERE strategy_run_id = %s AND strategy_id = %s
+                          AND ({predicates})
+                          AND (state_json->>'order_id')::bigint <= %s""",
+                    (run_id, self.strategy_id, *prefixes, self.order_id),
                 )
                 db.commit()
                 cur.close()

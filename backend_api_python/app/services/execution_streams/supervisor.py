@@ -45,6 +45,7 @@ class ExecutionStreamSupervisor:
         self._specs: Dict[str, StreamSpec] = {}
         self._lock = threading.RLock()
         self._stop = threading.Event()
+        self._event_ready = threading.Event()
         self._thread: Optional[threading.Thread] = None
         self._processor_thread: Optional[threading.Thread] = None
         self._last_catchup: Dict[str, float] = {}
@@ -93,6 +94,7 @@ class ExecutionStreamSupervisor:
 
     def stop(self, timeout: float = 8.0) -> None:
         self._stop.set()
+        self._event_ready.set()
         with self._lock:
             adapters = list(self._adapters.items())
         for key, adapter in adapters:
@@ -134,12 +136,14 @@ class ExecutionStreamSupervisor:
 
     def _process_loop(self) -> None:
         while not self._stop.is_set():
+            self._event_ready.clear()
             try:
                 count = self.processor.process_pending(limit=200)
             except Exception:
                 logger.error("Execution event processor failed", exc_info=True)
                 count = 0
-            self._stop.wait(0.05 if count else 0.25)
+            if count < 200:
+                self._event_ready.wait(0.25)
 
     def _reconcile(self) -> None:
         desired = {spec.key: spec for spec in self._discover_specs()}
@@ -228,6 +232,7 @@ class ExecutionStreamSupervisor:
     def _on_event(self, event: ExecutionEvent) -> None:
         event_id = self.repository.ingest(event)
         if event_id:
+            self._event_ready.set()
             self.repository.update_health(
                 stream_key=self._stream_key_for_event(event),
                 credential_id=event.credential_id,

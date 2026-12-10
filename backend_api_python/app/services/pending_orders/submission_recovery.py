@@ -86,6 +86,13 @@ class SubmissionRecoveryMixin:
                     dispatch_note = 'submission_prepared',
                     updated_at = NOW()
                 WHERE id = %s AND status = 'processing'
+                  AND NOT EXISTS (
+                      SELECT 1 FROM strategy_runtime_state state
+                      WHERE state.strategy_id = pending_orders.strategy_id
+                        AND state.strategy_run_id = pending_orders.strategy_run_id
+                        AND state.state_key = 'exchange_failures'
+                        AND (state.state_json->>'count')::integer >= 5
+                  )
                 """,
                 (
                     str(exchange_id or ""),

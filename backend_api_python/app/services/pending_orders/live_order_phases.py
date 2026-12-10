@@ -53,6 +53,7 @@ def place_live_limit_order(
     exchange_config: Dict[str, Any],
     leverage: float,
     order_mode: str,
+    account_configured: bool = False,
 ) -> Any:
     if isinstance(client, BinanceFuturesClient):
         return client.place_limit_order(
@@ -74,7 +75,7 @@ def place_live_limit_order(
         )
     if isinstance(client, OkxClient):
         td_mode = str(payload.get("margin_mode") or payload.get("td_mode") or "cross")
-        if market_type == "swap" and not reduce_only:
+        if market_type == "swap" and not reduce_only and not account_configured:
             try:
                 client.set_leverage(inst_id=to_okx_swap_inst_id(str(symbol)), lever=leverage, mgn_mode=td_mode, pos_side=pos_side)
             except Exception:
@@ -101,7 +102,7 @@ def place_live_limit_order(
             or "cross"
         )
         try:
-            if market_type == "swap" and not reduce_only:
+            if market_type == "swap" and not reduce_only and not account_configured:
                 client.set_leverage(
                     symbol=str(symbol),
                     leverage=leverage,
@@ -142,7 +143,7 @@ def place_live_limit_order(
     if isinstance(client, GateSpotClient):
         return client.place_limit_order(symbol=str(symbol), side=side, size=amount, price=price, client_order_id=client_order_id)
     if isinstance(client, GateUsdtFuturesClient):
-        if not reduce_only:
+        if not reduce_only and not account_configured:
             try:
                 client.set_leverage(contract=to_gate_currency_pair(str(symbol)), leverage=leverage)
             except Exception:
@@ -156,7 +157,7 @@ def place_live_limit_order(
             client_order_id=client_order_id,
         )
     if isinstance(client, HtxClient):
-        if market_type == "swap" and not reduce_only:
+        if market_type == "swap" and not reduce_only and not account_configured:
             try:
                 client.set_leverage(symbol=str(symbol), leverage=leverage)
             except Exception:
@@ -199,6 +200,7 @@ def wait_live_order_fill(
             cl_ord_id=client_order_id,
             market_type=market_type,
             max_wait_sec=wait_sec,
+            include_fees=phase == "reconcile",
         )
     if isinstance(client, BitgetMixClient):
         product_type = str(exchange_config.get("product_type") or exchange_config.get("productType") or "USDT-FUTURES")
@@ -299,6 +301,7 @@ def place_live_market_order(
     ref_price: float,
     spot_quote_amt: float,
     spot_market_buy_uses_quote: bool,
+    account_configured: bool = False,
 ) -> Any:
     if isinstance(client, BinanceFuturesClient):
         return client.place_market_order(
@@ -318,7 +321,7 @@ def place_live_market_order(
         )
     if isinstance(client, OkxClient):
         td_mode = str(payload.get("margin_mode") or payload.get("td_mode") or "cross")
-        if market_type == "swap":
+        if market_type == "swap" and not reduce_only and not account_configured:
             try:
                 client.set_leverage(inst_id=to_okx_swap_inst_id(str(symbol)), lever=leverage, mgn_mode=td_mode, pos_side=pos_side)
             except Exception:
@@ -344,7 +347,7 @@ def place_live_market_order(
             or "cross"
         )
         try:
-            if market_type == "swap":
+            if market_type == "swap" and not reduce_only and not account_configured:
                 client.set_leverage(
                     symbol=str(symbol),
                     leverage=leverage,
@@ -388,10 +391,11 @@ def place_live_market_order(
             mkt_size = amount * ref_price
         return client.place_market_order(symbol=str(symbol), side=side, size=mkt_size, client_order_id=client_order_id)
     if isinstance(client, GateUsdtFuturesClient):
-        try:
-            client.set_leverage(contract=to_gate_currency_pair(str(symbol)), leverage=leverage)
-        except Exception:
-            pass
+        if not reduce_only and not account_configured:
+            try:
+                client.set_leverage(contract=to_gate_currency_pair(str(symbol)), leverage=leverage)
+            except Exception:
+                pass
         return client.place_market_order(
             symbol=str(symbol),
             side=side,
@@ -400,7 +404,7 @@ def place_live_market_order(
             client_order_id=client_order_id,
         )
     if isinstance(client, HtxClient):
-        if market_type == "swap":
+        if market_type == "swap" and not reduce_only and not account_configured:
             try:
                 client.set_leverage(symbol=str(symbol), leverage=leverage)
             except Exception:

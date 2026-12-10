@@ -10,7 +10,9 @@ def normalize_live_order_status(status: str) -> str:
     normalized = str(status or "").strip().lower().replace("_", "")
     if normalized in ("filled", "complete", "completed"):
         return "filled"
-    if normalized in ("cancelled", "canceled", "apicancelled", "inactive", "expired", "rejected"):
+    if normalized in ("inactive", "rejected"):
+        return "rejected"
+    if normalized in ("cancelled", "canceled", "apicancelled", "expired"):
         return "cancelled"
     if normalized in ("partiallyfilled", "partial", "partialfill"):
         return "partial"

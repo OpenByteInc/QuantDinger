@@ -240,6 +240,7 @@ class GridFillPoller:
             fees_cumulative=True,
             price=avg,
             order_status=status,
+            rejection_reason=order_details.get("rejection_reason") or "",
             _snapshot_fees=fees,
             _runner=runner,
             _client=client,
@@ -319,7 +320,7 @@ class GridFillPoller:
             audit["attempted"] = n
             if status in {"open", "partial"}:
                 audit["active"] = int(audit["active"] or 0) + 1
-            elif status in {"filled", "cancelled"}:
+            elif status in {"filled", "cancelled", "rejected"}:
                 audit["terminal"] = int(audit["terminal"] or 0) + 1
             else:
                 audit["unknown"] = int(audit["unknown"] or 0) + 1

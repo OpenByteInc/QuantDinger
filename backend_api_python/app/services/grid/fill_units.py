@@ -221,7 +221,7 @@ def extract_grid_fill_avg_price(
 
 
 def order_status_from_data(data: Dict[str, Any]) -> str:
-    """Normalize exchange order dict -> status: open | partial | filled | cancelled | unknown."""
+    """Normalize an exchange order, preserving explicit rejections."""
     if not data:
         return "unknown"
     st_raw = str(
@@ -236,7 +236,9 @@ def order_status_from_data(data: Dict[str, Any]) -> str:
         return "cancelled"
     if st_raw in ("filled", "full_fill", "full-fill", "fullfill", "success", "done", "closed", "finished"):
         return "filled"
-    if st_raw in ("canceled", "cancelled", "expired", "rejected", "deactivated"):
+    if st_raw == "rejected":
+        return "rejected"
+    if st_raw in ("canceled", "cancelled", "expired", "deactivated"):
         return "cancelled"
     if st_raw in ("partially_filled", "partial_fill", "partial-fill", "partially-filled", "partial"):
         return "partial"

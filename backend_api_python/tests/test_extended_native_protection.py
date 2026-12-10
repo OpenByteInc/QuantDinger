@@ -172,7 +172,7 @@ def test_alpaca_nested_read_failure_preserves_accepted_parent(monkeypatch, kind,
     from app.services.alpaca_trading import client as module
     accepted = SimpleNamespace(id="parent", status="accepted", filled_qty=0, filled_avg_price=0, submitted_at="now", legs=[])
     snapshot = SimpleNamespace(**{**vars(accepted), "legs": [SimpleNamespace(id="stop", status="held")]})
-    client = module.AlpacaClient.__new__(module.AlpacaClient)
+    client = module.AlpacaClient()
     client._ensure_connected = Mock()
     client._trading_client = Mock()
     client._trading_client.get_asset.return_value = SimpleNamespace(tradable=True, fractionable=True)

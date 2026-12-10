@@ -50,6 +50,24 @@ def test_parse_positions_gate_short_row():
     assert out[0]["size"] == 109.0
 
 
+@pytest.mark.parametrize("zero", ["0", "0.0", 0, None])
+def test_gate_cross_margin_uses_configured_leverage(zero):
+    out = _parse_positions([{
+        "contract": "ETH_USDT", "size": 1, "leverage": zero,
+        "cross_leverage_limit": "5", "margin": "2.94",
+    }], strict=True)
+    assert out[0]["leverage"] == 5
+    assert out[0]["initial_margin"] == 2.94
+
+
+def test_isolated_leverage_takes_precedence_over_cross_limit():
+    out = _parse_positions([{
+        "contract": "ETH_USDT", "size": 1,
+        "leverage": "3", "cross_leverage_limit": "5",
+    }], strict=True)
+    assert out[0]["leverage"] == 3
+
+
 def test_okx_net_mode_short_negative_pos():
     """OKX 买卖模式: posSide=net + pos<0 必须识别为空仓."""
     row = {

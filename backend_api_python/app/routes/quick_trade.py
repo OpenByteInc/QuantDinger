@@ -24,6 +24,7 @@ import uuid
 from typing import Any, Dict, List, Optional
 
 from flask import g, jsonify, request
+from app.utils.manual_order_idempotency import manual_order_idempotency
 from app.openapi.blueprint import HumanBlueprint as Blueprint
 from app.openapi.schemas.high_risk import (
     QuickTradeCancelRequestSchema, QuickTradeCloseRequestSchema,
@@ -53,7 +54,8 @@ from app.services.quick_trade.history import parse_quick_trade_metadata, history
 from app.services.quick_trade.trade_history import resolve_trade_history
 from app.services.quick_trade.fee_reconciliation import fee_update_from_fill, reconcile_quick_trade_fees
 from app.services.quick_trade.order_reconciliation import reconcile_quick_trade_orders
-from app.services.quick_trade.account_warmup import configure_quick_trade_derivatives, warm_quick_trade_account
+from app.services.quick_trade.account_warmup import configure_quick_trade_derivatives
+from app.services.live_trading.order_warmup import schedule_order_warmup
 from app.services.quick_trade.products import (
     build_product_aware_config as _build_product_aware_config,
 )
@@ -219,6 +221,7 @@ def _record_quick_trade(
 @login_required
 @trading_required
 @quick_trade_blp.arguments(QuickTradeOrderRequestSchema, location="json")
+@manual_order_idempotency
 @serialized_quick_trade_order
 def place_order(body):
     """
@@ -718,6 +721,7 @@ def get_balance():
         def _compute_balance() -> Dict[str, Any]:
             swap_bal = empty_balance_dict()
             spot_bal = empty_balance_dict()
+            okx_balance = None
 
             for mt in ("swap", "spot"):
                 try:
@@ -733,16 +737,26 @@ def get_balance():
                     else:
                         cfg = build_exchange_config(credential_id, user_id, {"market_type": mt})
                     client = create_exchange_client(cfg, market_type=mt)
-                    parsed = fetch_balance_raw(
-                        client,
-                        exchange_id=exchange_id,
-                        market_type=mt,
-                        exchange_config=cfg,
-                    )
-                    if mt == market_type:
-                        warm_quick_trade_account(
+                    if exchange_id == "okx":
+                        # Both legs are projections of the same unified wallet.
+                        # Reuse only within this response, never across orders.
+                        if okx_balance is None:
+                            okx_balance = client.get_balance()
+                        parsed = _parse_balance(
+                            okx_balance, exchange_id, mt,
+                            currency=str(cfg.get("settle_currency") or "USDT"),
+                        )
+                    else:
+                        parsed = fetch_balance_raw(
                             client,
                             exchange_id=exchange_id,
+                            market_type=mt,
+                            exchange_config=cfg,
+                        )
+                    if mt == market_type:
+                        schedule_order_warmup(
+                            cfg,
+                            user_id=user_id,
                             symbol=product_args["symbol"],
                             market_type=mt,
                         )
