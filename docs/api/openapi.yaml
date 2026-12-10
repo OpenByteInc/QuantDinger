@@ -5761,9 +5761,11 @@ paths:
               schema:
                 $ref: '#/components/schemas/HumanSuccessEnvelope'
       summary: Get trade records for the current user's strategy.
-      description: The response includes trade_stats (completed_trades, wins, win_rate)
+      description: 'The response includes trade_stats (completed_trades, wins, win_rate)
+
         computed from net realized P&L of all settled exit fills before grouping and
-        pagination. Entry fills and non-trading adjustments are excluded.
+
+        pagination. Entry fills and non-trading adjustments are excluded.'
       tags:
       - Strategy
       parameters:

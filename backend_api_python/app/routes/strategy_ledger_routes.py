@@ -250,7 +250,12 @@ def _virtual_trades_payload(strategy_id: int, *, leverage: float, market_type: s
 }])
 @login_required
 def get_trades():
-    """Get trade records for the current user's strategy."""
+    """Get trade records for the current user's strategy.
+
+    The response includes trade_stats (completed_trades, wins, win_rate)
+    computed from net realized P&L of all settled exit fills before grouping and
+    pagination. Entry fills and non-trading adjustments are excluded.
+    """
     try:
         user_id = g.user_id
         strategy_id = request.args.get('id', type=int)
