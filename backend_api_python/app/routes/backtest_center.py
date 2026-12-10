@@ -659,6 +659,29 @@ def get_strategy_backtest():
         return jsonify({"code": 0, "msg": "strategyV2.backtest.runFailed", "data": None}), 500
 
 
+@backtest_center_blp.route("/replay", methods=["GET"])
+@login_required
+def get_strategy_backtest_replay():
+    """Page original replay candles, restricted to the owner's saved run."""
+    from app.services.backtest_replay import replay_page
+    try:
+        run_id = _positive_int(request.args.get("run_id"))
+        if not run_id:
+            raise ValueError("strategyV2.runIdRequired")
+        run = get_strategy_backtest_repository().get_run(user_id=int(g.user_id), run_id=run_id)
+        if not run:
+            return jsonify({"code": 0, "msg": "strategyV2.runNotFound", "data": None}), 404
+        page = replay_page(run, str(request.args.get("symbol") or "").strip(),
+                           before_time=request.args.get("before_time"),
+                           limit=request.args.get("limit") or 1500)
+        return jsonify({"code": 1, "msg": "success", "data": page})
+    except (ValueError, TypeError):
+        return jsonify({"code": 0, "msg": "strategyV2.generationInvalid", "data": None}), 400
+    except Exception:
+        logger.exception("Backtest replay query failed")
+        return jsonify({"code": 0, "msg": "strategyV2.backtest.runFailed", "data": None}), 500
+
+
 def _positive_int(value: Any) -> int | None:
     try:
         parsed = int(value)
