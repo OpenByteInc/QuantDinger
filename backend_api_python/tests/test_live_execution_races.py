@@ -90,12 +90,32 @@ def test_poll_failure_after_acceptance_keeps_order_id_and_does_not_reject(execut
     assert len(exchange.market_intents) == (1 if executor is MarketOrderExecutor else 0)
 
 
-@pytest.mark.parametrize("status", ["CANCELED", "cancelled", "Expired", "REJECTED"])
+@pytest.mark.parametrize("status", ["CANCELED", "cancelled", "Expired"])
 def test_terminal_cancel_statuses_allow_only_the_confirmed_remainder(status):
     exchange = RacingExchange(final_qty=2, final_status=status)
     result = LimitThenMarketExecutor(exchange).execute(intent())
     assert result.filled_qty == 3
     assert exchange.market_intents[0].quantity == 1
+
+
+@pytest.mark.parametrize("status", ["REJECTED", "Inactive"])
+@pytest.mark.parametrize("before_cancel", [True, False])
+def test_definitive_rejection_preserves_fills_without_market_fallback(status, before_cancel):
+    class RejectedExchange(RacingExchange):
+        def wait_for_fill(self, intent, *, order_id="", max_wait_sec=0):
+            if before_cancel:
+                return FillSnapshot(2, 100, status, {}, {"USDT": 0.2})
+            return super().wait_for_fill(intent, order_id=order_id, max_wait_sec=max_wait_sec)
+
+    exchange = RejectedExchange(final_qty=2, final_status=status)
+    result = LimitThenMarketExecutor(exchange).execute(intent())
+    assert result.filled_qty == 2
+    assert result.avg_price == 100
+    assert result.fees_by_ccy == {"USDT": 0.2}
+    assert result.status == status
+    assert result.exchange_order_id == "limit-1"
+    assert exchange.market_intents == []
+    assert exchange.cancelled is not before_cancel
 
 
 def test_market_tail_rejection_keeps_the_already_filled_limit_leg():

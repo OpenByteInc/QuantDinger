@@ -8,6 +8,25 @@ from app.utils.logger import get_logger
 
 logger = get_logger(__name__)
 
+PENDING_ACCOUNT_HEADS_SQL = """
+    SELECT * FROM (
+        SELECT pending_orders.*, ROW_NUMBER() OVER (
+            PARTITION BY CASE WHEN %s THEN COALESCE(credential_id, 0) ELSE id END
+            ORDER BY priority DESC, id ASC
+        ) AS dispatch_rank
+        FROM pending_orders
+        WHERE status = 'pending'
+          AND (LOWER(BTRIM(COALESCE(execution_mode, ''))) = 'live') = %s
+          AND COALESCE(last_error, '') <> 'strategyV2.cancellationNeedsReconciliation'
+          AND attempts < max_attempts
+          AND (COALESCE(last_error, '') NOT IN
+               ('positionOwnership.accountBusy', 'positionOwnership.ordersPending')
+               OR updated_at < NOW() - INTERVAL '5 seconds')
+    ) AS ready WHERE dispatch_rank = 1
+    ORDER BY priority DESC, id ASC
+    LIMIT %s
+"""
+
 
 def claim_pending_order(order_id: int) -> bool:
     """Claim a pending order only while its optional runtime fence is current."""

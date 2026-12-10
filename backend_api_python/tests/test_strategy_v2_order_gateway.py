@@ -127,6 +127,7 @@ def test_live_grid_limits_keep_position_lane_serialization(monkeypatch):
 
 
 def test_submit_does_not_reconsider_an_ai_rejected_signal(monkeypatch):
+    monkeypatch.setattr(live_execution, "get_db_connection", lambda: _Db(_Cursor({})))
     class _IntentService:
         def __init__(self, **_kwargs):
             pass
@@ -363,7 +364,8 @@ def test_guard_is_shared_across_venues_and_scoped_to_credential(monkeypatch, exc
     assert "COALESCE(credential_id, 0) = %s" in cursor.query
 
 
-@pytest.mark.parametrize("error", ["brokerAccounts.forthright.belowBoardLot", "positionOwnership.noStrategyInventory"])
+@pytest.mark.parametrize("error", ["brokerAccounts.forthright.belowBoardLot", "positionOwnership.noStrategyInventory",
+                                  "forthright_exception:brokerAccounts.forthright.belowBoardLot"])
 @pytest.mark.parametrize("age,deferred", [(0, True), (5, True), (59, True), (60, False), (600, False)])
 def test_broker_cap_rechecks_after_cooldown_even_across_restart(monkeypatch, error, age, deferred):
     cursor = _Cursor(_size_failure(last_error=error, failure_age_seconds=age))
@@ -382,6 +384,18 @@ def test_broker_cap_does_not_create_forty_new_orders_on_risk_ticks(monkeypatch):
     for timestamp in range(40):
         assert StrategyV2OrderGateway().submit(_request("close_long", signal_timestamp=timestamp)) is None
     assert not StrategyV2OrderGateway()._exit_size_retry_deferred(_request("close_long", quantity=0.02))
+
+
+@pytest.mark.parametrize("mode,venue", [("signal", "forthright"), ("live", "alpaca"), ("live", "okx")])
+def test_forthright_auth_gate_does_not_apply_to_other_routes(monkeypatch, mode, venue):
+    monkeypatch.setattr(live_execution, "get_db_connection", lambda: _Db(_Cursor({})))
+    monkeypatch.setattr(live_execution, "authorization_block_reason", lambda **_: pytest.fail("wrong route"))
+    monkeypatch.setattr(StrategyV2OrderGateway, "_exit_size_retry_deferred", lambda *_: False)
+    def reached_intent(**_):
+        raise RuntimeError("intent reached")
+    monkeypatch.setattr(live_execution, "OrderIntentService", reached_intent)
+    with pytest.raises(RuntimeError, match="intent reached"):
+        StrategyV2OrderGateway().submit(_request(exchange_id=venue, credential_id=18, execution_mode=mode))
 
 
 @pytest.mark.parametrize("age,deferred", [(0, True), (59, True), (60, False), (600, False)])

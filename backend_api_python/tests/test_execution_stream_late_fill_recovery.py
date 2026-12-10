@@ -95,9 +95,9 @@ def test_late_fill_recovers_failed_queue_and_intent(
 
     pending_update = next(item for item in calls if "UPDATE pending_orders" in item[0])
     assert "status = 'failed' AND %s > 0" in pending_update[0]
-    assert pending_update[1][3:5] == (queue_status, 1.0)
+    assert pending_update[1][3:6] == (queue_status, queue_status, 1.0)
     intent_update = next(item for item in calls if "UPDATE strategy_order_intents" in item[0])
-    assert intent_update[1] == (queue_status, 1.0, queue_status, 9)
+    assert intent_update[1] == (queue_status, 1.0, queue_status, queue_status, 9)
     assert intent_status in intent_update[0]
 
 

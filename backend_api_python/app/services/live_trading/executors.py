@@ -181,6 +181,8 @@ class LimitThenMarketExecutor:
             limit_filled = max(float(result.filled or 0.0), float(fill.filled_qty or 0.0) if fill else 0.0)
             if _is_complete(fill, requested_qty=float(intent.quantity or 0.0)):
                 return _limit_result(result, fill)
+            if fill and normalize_live_order_status(fill.status) == "rejected":
+                return _limit_result(result, fill)
             if not self.fallback_to_market:
                 return _limit_result(result, fill)
             self.adapter.cancel_order(intent, order_id=result.exchange_order_id)
@@ -191,6 +193,8 @@ class LimitThenMarketExecutor:
                 return _limit_result(result, fill, pending=True)
             fill = confirmed
             limit_filled = float(fill.filled_qty or 0.0)
+            if normalize_live_order_status(fill.status) == "rejected":
+                return _limit_result(result, fill)
             if normalize_live_order_status(fill.status) not in ("filled", "cancelled"):
                 return _limit_result(result, fill, pending=True)
             if limit_filled > 0 and float(fill.avg_price or 0.0) <= 0:

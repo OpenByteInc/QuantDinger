@@ -54,6 +54,16 @@ def test_board_lot_failure_is_size_not_credentials():
     assert result["category"] == "order_size"
 
 
+@pytest.mark.parametrize("reason", ["secondAuthRequired", "unlockRequired", "ipForbidden"])
+def test_forthright_authorization_log_identifies_credential_failure(reason):
+    result = classify_strategy_exchange_log(
+        f"forthright order exception (ROST close_long): brokerAccounts.forthright.{reason}"
+    )
+    assert result["exchange"] == "forthright"
+    assert result["category"] == "credentials"
+    assert result["retryable"] is False
+
+
 def test_forthright_client_service_failure_is_not_a_broker_order_rejection():
     result = classify_strategy_exchange_log(
         "Exchange client creation failed (forthright): brokerAccounts.forthright.serviceUnavailable"

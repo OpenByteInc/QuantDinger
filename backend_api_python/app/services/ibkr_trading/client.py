@@ -6,6 +6,9 @@ Uses ib_insync library to connect to TWS or IB Gateway for trading.
 
 import threading
 import asyncio
+import time
+import copy
+from collections import OrderedDict
 from dataclasses import dataclass, field
 from typing import Optional, Dict, Any, List
 
@@ -101,6 +104,7 @@ class IBKRClient:
         self._connected = False
         self._lock = threading.Lock()
         self._account = ""
+        self._contracts = OrderedDict()
     
     @property
     def connected(self) -> bool:
@@ -206,13 +210,31 @@ class IBKRClient:
     def _qualify_contract(self, contract) -> bool:
         """Validate contract."""
         try:
+            key = (contract.symbol, contract.secType, contract.exchange, contract.currency)
+            cache = getattr(self, "_contracts", None)
+            if cache is None:
+                cache = self._contracts = OrderedDict()
+            entry = cache.get(key)
+            if entry and time.monotonic() < entry[0]:
+                contract.update(**copy.deepcopy(entry[1]))
+                cache.move_to_end(key)
+                return True
             qualified = self._ib.qualifyContracts(contract)
+            if qualified:
+                cache[key] = (time.monotonic() + 3600, copy.deepcopy(contract.dict()))
+                cache.move_to_end(key)
+                while len(cache) > 128:
+                    cache.popitem(last=False)
             return len(qualified) > 0
         except Exception as e:
             logger.warning(f"Contract qualification failed: {e}")
             return False
     
     # ==================== Order Methods ====================
+
+    def prepare_order(self, symbol, market_type="USStock"):
+        self._ensure_connected()
+        return self._qualify_contract(self._create_contract(symbol, market_type))
 
     @staticmethod
     def _trade_fee_snapshot(trade) -> Dict[str, Any]:
@@ -237,7 +259,17 @@ class IBKRClient:
             "fees_by_ccy": fees,
         }
 
-    def _trade_result(self, trade, *, message_prefix: str = "Order") -> OrderResult:
+    def _wait_for_order_update(self, trades, timeout=2.0):
+        """Pump callbacks until acknowledgement/rejection, with a timeout cap."""
+        deadline = time.monotonic() + timeout
+        while any(str(getattr(t.orderStatus, "status", "")) in {"", "PendingSubmit", "ApiPending"} for t in trades):
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            # A timeout remains pending, never a reason to resubmit the order.
+            self._ib.waitOnUpdate(timeout=remaining)
+
+    def _trade_result(self, trade, *, message_prefix: str = "Order", include_execution_fees=True) -> OrderResult:
         order = trade.order
         order_status = trade.orderStatus
         status = str(getattr(order_status, "status", "") or "Unknown")
@@ -245,7 +277,7 @@ class IBKRClient:
         local_id = int(getattr(order, "orderId", 0) or 0)
         perm_id = int(getattr(order, "permId", 0) or 0)
         fee_snapshot = self._trade_fee_snapshot(trade)
-        if not fee_snapshot.get("fees_by_ccy") and float(getattr(order_status, "filled", 0) or 0) > 0:
+        if include_execution_fees and not fee_snapshot.get("fees_by_ccy") and float(getattr(order_status, "filled", 0) or 0) > 0:
             fee_snapshot = self._execution_fee_snapshot(order)
         raw = {
             "orderId": local_id,
@@ -330,10 +362,9 @@ class IBKRClient:
             
             trade = self._ib.placeOrder(contract, order)
             
-            # Wait for order status update
-            self._ib.sleep(2)
+            self._wait_for_order_update([trade])
             
-            return self._trade_result(trade)
+            return self._trade_result(trade, include_execution_fees=False)
             
         except Exception as e:
             logger.error(f"Order failed: {e}")
@@ -387,9 +418,9 @@ class IBKRClient:
                 order.orderRef = str(client_order_id).strip()[:64]
             
             trade = self._ib.placeOrder(contract, order)
-            self._ib.sleep(1)
+            self._wait_for_order_update([trade])
             
-            result = self._trade_result(trade, message_prefix="Limit order")
+            result = self._trade_result(trade, message_prefix="Limit order", include_execution_fees=False)
             result.raw["limitPrice"] = float(price)
             return result
             
@@ -487,11 +518,11 @@ class IBKRClient:
                 for child in children:
                     child_trades.append(self._ib.placeOrder(contract, child))
                     self._ib.sleep(0.05)
-                self._ib.sleep(2)
+                self._wait_for_order_update([trade, *child_trades])
             except Exception:
                 submission_uncertain = True
                 logger.warning("IBKR bracket child submission requires reconciliation", exc_info=True)
-            result = self._trade_result(trade, message_prefix="Bracket order")
+            result = self._trade_result(trade, message_prefix="Bracket order", include_execution_fees=False)
             result.raw["childOrderIds"] = [int(getattr(child, "orderId", 0) or 0) for child in children]
             child_statuses = [str(getattr(getattr(item, "orderStatus", None), "status", "") or "Unknown") for item in child_trades]
             result.raw["childOrderStatuses"] = child_statuses

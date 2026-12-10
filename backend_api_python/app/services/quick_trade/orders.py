@@ -72,6 +72,7 @@ def enrich_fill(
                 ord_id=oid,
                 market_type=market,
                 max_wait_sec=max_wait_sec,
+                **({"include_fees": False} if not include_fees else {}),
             )
         elif isinstance(client, GateSpotClient):
             fill_result = client.wait_for_fill(order_id=oid, symbol=sym, max_wait_sec=max_wait_sec)

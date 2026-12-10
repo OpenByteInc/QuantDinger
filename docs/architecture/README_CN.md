@@ -35,6 +35,7 @@ Kafka 承载版本化运行时事件，两套 Redis 分别服务于缓存和持�
 | 理解包与进程归属 | [后端架构（英文）](ARCHITECTURE.md) |
 | 保持依赖方向 | [模块边界（英文）](MODULE_BOUNDARIES.md) |
 | 修改并发或持久任务 | [并发模型（英文）](CONCURRENCY_MODEL.md) |
+| 共享报价推送与交易响应提速 | [报价推送与交易响应](QUOTE_AND_EXECUTION_LATENCY_CN.md) |
 | 判断任务属于哪个进程 | [进程职责（英文）](PROCESS_ROLES_AND_TASKS.md) |
 | 部署或扩容事件运行时 | [分布式运行时部署与扩容](../deployment/DISTRIBUTED_RUNTIME_SCALING_CN.md) |
 | 新增路由、适配器、任务或服务 | [扩展指南（英文）](EXTENSION_GUIDE.md) |

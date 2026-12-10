@@ -2,8 +2,9 @@
 Market API routes (local-only).
 Provides watchlist, market metadata, symbol search, and pricing helpers for the frontend.
 """
-from flask import g, jsonify, request
+from flask import g, jsonify, request, Response
 from app.openapi.blueprint import HumanBlueprint as Blueprint
+import threading
 import traceback
 
 from app.utils.logger import get_logger
@@ -341,6 +342,76 @@ def remove_watchlist():
         logger.error(f"remove_watchlist failed: {str(e)}")
         logger.error(traceback.format_exc())
         return jsonify({'code': 0, 'msg': str(e), 'data': None}), 500
+
+@market_blp.route('/watchlist/stream', methods=['GET'])
+@market_blp.doc(
+    security=[{"HumanJWT": []}],
+    responses={
+        "200": {"description": "Authenticated quote snapshots and changes; bounded streams or single-frame fallback",
+                "headers": {"X-Quote-Reconnect-Ms": {"description": "Minimum reconnect delay in milliseconds",
+                                                   "schema": {"type": "integer"}}},
+                "content": {"text/event-stream": {"schema": {"type": "string"}}}},
+        "401": {"description": "Authentication required"},
+        "503": {"description": "Shared snapshot service unavailable; use watchlist/prices"},
+    },
+)
+@login_required
+def stream_watchlist_prices():
+    """Stream only the authenticated user's watched assets; renew auth on reconnect."""
+    from app.services.market.quote_stream import (
+        QuoteSnapshotStore, stream_watchlist_quotes, acquire_stream_slot, release_stream_slot,
+    )
+
+    rows = get_user_watchlist_pairs(g.user_id)
+    store = QuoteSnapshotStore()
+    slot = acquire_stream_slot()
+    lease = None
+    try:
+        store.touch(rows)
+        if slot:
+            lease = store.acquire_stream(g.user_id)
+    except Exception:
+        if slot:
+            release_stream_slot()
+        return jsonify({'code': 0, 'msg': 'market.quotesUnavailable', 'data': []}), 503
+    if slot and lease is None:
+        release_stream_slot()
+        slot = False
+
+    cleanup_lock = threading.Lock()
+    cleaned = False
+
+    def cleanup():
+        nonlocal cleaned
+        with cleanup_lock:
+            if cleaned:
+                return
+            cleaned = True
+        try:
+            if lease:
+                store.release_stream(lease)
+        except Exception:
+            pass
+        finally:
+            if slot:
+                release_stream_slot()
+
+    def generate():
+        try:
+            yield from stream_watchlist_quotes(rows, store, lifetime=25 if slot else 0)
+        except Exception:
+            logger.debug("Watchlist stream disconnected", exc_info=True)
+        finally:
+            cleanup()
+
+    response = Response(generate(), mimetype='text/event-stream', headers={
+        'Cache-Control': 'no-cache, no-store', 'X-Accel-Buffering': 'no',
+        'X-Quote-Reconnect-Ms': '500' if slot else '1000',
+        'Access-Control-Expose-Headers': 'X-Quote-Reconnect-Ms',
+    })
+    response.call_on_close(cleanup)
+    return response
+
 
 @market_blp.route('/watchlist/prices', methods=['GET'])
 @login_required

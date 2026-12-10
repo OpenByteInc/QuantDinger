@@ -11,7 +11,9 @@ from unittest.mock import MagicMock
 import pytest
 
 from app.services.pending_orders import live_order_support as support
-from app.services.pending_orders.error_classification import exit_retry_rejection_kind, exit_size_rejection_kind
+from app.services.pending_orders.error_classification import (
+    exit_retry_rejection_kind, exit_size_rejection_kind, is_forthright_authorization_rejection,
+)
 from app.services.pending_orders.live_order_support import LiveOrderNotifier
 from app.services.strategy_v2 import live_execution
 
@@ -248,6 +250,8 @@ def test_postgres_notification_claim_concurrency_without_expiry(monkeypatch):
 @pytest.mark.parametrize("error,expected", [
     ("brokerAccounts.forthright.belowBoardLot", "board_lot"),
     ("brokerAccounts.forthright.wholeBoardLot", "board_lot"),
+    ("forthright_exception:brokerAccounts.forthright.belowBoardLot", "board_lot"),
+    ("forthright_order_failed:brokerAccounts.forthright.wholeBoardLot", "board_lot"),
     ("positionOwnership.noStrategyInventory", "inventory"),
     ("brokerAccounts.forthright.lotUnavailable", ""),
     ("positionOwnership.snapshotUnavailable", ""),
@@ -277,7 +281,8 @@ def test_first_broker_failure_is_delivered_and_repeated_failures_are_suppressed(
     assert sender.notify_signal.call_count == 1
 
 
-def test_service_outage_sends_once_for_98_orders_and_alerts_again_after_recovery(monkeypatch):
+@pytest.mark.parametrize("authorization", [False, True])
+def test_service_outage_sends_once_for_98_orders_and_alerts_again_after_recovery(monkeypatch, authorization):
     db = _mock_db(monkeypatch, None)
     claims = {}
     cursor = db.cursor.return_value
@@ -292,7 +297,7 @@ def test_service_outage_sends_once_for_98_orders_and_alerts_again_after_recovery
         elif "DELETE FROM strategy_runtime_state" in query:
             for scope, value in list(claims.items()):
                 if (scope[:2] == tuple(params[:2])
-                        and any(scope[2].startswith(prefix[:-1]) for prefix in params[2:4])
+                        and any(scope[2].startswith(prefix[:-1]) for prefix in params[2:-1])
                         and value["order_id"] <= params[-1]):
                     del claims[scope]
 
@@ -309,8 +314,12 @@ def test_service_outage_sends_once_for_98_orders_and_alerts_again_after_recovery
         )
 
     error = "create_client_failed:brokerAccounts.forthright.serviceUnavailable"
+    if authorization:
+        error = "forthright_exception:brokerAccounts.forthright.secondAuthRequired"
     for order_id in range(302014, 302112):
-        notice(order_id, amount=52.0276 + (order_id % 2)).notify(status="failed", error=error)
+        changes = ({"symbol": "ROST" if order_id % 2 else "CPRT",
+                    "signal_type": "open_long" if order_id % 2 else "close_long"} if authorization else {})
+        notice(order_id, amount=52.0276 + (order_id % 2), **changes).notify(status="failed", error=error)
     assert sender.notify_signal.call_count == 1
     assert len(claims) == 1
     notice(302112, signal_type="reduce_long").notify(status="sent")
@@ -320,3 +329,41 @@ def test_service_outage_sends_once_for_98_orders_and_alerts_again_after_recovery
     assert sender.notify_signal.call_count == 3
     notice(302114).notify(status="failed", error=error)
     assert sender.notify_signal.call_count == 3
+
+
+@pytest.mark.parametrize("prefix", ["", "forthright_exception:", "forthright_order_failed:", "create_client_failed:"])
+@pytest.mark.parametrize("reason", ["secondAuthRequired", "unlockRequired"])
+def test_auth_failure_recognizes_raw_and_persisted_worker_errors(prefix, reason):
+    assert is_forthright_authorization_rejection(prefix + "brokerAccounts.forthright." + reason)
+
+
+@pytest.mark.parametrize("error", [
+    "brokerAccounts.forthright.executionUnknown", "forthright_exception:read timed out",
+    "brokerAccounts.forthright.serviceUnavailable", "invalid api key", "insufficient balance",
+    "brokerAccounts.forthright.secondAuthRequired: execution status unknown",
+])
+def test_auth_gate_does_not_swallow_unknown_or_unrelated_errors(error):
+    assert not is_forthright_authorization_rejection(error)
+
+
+def test_auth_notice_scope_keeps_tenants_credentials_and_strategies_separate(monkeypatch):
+    _mock_db(monkeypatch, {"state_key": "claimed"})
+    first = _notifier(resolved_exchange_id="forthright")
+    reason = "brokerAccounts.forthright.secondAuthRequired"
+    first_key = first._claim_exit_failure_notice(reason, "")[0]
+    same = replace(first, order_id=999, payload={**first.payload, "symbol": "ROST", "signal_type": "open_short", "amount": 7.804})
+    assert same._claim_exit_failure_notice("forthright_exception:" + reason, "")[0] == first_key
+    for other in [replace(first, resolved_credential_id=6),
+                  replace(first, order_row={**first.order_row, "user_id": 13})]:
+        assert other._claim_exit_failure_notice(reason, "")[0] != first_key
+
+
+def test_unrelated_success_does_not_clear_authorization_claim(monkeypatch):
+    db = _mock_db(monkeypatch, None)
+    first = _notifier(resolved_exchange_id="forthright")
+    first.notify(status="sent")
+    query, params = db.cursor.return_value.execute.call_args.args
+    assert first._authorization_notice_prefix("") + "%" in params
+    assert "::bigint <= %s" in query and params[-1] == first.order_id
+    other = replace(first, resolved_credential_id=6)
+    assert other._authorization_notice_prefix("") + "%" not in params

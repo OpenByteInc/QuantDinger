@@ -33,7 +33,9 @@ def normalize_status(value: Any) -> str:
         return "filled"
     if raw in {"partiallyfilled", "partially_filled", "partial_fill", "partial"}:
         return "partial"
-    if raw in {"cancelled", "canceled", "expired", "rejected", "failed"}:
+    if raw in {"rejected", "failed"}:
+        return "rejected"
+    if raw in {"cancelled", "canceled", "expired"}:
         return "cancelled"
     if raw in {"new", "open", "live", "submitted", "accepted"}:
         return "open"

@@ -1,20 +1,62 @@
 """Independent order dispatch and exchange reconciliation loops."""
+import os
+import threading
+import time
+
+from app.services.pending_orders.dispatch_scheduler import AccountDispatchScheduler
+from app.services.pending_orders.wakeup import consume_order_wakeups
 from app.utils.logger import get_logger
 
 logger = get_logger(__name__)
 
 
 class PendingOrderLoops:
+    def _init_dispatch(self):
+        self._dispatch_wake = {True: threading.Event(), False: threading.Event()}
+        self._sync_wake = threading.Event()
+        self._dispatch_scheduler = None
+
+    def _start_dispatch(self):
+        previous = self._dispatch_scheduler
+        if previous is not None and not previous.idle:
+            return False
+        if previous is not None:
+            previous.close(timeout=0)
+        self._dispatch_scheduler = AccountDispatchScheduler(
+            self._dispatch_claimed,
+            capacity=int(os.getenv("PENDING_ORDER_ACCOUNT_CONCURRENCY", "8")),
+            on_ready=self._dispatch_wake[True].set,
+        )
+        return True
+
+    def _wake_dispatch(self):
+        for event in self._dispatch_wake.values():
+            event.set()
+
+    def _run_wakeup_loop(self):
+        consume_order_wakeups(self._stop_event, self._wake_dispatch)
+
     def _run_loop(self, live: bool) -> None:
+        wake = self._dispatch_wake[live]
         while not self._stop_event.is_set():
+            wake.clear()
             try:
                 self._tick(live=live)
             except Exception as e:
                 logger.warning("PendingOrderWorker tick error: live=%s error=%s", live, e)
-            self._stop_event.wait(self.poll_interval_sec)
+            wake.wait(self.poll_interval_sec)
 
     def _run_sync_loop(self) -> None:
+        next_preparation = 0.0
         while not self._stop_event.is_set():
+            self._sync_wake.clear()
+            if time.monotonic() >= next_preparation and (not self.lease_guard or self.lease_guard()):
+                next_preparation = time.monotonic() + 15.0
+                try:
+                    from app.services.live_trading.order_warmup import warm_running_strategy_accounts
+                    warm_running_strategy_accounts()
+                except Exception:
+                    logger.debug("Strategy account preparation unavailable", exc_info=True)
             for sync in (self._sync_quick_trade_orders, self._sync_alpaca_sent_orders, self._sync_live_sent_orders, self._maybe_sync_positions):
                 if self._stop_event.is_set() or (self.lease_guard and not self.lease_guard()):
                     break
@@ -22,7 +64,7 @@ class PendingOrderLoops:
                     sync()
                 except Exception:
                     logger.warning("Order reconciliation failed: %s", sync.__name__, exc_info=True)
-            self._stop_event.wait(self.poll_interval_sec)
+            self._sync_wake.wait(self.poll_interval_sec)
 
     def _run_batch_loop(self) -> None:
         from app.services.pending_orders.rebalance_batches import reconcile_order_batches
@@ -45,16 +87,24 @@ class PendingOrderLoops:
         for o in orders:
             if self._stop_event.is_set() or (self.lease_guard and not self.lease_guard()):
                 break
-            oid = o.get("id")
-            if not oid:
-                continue
+            if live and self._dispatch_scheduler is not None:
+                self._dispatch_scheduler.submit(o)
+            else:
+                self._dispatch_claimed(o)
 
-            # Mark processing (best-effort)
-            if not self._mark_processing(order_id=int(oid)):
-                continue
-
-            try:
-                self._dispatch_one(o)
-            except Exception as e:
-                self._mark_failed(order_id=int(oid), error=str(e))
+    def _dispatch_claimed(self, order):
+        if self._stop_event.is_set() or (self.lease_guard and not self.lease_guard()):
+            return
+        oid = int(order.get("id") or 0)
+        if not oid or not self._mark_processing(order_id=oid):
+            return
+        started = time.monotonic()
+        try:
+            self._dispatch_one(order)
+        except Exception as exc:
+            self._mark_failed(order_id=oid, error=str(exc))
+        finally:
+            logger.info("Order dispatch timing: pending_id=%s elapsed_ms=%.1f", oid,
+                        (time.monotonic() - started) * 1000)
+            self._sync_wake.set()
 

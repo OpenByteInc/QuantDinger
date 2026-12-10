@@ -273,10 +273,13 @@ class IndicatorMarketDataService:
         exchange_id: str | None = None,
         market_type: str | None = None,
         instrument_id: str | None = None,
+        before_time: int | None = None,
     ) -> dict[str, Any]:
         base_tf = normalize_indicator_timeframe(base_timeframe)
         normalized_requests = normalize_indicator_data_requests(requests)
         base_count = max(1, min(int(base_count or 1), 1000))
+        if before_time is not None and (not isinstance(before_time, int) or before_time <= 0):
+            raise ValueError("before_time must be a positive Unix timestamp in seconds")
         series: dict[str, list[dict[str, Any]]] = {}
         coverage: dict[str, dict[str, Any]] = {}
 
@@ -290,6 +293,7 @@ class IndicatorMarketDataService:
                 exchange_id=exchange_id,
                 market_type=market_type,
                 instrument_id=instrument_id,
+                before_time=before_time,
             )
             normalized_rows = _normalize_rows(rows)
             series[request.timeframe] = normalized_rows
@@ -342,6 +346,7 @@ class IndicatorMarketDataService:
         exchange_id: str | None,
         market_type: str | None,
         instrument_id: str | None,
+        before_time: int | None = None,
     ) -> list[dict[str, Any]]:
         # One bounded host fetch per timeframe keeps indicator previews from
         # multiplying provider calls. Provider adapters may still batch within
@@ -354,5 +359,9 @@ class IndicatorMarketDataService:
             exchange_id=exchange_id,
             market_type=market_type,
             instrument_id=instrument_id,
+            **({"before_time": before_time} if before_time is not None else {}),
         ) or []
-        return _normalize_rows(rows)[-target:]
+        normalized = _normalize_rows(rows)
+        if before_time is not None:
+            normalized = [row for row in normalized if row["time"] < before_time]
+        return normalized[-target:]

@@ -231,7 +231,7 @@ def test_ibkr_does_not_report_entry_success_as_confirmed_protection(broker_route
 def test_ibkr_bracket_checks_children_without_resubmitting_parent(monkeypatch, child_status, expected):
     from app.services.ibkr_trading import client as module
     parent = SimpleNamespace(orderId=1)
-    parent_trade = SimpleNamespace(order=parent)
+    parent_trade = SimpleNamespace(order=parent, orderStatus=SimpleNamespace(status="Submitted"))
     child_trade = SimpleNamespace(orderStatus=SimpleNamespace(status=child_status))
     client = IBKRClient.__new__(IBKRClient)
     client._account = "test"
@@ -305,7 +305,10 @@ def test_ibkr_attached_trailing_keeps_percent_and_transmit_contract(monkeypatch,
     child = SimpleNamespace(orderId=2)
     sdk = SimpleNamespace(LimitOrder=Mock(return_value=parent), Order=Mock(return_value=child))
     monkeypatch.setattr(module, "ib_insync", sdk)
-    client._ib.placeOrder.side_effect = [SimpleNamespace(order=parent), SimpleNamespace(orderStatus=SimpleNamespace(status="Submitted"))]
+    client._ib.placeOrder.side_effect = [
+        SimpleNamespace(order=parent, orderStatus=SimpleNamespace(status="Submitted")),
+        SimpleNamespace(orderStatus=SimpleNamespace(status="Submitted")),
+    ]
     result = client.place_bracket_order("AAPL", side, 2, limit_price=100, trailing_stop_pct="0.02")
     assert result.success and result.raw["protection_status"] == "attached"
     assert sdk.Order.call_args.kwargs["action"] == exit_side

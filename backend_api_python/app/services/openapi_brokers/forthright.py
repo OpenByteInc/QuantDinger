@@ -16,7 +16,7 @@ import uuid
 import requests
 from collections import defaultdict
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal, ROUND_DOWN
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
@@ -114,6 +114,18 @@ class ForthrightClient(_HttpClient):
         self._prefix = "/future/trade" if self.is_futures else "/stock/trade"
         self._device_mac = ":".join(f"{uuid.getnode():012X}"[i:i + 2] for i in range(0, 12, 2))
         self._contracts = None
+        self.authorization_observer = None
+        self.authorization_guard = None
+
+    def _observe_authorization(self, state, started_at):
+        if self.authorization_observer is not None:
+            try:
+                self.authorization_observer(state, started_at)
+            except Exception as exc:
+                # Recording status must never mask or retry a broker response.
+                logging.getLogger(__name__).warning(
+                    "Forthright authorization observation could not be saved (%s)", type(exc).__name__,
+                )
 
     def _headers(self, path: str, body: bytes, *, created=None, nonce=None) -> dict:
         # Forthright requires a SHA-256 Content-Digest of the exact HTTP body,
@@ -145,6 +157,7 @@ class ForthrightClient(_HttpClient):
             pacer = _request_pacers[self.base_url, self.config.app_id]
         pacer.wait()
         body = json.dumps(payload, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode()
+        started_at = datetime.now(timezone.utc)
         try:
             response = self.session.post(self.base_url + path, data=body, headers=self._headers(path, body),
                                          timeout=self.timeout, allow_redirects=False)
@@ -175,8 +188,10 @@ class ForthrightClient(_HttpClient):
             if code == 10008:
                 raise BrokerApiError("brokerAccounts.forthright.serviceUnavailable")
             if code == 10003:
+                self._observe_authorization("needs_sms", started_at)
                 raise BrokerApiError("brokerAccounts.forthright.secondAuthRequired")
             if code == 10005:
+                self._observe_authorization("unknown", started_at)
                 raise BrokerApiError("brokerAccounts.forthright.unlockRequired")
             if code == "ip_forbidden":
                 raise BrokerApiError("brokerAccounts.forthright.ipForbidden")
@@ -185,6 +200,8 @@ class ForthrightClient(_HttpClient):
             exc = BrokerApiError(f"Forthright API error {safe_code}")
             exc.broker_details = details
             raise exc
+        if path in {"/account/unlock", "/account/second_auth"}:
+            self._observe_authorization("verified", started_at)
         return result.get("data")
 
     @staticmethod
@@ -234,6 +251,8 @@ class ForthrightClient(_HttpClient):
         return self._post(f"{self._prefix}/{method}", {"trade_account": self.account_id, **payload})
 
     def _trade(self, method, **payload):
+        if self.authorization_guard is not None:
+            self.authorization_guard()
         try:
             return self._query(method, **payload)
         except BrokerApiError as exc:

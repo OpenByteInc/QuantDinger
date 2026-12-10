@@ -32,6 +32,12 @@ ACTIVE_ORDER_STATUSES = frozenset({
     "partially-filled", "accepted", "cancel_pending",
 })
 
+OKX_OPEN_FILL_TYPES = frozenset({"3", "4", "206", "207", "272", "273"})
+OKX_CLOSE_FILL_TYPES = frozenset({
+    "5", "6", "100", "101", "104", "105", "112", "113", "125", "126",
+    "208", "209", "274", "275",
+})
+
 
 def _number(value: Any, default: float = 0.0) -> float:
     try:
@@ -275,7 +281,6 @@ def okx_trade_history(client: Any, symbol: str, market_type: str, limit: int, of
     rows = raw.get("data") if isinstance(raw, dict) else []
     multiplier = contract_multiplier(client, "okx", symbol) if market == "swap" else 1.0
     output = []
-    net_quantity = 0.0
     ordered = sorted(
         (row for row in (rows or []) if isinstance(row, dict)),
         key=lambda row: _number(row.get("fillTime") or row.get("ts")),
@@ -289,17 +294,17 @@ def okx_trade_history(client: Any, symbol: str, market_type: str, limit: int, of
         quantity = abs(_number(row.get("fillSz"))) * max(multiplier, 0.0)
         realized_raw = row.get("fillPnl")
         realized = None if realized_raw in (None, "") else _number(realized_raw)
+        subtype = str(row.get("subType") or "").strip()
+        # A bounded history page need not begin flat. Native fill intent takes
+        # precedence over the running net quantity inferred from that page.
+        trade_side = "open" if subtype in OKX_OPEN_FILL_TYPES else "close" if subtype in OKX_CLOSE_FILL_TYPES else ""
         is_close, close_side, _ = _classify_fill(
             market_type=market,
             side=side,
             position_side=row.get("posSide"),
+            trade_side=trade_side,
             realized_pnl=realized,
-            net_quantity=net_quantity,
         )
-        if market == "swap" and str(row.get("posSide") or "net").lower() in {"", "net"}:
-            net_quantity += quantity if side == "buy" else -quantity
-            if abs(net_quantity) <= 1e-15:
-                net_quantity = 0.0
         item = _record(
             exchange="okx",
             fill_id=row.get("tradeId") or row.get("fillId"),
@@ -318,6 +323,10 @@ def okx_trade_history(client: Any, symbol: str, market_type: str, limit: int, of
             created_at=row.get("fillTime") or row.get("ts"),
         )
         if item:
+            if market == "swap" and str(row.get("posSide") or "net").lower() in {"", "net"}:
+                item["position_effect"] = (
+                    "close" if is_close else "open" if trade_side == "open" else "unknown"
+                )
             output.append(item)
     return {"supported": True, "trades": _normalize_rows(output, limit=limit, offset=offset)}
 
@@ -655,6 +664,23 @@ def resolve_trade_history(
         trade for trade in local_rows
         if str(trade.get("status") or "").strip().lower() in ACTIVE_ORDER_STATUSES
     ]
-    trades = pending_orders + list(exchange_history.get("trades") or [])
+    exchange_rows = list(exchange_history.get("trades") or [])
+    local_intents = {
+        str(row.get("exchange_order_id")): row for row in local_rows
+        if row.get("exchange_order_id") and isinstance(row.get("is_close"), bool)
+        and row.get("credential_id") == credential_id
+        and str(row.get("symbol") or "").upper() == symbol.upper()
+        and row.get("market_type") == market_type
+    }
+    for fill in exchange_rows:
+        intent = local_intents.get(str(fill.get("exchange_order_id") or ""))
+        if fill.get("position_effect") != "unknown" or not intent or intent.get("side") != fill.get("side"):
+            continue
+        fill["is_close"] = intent["is_close"]
+        fill["close_side"] = str(intent.get("close_side") or ("long" if fill.get("side") == "sell" else "short")) if intent["is_close"] else ""
+        fill["position_effect"] = "close" if intent["is_close"] else "open"
+        if not intent["is_close"]:
+            fill["realized_pnl"] = None
+    trades = pending_orders + exchange_rows
     trades.sort(key=lambda trade: str(trade.get("created_at") or ""), reverse=True)
     return {"trades": trades, "source": "exchange"}

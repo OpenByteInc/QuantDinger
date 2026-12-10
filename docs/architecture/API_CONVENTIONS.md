@@ -29,6 +29,12 @@ Browse the human spec locally: open [`docs/api/index.html`](../api/index.html) (
 
 ## 2. Response envelopes
 
+`POST /api/indicator/multi-kline` accepts an optional `before_time` (exclusive,
+positive Unix timestamp in seconds) for replay charts. It bounds every requested
+timeframe to the historical cutoff instead of fetching the latest candles.
+The existing per-timeframe limits (1,000 series bars / 5,000 lower-timeframe bars)
+still apply; omitted timestamps preserve live-chart behavior.
+
 ### Human API — success
 
 ```json
@@ -230,6 +236,18 @@ Common shape inside `data`:
 OpenAPI schema: `PaginationMeta` (fields may be inlined per route during migration).
 
 ### Strategy history reads
+
+`GET /api/backtest/replay?run_id=...&symbol=...&limit=1500&before_time=...`
+returns a candle page for a tenant-owned saved run. `symbol` must occur in that
+run's provenance, review snapshots or executions. The server selects the saved
+timeframe and date bounds; `before_time` is an exclusive Unix-seconds cursor.
+The limit is capped at 1,500. The payload contains `candles`, `timeframe`,
+`source`, `has_more`, and `next_before`. Original content-addressed OHLCV
+snapshots are preferred, including bars omitted from the compact result JSON.
+Missing legacy snapshots can use historical market data with the saved instrument
+and venue; `source: historical_market_data` explicitly distinguishes that path
+from original backtest evidence. Corrupt snapshots are not silently replaced.
+The endpoint neither reruns the strategy nor submits orders.
 
 `POST /api/backtest/review` accepts `run_id`, optional `comparison_run_id`,
 `message` (1–6000 characters), optional `parent_report_id`, `language`, `model`

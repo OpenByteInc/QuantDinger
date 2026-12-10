@@ -5,10 +5,12 @@ from datetime import datetime, timezone
 from contextlib import nullcontext
 
 from flask import g, jsonify, request
+from app.utils.manual_order_idempotency import manual_order_idempotency
 
 from app.openapi.blueprint import HumanBlueprint as Blueprint
 from app.services.openapi_brokers import TigerClient, TigerConfig, WebullClient, WebullConfig, ForthrightClient, ForthrightConfig
 from app.services.openapi_brokers.forthright import gateway_url, gateway_environment
+from app.services.openapi_brokers.forthright_authorization import bind_authorization_observer, record_authorization
 from app.utils.auth import login_required, trading_required
 from app.utils.broker_session import BrokerSessionRegistry
 from app.utils.credential_crypto import decrypt_credential_blob, encrypt_credential_blob
@@ -285,6 +287,8 @@ def _connected_client(broker: str):
                 "success": False,
                 "error": _public_error(exc, "brokerAccounts.snapshotConnectionFailed"),
             }), 400)
+    if broker == "forthright":
+        bind_authorization_observer(client, user_id=int(g.user_id), credential_id=credential_id)
     return client, None
 
 
@@ -409,27 +413,9 @@ def disconnect(broker: str):
         )}), 400
 
 
-def _record_forthright_authorization(client, state):
-    with get_db_connection() as db:
-        cur = db.cursor()
-        cur.execute("SELECT encrypted_config FROM qd_exchange_credentials WHERE id = %s AND user_id = %s AND exchange_id = %s FOR UPDATE",
-                    (_credential_id(), int(g.user_id), "forthright"))
-        row = cur.fetchone()
-        if not row:
-            raise ValueError("brokerAccounts.accountUnavailable")
-        cfg = json.loads(decrypt_credential_blob(row["encrypted_config"]))
-        if gateway_url(cfg).rstrip("/") != client.base_url.rstrip("/"):
-            raise ValueError("brokerAccounts.accountUnavailable")
-        if any(cfg.get(key) != getattr(client.config, key) for key in
-               ("app_id", "account_id", "account_type", "private_key", "trade_password")):
-            raise ValueError("brokerAccounts.accountUnavailable")
-        observed = {"state": state, "checked_at": datetime.now(timezone.utc).isoformat()}
-        cfg["trade_authorization"] = observed
-        cur.execute("UPDATE qd_exchange_credentials SET encrypted_config = %s WHERE id = %s AND user_id = %s AND exchange_id = %s",
-                    (encrypt_credential_blob(json.dumps(cfg)), _credential_id(), int(g.user_id), "forthright"))
-        db.commit()
-        cur.close()
-    return observed
+def _record_forthright_authorization(client, state, *, started_at=None):
+    return record_authorization(client, state, user_id=int(g.user_id),
+                                credential_id=_credential_id(), started_at=started_at)
 
 
 @openapi_brokers_blp.route("/forthright/authorization", methods=["GET"])
@@ -448,17 +434,18 @@ def forthright_authorization():
 @login_required
 @trading_required
 def forthright_unlock():
+    started_at = datetime.now(timezone.utc)
     try:
         client, error = _connected_client(_broker_id("forthright"))
         if error:
             return error
         data = request.get_json(silent=True) or {}
         client.unlock(str(data.get("smsCode") or ""))
-        observed = _record_forthright_authorization(client, "verified")
+        observed = _record_forthright_authorization(client, "verified", started_at=started_at)
         return jsonify({"success": True, "data": {"unlocked": True, "authorization": observed}})
     except Exception as exc:
         if str(exc) in {"brokerAccounts.forthright.secondAuthRequired", "brokerAccounts.forthright.unlockRequired"}:
-            _record_forthright_authorization(client, "needs_sms" if str(exc).endswith("secondAuthRequired") else "unknown")
+            _record_forthright_authorization(client, "needs_sms" if str(exc).endswith("secondAuthRequired") else "unknown", started_at=started_at)
         return jsonify({"success": False, "error": _public_error(exc, "brokerAccounts.orderFailed")}), 400
 
 
@@ -592,6 +579,7 @@ def forthright_instrument_rules(broker="forthright"):
 @openapi_brokers_blp.route("/<broker>/order", methods=["POST"])
 @login_required
 @trading_required
+@manual_order_idempotency
 def place_order(broker: str):
     try:
         broker = _broker_id(broker)

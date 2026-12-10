@@ -2495,6 +2495,26 @@ paths:
       operationId: getApiBacktestGet
       summary: Get Api Backtest Get
       x-visibility: internal
+  /api/backtest/replay:
+    get:
+      responses:
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HumanErrorEnvelope'
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HumanSuccessEnvelope'
+      summary: Page original replay candles, restricted to the owner's saved run.
+      tags:
+      - Strategy
+      operationId: getApiBacktestReplay
+      x-visibility: internal
   /api/backtest/review:
     post:
       responses:
@@ -3016,6 +3036,33 @@ paths:
       tags:
       - Market
       operationId: postApiMarketWatchlistRemove
+      x-visibility: public
+  /api/market/watchlist/stream:
+    get:
+      responses:
+        '200':
+          description: Authenticated quote snapshots and changes; bounded streams
+            or single-frame fallback
+          headers:
+            X-Quote-Reconnect-Ms:
+              description: Minimum reconnect delay in milliseconds
+              schema:
+                type: integer
+          content:
+            text/event-stream:
+              schema:
+                type: string
+        '401':
+          description: Authentication required
+        '503':
+          description: Shared snapshot service unavailable; use watchlist/prices
+      summary: Stream only the authenticated user's watched assets; renew auth on
+        reconnect.
+      tags:
+      - Market
+      security:
+      - HumanJWT: []
+      operationId: getApiMarketWatchlistStream
       x-visibility: public
   /api/market/watchlist/prices:
     get:
@@ -5714,6 +5761,11 @@ paths:
               schema:
                 $ref: '#/components/schemas/HumanSuccessEnvelope'
       summary: Get trade records for the current user's strategy.
+      description: 'The response includes trade_stats (completed_trades, wins, win_rate)
+
+        computed from net realized P&L of all settled exit fills before grouping and
+
+        pagination. Entry fills and non-trading adjustments are excluded.'
       tags:
       - Strategy
       parameters:
@@ -7706,6 +7758,9 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/HumanSuccessEnvelope'
+        '409':
+          description: This intent is pending or its body/query differs from the original
+            request. Do not automatically resubmit.
       summary: Place an IBKR order.
       description: 'Request body:
 
@@ -7722,6 +7777,16 @@ paths:
         price (required for limit orders): Limit price'
       tags:
       - IBKR
+      parameters:
+      - in: header
+        name: Idempotency-Key
+        required: false
+        schema:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{16,100}$
+        description: One key per intended order. Matching completed requests replay
+          the original response; pending or changed requests return 409. Scoped to
+          the authenticated user and route.
       operationId: postApiIbkrOrder
       x-visibility: internal
   /api/ibkr/order/{order_id}:
@@ -7959,6 +8024,9 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/HumanSuccessEnvelope'
+        '409':
+          description: This intent is pending or its body/query differs from the original
+            request. Do not automatically resubmit.
       summary: Place an Alpaca order.
       description: 'Request body:
 
@@ -7977,6 +8045,16 @@ paths:
         extendedHours (optional): Allow extended-hours limit orders'
       tags:
       - Alpaca
+      parameters:
+      - in: header
+        name: Idempotency-Key
+        required: false
+        schema:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{16,100}$
+        description: One key per intended order. Matching completed requests replay
+          the original response; pending or changed requests return 409. Scoped to
+          the authenticated user and route.
       operationId: postApiAlpacaOrder
       x-visibility: internal
   /api/alpaca/order/{order_id}:
@@ -8420,16 +8498,28 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/HumanSuccessEnvelope'
+        '409':
+          description: This intent is pending or its body/query differs from the original
+            request. Do not automatically resubmit.
       tags:
       - Account
-      operationId: postApiBrokerOrder
-      summary: Post Api Broker Order
       parameters:
+      - in: header
+        name: Idempotency-Key
+        required: false
+        schema:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{16,100}$
+        description: One key per intended order. Matching completed requests replay
+          the original response; pending or changed requests return 409. Scoped to
+          the authenticated user and route.
       - name: broker
         in: path
         required: true
         schema:
           type: string
+      operationId: postApiBrokerOrder
+      summary: Post Api Broker Order
       x-visibility: internal
     parameters:
     - in: path
@@ -10102,6 +10192,9 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/HumanSuccessEnvelope'
+        '409':
+          description: This intent is pending or its body/query differs from the original
+            request. Do not automatically resubmit.
       requestBody:
         required: true
         content:
@@ -10125,6 +10218,16 @@ paths:
         \ / \"manual\""
       tags:
       - QuickTrade
+      parameters:
+      - in: header
+        name: Idempotency-Key
+        required: false
+        schema:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{16,100}$
+        description: One key per intended order. Matching completed requests replay
+          the original response; pending or changed requests return 409. Scoped to
+          the authenticated user and route.
       operationId: postApiQuickTradePlaceOrder
       x-visibility: private
   /api/quick-trade/balance:

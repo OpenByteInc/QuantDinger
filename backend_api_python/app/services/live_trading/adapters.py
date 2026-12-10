@@ -29,6 +29,7 @@ class LiveOrderPhaseAdapter:
         spot_quote_amt: float = 0.0,
         spot_market_buy_uses_quote: bool = False,
         before_submit: Optional[Callable[[OrderIntent], None]] = None,
+        account_configured: bool = False,
     ):
         self.client = client
         self.exchange_id = str(exchange_id or "")
@@ -39,6 +40,7 @@ class LiveOrderPhaseAdapter:
         self.spot_quote_amt = float(spot_quote_amt or 0.0)
         self.spot_market_buy_uses_quote = bool(spot_market_buy_uses_quote)
         self.before_submit = before_submit
+        self.account_configured = bool(account_configured)
 
     def place_market_order(self, intent: OrderIntent) -> LiveOrderResult:
         if self.before_submit is not None:
@@ -58,6 +60,7 @@ class LiveOrderPhaseAdapter:
             ref_price=float(self.ref_price or 0.0),
             spot_quote_amt=float(intent.quote_amount or self.spot_quote_amt or 0.0),
             spot_market_buy_uses_quote=bool(self.spot_market_buy_uses_quote),
+            account_configured=self.account_configured,
         )
 
     def place_limit_order(self, intent: OrderIntent) -> LiveOrderResult:
@@ -77,6 +80,7 @@ class LiveOrderPhaseAdapter:
             exchange_config=self.exchange_config,
             leverage=float(intent.leverage or 1.0),
             order_mode=self.order_mode,
+            account_configured=self.account_configured,
         )
 
     def cancel_order(self, intent: OrderIntent, *, order_id: str = "") -> Dict[str, Any]:

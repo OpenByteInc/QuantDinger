@@ -7,6 +7,7 @@ threads, and runtime logs stay consistent (avoids endless retry spam after resta
 
 from __future__ import annotations
 
+import hashlib
 import json
 import threading
 from typing import Set
@@ -102,15 +103,30 @@ def is_recoverable_position_error(reason: str) -> bool:
 
 
 def counts_toward_order_failure_stop(reason: str, signal_type: str) -> bool:
-    """Count definitive configuration/funding rejections, not safety guards."""
-    from app.services.pending_orders.error_classification import classify_exchange_order_error
+    """Count non-transient failed orders without treating uncertain submits as rejected."""
+    from app.services.pending_orders.error_classification import classify_exchange_order_error, exit_size_rejection_kind
 
-    if is_recoverable_position_error(reason):
+    closing = str(signal_type).startswith(("close_", "reduce_"))
+    sizing_guard = any(token in str(reason or "").lower() for token in (
+        "minimum_trade_unit", "min_notional", "below step/min", "below lot step/minqty",
+        "below min/precision", "below mintradeusdt/precision",
+    ))
+    if is_recoverable_position_error(reason) and (closing or not sizing_guard):
         return False
     category = classify_exchange_order_error(reason).get("category")
-    if category == "order_size":
-        return str(signal_type).startswith(("open_", "add_"))
-    return category in {"insufficient_funds", "credentials", "invalid_symbol", "account_configuration"}
+    if category == "order_size" and closing:
+        if exit_size_rejection_kind(reason):
+            return False
+    if any(token in str(reason or "").lower() for token in (
+        "marketdata.", "nomarketdata", "livestaleprice", "price_unavailable",
+        "snapshotunavailable", "spotbalanceunavailable", "cancellationneedsreconciliation",
+        "pending_order_submission_lease_lost", "stalefencingtoken",
+    )):
+        return False
+    return category in {
+        "insufficient_funds", "credentials", "invalid_symbol", "account_configuration",
+        "order_size", "risk_limit", "clock_skew", "exchange_rejected",
+    }
 
 
 def record_pending_order_outcome(cur, order: dict, *, accepted: bool, reason: str = "") -> None:
@@ -125,10 +141,22 @@ def record_pending_order_outcome(cur, order: dict, *, accepted: bool, reason: st
     from app.utils.json_helpers import safe_json_loads
 
     payload = safe_json_loads(order.get("payload_json"), {})
+    # Submission acknowledgement can later become a rejection. Only a real
+    # fill resets the per-operation circuit, independently of the batch total.
+    filled = accepted and float(order.get("filled") or 0) > 0
+    if filled and not payload.get("_failure_circuit_filled"):
+        _mark_failure_outcome(cur, order, "_failure_circuit_filled")
+        record_scoped_order_failure(cur, order, accepted=True)
     if accepted and payload.get("_exchange_failure_streak_accepted"):
         return
     if not accepted and not counts_toward_order_failure_stop(reason, order.get("signal_type", "")):
         return
+    if not accepted:
+        if payload.get("_failure_circuit_rejected"):
+            return
+        _mark_failure_outcome(cur, order, "_failure_circuit_rejected")
+        if record_scoped_order_failure(cur, order, accepted=False, reason=reason):
+            return
     if accepted:
         cur.execute(
             """
@@ -144,8 +172,15 @@ def record_pending_order_outcome(cur, order: dict, *, accepted: bool, reason: st
     record_exchange_failure_outcome(cur, order, accepted=accepted, reason=reason)
 
 
-def record_exchange_failure_outcome(cur, order: dict, *, accepted: bool, reason: str = "", unit: str = "order") -> None:
-    """Apply one order or completed rebalance result under the run's fence."""
+def _mark_failure_outcome(cur, order, key):
+    cur.execute(
+        """UPDATE pending_orders SET payload_json =
+           (COALESCE(NULLIF(payload_json, ''), '{}')::jsonb || %s::jsonb)::text WHERE id = %s""",
+        (json.dumps({key: True}), int(order["id"])),
+    )
+
+
+def _lock_failure_run(cur, order):
     sid, run_id = int(order["strategy_id"]), int(order["strategy_run_id"])
     cur.execute(
         """
@@ -155,11 +190,59 @@ def record_exchange_failure_outcome(cur, order: dict, *, accepted: bool, reason:
           AND s.status = 'running' AND s.execution_mode = 'live'
           AND r.runtime_status IN ('running', 'recovering')
           AND r.runtime_epoch = s.desired_runtime_epoch
-        FOR UPDATE OF s
+        FOR NO KEY UPDATE OF s
         """,
         (sid, int(order.get("user_id") or 0), run_id),
     )
-    strategy = cur.fetchone()
+    return cur.fetchone()
+
+
+def record_scoped_order_failure(cur, order: dict, *, accepted: bool, reason: str = "") -> bool:
+    """Persist failures across order IDs, isolated from successful sibling legs."""
+    strategy = _lock_failure_run(cur, order)
+    if not strategy:
+        return False
+    from app.utils.json_helpers import safe_json_loads
+
+    payload = safe_json_loads(order.get("payload_json"), {})
+    action = str(order.get("signal_type") or "").split("_")
+    operation = "_".join(action[:2])
+    scope = [order.get("user_id"), order.get("credential_id") or payload.get("credential_id") or 0,
+             order.get("exchange_id") or payload.get("exchange_id") or "", order.get("symbol"),
+             order.get("market_type"), operation]
+    key = "order_failures:" + hashlib.sha256(json.dumps(scope, default=str).encode()).hexdigest()[:32]
+    sid, run_id, oid = int(order["strategy_id"]), int(order["strategy_run_id"]), int(order["id"])
+    cur.execute(
+        """SELECT state_json FROM strategy_runtime_state
+           WHERE strategy_run_id = %s AND strategy_id = %s AND state_key = %s""", (run_id, sid, key),
+    )
+    state = safe_json_loads((cur.fetchone() or {}).get("state_json"), {})
+    count = int(state.get("count") or 0)
+    if accepted:
+        if oid >= int(state.get("last_failure_order_id") or 0):
+            count = 0
+        state["last_success_order_id"] = max(oid, int(state.get("last_success_order_id") or 0))
+    elif oid > int(state.get("last_success_order_id") or 0):
+        count += 1
+        state["last_failure_order_id"] = max(oid, int(state.get("last_failure_order_id") or 0))
+    state["count"] = count
+    cur.execute(
+        """INSERT INTO strategy_runtime_state (strategy_run_id, strategy_id, state_key, state_json)
+           VALUES (%s, %s, %s, %s::jsonb)
+           ON CONFLICT (strategy_run_id, strategy_id, state_key) DO UPDATE
+           SET state_json = EXCLUDED.state_json, version = strategy_runtime_state.version + 1, updated_at = NOW()""",
+        (run_id, sid, key, json.dumps(state)),
+    )
+    if count < 5:
+        return False
+    _stop_failure_run(cur, order, strategy, count=count, unit="order", reason=f"{order.get('symbol')} {operation}: {reason}")
+    return True
+
+
+def record_exchange_failure_outcome(cur, order: dict, *, accepted: bool, reason: str = "", unit: str = "order") -> None:
+    """Apply one order or completed rebalance result under the run's fence."""
+    sid, run_id = int(order["strategy_id"]), int(order["strategy_run_id"])
+    strategy = _lock_failure_run(cur, order)
     if not strategy:
         return
     cur.execute(
@@ -181,7 +264,20 @@ def record_exchange_failure_outcome(cur, order: dict, *, accepted: bool, reason:
     count = int(state.get("count") or 0)
     if count < 5:
         return
+    _stop_failure_run(cur, order, strategy, count=count, unit=unit, reason=reason)
+
+
+def _stop_failure_run(cur, order, strategy, *, count, unit, reason):
+    sid, run_id = int(order["strategy_id"]), int(order["strategy_run_id"])
     stop_reason = f"Repeated definitive {unit} failures ({count}): {reason}"
+    # The existing dispatcher gate also covers a circuit opened by one leg.
+    cur.execute(
+        """INSERT INTO strategy_runtime_state (strategy_run_id, strategy_id, state_key, state_json)
+           VALUES (%s, %s, 'exchange_failures', %s::jsonb)
+           ON CONFLICT (strategy_run_id, strategy_id, state_key) DO UPDATE
+           SET state_json = EXCLUDED.state_json, version = strategy_runtime_state.version + 1, updated_at = NOW()""",
+        (run_id, sid, json.dumps({"count": count, "unit": unit})),
+    )
     cur.execute("UPDATE qd_strategies_trading SET status = 'stopped', updated_at = NOW() WHERE id = %s", (sid,))
     cur.execute(
         "UPDATE strategy_runs SET runtime_status = 'stopped', stopped_at = NOW(), stop_reason = %s WHERE id = %s",

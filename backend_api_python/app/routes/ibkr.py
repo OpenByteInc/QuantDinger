@@ -8,6 +8,7 @@ caches do not establish ownership of the accounts exposed by a shared gateway.
 """
 
 from flask import g, jsonify, request
+from app.utils.manual_order_idempotency import manual_order_idempotency
 from app.openapi.blueprint import HumanBlueprint as Blueprint
 from app.utils.auth import admin_required, login_required, trading_required
 
@@ -114,7 +115,8 @@ def connect():
             owner_user_id=g.user_id,
         )
 
-        client = IBKRClient(config)
+        from app.services.ibkr_trading.session import prepared_session
+        client = prepared_session(config, IBKRClient)
         success = client.connect()
 
         if success:
@@ -174,6 +176,9 @@ def get_account():
         client, err = _require_connected_client()
         if err is not None:
             return err
+
+        from app.services.live_trading.order_warmup import schedule_connected_broker_warmup
+        schedule_connected_broker_warmup(client, str(request.args.get("symbol") or "").strip())
 
         return jsonify({
             "success": True,
@@ -271,6 +276,7 @@ def get_fills():
 @login_required
 @trading_required
 @admin_required
+@manual_order_idempotency
 def place_order():
     """
     Place an IBKR order.

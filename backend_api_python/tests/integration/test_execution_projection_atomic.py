@@ -340,7 +340,10 @@ def test_live_fetch_bypasses_signal_backlog_and_preserves_priority(projection):
             (799, 1, 'BTC/USDT', 'open_long', NULL, 'pending', 20, 'legacy-799')
     """)
     worker = PendingOrderWorker()
-    assert [row["id"] for row in worker._fetch_pending_orders(limit=2, live=True)] == [798, 797]
+    # Missing credentials share the conservative fallback lane; drain its head first.
+    assert [row["id"] for row in worker._fetch_pending_orders(limit=2, live=True)] == [798]
+    query("UPDATE pending_orders SET status = 'sent' WHERE id = 798")
+    assert [row["id"] for row in worker._fetch_pending_orders(limit=2, live=True)] == [797]
     assert [row["id"] for row in worker._fetch_pending_orders(limit=2, live=False)] == [799, 2]
 
 

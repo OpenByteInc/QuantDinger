@@ -2225,6 +2225,7 @@ def test_grid_entry_order_links_survive_partial_fills_and_reset_after_exit(monke
     state = SimpleNamespace(state=GridCellState.IDLE, leg_size=0, leg_entry_price=0, extra={})
     engine = object.__new__(GridEngine)
     engine.strategy_id, engine.symbol = 1, "BTC/USDT"
+    engine._order_errors_by_purpose = {}
     engine.trading_config = {"market_type": "swap"}
     engine._levels_and_cells = lambda: ([], [cell])
     engine._cell_record = lambda index: state

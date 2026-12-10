@@ -12,6 +12,7 @@ cannot accidentally place orders through someone else's Alpaca account.
 import json
 
 from flask import g, jsonify, request
+from app.utils.manual_order_idempotency import manual_order_idempotency
 from app.openapi.blueprint import HumanBlueprint as Blueprint
 from app.utils.auth import login_required, trading_required
 from app.utils.logger import get_logger
@@ -232,7 +233,8 @@ def _client_from_saved_credential(cfg=None):
         return None
     if not config.api_key or not config.secret_key:
         return None
-    client = AlpacaClient(config)
+    from app.services.alpaca_trading.prepared import prepared_client
+    client = prepared_client(config, scope=user_id, client_class=AlpacaClient)
     if not client.connect():
         return None
     _sessions.set(client, cfg["credential_id"])
@@ -350,9 +352,9 @@ def _require_connected_client():
         cfg = _load_saved_alpaca_config(int(g.user_id))
     except ValueError as exc:
         return None, (jsonify({"success": False, "error": str(exc)}), 400)
-    client = _sessions.get(cfg["credential_id"]) if cfg else None
-    if client is None or not client.connected:
-        client = _client_from_saved_credential(cfg)
+    # Re-resolve the current credential fingerprint on every request so rotated
+    # keys and paper/live changes cannot reuse a stale authenticated client.
+    client = _client_from_saved_credential(cfg)
     if client is None or not client.connected:
         return None, (jsonify({"success": False, "error": "Not connected to Alpaca"}), 400)
     return client, None
@@ -367,6 +369,10 @@ def get_account():
         if err is not None:
             return err
         summary = client.get_account_summary()
+        symbol = str(request.args.get("symbol") or "").strip()
+        if symbol:
+            from app.services.live_trading.order_warmup import schedule_alpaca_warmup
+            schedule_alpaca_warmup(client, user_id=int(g.user_id), symbol=symbol)
         if summary.get("success") is False:
             return jsonify({"success": False, "error": "brokerAccounts.accountLoadFailed"}), 502
         if not _as_bool(request.args.get("include_counts"), True):
@@ -446,6 +452,7 @@ def get_fills():
 @alpaca_blp.route('/order', methods=['POST'])
 @login_required
 @trading_required
+@manual_order_idempotency
 def place_order():
     """
     Place an Alpaca order.

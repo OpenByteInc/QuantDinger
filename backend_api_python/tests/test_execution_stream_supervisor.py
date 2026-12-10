@@ -1,9 +1,49 @@
 from __future__ import annotations
 
 import json
+import threading
+from types import SimpleNamespace
 
 from app.services.execution_streams import supervisor as supervisor_module
 from app.services.execution_streams.supervisor import ExecutionStreamSupervisor
+
+
+def test_full_execution_batches_drain_without_waiting():
+    service = ExecutionStreamSupervisor()
+    counts = []
+    waits = []
+    def process(*, limit):
+        counts.append(limit)
+        if len(counts) == 3:
+            service._stop.set()
+            return 1
+        return 200
+    service.processor = SimpleNamespace(process_pending=process)
+    service._event_ready = SimpleNamespace(clear=lambda: None, wait=lambda delay: waits.append(len(counts)))
+    service._process_loop()
+    assert counts == [200, 200, 200]
+    assert waits == [3]
+
+
+def test_event_arriving_during_projection_is_not_lost():
+    service = ExecutionStreamSupervisor()
+    counts = []
+    def process(*, limit):
+        counts.append(limit)
+        if len(counts) == 2:
+            service._stop.set()
+        service._event_ready.set()
+        return 1
+    service.processor = SimpleNamespace(process_pending=process)
+    thread = threading.Thread(target=service._process_loop, daemon=True)
+    thread.start()
+    try:
+        thread.join(1)
+        assert not thread.is_alive() and counts == [200, 200]
+    finally:
+        service._stop.set()
+        service._event_ready.set()
+        thread.join(1)
 
 
 def test_stream_discovery_only_loads_credentials_used_by_active_work(monkeypatch):

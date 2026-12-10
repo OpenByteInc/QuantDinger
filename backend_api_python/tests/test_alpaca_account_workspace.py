@@ -49,9 +49,14 @@ def test_credential_selection_is_explicit_and_owned(workspace):
             assert error in response.get_json()["error"]
 
 
-def test_cached_accounts_and_disconnect_are_isolated(workspace):
+def test_prepared_accounts_and_disconnect_are_isolated(workspace, monkeypatch):
+    from app.services.alpaca_trading import prepared
     first = MagicMock(connected=True)
     second = MagicMock(connected=True)
+    def pooled(config, *, scope, client_class):
+        assert scope == 7
+        return {"PK11": first, "PK22": second}[config.api_key]
+    monkeypatch.setattr(prepared, "prepared_client", pooled)
     with workspace.test_request_context("/?credential_id=11"):
         g.user_id = 7
         alpaca._sessions.set(first, 11)

@@ -153,6 +153,8 @@ def reconciled_queue_status(
     )
     if is_final_fill(executable, filled, avg_price, exchange_status):
         return "filled", executable
+    if str(exchange_status or "").strip().lower() == "rejected":
+        return "failed", executable
     if str(exchange_status or "").strip().lower() == "cancelled":
         return "cancelled", executable
     return "sent", executable

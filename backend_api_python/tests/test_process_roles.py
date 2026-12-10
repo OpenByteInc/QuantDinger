@@ -99,20 +99,24 @@ def test_pending_order_worker_cannot_be_disabled_by_legacy_env(monkeypatch):
             return True
 
     worker = Worker()
+    quote_worker = Worker()
     monkeypatch.setenv("ENABLE_PENDING_ORDER_WORKER", "false")
     monkeypatch.setattr(startup, "get_pending_order_worker", lambda: worker)
     monkeypatch.setattr(startup, "start_execution_stream_supervisor", lambda: None)
     monkeypatch.setattr(startup, "start_grid_fill_poller", lambda: None)
+    monkeypatch.setattr(startup, "_watchlist_quote_collector", quote_worker)
 
     startup._start_trading_support_services()
 
     assert worker.start_calls == 1
+    assert quote_worker.start_calls == 1
 
 
 def test_config_loader_does_not_override_supervisor_environment(monkeypatch):
     import dotenv
     from app.utils import config_loader
 
+    monkeypatch.delenv("QUANTDINGER_ENV_FILE", raising=False)
     calls = []
     monkeypatch.setattr(
         config_loader.Path,

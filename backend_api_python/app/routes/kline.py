@@ -210,6 +210,11 @@ def get_multi_kline_context():
             payload.get('instrument_id') or payload.get('instrumentId') or ''
         ).strip() or None
         base_count = max(1, min(int(payload.get('base_count') or 300), 1000))
+        before_time = payload.get('before_time')
+        if before_time is not None:
+            if isinstance(before_time, bool) or not isinstance(before_time, (int, float)) or before_time <= 0 or before_time > 253402300799:
+                raise ValueError('Invalid before_time')
+            before_time = int(before_time)
         requests = normalize_indicator_data_requests(payload.get('requests') or [])
 
         if not symbol:
@@ -256,6 +261,7 @@ def get_multi_kline_context():
             symbol=symbol,
             base_timeframe=base_timeframe,
             base_count=base_count,
+            before_time=before_time,
             requests=requests,
             exchange_id=exchange_id,
             market_type=market_type,

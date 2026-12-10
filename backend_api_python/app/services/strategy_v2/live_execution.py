@@ -8,6 +8,7 @@ import threading
 from dataclasses import dataclass
 from typing import Any
 
+from app.services.openapi_brokers.forthright_authorization import authorization_block_reason
 from app.services.pending_orders.error_classification import exit_retry_rejection_kind
 from app.services.strategy_runtime.order_intents import OrderIntentService
 from app.services.strategy_runtime.signals import StrategySignal
@@ -172,6 +173,12 @@ class StrategyV2OrderGateway:
     def submit(self, request: LiveOrderRequest) -> int | None:
         request = self._validate(request)
         self._assert_runtime_fence(request)
+        if self._failure_circuit_open(request):
+            return None
+        if (request.execution_mode == "live" and request.exchange_id == "forthright"
+                and request.credential_id > 0
+                and authorization_block_reason(user_id=request.user_id, credential_id=request.credential_id)):
+            return None
         if self._exit_size_retry_deferred(request):
             return None
         if (
@@ -360,7 +367,32 @@ class StrategyV2OrderGateway:
             db.commit()
             cur.close()
         pending_id = int(row.get("id") or 0)
+        if pending_id:
+            from app.services.pending_orders.wakeup import notify_order_enqueued
+
+            notify_order_enqueued(request, pending_id)
         return pending_id or self._pending_id(key)
+
+    @staticmethod
+    def _failure_circuit_open(request: LiveOrderRequest) -> bool:
+        if request.execution_mode != "live" or request.strategy_run_id <= 0:
+            return False
+        with get_db_connection() as db:
+            cur = db.cursor()
+            try:
+                cur.execute(
+                    """SELECT state.state_json FROM strategy_runtime_state state
+                       JOIN strategy_runs run ON run.id = state.strategy_run_id AND run.strategy_id = state.strategy_id
+                       WHERE state.strategy_id = %s AND state.strategy_run_id = %s AND run.user_id = %s
+                         AND state.state_key = 'exchange_failures'""",
+                    (request.strategy_id, request.strategy_run_id, request.user_id),
+                )
+                state = (cur.fetchone() or {}).get("state_json") or {}
+                if isinstance(state, str):
+                    state = json.loads(state)
+                return int(state.get("count") or 0) >= 5
+            finally:
+                cur.close()
 
     def _exit_size_retry_deferred(self, request: LiveOrderRequest) -> bool:
         """Suppress rejected tails and pace recoverable pre-submit exit failures."""

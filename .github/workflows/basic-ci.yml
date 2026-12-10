@@ -173,6 +173,19 @@ jobs:
             --cov-report="xml:coverage-${{ matrix.shard_index }}.xml" \
             -q
 
+      - name: Verify shared quote limits and concurrent order claims
+        if: matrix.shard_index == 0
+        working-directory: ./backend_api_python
+        env:
+          QD_TEST_POSTGRES_DSN: ${{ env.DATABASE_URL }}
+          QD_TEST_REDIS_URL: redis://127.0.0.1:6379/0
+        run: |
+          python -m pytest tests/integration/test_latency_dispatch_and_quotes.py \
+            tests/integration/test_manual_order_idempotency.py \
+            -k "not crosses_real_kafka" \
+            --cov=. --cov-append --cov-branch \
+            --cov-report="xml:coverage-${{ matrix.shard_index }}.xml" -q
+
       - name: Verify password persistence, session revocation and verification quotas
         if: matrix.shard_index == 0
         working-directory: ./backend_api_python

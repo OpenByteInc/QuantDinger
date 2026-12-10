@@ -989,6 +989,7 @@ def query_grid_order_fill(
                 details["exchange_order_id"] = _extract_order_id_from_payload(data, str(exchange_order_id or ""))
                 details["status_reported"] = any(data.get(key) not in (None, '') for key in
                     ('status_desc', 'state', 'status', 'orderStatus', 'order_status'))
+                details["rejection_reason"] = str(data.get("rejectReason") or data.get("reject_reason") or "")
             filled, avg, status = parse_grid_order_fill(
                 client,
                 symbol=str(symbol),

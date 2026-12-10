@@ -15,6 +15,18 @@ from app.utils.logger import get_logger
 logger = get_logger(__name__)
 
 
+def _position_leverage(item: dict) -> float:
+    for key in ("leverage", "lever", "lever_rate", "cross_leverage_limit"):
+        try:
+            value = float(item.get(key))
+        except (TypeError, ValueError):
+            continue
+        # Gate reports string "0" for cross margin; its limit holds the leverage.
+        if math.isfinite(value) and value > 0:
+            return value
+    return 1.0
+
+
 def normalize_okx_positions_raw(raw: Any, *, client: Any = None) -> Any:
     """Attach explicit sides to signed OKX net-mode position rows."""
     if not isinstance(raw, dict):
@@ -195,13 +207,7 @@ def parse_positions(raw: Any, *, strict: bool = False) -> list:
                         or item.get("pnl")
                         or 0
                     ),
-                    "leverage": float(
-                        item.get("leverage")
-                        or item.get("lever")
-                        or item.get("lever_rate")
-                        or item.get("cross_leverage_limit")
-                        or 1
-                    ),
+                    "leverage": _position_leverage(item),
                     "initial_margin": float(
                         item.get("initialMargin")
                         or item.get("initial_margin")

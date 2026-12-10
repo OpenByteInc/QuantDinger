@@ -26,7 +26,7 @@ from app.services.signal_notifier import SignalNotifier
     ("invalid symbol", "open_long", True),
     ("unsupported account mode", "open_long", True),
     ("bad precision", "open_long", True),
-    ("bad precision", "close_long", False),
+    ("bad precision", "close_long", True),
     ("opposite_account_inventory_would_be_netted:BTC/USDT", "open_short", False),
     ("Entry rejected because one-way position mode would net opposite account inventory", "open_short", False),
     ("position_ownership_drift", "open_long", False),
@@ -189,7 +189,7 @@ def test_only_new_exchange_acceptance_resets_streak(ledger):
     assert ledger.count() == 4
     ledger.worker._mark_sent(5, exchange_order_id="exchange-5")
     assert ledger.count() == 0
-    ledger.fail(ledger.add(6))
+    ledger.fail(ledger.add(6, symbol="OTHER"))
     ledger.worker._mark_sent(5, exchange_order_id="exchange-5", filled=1, final_filled=True)
     assert ledger.count() == 1
 
@@ -219,7 +219,7 @@ def test_unknown_submission_reconciled_success_resets_only_once(ledger, broker):
     assert ledger.count() == 4
     update(**{**kwargs, "exchange_status": "open"})
     assert ledger.count() == 0
-    ledger.fail(ledger.add(6))
+    ledger.fail(ledger.add(6, symbol="OTHER"))
     update(**{**kwargs, "status": "filled", "exchange_status": "filled", "filled": 1})
     assert ledger.count() == 1
 

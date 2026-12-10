@@ -17,6 +17,7 @@ logger = get_logger(__name__)
 _trading_executor = None
 _pending_order_worker = None
 _execution_stream_supervisor = None
+_watchlist_quote_collector = None
 
 
 def get_trading_executor():
@@ -239,6 +240,13 @@ def _start_trading_support_services(*, lease_guard=None) -> None:
         raise RuntimeError("Pending order worker failed to start")
     start_execution_stream_supervisor()
     start_grid_fill_poller()
+    global _watchlist_quote_collector
+    from app.services.market.quote_collector import WatchlistQuoteCollector
+
+    if _watchlist_quote_collector is None:
+        _watchlist_quote_collector = WatchlistQuoteCollector(lease_guard=lease_guard)
+    _watchlist_quote_collector.lease_guard = lease_guard
+    _watchlist_quote_collector.start()
 
 
 def stop_trading_support_services() -> None:
@@ -246,6 +254,8 @@ def stop_trading_support_services() -> None:
     from app.services.grid.poller import get_grid_fill_poller
 
     get_grid_fill_poller().stop()
+    if _watchlist_quote_collector is not None:
+        _watchlist_quote_collector.stop()
     if _pending_order_worker is not None:
         _pending_order_worker.stop()
     if _execution_stream_supervisor is not None:

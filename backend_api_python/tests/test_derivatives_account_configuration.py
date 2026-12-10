@@ -16,6 +16,26 @@ from app.services.live_trading.bitget import BitgetMixClient
 from app.services.live_trading.bitget_classic import BitgetClassicMixClient
 
 
+@pytest.mark.parametrize("configured,reduce_only,expected", [(True, False, 0), (False, True, 0), (False, False, 1)])
+@pytest.mark.parametrize("kind", ["market", "limit"])
+def test_preconfigured_order_does_not_repeat_leverage_setup(configured, reduce_only, expected, kind):
+    from app.services.live_trading.adapters import LiveOrderPhaseAdapter
+    from app.services.live_trading.contracts import OrderIntent
+
+    client = OkxClient.__new__(OkxClient)
+    changes, submits = [], []
+    client.set_leverage = lambda **kw: changes.append(kw)
+    client.place_market_order = lambda **kw: submits.append(kw)
+    client.place_limit_order = lambda **kw: submits.append(kw)
+    adapter = LiveOrderPhaseAdapter(client=client, exchange_id="okx", payload={}, exchange_config={},
+                                    account_configured=configured)
+    intent = OrderIntent(symbol="BTC/USDT", side="buy", quantity=1, price=100,
+                         market_type="swap", leverage=5, reduce_only=reduce_only, pos_side="long")
+    getattr(adapter, f"place_{kind}_order")(intent)
+    assert len(changes) == expected
+    assert len(submits) == 1
+
+
 @pytest.mark.parametrize("client_type", [BitgetMixClient, BitgetClassicMixClient])
 def test_bitget_reapplies_leverage_when_returning_to_previous_setting(client_type):
     client = client_type.__new__(client_type)
@@ -51,6 +71,21 @@ def test_okx_rechecks_actual_leverage_after_previous_success():
     actual["leverage"] = 20
     assert client.set_leverage(inst_id="BTC-USDT-SWAP", lever=5, pos_side="net")
     assert applied == [5, 10, 5, 5]
+
+
+def test_okx_reads_current_leverage_without_an_extra_position_roundtrip():
+    from unittest.mock import Mock
+    client = OkxClient.__new__(OkxClient)
+    client.get_leverage_info = Mock(return_value={"data": [
+        {"instId": "BTC-USDT-SWAP", "lever": "5", "posSide": "long"},
+        {"instId": "BTC-USDT-SWAP", "lever": "3", "posSide": "short"},
+    ]})
+    client._read_effective_leverage = Mock(return_value=2)
+    assert client._read_configured_leverage(inst_id="BTC-USDT-SWAP", pos_side="short") == 3
+    client._read_effective_leverage.assert_not_called()
+    client.get_leverage_info.side_effect = RuntimeError("unavailable")
+    assert client._read_configured_leverage(inst_id="BTC-USDT-SWAP", pos_side="short") == 2
+    client._read_effective_leverage.assert_called_once()
 
 
 def test_okx_spot_account_mode_is_rejected_before_leverage_change():
