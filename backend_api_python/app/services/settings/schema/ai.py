@@ -59,6 +59,35 @@ SCHEMA = {
                 'description': 'settings.desc.JEV_MIN_CONFIDENCE'
             },
             {
+                'key': 'AI_DECISION_PROVIDER',
+                'label': 'AI Decision Provider',
+                'type': 'select',
+                'default': 'jev',
+                'options': [
+                    {'value': 'jev', 'label': 'TypeSafe Jev'},
+                    {'value': 'drex', 'label': 'Nace Drex'},
+                ],
+                'description': 'System One model the AI decision filter calls before the LLM fallback'
+            },
+            {
+                'key': 'NACE_API_KEY',
+                'label': 'Nace API Key',
+                'type': 'password',
+                'required': False,
+                'link': 'https://console.nace.ai/',
+                'link_text': 'settings.link.getApiKey',
+                'description': 'Drex API key, used when AI Decision Provider is Nace Drex'
+            },
+            {
+                'key': 'NACE_DEFAULT_DECISION_MODEL',
+                'label': 'Drex Model',
+                'type': 'text',
+                'default': 'drex-max-finance',
+                'link': 'https://console.nace.ai/docs/drex/reference/models',
+                'link_text': 'settings.link.viewModels',
+                'description': 'Drex model name, e.g. drex-max-finance'
+            },
+            {
                 'key': 'LLM_PROVIDER',
                 'label': 'LLM Provider',
                 'type': 'select',
