@@ -38,3 +38,17 @@ Known exploitable dependency vulnerabilities of medium or higher severity must
 be resolved before a normal release. An exception requires a documented risk
 assessment, a compensating control, and a time-bounded remediation owner.
 
+## Research JSON dependency migration (2026-12-11)
+
+The research graph's SDK and tracing dependencies previously required
+`orjson==3.13.0`. Following the [upstream security disclosure](https://blog.trailofbits.com/2026/12/10/unpatched-critical-vulnerabilities-in-orjson/),
+the production lock uses `langgraph-sdk==0.4.16` and `langsmith==0.16.12`, which
+depend on the patched `meteorjson==3.13.0` fork. The original `orjson` package is
+removed; no import shim or audit exemption is used. Existing graph and
+conversation tests, dependency resolution, and the locked dependency audit
+must pass before release.
+
+The fork's stated security maintenance window ends on May 31, 2027. Maintainers
+must reassess upstream SDK dependencies before that date and migrate to a
+supported implementation if the fork's maintenance is not extended.
+

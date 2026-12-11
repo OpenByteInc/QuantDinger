@@ -79,3 +79,6 @@ opencc-python-reimplemented==0.1.7
 tigeropen==3.7.2
 # Bounded research graph orchestration; providers still use the existing LLM service.
 langgraph==1.2.25
+# These compatible releases replace vulnerable orjson with patched meteorjson.
+langgraph-sdk>=0.4.16,<0.5
+langsmith>=0.16.12,<0.17
