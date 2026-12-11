@@ -9,6 +9,7 @@ import uuid
 
 from app.config.redis_urls import cache_key, cache_redis_url
 from app.services.market_context import default_crypto_exchange_id
+from app.services.market_data_service import market_data
 
 # Leave HTTP threads available for commands and account reads. Excess viewers
 # receive one snapshot per request instead of holding another request thread.
@@ -52,6 +53,8 @@ class QuoteSnapshotStore:
 
     def key(self, row):
         identity = [row.get("asset_id"), row.get("market"), row.get("symbol"), default_crypto_exchange_id()]
+        if market_data.namespace:
+            identity.append(market_data.namespace)
         return hashlib.sha256(json.dumps(identity).encode()).hexdigest()[:32]
 
     def touch(self, rows):

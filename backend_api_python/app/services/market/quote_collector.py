@@ -6,6 +6,7 @@ import threading
 import time
 
 from app.services.market.assets import resolve_research_instrument
+from app.services.market_data_service import market_data
 from app.services.market.quotes import get_single_price
 from app.services.market.quote_stream import QuoteSnapshotStore
 from app.services.market.watchlist_ticker import WatchlistTickerFeed
@@ -19,8 +20,8 @@ def load_quote(row):
         preferred_exchange_id=row["preferred_exchange_id"], preferred_market_type="spot")
     quote = get_single_price(row["market"], row["symbol"], product.get("exchange_id", ""),
                             product.get("market_type", ""), product.get("instrument_id", ""))
-    quote.update(asset_id=row["asset_id"], exchange_id="", market_type="",
-                 received_at_ms=int(time.time() * 1000))
+    quote.update(asset_id=row["asset_id"], exchange_id="", market_type="")
+    quote.setdefault("received_at_ms", int(time.time() * 1000))
     return product, quote
 
 
@@ -111,6 +112,12 @@ class WatchlistQuoteCollector:
                     pending_counts[pool_key] += 1
             quote = self._quotes.get(key)
             if quote and self._written.get(key) != quote:
+                if streamed and quote.get("source") == "public_websocket":
+                    product = self._products[key]
+                    market_data.publish_stream(
+                        row["market"], product.get("exchange_id"), product.get("market_type"),
+                        product.get("symbol") or row["symbol"], product.get("instrument_id"), quote,
+                    )
                 self.store.write(key, quote)
                 self._written[key] = dict(quote)
 
@@ -120,6 +127,8 @@ class WatchlistQuoteCollector:
             if key not in active or active[key]["market"] != "Crypto":
                 continue
             exchange, market = product.get("exchange_id"), product.get("market_type")
+            if market_data.prefix("Crypto", exchange, market):
+                continue
             if exchange not in {"binance", "okx"} or market not in {"spot", "swap"}:
                 continue
             api_family = product.get("api_family") or market

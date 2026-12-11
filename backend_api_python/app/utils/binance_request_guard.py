@@ -102,14 +102,7 @@ class BinanceRequestGuard(SharedRequestBudget):
             limit = max(1, int(os.getenv("BINANCE_REST_READS_PER_SECOND", "5")))
         except ValueError:
             limit = 5
-        deadline = time.monotonic() + 2
-        while True:
-            delay, cooldown = self._reserve(scope, lane, limit)
-            if delay <= 0:
-                return
-            if cooldown or time.monotonic() + delay > deadline:
-                raise BinanceRateLimitError(delay)
-            time.sleep(min(delay, 0.1))
+        self.admit(scope, lane, limit)
 
     def observe(self, url, status, headers, text=""):
         scope = _scope(url)

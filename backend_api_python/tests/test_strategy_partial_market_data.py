@@ -73,6 +73,25 @@ def load(state):
     )
 
 
+def test_live_priority_crosses_frame_pool_without_promoting_backtests(market_data):
+    from app.utils.request_priority import Priority, current_priority
+
+    seen = []
+    fetch = market_data.fetch.side_effect
+
+    def record(*args, **kwargs):
+        seen.append(current_priority())
+        return fetch(*args, **kwargs)
+
+    market_data.fetch.side_effect = record
+    load(market_data)
+    assert seen == [Priority.LIVE_DATA] * 2
+    market_data.service.fetch_frequency_frames(
+        market_data.members, ("1d",), {"1d": market_data.now - timedelta(days=10)}, market_data.now,
+    )
+    assert seen[2:] == [Priority.NORMAL] * 2
+
+
 @pytest.mark.parametrize("frequency", ["1d", "1h"])
 @pytest.mark.parametrize("detail,seconds", [
     ("OKX rate limit: endpoint cooldown; retry after 37s", 37),

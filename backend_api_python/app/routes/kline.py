@@ -15,6 +15,7 @@ from app.utils.logger import get_logger
 from app.services.market.watchlist import validate_watchlist_pair
 from app.services.market_context import MarketContext, SUPPORTED_CRYPTO_EXCHANGE_IDS
 from app.utils.request_guard import RequestGuardError, cache_key, guarded_cached
+from app.services.market_data_service import market_data
 
 logger = get_logger(__name__)
 
@@ -122,7 +123,8 @@ def get_kline():
         policy = _guard_policy(timeframe, limit, before_time)
         klines = guarded_cached(
             cache_key(
-                "indicator_kline_history_v2", market, symbol, timeframe, limit, before_time or "",
+                market_data.prefix(market, exchange_id, market_type) + "indicator_kline_history_v2",
+                market, symbol, timeframe, limit, before_time or "",
                 exchange_id or "", market_type or "", instrument_id,
             ),
             lambda: kline_service.get_kline(
@@ -164,6 +166,7 @@ def get_kline():
             'meta': {
                 'market_context': context.as_dict(),
                 'bar_count': len(klines),
+                'server_feed': bool(market_data.prefix(market, exchange_id, market_type)),
             },
         })
         

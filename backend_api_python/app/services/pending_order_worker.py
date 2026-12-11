@@ -22,9 +22,7 @@ from app.services.signal_notifier import SignalNotifier
 from app.services.instrument_rules import get_instrument_rules_provider
 from app.services.exchange_execution import load_strategy_configs, resolve_exchange_config, safe_exchange_config_for_log
 from app.services.live_trading.factory import create_client
-from app.services.live_trading.records import (
-    ensure_position_ledger_schema,
-)
+from app.services.live_trading.records import ensure_position_ledger_schema
 from app.services.live_trading.account_configuration import (
     requires_derivatives_account_configuration,
     resolve_derivatives_margin_mode,
@@ -107,14 +105,13 @@ from app.services.live_trading.execution_lock import serialized_live_dispatch
 from app.utils.db import get_db_connection
 from app.services.pending_order_loops import PendingOrderLoops
 from app.utils.logger import get_logger
+from app.utils.request_priority import request_priority
+from app.services.trade_service import trade_service
 from app.utils.strategy_runtime_logs import append_strategy_log
 from app.services.strategy_lifecycle import auto_stop_live_strategy, is_fatal_exchange_error, record_pending_order_outcome
 
-# Lazy import IBKR to avoid ImportError if ib_insync not installed
+# Load optional broker SDKs only when the corresponding client is requested.
 IBKRClient = None
-
-
-# Lazy import Alpaca to avoid ImportError if alpaca-py not installed
 AlpacaClient = None
 
 logger = get_logger(__name__)
@@ -280,6 +277,7 @@ class PendingOrderWorker(
                     exc,
                 )
 
+    @request_priority()
     def _sync_one_quick_trade_order(self, row: Dict[str, Any]) -> None:
         from app.services.quick_trade.credentials import build_exchange_config, create_exchange_client
         from app.services.quick_trade.orders import (
@@ -442,6 +440,7 @@ class PendingOrderWorker(
                     e,
                 )
 
+    @request_priority()
     def _sync_one_alpaca_sent_order(self, row: Dict[str, Any]) -> None:
         order_id = int(row.get("id") or 0)
         if order_id <= 0:
@@ -804,6 +803,7 @@ class PendingOrderWorker(
             cur.close()
         return row if isinstance(row, dict) else None
 
+    @request_priority()
     def _sync_one_live_sent_order(self, row: Dict[str, Any]) -> None:
         order_id = int(row.get("id") or 0)
         claimed = self._claim_live_sent_order(order_id)
@@ -1317,6 +1317,7 @@ class PendingOrderWorker(
         return claim_pending_order(order_id)
 
     @_serialized_live_dispatch
+    @trade_service.command()
     def _dispatch_one(self, order_row: Dict[str, Any]) -> None:
         from app.services.strategy_runtime.cancellations import intercept_cancelled_dispatch
         order_id = int(order_row["id"])

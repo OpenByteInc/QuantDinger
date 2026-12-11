@@ -27,18 +27,44 @@ from cryptography.hazmat.primitives.asymmetric import ed25519, padding, rsa
 from .base import BrokerApiError, BrokerOrderResult, _HttpClient
 from .symbols import equity_symbol
 from app.utils.broker_order_validation import order_number
+from app.utils.request_priority import Priority, current_priority, request_priority
+
 
 class _RequestPacer:
     def __init__(self) -> None:
-        self._lock = threading.Lock()
+        self._turn = threading.Condition()
+        self._waiting = []
+        self._sleeping = False
         self._next_request = 0.0
 
     def wait(self) -> None:
-        with self._lock:
-            delay = self._next_request - time.monotonic()
-            if delay > 0:
-                time.sleep(delay)
-            self._next_request = time.monotonic() + 1.05
+        # Age regular reads into the queue after four slots. The sleeper only
+        # paces the gateway, it does not own the next slot until it wakes up.
+        with self._turn:
+            critical = current_priority() == Priority.CRITICAL
+            ticket = (time.monotonic() + (0 if critical else 4.2), object())
+            self._waiting.append(ticket)
+            try:
+                while True:
+                    if self._sleeping or min(self._waiting, key=lambda item: item[0]) is not ticket:
+                        self._turn.wait()
+                        continue
+                    delay = self._next_request - time.monotonic()
+                    if delay <= 0:
+                        self._next_request = time.monotonic() + 1.05
+                        return
+                    self._sleeping = True
+                    self._turn.release()
+                    try:
+                        time.sleep(delay)
+                    finally:
+                        self._turn.acquire()
+                        self._sleeping = False
+                        self._turn.notify_all()
+                    self._next_request = 0
+            finally:
+                self._waiting.remove(ticket)
+                self._turn.notify_all()
 
 
 _request_pacers_lock = threading.Lock()
@@ -250,6 +276,7 @@ class ForthrightClient(_HttpClient):
     def _query(self, method: str, **payload):
         return self._post(f"{self._prefix}/{method}", {"trade_account": self.account_id, **payload})
 
+    @request_priority()
     def _trade(self, method, **payload):
         if self.authorization_guard is not None:
             self.authorization_guard()

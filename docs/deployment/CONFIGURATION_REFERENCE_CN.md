@@ -32,6 +32,10 @@ QuantDinger 同时提供设置中心和根目录 `.env`。普通业务配置优�
 | Operations | System runtime | Worker 与运行时参数 |
 | Organization | Billing、Brand、Contact、Social、Legal | SaaS 与品牌运营配置 |
 
+## 行情适配器
+
+`QD_MARKET_DATA_ROUTES` 为可选的非敏感 JSON 数组，默认留空并沿用现有行情。配置会改变当前部署中匹配的图表和策略输入。启用前核对数据分发授权，修改后重建所有使用行情的服务容器。详见[适配器接入和回退](../architecture/CORE_SERVICES_CN.md)。
+
 ## 必须备份且不得随意重置
 
 | 变量 | 风险 |

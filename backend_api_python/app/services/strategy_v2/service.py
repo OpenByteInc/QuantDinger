@@ -30,6 +30,7 @@ from app.services.market.instrument_products import PRODUCT_CRYPTO
 from app.services.market.product_catalog import get_catalog_product
 from app.services.universe import UniverseService, get_universe_service
 from app.utils.logger import get_logger
+from app.utils.request_priority import current_priority, request_priority
 
 from .contract import StrategyV2ContractError, inspect_strategy_v2
 from .factor_benchmark import FactorBenchmarkEngine
@@ -1143,6 +1144,7 @@ class StrategyV2BacktestService:
         }
         skipped: list[dict[str, Any]] = []
 
+        @request_priority(current_priority())
         def fetch(member: dict[str, Any], frequency: str):
             frame = self.backtest_frame_fetcher(
                 member["market"],

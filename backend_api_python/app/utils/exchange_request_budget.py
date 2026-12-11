@@ -2,10 +2,22 @@
 
 from __future__ import annotations
 
+import logging
 import math
 import os
 import threading
 import time
+
+from app.utils.request_priority import Priority, current_priority
+
+logger = logging.getLogger(__name__)
+
+# Hold the last and penultimate slots briefly, then lend unused capacity back.
+_SLOT_HOLDS_MS = {
+    Priority.NORMAL: (800, 350),
+    Priority.LIVE_DATA: (600, 0),
+    Priority.CRITICAL: (0, 0),
+}
 
 
 class ExchangeRateLimitError(RuntimeError):
@@ -20,10 +32,22 @@ if ban > 0 then return {ban, 1} end
 if ARGV[1] == 'write' then return {0, 0} end
 local pressure = redis.call('PTTL', KEYS[2])
 if pressure > 0 then return {pressure, 1} end
+if KEYS[4] and tonumber(redis.call('GET', KEYS[4]) or '0') >= tonumber(ARGV[5]) then
+  return {math.max(1, redis.call('PTTL', KEYS[4])), 0}
+end
 local count = tonumber(redis.call('GET', KEYS[3]) or '0')
-if count >= tonumber(ARGV[2]) then return {redis.call('PTTL', KEYS[3]), 0} end
+local left = tonumber(ARGV[2]) - count
+if left <= 2 and count > 0 then
+  local ttl = math.max(1, redis.call('PTTL', KEYS[3]))
+  if left <= 0 then return {ttl, 0} end
+  local hold = tonumber(ARGV[2 + left])
+  if ttl > 1000 - hold then return {ttl - (1000 - hold), 0} end
+end
 redis.call('INCR', KEYS[3])
 if count == 0 then redis.call('PEXPIRE', KEYS[3], 1000) end
+if KEYS[4] and redis.call('INCR', KEYS[4]) == 1 then
+  redis.call('PEXPIRE', KEYS[4], 1000)
+end
 return {0, 0}
 """
 _EXTEND = """
@@ -92,7 +116,32 @@ class SharedRequestBudget:
         namespace = os.getenv(f"{self.env_prefix}_REST_NAMESPACE", f"quantdinger:{self.env_prefix.lower()}:rest:v1").strip()
         return f"{namespace}:{{{scope}}}:{suffix}"
 
-    def _reserve(self, scope, lane, limit):
+    def admit(self, scope, lane, limit, *, cooldown_scopes=(), sublimit=None):
+        """Wait only for local capacity. Never replay HTTP or wait out a venue ban."""
+        priority = current_priority()
+        started = time.monotonic()
+        deadline = started + (6.0 if priority == Priority.LIVE_DATA else 2.0)
+        while True:
+            for key in cooldown_scopes:
+                if key:
+                    delay, _ = self._reserve(key, "write", limit)
+                    if delay:
+                        raise self._limit(delay, "active endpoint cooldown")
+            delay, cooldown = self._reserve(scope, lane, limit, priority=priority, sublimit=sublimit)
+            if delay <= 0:
+                return
+            if cooldown:
+                raise self._limit(delay, "active venue cooldown")
+            now = time.monotonic()
+            if now + delay > deadline:
+                logger.warning(
+                    "Local REST queue full: venue=%s lane=%s priority=%s limit=%s waited_ms=%s",
+                    self.exchange, lane, priority.name, limit, round((now - started) * 1000),
+                )
+                raise self._limit(delay, "local read budget")
+            time.sleep(delay)
+
+    def _reserve(self, scope, lane, limit, *, priority=Priority.CRITICAL, sublimit=None):
         now = time.monotonic()
         with self._lock:
             remaining = self._deadlines.get((scope, "ban"), 0) - now
@@ -100,21 +149,40 @@ class SharedRequestBudget:
                 remaining = max(remaining, self._deadlines.get((scope, "pressure"), 0) - now)
             if remaining > 0:
                 return remaining, True
-        result = self._eval(_RESERVE, [self._key(scope, name) for name in (
-            "ban", "pressure", lane,
-        )], [lane, limit])
+        # Keep local and Redis admission identical, including one-slot windows.
+        last_ms, second_ms = _SLOT_HOLDS_MS[priority]
+        keys = [self._key(scope, name) for name in ("ban", "pressure", lane)]
+        args = [lane, limit, last_ms, second_ms]
+        if sublimit:
+            keys.append(self._key(scope, sublimit[0]))
+            args.append(sublimit[1])
+        result = self._eval(_RESERVE, keys, args)
         if result is not None:
             return max(0, int(result[0])) / 1000.0, bool(result[1])
         if lane == "write":
             return 0.0, False
         with self._lock:
-            start, count = self._windows.get((scope, lane), (now, 0))
-            if now - start >= 1:
-                start, count = now, 0
+            now = time.monotonic()
+            if sublimit:
+                sub_start, sub_count = self._window(scope, sublimit[0], now)
+                if sub_count >= sublimit[1]:
+                    return sub_start + 1 - now, False
+            start, count = self._window(scope, lane, now)
             if count >= limit:
-                return max(0, start + 1 - now), False
+                return start + 1 - now, False
+            if count and limit - count <= 2:
+                hold = last_ms if limit - count == 1 else second_ms
+                delay = start + hold / 1000.0 - now
+                if delay > 0:
+                    return delay, False
             self._windows[(scope, lane)] = (start, count + 1)
+            if sublimit:
+                self._windows[(scope, sublimit[0])] = (sub_start, sub_count + 1)
         return 0.0, False
+
+    def _window(self, scope, lane, now):
+        start, count = self._windows.get((scope, lane), (now, 0))
+        return (now, 0) if now >= start + 1 else (start, count)
 
     def _extend(self, scope, kind, seconds):
         seconds = max(0.001, seconds)

@@ -71,7 +71,9 @@ from app.services.strategy_v2.sandbox import (
     StrategySandboxTerminatedError,
 )
 from app.utils.db import get_db_connection
+from app.utils.exchange_request_budget import ExchangeRateLimitError
 from app.utils.logger import get_logger
+from app.utils.request_priority import Priority, request_priority
 from app.utils.numeric_precision import format_decimal
 from app.utils.strategy_runtime_logs import append_strategy_log, format_market_data_log
 
@@ -294,6 +296,7 @@ class TradingExecutor:
         repository.replace_bar_streams(strategy_id, stream_keys)
         return repository
 
+    @request_priority()
     def _preflight_live_strategy(self, strategy_id: int) -> None:
         strategy = self._load_strategy(int(strategy_id))
         if not strategy:
@@ -3313,6 +3316,7 @@ class TradingExecutor:
         return positions_by_symbol(self, strategy_id, candidates, strategy or self._load_strategy(strategy_id))
 
     @staticmethod
+    @request_priority(Priority.LIVE_DATA)
     def _live_prices(candidates: list[dict[str, Any]], *, equity_quotes=None) -> dict[str, float]:
         prices: dict[str, float] = {}
         groups: dict[tuple[str, str, str], list[dict[str, Any]]] = {}
@@ -3338,7 +3342,7 @@ class TradingExecutor:
                     if equity_quotes is not None and market in {"USStock", "HKStock", "CNStock", "AStock"}:
                         equity_quotes[str(member.get("key") or "")] = dict(ticker)
                     price = float(ticker.get("last") or ticker.get("close") or 0)
-                    if price > 0:
+                    if price > 0 and math.isfinite(price):
                         prices[str(member.get("key") or "")] = price
             except Exception as exc:
                 logger.warning(
@@ -3351,6 +3355,7 @@ class TradingExecutor:
         return prices
 
     @classmethod
+    @request_priority()
     def _execution_account_prices(
         cls,
         candidates: list[dict[str, Any]],
@@ -3360,25 +3365,17 @@ class TradingExecutor:
         equity_quotes=None,
     ) -> dict[str, float]:
         exchange_id = str(exchange_config.get("exchange_id") or "").strip().lower()
-        mark_first = [
-            member for member in candidates
-            if exchange_id == "binance" and member.get("market") == "Crypto"
-            and str(member.get("market_type") or "swap").strip().lower() == "swap"
-        ]
-        standard_candidates = [
-            member
-            for member in candidates
-            if str(
-                member.get("api_family") or member.get("market_type") or "spot"
-            ).strip().lower() in {"spot", "swap"} and member not in mark_first
-        ]
         quote_options = {"equity_quotes": equity_quotes} if equity_quotes is not None else {}
-        prices = cls._live_prices(standard_candidates, **quote_options) if standard_candidates else {}
+        prices: dict[str, float] = {}
+        missing = []
         from app.services.live_trading.factory import create_client
-        from app.services.live_trading.symbols import to_okx_spot_inst_id, to_okx_swap_inst_id
+        from app.services.market_data_service import market_data
 
         for member in candidates:
             if str(member.get("market") or "") != "Crypto":
+                family = str(member.get("api_family") or member.get("market_type") or "spot").strip().lower()
+                if family in {"spot", "swap"}:
+                    missing.append(member)
                 continue
             symbol = str(member.get("symbol") or "")
             market_type = str(member.get("market_type") or "swap").strip().lower()
@@ -3397,32 +3394,12 @@ class TradingExecutor:
                         client_config["instrument_product_meta"] = dict(product_meta)
                     client = create_client(client_config, market_type=market_type)
                     client_holder[client_key] = client
-                price = 0.0
-                if hasattr(client, "get_mark_price"):
-                    price = float(client.get_mark_price(symbol=symbol) or 0.0)
-                elif hasattr(client, "get_ticker"):
-                    if exchange_id == "okx":
-                        inst_id = (
-                            to_okx_spot_inst_id(symbol)
-                            if market_type == "spot"
-                            else to_okx_swap_inst_id(symbol)
-                        )
-                        ticker = client.get_ticker(inst_id=inst_id)
-                    else:
-                        ticker = client.get_ticker(symbol=symbol)
-                    if isinstance(ticker, dict):
-                        price = float(
-                            ticker.get("last")
-                            or ticker.get("lastPrice")
-                            or ticker.get("lastPr")
-                            or ticker.get("lastPx")
-                            or ticker.get("markPrice")
-                            or ticker.get("price")
-                            or ticker.get("close")
-                            or 0.0
-                        )
-                if price > 0:
+                price = market_data.execution_price(
+                    client, symbol, market_type, venue=exchange_id, prefer_mark=True,
+                )
+                if price > 0 and math.isfinite(price):
                     prices[str(member.get("key") or "")] = price
+                    continue
             except Exception as exc:
                 logger.warning(
                     "Execution-account price fetch failed for %s/%s/%s: %s",
@@ -3431,7 +3408,12 @@ class TradingExecutor:
                     instrument_id or symbol,
                     exc,
                 )
-        missing = [member for member in mark_first if str(member.get("key") or "") not in prices]
+                if isinstance(exc, ExchangeRateLimitError):
+                    continue
+            # Do not prefetch a second ticker that would be overwritten by the
+            # account price, or substitute generic quotes for special products.
+            if api_family in {"spot", "swap"} and not market_data.prefix("Crypto", exchange_id, market_type):
+                missing.append(member)
         if missing:
             prices.update(cls._live_prices(missing, **quote_options))
         return prices

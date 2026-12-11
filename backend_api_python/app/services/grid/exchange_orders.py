@@ -19,6 +19,7 @@ from app.services.live_trading.okx import OkxClient
 from app.services.live_trading.symbols import to_okx_spot_inst_id, to_okx_swap_inst_id
 from app.services.pending_orders.order_retry import submit_with_safe_retry
 from app.utils.logger import get_logger
+from app.utils.request_priority import request_priority
 
 logger = get_logger(__name__)
 
@@ -453,6 +454,7 @@ def _place_grid_limit_order_once(
     raise LiveTradingError(f"Unsupported client for grid limit: {type(client)}")
 
 
+@request_priority()
 def place_grid_limit_order(
     client: BaseRestClient,
     *,
@@ -490,6 +492,7 @@ def place_grid_limit_order(
     )
 
 
+@request_priority()
 def wait_grid_market_fill(
     client: BaseRestClient,
     *,
@@ -602,6 +605,7 @@ def wait_grid_market_fill(
     return 0.0, 0.0
 
 
+@request_priority()
 def execute_grid_market_order(
     client: BaseRestClient,
     *,
@@ -714,6 +718,7 @@ def execute_grid_market_order(
     )
 
 
+@request_priority()
 def cancel_grid_order(
     client: BaseRestClient,
     *,
@@ -960,6 +965,7 @@ def _fetch_grid_client_order(
     return {}
 
 
+@request_priority()
 def query_grid_order_fill(
     client: BaseRestClient,
     *,

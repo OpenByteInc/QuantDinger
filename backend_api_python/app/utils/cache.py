@@ -21,6 +21,13 @@ class MemoryCache:
     def __init__(self):
         self._cache = {}
         self._lock = threading.Lock()
+        self._sweep_at = 0.0
+
+    def _expire(self):
+        now = time.time()
+        if len(self._cache) >= 512 and now >= self._sweep_at:
+            self._sweep_at = now + 30
+            self._cache = {k: row for k, row in self._cache.items() if row[1] > now}
     
     def get(self, key: str) -> Optional[str]:
         with self._lock:
@@ -34,9 +41,18 @@ class MemoryCache:
     
     def setex(self, key: str, ttl: int, value: str):
         with self._lock:
+            self._expire()
             expiry = time.time() + ttl
             self._cache[key] = (value, expiry)
     
+    def set_newer_tick(self, key: str, ttl: int, value: str, event: int):
+        with self._lock:
+            self._expire()
+            previous, expiry = self._cache.get(key, (None, 0))
+            if previous and expiry > time.time() and json.loads(previous)["event_at_ms"] >= event:
+                return
+            self._cache[key] = (value, time.time() + ttl)
+
     def delete(self, key: str):
         with self._lock:
             if key in self._cache:
@@ -111,6 +127,22 @@ class CacheManager:
         except Exception as e:
             logger.error(f"Cache write failed: {e}")
     
+    def set_newer_tick(self, key: str, value: dict, ttl: int):
+        """Compare provider event times atomically, including across worker processes."""
+        try:
+            event = int(value["event_at_ms"])
+            payload = json.dumps({**value, "event_at_ms": event}, allow_nan=False)
+            if self._use_redis:
+                self._client.eval("""
+                    local old = redis.call('GET', KEYS[1])
+                    if old and tonumber(cjson.decode(old).event_at_ms) >= tonumber(ARGV[1]) then return 0 end
+                    return redis.call('SETEX', KEYS[1], ARGV[2], ARGV[3])
+                """, 1, cache_key(key), event, ttl, payload)
+            else:
+                self._client.set_newer_tick(cache_key(key), ttl, payload, event)
+        except Exception:
+            logger.debug("Public tick cache write failed", exc_info=True)
+
     def delete(self, key: str):
         """删除缓存"""
         try:

@@ -69,6 +69,7 @@ class RequestScope:
     lane: str
     limit: int
     order_budget: str = ""
+    sublimit: tuple[str, int] | None = None
 
 
 class ExchangeRequestGuard:
@@ -111,15 +112,16 @@ class ExchangeRequestGuard:
             limit = max(1, int(os.getenv(f"{venue.upper()}_REST_READS_PER_SECOND", "5")))
         except ValueError:
             limit = 5
-        if venue == "okx" and parts.path == "/api/v5/account/config":
-            limit = min(limit, 2)
+        sublimit = None
+        if venue == "okx" and read and parts.path == "/api/v5/account/config":
+            sublimit = ("account:config", 2)
         order_budget = ""
         if venue == "okx" and method == "POST" and parts.path in {
             "/api/v5/trade/order", "/api/v5/trade/batch-orders",
             "/api/v5/trade/amend-order", "/api/v5/trade/amend-batch-orders",
         }:
             order_budget = f"{ip}:{owner}:new-amend-orders"
-        return RequestScope(venue, ip, endpoint, lane, limit, order_budget)
+        return RequestScope(venue, ip, endpoint, lane, limit, order_budget, sublimit)
 
     def before_request(self, url, method="GET", *, headers=None, params=None):
         scope = self.scope(url, method, headers=headers, params=params)
@@ -128,23 +130,11 @@ class ExchangeRequestGuard:
         if is_manual_exchange_request():
             return scope
         budget = self.budgets[scope.venue]
-        deadline = time.monotonic() + 2
-        while True:
-            # Cooldowns are checked separately so writes never spend a read budget.
-            for key in (scope.ip, scope.endpoint, scope.order_budget):
-                if not key:
-                    continue
-                delay, _ = budget._reserve(key, "write", scope.limit)
-                if delay:
-                    raise budget._limit(delay)
-            if scope.lane == "write":
-                return scope
-            delay, _ = budget._reserve(scope.ip, scope.lane, scope.limit)
-            if delay <= 0:
-                return scope
-            if time.monotonic() + delay > deadline:
-                raise budget._limit(delay)
-            time.sleep(min(delay, 0.1))
+        budget.admit(
+            scope.ip, scope.lane, scope.limit,
+            cooldown_scopes=(scope.endpoint, scope.order_budget), sublimit=scope.sublimit,
+        )
+        return scope
 
     def observe(self, scope, status, headers, text="", payload=None):
         if scope is None:

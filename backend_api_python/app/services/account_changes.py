@@ -51,7 +51,8 @@ class AccountChangeStore:
 def publish_account_change(user_id, credential_id):
     """Call after durable commit; losing a hint must never fail execution."""
     try:
-        AccountChangeStore().publish(user_id, credential_id)
+        from app.services.account_service import account_service
+        account_service.invalidate(user_id, credential_id)
     except Exception:
         pass
 

@@ -14,6 +14,7 @@ from app.services.market.assets import AssetResolutionError, resolve_research_in
 from app.utils.cache import CacheManager
 from app.utils.logger import get_logger
 from app.utils.request_guard import RequestGuardError, cache_key, guarded_cached
+from app.services.market_data_service import market_data, timestamp_ms
 
 logger = get_logger(__name__)
 
@@ -23,7 +24,7 @@ _market_cache = CacheManager()
 QUOTE_CACHE_TTL_SEC = int(os.getenv("WATCHLIST_QUOTE_CACHE_TTL_SEC", "5"))
 QUOTE_STALE_TTL_SEC = int(os.getenv("WATCHLIST_QUOTE_STALE_TTL_SEC", "600"))
 QUOTE_FETCH_TIMEOUT_SEC = float(os.getenv("WATCHLIST_QUOTE_FETCH_TIMEOUT_SEC", "8"))
-QUOTE_CACHE_VERSION = os.getenv("WATCHLIST_QUOTE_CACHE_VERSION", "v2").strip() or "v2"
+QUOTE_CACHE_VERSION = os.getenv("WATCHLIST_QUOTE_CACHE_VERSION", "v3").strip() or "v3"
 CRYPTO_SWAP_FIRST_BASES = frozenset(
     value.strip().upper()
     for value in os.getenv("WATCHLIST_CRYPTO_SWAP_FIRST_BASES", "XAU,XAG").split(",")
@@ -64,7 +65,8 @@ def quote_cache_key(
     stale: bool = False,
 ) -> str:
     prefix = "watchlist_quote_stale" if stale else "watchlist_quote"
-    return f"{prefix}:{QUOTE_CACHE_VERSION}:{market}:{exchange_id}:{market_type}:{instrument_id}:{symbol}".upper()
+    provider = market_data.prefix(market, exchange_id, market_type)
+    return provider + f"{prefix}:{QUOTE_CACHE_VERSION}:{market}:{exchange_id}:{market_type}:{instrument_id}:{symbol}".upper()
 
 
 def empty_price(
@@ -112,8 +114,13 @@ def normalize_price_payload(
     }
     if cached:
         out["cached"] = True
-    if stale:
+    if stale or price_data.get("stale"):
         out["stale"] = True
+    event = timestamp_ms(price_data.get("event_at_ms") or price_data.get("timestamp"))
+    if event:
+        out["event_at_ms"] = event
+    if price_data.get("received_at_ms"):
+        out["received_at_ms"] = price_data["received_at_ms"]
     if price_data.get("source"):
         out["source"] = price_data.get("source")
     if source_exchange_id:
@@ -135,6 +142,9 @@ def _source_candidates(
 ) -> list[tuple[str, str]]:
     primary = _quote_source_context(market, exchange_id, market_type)
     candidates = [primary]
+    # Only unqualified research symbols may fall back from spot to a contract.
+    if market_type or market_data.prefix(market, *primary) or market_data.prefix(market, primary[0], "swap"):
+        return candidates
     if str(market or "").strip() == "Crypto" and primary[1] == "spot":
         base = str(symbol or "").strip().upper().split("/", 1)[0]
         if base in CRYPTO_SWAP_FIRST_BASES:
@@ -185,8 +195,6 @@ def _store_price(
     symbol: str,
     price_data: dict,
     *,
-    cache_exchange_id: str,
-    cache_market_type: str,
     instrument_id: str = "",
     source_exchange_id: str,
     source_market_type: str,
@@ -200,8 +208,8 @@ def _store_price(
         quote_cache_key(
             market,
             symbol,
-            exchange_id=cache_exchange_id,
-            market_type=cache_market_type,
+            exchange_id=source_exchange_id,
+            market_type=source_market_type,
             instrument_id=instrument_id,
         ),
         decorated,
@@ -211,8 +219,8 @@ def _store_price(
         quote_cache_key(
             market,
             symbol,
-            exchange_id=cache_exchange_id,
-            market_type=cache_market_type,
+            exchange_id=source_exchange_id,
+            market_type=source_market_type,
             instrument_id=instrument_id,
             stale=True,
         ),
@@ -231,7 +239,7 @@ def _fetch_price_data(
 ) -> dict:
     return guarded_cached(
         cache_key(
-            "single_quote_fetch",
+            market_data.prefix(market, source_exchange_id, source_market_type) + "single_quote_fetch",
             market,
             source_exchange_id,
             source_market_type,
@@ -250,7 +258,8 @@ def _fetch_price_data(
         timeout_sec=QUOTE_FETCH_TIMEOUT_SEC,
         namespace="single_quote_fetch",
         max_concurrent=_executor_workers(),
-        cache_if=_has_price,
+        cache_if=lambda value: _has_price(value) and not value.get("stale"),
+        allow_stale=False,
     )
 
 
@@ -268,9 +277,14 @@ def get_single_price(
     if str(market or "").strip() == "Crypto" and not source_exchange_hint:
         source_exchange_hint = resolved_crypto_exchange_id
     candidates = _source_candidates(market, symbol, source_exchange_hint, market_type)
-    primary_exchange_id, primary_market_type = candidates[0]
 
     for source_exchange_id, source_market_type in candidates:
+        live = market_data.stream_price(market, source_exchange_id, source_market_type, symbol, instrument_id)
+        if live:
+            return normalize_price_payload(
+                market, symbol, live, exchange_id=exchange_id, market_type=market_type,
+                source_exchange_id=source_exchange_id, source_market_type=source_market_type,
+            )
         fresh_key = quote_cache_key(
             market,
             symbol,
@@ -285,17 +299,6 @@ def get_single_price(
                 source_exchange_id,
                 source_market_type,
             )
-            if (source_exchange_id, source_market_type) != candidates[0]:
-                _store_price(
-                    market,
-                    symbol,
-                    cached,
-                    cache_exchange_id=primary_exchange_id,
-                    cache_market_type=primary_market_type,
-                    instrument_id=instrument_id,
-                    source_exchange_id=actual_exchange_id,
-                    source_market_type=actual_market_type,
-                )
             return normalize_price_payload(
                 market,
                 symbol,
@@ -338,28 +341,20 @@ def get_single_price(
 
         if not _has_price(price_data):
             continue
+        if price_data.get("stale"):
+            return normalize_price_payload(
+                market, symbol, price_data, exchange_id=exchange_id, market_type=market_type,
+                source_exchange_id=source_exchange_id, source_market_type=source_market_type, stale=True,
+            )
 
         decorated = _store_price(
             market,
             symbol,
             price_data,
-            cache_exchange_id=source_exchange_id,
-            cache_market_type=source_market_type,
             instrument_id=instrument_id,
             source_exchange_id=source_exchange_id,
             source_market_type=source_market_type,
         )
-        if (source_exchange_id, source_market_type) != candidates[0]:
-            _store_price(
-                market,
-                symbol,
-                decorated,
-                cache_exchange_id=primary_exchange_id,
-                cache_market_type=primary_market_type,
-                instrument_id=instrument_id,
-                source_exchange_id=source_exchange_id,
-                source_market_type=source_market_type,
-            )
         return normalize_price_payload(
             market,
             symbol,

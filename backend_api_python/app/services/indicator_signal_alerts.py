@@ -326,6 +326,7 @@ class IndicatorSignalAlertService:
             output.get("backgroundColors", output.get("backgrounds", [])),
         )
         latest_signal = self._latest_chart_signal(signals, df)
+        from app.services.market_data_service import market_data
 
         return _json_safe({
             "indicator": {
@@ -336,6 +337,7 @@ class IndicatorSignalAlertService:
             "symbol": symbol,
             "timeframe": timeframe,
             "candles": df.to_dict(orient="records"),
+            "server_feed": bool(market_data.prefix(market, payload.get("exchange_id"), payload.get("market_type"))),
             "plots": plots,
             "layers": layers,
             "signals": signals,

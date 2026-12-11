@@ -52,6 +52,7 @@ from app.services.strategy_lifecycle import (
 from app.services.strategy_runtime.exit_residuals import reconcile_spot_exit_residuals
 from app.utils.db import get_db_connection
 from app.utils.logger import get_logger
+from app.utils.request_priority import request_priority
 
 logger = get_logger(__name__)
 
@@ -465,6 +466,7 @@ def _activate_position_sync_fd_backoff(reason: str) -> None:
 
 
 class PendingOrderPositionSyncMixin:
+    @request_priority()
     def _sync_positions_best_effort(self, target_strategy_id: Optional[int] = None) -> None:
         """
         Refresh the account-level exchange mirror, and drop L3 strategy legs that a fresh

@@ -18,6 +18,7 @@ from app.data_sources.errors import (
     classify_market_data_failure,
 )
 from app.services.backtest_cache import KlineCache
+from app.services.market_data_service import market_data
 from app.services.market_schedule import equity_data_market
 from app.utils.logger import get_logger
 
@@ -242,6 +243,11 @@ def _load_strategy_frame_uncached(
         )
     )
     equity_market = data_market in {"USStock", "HKStock", "AStock", "CNStock"}
+    provider = market_data.prefix(
+        effective_market, exchange_id if effective_market == market else None,
+        market_type if effective_market == market else None,
+    )
+    cache_key = provider + cache_key
     cached = _cache.get(cache_key)
     if cached is not None and not cached.empty:
         cache_is_usable = True
@@ -278,7 +284,7 @@ def _load_strategy_frame_uncached(
         )
     try:
         if (
-            str(market or "").strip().lower() == "crypto"
+            not provider and str(market or "").strip().lower() == "crypto"
             and str(exchange_id or "").strip().lower() == "bitget"
             and str(market_type or "spot").strip().lower() == "spot"
             and resolved_api_family == "reality"
@@ -440,7 +446,7 @@ def _shared_frame_key(
     api_family: Optional[str] = None,
 ) -> str:
     """Return the process-wide identity for one canonical candle stream."""
-    return ":".join((
+    return market_data.prefix(market, exchange_id, market_type) + ":".join((
         str(exchange_id or "default").strip().lower(),
         str(market or "").strip().lower(),
         str(market_type or "default").strip().lower(),

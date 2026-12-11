@@ -84,7 +84,7 @@ class DataSourceFactory:
     _noise_interval_sec = _env_positive_int("LOG_DEDUPE_INTERVAL_SEC", 60)
     
     # Markets that pass through normalize_market unchanged.
-    _CANONICAL_MARKETS = ("Crypto", "Forex", "Futures", "USStock", "CNStock", "HKStock", "MOEX")
+    CANONICAL_MARKETS = ("Crypto", "Forex", "Futures", "USStock", "CNStock", "HKStock", "MOEX")
 
     @classmethod
     def _log_limited(cls, level: str, key: str, message: str, *args: Any) -> None:
@@ -123,7 +123,7 @@ class DataSourceFactory:
             )
             return "Crypto"
         raw = str(market).strip()
-        if raw in cls._CANONICAL_MARKETS:
+        if raw in cls.CANONICAL_MARKETS:
             return raw
         key = raw.lower().replace(" ", "").replace("-", "_")
         if key in _MARKET_ALIASES:
@@ -339,10 +339,13 @@ class DataSourceFactory:
         market_type: Optional[str] = None,
     ) -> BaseDataSource:
         """Pick data source; crypto live strategies may scope to execution exchange."""
-        ex = (exchange_id or "").strip().lower()
-        mt = (market_type or "").strip().lower()
-        if mt in ("futures", "future", "perp", "perpetual"):
-            mt = "swap"
+        from app.services.market_data_service import market_data
+
+        return market_data.resolve(market, exchange_id, market_type, cls._native_source)
+
+    @classmethod
+    def _native_source(cls, route):
+        market, ex, mt = route.market, route.venue, route.product
         if market == "Crypto" and ex:
             from app.data_sources.crypto import CryptoDataSource
 

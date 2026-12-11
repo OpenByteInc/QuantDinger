@@ -15,6 +15,7 @@ from app.services.pending_orders.fill_records import persist_strategy_fill, trad
 from app.services.pending_orders.live_order_support import bind_instrument_product_contract
 from app.utils.db import get_db_connection, get_db_transaction
 from app.utils.logger import get_logger
+from app.services.account_service import account_service
 from app.utils.strategy_runtime_logs import append_strategy_log
 from app.services.live_trading.fill_accounting import (
     cumulative_delta,
@@ -40,6 +41,7 @@ class ExecutionEventProcessor:
             grid_actors = GridActorRepository()
         self.grid_actors = grid_actors
 
+    @account_service.projection()
     def process_pending(self, limit: int = 100) -> int:
         processed = 0
         for event in self.repository.pending(limit=limit):
@@ -107,6 +109,7 @@ class ExecutionEventProcessor:
         )
         return True
 
+    @account_service.projection()
     def process_grid_actor_event(
         self,
         actor_event,
