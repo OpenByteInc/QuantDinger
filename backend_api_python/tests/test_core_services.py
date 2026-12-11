@@ -24,6 +24,18 @@ from app.utils.request_guard import RequestGuardError, guarded_cached
 from app.utils.request_priority import Priority, current_priority
 
 
+@pytest.mark.parametrize("symbol, expected", [
+    ("BTC/USDT", True), ("1000PEPE/USDT", True), ("0/USDT", True),
+    ("btc/USDT", False), ("BTC/usdt", False), ("/USDT", False),
+    ("BTC//USDT", False), ("BTC/USDT:USDT", False), ("BTC/USDT\n", False),
+    ("\u00c9/USDT", False), ("BTC_USDT", False),
+    pytest.param("0" * 100000 + "/USDT", True, id="long-valid-base"),
+    pytest.param("0" * 100000 + "!", False, id="long-invalid-base"),
+])
+def test_native_usdt_pair_identity_handles_untrusted_symbols(symbol, expected):
+    assert feeds.is_usdt_pair(symbol) is expected
+
+
 @pytest.fixture
 def clean_cache(monkeypatch):
     monkeypatch.setattr("app.services.account_changes.AccountChangeStore", Mock())

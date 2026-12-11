@@ -33,6 +33,11 @@ def scope_key(*parts):
     return hashlib.sha256(json.dumps(parts, separators=(",", ":")).encode()).hexdigest()
 
 
+def is_usdt_pair(symbol):
+    base, _, quote = symbol.partition("/")
+    return bool(base) and quote == "USDT" and base.isascii() and base.isalnum() and base == base.upper()
+
+
 @dataclass(frozen=True)
 class FeedRoute:
     market: str
@@ -121,7 +126,7 @@ class MarketDataService:
 
     @staticmethod
     def _stream_key(market, venue, product, symbol, instrument):
-        if not instrument and market == "Crypto" and re.fullmatch(r"[A-Z0-9]+/USDT", symbol):
+        if not instrument and market == "Crypto" and is_usdt_pair(symbol):
             if venue == "binance":
                 instrument = symbol.replace("/", "")
             elif venue == "okx":
@@ -182,7 +187,7 @@ class MarketDataService:
             to_binance_futures_symbol, to_okx_spot_inst_id, to_okx_swap_inst_id,
         )
 
-        if not prefer_mark and re.fullmatch(r"[A-Z0-9]+/USDT", symbol):
+        if not prefer_mark and is_usdt_pair(symbol):
             endpoint = str(getattr(client, "base_url", "")).rstrip("/")
             native_venue = {
                 (BinanceFuturesClient, "https://fapi.binance.com", "swap"): "binance",
