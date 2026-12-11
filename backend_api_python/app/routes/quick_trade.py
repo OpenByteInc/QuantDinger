@@ -85,6 +85,7 @@ from app.services.quick_trade.spot_positions import (
     quick_trade_spot_avg_entry_price as _quick_trade_spot_avg_entry_price,
 )
 from app.utils.request_guard import RequestGuardError, cache_key, guarded_cached
+from app.utils.manual_exchange_request import manual_exchange_request
 
 logger = get_logger(__name__)
 
@@ -94,6 +95,20 @@ _matching_position_size = matching_position_size
 quick_trade_blp = Blueprint('quick_trade', __name__)
 quick_trade_blp.before_request(open_quick_trade_transport)
 quick_trade_blp.teardown_request(close_quick_trade_transport)
+
+
+@quick_trade_blp.route('/account-events', methods=['GET'])
+@quick_trade_blp.doc(security=[{"HumanJWT": []}], responses={
+    "200": {"description": "Opaque account revision hints; bounded SSE or single-frame fallback",
+            "content": {"text/event-stream": {"schema": {"type": "string"}}}},
+    "400": {"description": "Invalid credential identifier"},
+    "404": {"description": "Credential not owned by the authenticated user"},
+    "503": {"description": "Change feed unavailable; retain periodic account refresh"},
+})
+@login_required
+def account_events():
+    from app.services.account_changes import account_events_view
+    return account_events_view()
 
 
 @quick_trade_blp.route('/order-book', methods=['GET'])
@@ -223,6 +238,7 @@ def _record_quick_trade(
 @quick_trade_blp.arguments(QuickTradeOrderRequestSchema, location="json")
 @manual_order_idempotency
 @serialized_quick_trade_order
+@manual_exchange_request()
 def place_order(body):
     """
     Place a quick market or limit order.
@@ -1192,6 +1208,7 @@ def _quick_trade_net_base_qty(
 @trading_required
 @quick_trade_blp.arguments(QuickTradeCloseRequestSchema, location="json")
 @serialized_quick_trade_close
+@manual_exchange_request()
 def close_position(body):
     """
     Close an existing position.
@@ -1610,6 +1627,7 @@ def close_position(body):
 @login_required
 @trading_required
 @quick_trade_blp.arguments(QuickTradeCancelRequestSchema, location="json")
+@manual_exchange_request()
 def cancel_order(body):
     """Cancel an active Quick Trade limit order owned by the current user."""
     user_id = int(g.user_id)
@@ -1960,6 +1978,7 @@ def get_position_protection():
 @login_required
 @trading_required
 @quick_trade_blp.arguments(QuickTradeProtectionRequestSchema, location="json")
+@manual_exchange_request()
 def set_position_protection(body):
     from app.services.quick_trade.position_activity import gate_protection_orders, validate_exit_price
     from app.services.live_trading.gate import GateUsdtFuturesClient

@@ -74,13 +74,64 @@ queries on latency-sensitive paths. Unknown fees remain `pending`, not zero;
 private events and reconciliation retain responsibility for final accounting.
 No background refresh automatically repeats an uncertain submission.
 
-Desktop coalesces an in-flight history query for the same account, symbol and
-market instead of invalidating it on each poll. A context change can start its
-own query immediately. Post-trade confirmation refreshes positions and balances
-without repeating the heavy history request. Mobile confirms positions in a
-bounded window and refreshes the balance once more in the final confirmation,
-because the venue wallet may lag the initial acknowledgement. Forced balance
-reads bypass the short response cache; old account responses remain invalid.
+Desktop and mobile Quick Trade refresh account balances, positions and history
+once per minute while visible. Opening or switching the panel loads a snapshot;
+an acknowledged order, close or cancellation triggers one immediate sync and
+restarts the minute timer. There is no repeated short-interval confirmation burst.
+Orders still awaiting venue updates remain unconfirmed until a later snapshot;
+external position changes can trigger a sync through private execution events,
+with the minute fallback and manual refresh covering unavailable event streams.
+Market quotes and order-book streams keep their independent cadence.
+Desktop coalesces ordinary in-flight history queries for the same account,
+symbol and market. An action-triggered sync supersedes pre-action queries,
+including history, so an older snapshot cannot hide a new order. Manual refresh
+also restarts the minute timer. Forced balance/position reads bypass the short
+response cache; old account responses cannot overwrite the current context.
+
+### Account change notifications
+
+`GET /api/quick-trade/account-events` authenticates the viewer and checks credential
+ownership before sending opaque revision hints over SSE. It never sends credentials,
+orders or trading commands. Private event ingestion/projection and changed REST
+order reconciliation publish a hint only after the database commit. Unchanged
+reconciliation snapshots do not publish, including numerically equal database
+decimals and exchange floats, preventing a refresh/notification loop.
+
+Active viewers register expiring 90-second demand in cache Redis. The existing
+trading-worker discovers it and owns private adapters; strategy and pending-order
+accounts take priority under the adapter cap. Binance, OKX, Bybit, Bitget, Gate,
+HTX, Alpaca and IBKR use their existing private adapters where connected. Tiger,
+Webull and Forthright retain action-triggered reads and the minute fallback;
+this change does not add private feeds for those brokers. Private execution
+notifications are not a complete deposit, withdrawal or account-change feed.
+
+Desktop/mobile coalesce bursts, wait for an in-flight command/refresh and limit
+notification-triggered refreshes to one per five seconds. Hidden/unmounted panels
+disconnect; account switches cancel old streams. The minute fallback remains.
+SSE shares the watchlist's per-worker and per-user capacity limits; overflow returns
+one revision and reconnects after at least five seconds without calling the venue.
+Redis failure backs off delivery and never fails a committed trade. These cache
+hints are not a durable event log or a replacement for reconciliation.
+
+Both clients show the last successful position/balance sync time and retain the
+previous data with an error state when a read fails. The separate Forthright
+futures panels now use the same minute/action cadence.
+
+Local desktop/mobile visual acceptance on 2026-12-11 used real cache notifications
+and authenticated read endpoints, without placing orders. A notification published
+at 14:49:52.658 Asia/Shanghai updated both position timestamps at 14:49:55 (about
+three seconds). The mobile layout was also checked at 390 px. This is a single
+notification-to-view sample, not order ACK/fill latency or an all-venue guarantee.
+
+Authenticated Quick Trade order, close, cancellation and protection commands
+use a request-local manual scope. Internal REST read budgets, soft weight pressure
+and cached cooldowns do not block these commands or their required fresh reads.
+The venue remains authoritative: actual rate-limit responses still fail the call
+and update background cooldowns, without automatically replaying an order.
+Authentication, execution locks, idempotency, strict position validation and
+reduce-only checks remain in place. Background polling and strategy execution
+retain their existing request guards; the manual scope never changes shared
+client state or propagates into prewarm worker threads.
 
 ## Work before submission
 

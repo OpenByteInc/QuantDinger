@@ -10154,6 +10154,29 @@ paths:
       schema:
         type: integer
         minimum: 0
+  /api/quick-trade/account-events:
+    get:
+      responses:
+        '400':
+          description: Invalid credential identifier
+        '200':
+          description: Opaque account revision hints; bounded SSE or single-frame
+            fallback
+          content:
+            text/event-stream:
+              schema:
+                type: string
+        '404':
+          description: Credential not owned by the authenticated user
+        '503':
+          description: Change feed unavailable; retain periodic account refresh
+      tags:
+      - QuickTrade
+      security:
+      - HumanJWT: []
+      operationId: getApiQuickTradeAccountEvents
+      summary: Get Api Quick Trade Account Events
+      x-visibility: private
   /api/quick-trade/order-book:
     get:
       responses:

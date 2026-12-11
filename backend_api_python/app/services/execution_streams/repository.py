@@ -243,6 +243,9 @@ class ExecutionEventRepository:
                     )
             db.commit()
             cur.close()
+        if event_id:
+            from app.services.account_changes import publish_account_change
+            publish_account_change(event.user_id, event.credential_id)
         return event_id or None
 
     def pending(self, limit: int = 100) -> List[Dict[str, Any]]:
@@ -605,11 +608,16 @@ class ExecutionEventRepository:
                 UPDATE qd_execution_events
                 SET processed_at = NOW(), process_error = ''
                 WHERE id = %s
+                RETURNING user_id, credential_id
                 """,
                 (int(event_id),),
             )
+            owner = cur.fetchone() or {}
             db.commit()
             cur.close()
+        if owner:
+            from app.services.account_changes import publish_account_change
+            publish_account_change(owner.get("user_id"), owner.get("credential_id"))
 
     def mark_failed(self, event_id: int, error: str) -> None:
         with get_db_connection() as db:

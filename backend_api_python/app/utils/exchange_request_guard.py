@@ -15,6 +15,7 @@ from email.utils import parsedate_to_datetime
 from urllib.parse import parse_qs, urlsplit
 
 from app.utils.exchange_request_budget import ExchangeRateLimitError, SharedRequestBudget
+from app.utils.manual_exchange_request import is_manual_exchange_request
 
 logger = logging.getLogger(__name__)
 
@@ -124,6 +125,8 @@ class ExchangeRequestGuard:
         scope = self.scope(url, method, headers=headers, params=params)
         if scope is None:
             return None
+        if is_manual_exchange_request():
+            return scope
         budget = self.budgets[scope.venue]
         deadline = time.monotonic() + 2
         while True:
