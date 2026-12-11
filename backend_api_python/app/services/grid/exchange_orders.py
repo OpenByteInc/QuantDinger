@@ -340,7 +340,8 @@ def _place_grid_limit_order_once(
             quantity=qty,
             price=px,
             reduce_only=reduce_only,
-            position_side=pos_side or ("long" if sd == "buy" else "short"),
+            protect_resting_exit=reduce_only,
+            position_side=pos_side or None,
             client_order_id=coid or None,
         )
     if isinstance(client, BinanceSpotClient):

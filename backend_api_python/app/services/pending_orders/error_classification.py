@@ -108,7 +108,8 @@ def is_exchange_price_band_error(error: Any) -> bool:
 
 def classify_exchange_order_error(error: Any) -> dict[str, Any]:
     raw = str(error or "").strip()
-    lower = raw.lower()
+    # Adapter diagnostics always include fields like minNotional, even on position conflicts.
+    lower = raw.partition(" | debug:")[0].lower()
     http_match = re.search(r"\bhttp\s+(\d{3})\b|\b(5\d{2})\s+(?:bad gateway|gateway timeout|service unavailable)\b", lower)
     http_status = int(next((value for value in (http_match.groups() if http_match else ()) if value), 0) or 0)
     exchange_id = _detect_exchange(raw)
@@ -181,7 +182,7 @@ def classify_exchange_order_error(error: Any) -> dict[str, Any]:
         ))
     ):
         return result("invalid_symbol")
-    if is_exchange_price_band_error(raw):
+    if is_exchange_price_band_error(lower):
         return result("price_band", retryable=True)
     if (
         _has_error_code(lower, "-2018", "-2019", "110004", "110006", "110007", "110012", "110044", "110045", "110051", "110052", "110053", "51008", "25202", "25203", "40310000")
@@ -193,7 +194,7 @@ def classify_exchange_order_error(error: Any) -> dict[str, Any]:
     ):
         return result("insufficient_funds")
     if (
-        _has_error_code(lower, "-1111", "-4003", "-4004", "-4005", "110017", "110094", "25207", "25208", "110", "140", "434")
+        _has_error_code(lower, "-1111", "-4003", "-4004", "-4005", "-4164", "110017", "110094", "25207", "25208", "110", "140", "434")
         or re.search(r"belowboardlot|wholeboardlot|step size|minqty|min qty|minsize|min size|min_notional|minnotional|invalid (qty|quantity|size|amount)|bad precision|too many decimals|minimum price variation|order size.*(?:too small|below|minimum)", lower)
     ):
         return result("order_size")
@@ -206,7 +207,7 @@ def classify_exchange_order_error(error: Any) -> dict[str, Any]:
     ):
         return result("account_configuration")
     if (
-        _has_error_code(lower, "-2022", "-2024", "110005", "110008", "110010", "110034")
+        _has_error_code(lower, "-2022", "-2024", "-4061", "110005", "110008", "110010", "110034")
         or any(token in lower for token in (
             "reduceonly order is rejected", "reduce-only order", "position not sufficient",
             "position_empty", "position not found", "position does not exist",
@@ -309,11 +310,11 @@ def exit_size_rejection_kind(error: Any) -> str:
     """Recognize explicit minimum-size rejections, not generic filter failures."""
     # The friendly suffix includes generic minimum-size advice even for a
     # position mismatch. Only classify the original rejection before it.
-    raw = str(error or "").split("; actual", 1)[0].strip()
+    raw = str(error or "").partition(" | debug:")[0].partition("; actual")[0].strip()
     lower = raw.lower()
     if classify_exchange_order_error(raw)["category"] not in {"order_size", "exchange_rejected"}:
         return ""
-    if re.search(r"min_?notional|notional.*(?:too small|below|less than|smaller than|at least|minimum)", lower):
+    if _has_error_code(lower, "-4164") or re.search(r"min_?notional|notional.*(?:too small|below|less than|smaller than|at least|minimum)", lower):
         return "notional"
     if re.search(
         r"(?:qty|quantity|size).*(?:too small|below (?:the )?min|less than (?:the )?min)"
