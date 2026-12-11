@@ -139,6 +139,9 @@ def test_order_wakeup_crosses_real_kafka_and_stops_cleanly(monkeypatch):
     monkeypatch.delenv("SKIP_STARTUP_HOOKS", raising=False)
     monkeypatch.setattr(wakeup, "_producer", None)
     monkeypatch.setattr(wakeup, "_retry_after", 0)
+    consumer_class = wakeup.KafkaEventConsumer
+    monkeypatch.setattr(wakeup, "KafkaEventConsumer", lambda **kwargs: consumer_class(
+        **{**kwargs, "group_id": topic + ".consumer"}))
     stop, ready = threading.Event(), threading.Event()
     thread = threading.Thread(target=wakeup.consume_order_wakeups, args=(stop, ready.set), daemon=True)
     request = SimpleNamespace(exchange_id="binance", credential_id=1, market_type="swap", strategy_id=1, execution_mode="live")

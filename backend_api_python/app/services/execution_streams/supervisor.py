@@ -293,6 +293,17 @@ class ExecutionStreamSupervisor:
 
     def _discover_specs(self) -> List[StreamSpec]:
         symbols = self._symbols_by_credential()
+        execution_credentials = set(symbols)
+        try:
+            from app.services.account_changes import AccountChangeStore
+            for demand in AccountChangeStore().active():
+                credential_id = int(demand.get("credential_id") or 0)
+                if credential_id > 0:
+                    watched = symbols.setdefault(credential_id, set())
+                    if demand.get("symbol"):
+                        watched.add(str(demand["symbol"]))
+        except Exception:
+            logger.debug("Account viewer demand unavailable; retained strategy streams", exc_info=True)
         credentials = self._credential_rows(symbols)
         specs: List[StreamSpec] = []
         crypto = supported_crypto_exchange_ids()
@@ -342,6 +353,7 @@ class ExecutionStreamSupervisor:
                         symbols=credential_symbols,
                     )
                 )
+        specs.sort(key=lambda spec: spec.credential_id not in execution_credentials)
         if len(specs) > self._max_adapters:
             logger.error(
                 "Private execution stream adapter cap reached desired=%s cap=%s; "

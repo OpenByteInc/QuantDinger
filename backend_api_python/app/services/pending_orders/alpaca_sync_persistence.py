@@ -203,3 +203,5 @@ class AlpacaOrderSyncPersistenceMixin:
                 record_pending_order_outcome(cur, previous, accepted=False, reason=order_rejection_reason(exchange_response_json))
             db.commit()
             cur.close()
+        from app.services.account_changes import publish_order_snapshot_change
+        publish_order_snapshot_change(previous, status, filled)

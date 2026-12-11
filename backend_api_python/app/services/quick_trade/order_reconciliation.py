@@ -120,12 +120,17 @@ def reconcile_quick_trade_orders(
         if not updates:
             return
 
+        changed = False
         with get_db_connection() as db:
             cur = db.cursor()
             for row in candidates:
                 update = updates.get(int(row.get("id") or 0))
                 if not update:
                     continue
+                changed = changed or row.get("status") != update.get("status") or any(
+                    float(row.get(key) or 0) != float(update.get(key) or 0)
+                    for key in ("filled_amount", "avg_fill_price")
+                )
                 stored_raw = row.get("raw_result") or {}
                 if isinstance(stored_raw, str):
                     try:
@@ -163,5 +168,8 @@ def reconcile_quick_trade_orders(
                 row.update(update, raw_result=stored_raw)
             db.commit()
             cur.close()
+        if changed:
+            from app.services.account_changes import publish_account_change
+            publish_account_change(user_id, credential_id)
     except Exception as exc:
         logger.info("Quick Trade order reconciliation deferred: %s", exc)

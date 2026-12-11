@@ -17,6 +17,7 @@ import time
 from dataclasses import replace
 from typing import Any, Dict, List, Optional, Tuple
 
+from app.services.account_changes import publish_account_change, publish_order_snapshot_change
 from app.services.signal_notifier import SignalNotifier
 from app.services.instrument_rules import get_instrument_rules_provider
 from app.services.exchange_execution import load_strategy_configs, resolve_exchange_config, safe_exchange_config_for_log
@@ -425,6 +426,7 @@ class PendingOrderWorker(
             )
             db.commit()
             cur.close()
+        publish_account_change(row.get("user_id"), row.get("credential_id"))
 
     from app.services.pending_orders.account_maintenance import maybe_sync_positions as _maybe_sync_positions
 
@@ -1247,6 +1249,7 @@ class PendingOrderWorker(
                 record_pending_order_outcome(cur, previous, accepted=False, reason=order_rejection_reason(exchange_response_json))
             db.commit()
             cur.close()
+        publish_order_snapshot_change(previous, status, filled)
 
     def _fetch_pending_orders(self, limit: int = 50, *, live: bool) -> List[Dict[str, Any]]:
         try:

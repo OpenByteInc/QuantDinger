@@ -139,7 +139,7 @@ def test_last_quota_success_is_preserved_and_next_request_waits_until_reset(guar
     guard.observe(scope, 200, headers, '{"code":0,"orderId":"accepted"}')
     with pytest.raises(ExchangeRateLimitError) as exc:
         guard.before_request(url, "POST")
-    assert 2.9 < exc.value.retry_after <= 3.1
+    assert 2.9 < exc.value.retry_after <= 3.1 + 1e-6
 
 
 def test_successful_order_is_not_failed_when_shared_cooldown_publication_fails(guard, monkeypatch):

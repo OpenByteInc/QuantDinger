@@ -4,8 +4,41 @@ import json
 import threading
 from types import SimpleNamespace
 
+import pytest
+
 from app.services.execution_streams import supervisor as supervisor_module
 from app.services.execution_streams.supervisor import ExecutionStreamSupervisor
+
+
+@pytest.fixture(autouse=True)
+def isolated_viewer_demands(monkeypatch):
+    from app.services.account_changes import AccountChangeStore
+    monkeypatch.setattr(AccountChangeStore, "active", lambda self: [])
+
+
+def test_viewer_demands_merge_symbols_without_displacing_execution(monkeypatch):
+    from app.services.account_changes import AccountChangeStore
+    service = ExecutionStreamSupervisor()
+    service._max_adapters = 1
+    monkeypatch.setattr(service, "_symbols_by_credential", lambda: {7: {"BTC/USDT"}})
+    monkeypatch.setattr(AccountChangeStore, "active", lambda self: [
+        {"credential_id": 8, "symbol": "SOL/USDT"},
+        {"credential_id": 7, "symbol": "ETH/USDT"},
+    ])
+
+    def credentials(ids):
+        assert set(ids) == {7, 8}
+        return [{"id": i, "user_id": 3, "exchange_id": "binance", "encrypted_config": "config"}
+                for i in (8, 7)]
+
+    monkeypatch.setattr(service, "_credential_rows", credentials)
+    monkeypatch.setattr(supervisor_module, "decrypt_credential_blob",
+                        lambda _: json.dumps({"market_scope": "spot"}))
+    specs = service._discover_specs()
+    assert [spec.credential_id for spec in specs] == [7]
+    assert set(specs[0].symbols) == {"BTC/USDT", "ETH/USDT"}
+    service._max_adapters = 2
+    assert {spec.credential_id for spec in service._discover_specs()} == {7, 8}
 
 
 def test_full_execution_batches_drain_without_waiting():
