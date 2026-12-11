@@ -4,6 +4,7 @@ import requests
 from app.utils.db import get_db_connection
 from app.services.ai_token_catalog import load_catalog, channel_key, validate_channel_connection
 from app.services.ai_reasoning import discover_reasoning
+from app.services.ai_model_limits import compatible_output_limit
 from app.services.ai_token_pricing import MeteringError, RATE_KEYS, MILLION, decimal_value, recommend_rates
 
 
@@ -92,6 +93,7 @@ def model_metadata(row, provider, assumptions):
         # Keep the flat tariff inside the first advertised context tier.
         if tier_bounds and limits['max_input']:
             limits['max_input'] = min(limits['max_input'], *tier_bounds)
+    limits['max_output'] = compatible_output_limit(provider, row.get('id'), limits['max_output'])
     rates = {key: None for key in RATE_KEYS}
     try:
         # Preserve missing buckets as unknown; zero is a real, explicit price.

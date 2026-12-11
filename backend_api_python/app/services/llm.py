@@ -21,6 +21,7 @@ from app.services.ai_token_meter import metered, capture_usage, is_agent_wrap_up
 from app.services.ai_token_catalog import selected_channel, channel_key
 from app.services.ai_model_selection import requested_model
 from app.services.ai_reasoning import request_reasoning_payload
+from app.services.ai_model_limits import compatible_output_limit
 from app.services.ai_token_pricing import MeteringError
 
 logger = get_logger(__name__)
@@ -315,7 +316,7 @@ class LLMService:
             model_id = requested_model() or channel['default_model']
             model = next((m for m in channel.get('models', []) if m['id'] == model_id), {})
             if model.get('max_output'):
-                return output_limit(int(model['max_output']))
+                return output_limit(compatible_output_limit(channel['provider'], model_id, int(model['max_output'])))
         config = load_addon_config()
         configured = config.get('llm', {}).get('max_tokens', DEFAULT_MAX_TOKENS)
         try:
@@ -669,7 +670,10 @@ class LLMService:
 
     def _compatible_payload(self, messages, model, host):
         limit_key = 'max_completion_tokens' if host in {'api.openai.com', 'api.minimax.io', 'openrouter.ai'} else 'max_tokens'
-        data = {'model': model, 'messages': messages, limit_key: self.get_max_tokens()}
+        limit = self.get_max_tokens()
+        if host == 'atlascloud.ai' or (host or '').endswith('.atlascloud.ai'):
+            limit = compatible_output_limit('atlascloud', model, limit)
+        data = {'model': model, 'messages': messages, limit_key: limit}
         data.update(request_reasoning_payload(model))
 
         if host == 'api.minimax.io':
