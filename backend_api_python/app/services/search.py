@@ -328,12 +328,13 @@ class GoogleSearchProvider(BaseSearchProvider):
             results = []
             if 'items' in data:
                 for item in data['items']:
+                    metatags = (item.get('pagemap') or {}).get('metatags') or [{}]
                     results.append(SearchResult(
                         title=item.get('title', ''),
                         snippet=item.get('snippet', ''),
                         url=item.get('link', ''),
                         source='Google',
-                        published_date=item.get('pagemap', {}).get('metatags', [{}])[0].get('article:published_time', ''),
+                        published_date=(metatags[0] or {}).get('article:published_time', ''),
                     ))
             
             return SearchResponse(
