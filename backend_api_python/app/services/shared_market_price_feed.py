@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import threading
 import time
+import weakref
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, Iterable, Mapping
 
@@ -47,16 +48,14 @@ def public_feed_key(
 
 
 @dataclass
-class _SharedFeedEntry:
-    feed: PublicMarketPriceFeed
-    references: int = 0
+class _FallbackState:
     fallback_lock: threading.Lock = field(default_factory=threading.Lock)
     fallback_prices: Dict[str, float] = field(default_factory=dict)
     fallback_at: float = 0.0
 
     def load_fallback(self, loader: RestFallback, ttl_seconds: float) -> Dict[str, float]:
-        now = time.monotonic()
         with self.fallback_lock:
+            now = time.monotonic()
             if self.fallback_at > 0 and now - self.fallback_at <= ttl_seconds:
                 return dict(self.fallback_prices)
             values = {
@@ -67,6 +66,19 @@ class _SharedFeedEntry:
             self.fallback_prices = values
             self.fallback_at = time.monotonic()
             return dict(values)
+
+
+@dataclass
+class _SharedFeedEntry:
+    feed: PublicMarketPriceFeed
+    references: int = 0
+    _lock: threading.Lock = field(default_factory=threading.Lock)
+    _loaders: weakref.WeakValueDictionary = field(default_factory=weakref.WeakValueDictionary)
+
+    def fallback_for(self, loader):
+        # A callback may close over a private client. Only identical callbacks share state.
+        with self._lock:
+            return self._loaders.setdefault(id(loader), _FallbackState())
 
 
 class PublicMarketPriceFeedHandle:
@@ -82,6 +94,7 @@ class PublicMarketPriceFeedHandle:
     ) -> None:
         self._entry = entry
         self._rest_fallback = rest_fallback
+        self._fallback = entry.fallback_for(rest_fallback)
         self._release = release
         self._fallback_ttl_seconds = max(0.05, float(fallback_ttl_seconds or 0.0))
         self._released = False
@@ -90,7 +103,7 @@ class PublicMarketPriceFeedHandle:
     def snapshot(self, *, max_age_seconds: float = 10.0) -> PriceFeedSnapshot:
         return self._entry.feed.snapshot(
             max_age_seconds=max_age_seconds,
-            rest_fallback=lambda: self._entry.load_fallback(
+            rest_fallback=lambda: self._fallback.load_fallback(
                 self._rest_fallback,
                 self._fallback_ttl_seconds,
             ),

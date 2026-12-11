@@ -7,9 +7,11 @@ import threading
 import time
 from concurrent.futures import Future
 from functools import wraps
+from itertools import count
 
 from app.utils.local_brokers import require_local_desktop_brokers_allowed
 from app.utils.logger import get_logger
+from app.utils.request_priority import Priority, current_priority
 
 logger = get_logger(__name__)
 
@@ -18,7 +20,8 @@ class OwnedSession:
     def __init__(self, config, client_class):
         self.config = config
         self._client_class = client_class
-        self._queue = queue.Queue(maxsize=32)
+        self._queue = queue.PriorityQueue(maxsize=32)
+        self._sequence = count()
         self._closed = False
         self._busy = False
         self._last_used = time.monotonic()
@@ -33,7 +36,7 @@ class OwnedSession:
             client = self._client_class(self.config)
             while not self._closed or not self._queue.empty():
                 try:
-                    name, args, kwargs, future = self._queue.get(timeout=0.02)
+                    _, _, name, args, kwargs, future = self._queue.get(timeout=0.02)
                 except queue.Empty:
                     if client.connected:
                         try:
@@ -58,7 +61,7 @@ class OwnedSession:
             with _lock:
                 self._closed = True
                 while not self._queue.empty():
-                    _, _, _, future = self._queue.get_nowait()
+                    *_, future = self._queue.get_nowait()
                     future.set_exception(ConnectionError("IBKR connection owner stopped before submission"))
             try:
                 if client is not None:
@@ -73,7 +76,13 @@ class OwnedSession:
             if self._closed:
                 raise ConnectionError("IBKR session closed before submission")
             try:
-                self._queue.put_nowait((name, args, kwargs, future))
+                # Reorder only ordinary quotes. Keep order, cancel and session
+                # operations in submission order on the owning socket thread.
+                quote = name == "get_quote" and current_priority() == Priority.NORMAL
+                if quote and self._queue.qsize() >= self._queue.maxsize - 2:
+                    raise queue.Full
+                rank = time.monotonic() + (2.0 if quote else 0.0)
+                self._queue.put_nowait((rank, next(self._sequence), name, args, kwargs, future))
                 self._last_used = time.monotonic()
             except queue.Full:
                 raise RuntimeError("IBKR session busy before submission") from None

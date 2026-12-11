@@ -10,6 +10,8 @@ from __future__ import annotations
 
 from typing import Any, Dict, Optional
 
+from app.services.trade_service import trade_service
+
 from app.services.live_trading.base import BaseRestClient, LiveOrderResult, LiveTradingError
 from app.services.live_trading.contracts import normalize_order_market_type, order_intent_from_signal
 from app.services.live_trading.binance import BinanceFuturesClient
@@ -71,25 +73,10 @@ def _normalize_symbol_for_order(symbol: str, market_type: str = "swap") -> str:
 
 
 def _quote_amount_from_base_qty(client: BaseRestClient, *, symbol: str, base_qty: float) -> float:
-    if float(base_qty or 0.0) <= 0:
-        return 0.0
-    if not hasattr(client, "get_ticker"):
-        return float(base_qty or 0.0)
-    try:
-        ticker = client.get_ticker(symbol=symbol)
-    except Exception:
-        return float(base_qty or 0.0)
-    if not isinstance(ticker, dict):
-        return float(base_qty or 0.0)
-    try:
-        price = float(ticker.get("last") or ticker.get("lastPr") or ticker.get("lastPrice") or ticker.get("price") or 0.0)
-    except Exception:
-        price = 0.0
-    if price <= 0:
-        return float(base_qty or 0.0)
-    return float(base_qty or 0.0) * price
+    return trade_service.spot_quote_amount(client, symbol=symbol, base_qty=base_qty)
 
 
+@trade_service.command()
 def place_order_from_signal(
     client: BaseRestClient,
     *,

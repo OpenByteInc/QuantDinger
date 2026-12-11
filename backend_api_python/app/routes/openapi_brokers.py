@@ -16,6 +16,8 @@ from app.utils.broker_session import BrokerSessionRegistry
 from app.utils.credential_crypto import decrypt_credential_blob, encrypt_credential_blob
 from app.utils.db import get_db_connection
 from app.utils.logger import get_logger
+from app.services.trade_service import trade_service
+from app.services.account_service import account_service
 from app.utils.broker_order_validation import order_number
 from app.utils.trading_venue_visibility import is_trading_venue_enabled
 
@@ -466,6 +468,7 @@ def forthright_contracts():
 
 @openapi_brokers_blp.route("/<broker>/account", methods=["GET"])
 @login_required
+@account_service.read()
 def account(broker: str):
     try:
         broker = _broker_id(broker)
@@ -482,6 +485,7 @@ def account(broker: str):
 
 @openapi_brokers_blp.route("/<broker>/positions", methods=["GET"])
 @login_required
+@account_service.read()
 def positions(broker: str):
     try:
         broker = _broker_id(broker)
@@ -497,6 +501,7 @@ def positions(broker: str):
 
 @openapi_brokers_blp.route("/<broker>/orders", methods=["GET"])
 @login_required
+@account_service.read()
 def orders(broker: str):
     try:
         broker = _broker_id(broker)
@@ -580,6 +585,7 @@ def forthright_instrument_rules(broker="forthright"):
 @login_required
 @trading_required
 @manual_order_idempotency
+@trade_service.command()
 def place_order(broker: str):
     try:
         broker = _broker_id(broker)
@@ -640,6 +646,7 @@ def place_order(broker: str):
 @openapi_brokers_blp.route("/<broker>/order/<order_id>", methods=["DELETE"])
 @login_required
 @trading_required
+@trade_service.command()
 def cancel_order(broker: str, order_id: str):
     try:
         broker = _broker_id(broker)
@@ -657,6 +664,7 @@ def cancel_order(broker: str, order_id: str):
 @openapi_brokers_blp.route("/forthright/close-position", methods=["POST"])
 @login_required
 @trading_required
+@trade_service.command()
 def close_forthright_position():
     try:
         client, error = _connected_client(_broker_id("forthright"))

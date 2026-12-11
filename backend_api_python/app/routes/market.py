@@ -31,6 +31,7 @@ from app.services.market.watchlist import (
 )
 from app.services.market_context import default_crypto_exchange_id
 from app.utils.request_guard import RequestGuardError, cache_key, guarded_cached
+from app.services.market_data_service import market_data
 from app.utils.market_visibility import filter_market_items
 
 logger = get_logger(__name__)
@@ -419,7 +420,7 @@ def get_watchlist_prices():
     """Get realtime prices for the current user's watchlist."""
     try:
         user_id = g.user_id
-        cache_id = cache_key("watchlist_prices", user_id, default_crypto_exchange_id())
+        cache_id = cache_key("watchlist_prices", user_id, default_crypto_exchange_id(), market_data.namespace)
 
         def _compute():
             watchlist = get_user_watchlist_pairs(user_id)
@@ -475,15 +476,8 @@ def get_price():
         if validation_err:
             return jsonify({'code': 0, 'msg': validation_err, 'data': None}), 400
         
-        result = guarded_cached(
-            cache_key("market_price", market, exchange_id, market_type, instrument_id, symbol),
-            lambda: get_single_price(market, symbol, exchange_id, market_type, instrument_id),
-            ttl_sec=5,
-            stale_ttl_sec=120,
-            timeout_sec=6,
-            namespace="market_price",
-            max_concurrent=12,
-        )
+        # The shared quote reader already coalesces REST misses and labels stale results.
+        result = get_single_price(market, symbol, exchange_id, market_type, instrument_id)
         
         return jsonify({
             'code': 1,

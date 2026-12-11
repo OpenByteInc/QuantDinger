@@ -13,6 +13,8 @@ import json
 
 from flask import g, jsonify, request
 from app.utils.manual_order_idempotency import manual_order_idempotency
+from app.services.trade_service import trade_service
+from app.services.account_service import account_service
 from app.openapi.blueprint import HumanBlueprint as Blueprint
 from app.utils.auth import login_required, trading_required
 from app.utils.logger import get_logger
@@ -362,6 +364,7 @@ def _require_connected_client():
 
 @alpaca_blp.route('/account', methods=['GET'])
 @login_required
+@account_service.read()
 def get_account():
     """Get Alpaca account information."""
     try:
@@ -399,6 +402,7 @@ def get_account():
 
 @alpaca_blp.route('/positions', methods=['GET'])
 @login_required
+@account_service.read()
 def get_positions():
     """Get Alpaca open positions."""
     try:
@@ -413,6 +417,7 @@ def get_positions():
 
 @alpaca_blp.route('/orders', methods=['GET'])
 @login_required
+@account_service.read()
 def get_orders():
     """Get Alpaca recent orders or only open orders."""
     try:
@@ -429,6 +434,7 @@ def get_orders():
 
 @alpaca_blp.route('/fills', methods=['GET'])
 @login_required
+@account_service.read()
 def get_fills():
     """Get authoritative Alpaca fill activities for the selected account."""
     try:
@@ -453,6 +459,7 @@ def get_fills():
 @login_required
 @trading_required
 @manual_order_idempotency
+@trade_service.command()
 def place_order():
     """
     Place an Alpaca order.
@@ -545,6 +552,7 @@ def place_order():
 @alpaca_blp.route('/order/<order_id>', methods=['DELETE'])
 @login_required
 @trading_required
+@trade_service.command()
 def cancel_order(order_id):
     """Cancel an Alpaca order by ID."""
     try:

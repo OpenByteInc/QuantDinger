@@ -2,6 +2,7 @@
 
 import json
 from datetime import datetime, timezone
+from decimal import Decimal, InvalidOperation
 from math import isfinite
 
 from app.services.live_trading.binance import BinanceFuturesClient
@@ -151,7 +152,7 @@ def binance_position_history(client, symbol, limit=50):
         entry_price = state["notional"] / before if before > 0 else 0.0
         allocated_open_fee = state["fee"] * ratio
         total_fee = allocated_open_fee + fee * (closing / quantity if quantity > 0 else 0.0)
-        allocated_pnl = gross_pnl * (closing / quantity if quantity > 0 else 0.0)
+        # Binance realizedPnl already excludes the opening portion of a reversal.
         result.append({
             "id": f"{row_id}:{side}",
             "symbol": symbol,
@@ -161,8 +162,8 @@ def binance_position_history(client, symbol, limit=50):
             "entry_price": entry_price,
             "exit_price": price,
             "quantity": closing,
-            "pnl": allocated_pnl - total_fee,
-            "gross_pnl": allocated_pnl,
+            "pnl": gross_pnl - total_fee,
+            "gross_pnl": gross_pnl,
             "fee": total_fee,
             "funding": 0.0,
             "source": "exchange",
@@ -693,17 +694,10 @@ def _number(value):
         return 0.0
 
 
-def _metadata(row):
-    raw = _raw_dict(row.get("raw_result"))
-    value = raw.get("_quick_trade")
-    return value if isinstance(value, dict) else {}
-
-
 def _component_ids(raw):
     result = set()
-    payload = _raw_dict(raw)
     for key in ("exchange_close", "gate_auto_order"):
-        section = payload.get(key)
+        section = raw.get(key)
         if not isinstance(section, dict):
             continue
         for value in section.get("exchange_fill_ids") or []:
@@ -719,120 +713,124 @@ def _component_ids(raw):
     return result
 
 
-def tracked_quick_trade_legs(rows, market_type="swap"):
-    """Build unresolved account legs and recorded exchange references."""
-    market = str(market_type or "swap").strip().lower()
-    legs = {
-        "long": {"side": "long", "quantity": 0.0, "entry_price": 0.0, "opened_at": None, "leverage": 1},
-        "short": {"side": "short", "quantity": 0.0, "entry_price": 0.0, "opened_at": None, "leverage": 1},
-    }
-    recorded_ids = set()
-    ordered = sorted(rows or [], key=lambda row: str(row.get("created_at") or ""))
-    for row in ordered:
-        if str(row.get("status") or "").lower() != "filled":
-            continue
-        order_id = str(row.get("exchange_order_id") or "").strip()
-        if order_id:
-            recorded_ids.add(order_id)
-        recorded_ids.update(_component_ids(row.get("raw_result")))
-        qty = abs(_number(row.get("filled_amount") or row.get("amount")))
-        if qty <= 0:
-            continue
-        side = str(row.get("side") or "").strip().lower()
-        meta = _metadata(row)
-        is_close = bool(meta.get("is_close"))
-        if market == "spot":
-            position_side = "long"
-            is_close = is_close or side == "sell"
-        else:
-            position_side = str(meta.get("close_side") or "").lower() if is_close else ("long" if side == "buy" else "short")
-        if position_side not in legs:
-            continue
-        leg = legs[position_side]
-        if is_close:
-            leg["quantity"] = max(0.0, leg["quantity"] - qty)
-            if leg["quantity"] <= 1e-12:
-                leg.update(quantity=0.0, entry_price=0.0, opened_at=None, leverage=1)
-            continue
-        previous = leg["quantity"]
-        price = _number(row.get("avg_fill_price") or row.get("price"))
-        leg["quantity"] = previous + qty
-        if price > 0:
-            leg["entry_price"] = (
-                (leg["entry_price"] * previous + price * qty) / leg["quantity"]
-                if previous > 0 else price
-            )
-        if previous <= 1e-12:
-            leg["opened_at"] = row.get("created_at")
-        leg["leverage"] = int(_number(row.get("leverage")) or 1)
-    return {
-        "legs": [dict(leg) for leg in legs.values() if leg["quantity"] > 1e-12],
-        "recorded_ids": recorded_ids,
-    }
+def _trade_sides(raw, side, market):
+    """Return the leg to reduce first and the leg allowed to receive any remainder."""
+    if market == "spot":
+        return ("long", None) if side == "sell" else (None, "long")
+
+    opening, opposite = ("long", "short") if side == "buy" else ("short", "long")
+    meta = raw.get("_quick_trade")
+    meta = meta if isinstance(meta, dict) else {}
+    if str(meta.get("is_close")).lower() in {"true", "1"}:
+        return str(meta.get("close_side") or opposite).strip().lower(), None
+    if str(raw.get("reduceOnly")).lower() in {"true", "1"}:
+        return opposite, None
+
+    # Use the order's own mode. Today's account setting may differ from past fills.
+    leg = str(raw.get("positionSide") or raw.get("posSide") or "").strip().lower()
+    if leg in {"long", "short"}:
+        return (leg, None) if leg == opposite else (None, leg)
+    if leg in {"both", "net"} or (not leg and str(raw.get("positionIdx")) == "0"):
+        return opposite, opening
+    return None, opening
 
 
-def quick_trade_position_history(rows, symbol):
-    """Build derivative close history when a venue has no native position-history API."""
-    states = {
-        "long": {"quantity": 0.0, "entry_price": 0.0, "opened_at": None, "entry_fee": 0.0},
-        "short": {"quantity": 0.0, "entry_price": 0.0, "opened_at": None, "entry_fee": 0.0},
-    }
-    result = []
-    ordered = sorted(rows or [], key=lambda row: str(row.get("created_at") or ""))
-    for row in ordered:
-        if str(row.get("status") or "").lower() != "filled":
-            continue
-        qty = abs(_number(row.get("filled_amount") or row.get("amount")))
-        price = _number(row.get("avg_fill_price") or row.get("price"))
-        if qty <= 0 or price <= 0:
-            continue
-        meta = _metadata(row)
-        side = str(row.get("side") or "").lower()
-        if not meta.get("is_close"):
-            position_side = "long" if side == "buy" else "short"
-            state = states[position_side]
-            previous = state["quantity"]
-            state["quantity"] = previous + qty
-            state["entry_price"] = (
-                (state["entry_price"] * previous + price * qty) / state["quantity"]
-                if previous > 0 else price
-            )
-            if previous <= 1e-12:
-                state["opened_at"] = row.get("created_at")
-            state["entry_fee"] += abs(_number(row.get("commission_quote") or row.get("commission")))
-            continue
-        position_side = str(meta.get("close_side") or ("long" if side == "sell" else "short")).lower()
-        if position_side not in states:
-            continue
-        state = states[position_side]
-        closed_qty = min(qty, state["quantity"])
-        if closed_qty <= 1e-12:
-            continue
-        fee_ratio = min(1.0, closed_qty / state["quantity"])
-        entry_fee = state["entry_fee"] * fee_ratio
-        close_fee = abs(_number(row.get("commission_quote") or row.get("commission")))
-        gross = (price - state["entry_price"]) * closed_qty
-        if position_side == "short":
+def _fill_quantity(row):
+    # A reported zero fill must not fall back to a quote-denominated order amount.
+    value = row.get("filled_amount", row.get("amount"))
+    try:
+        quantity = Decimal(str(value)).copy_abs()
+    except InvalidOperation:
+        return Decimal(0)
+    return quantity if quantity.is_finite() else Decimal(0)
+
+
+def _reduce_leg(leg, quantity, fee, price, row, symbol, history):
+    closed = min(quantity, leg["quantity"])
+    if not closed:
+        return quantity
+    entry_fee = leg["entry_fee"] * float(closed / leg["quantity"])
+    if symbol is not None:
+        gross = (price - leg["entry_price"]) * float(closed)
+        if leg["side"] == "short":
             gross = -gross
-        total_fee = entry_fee + close_fee
-        result.append({
-            "id": f"quick-trade-{row.get('id')}-{position_side}",
+        total_fee = entry_fee + fee * float(closed / quantity)
+        history.append({
+            "id": f"quick-trade-{row.get('id')}-{leg['side']}",
             "symbol": symbol,
-            "side": position_side,
-            "opened_at": state["opened_at"],
+            "side": leg["side"],
+            "opened_at": leg["opened_at"],
             "closed_at": row.get("created_at"),
-            "entry_price": state["entry_price"],
+            "entry_price": leg["entry_price"],
             "exit_price": price,
-            "quantity": closed_qty,
+            "quantity": float(closed),
             "pnl": gross - total_fee,
             "gross_pnl": gross,
             "fee": total_fee,
             "funding": 0.0,
             "source": "quick_trade_reconciled",
         })
-        state["quantity"] = max(0.0, state["quantity"] - closed_qty)
-        state["entry_fee"] = max(0.0, state["entry_fee"] - entry_fee)
-        if state["quantity"] <= 1e-12:
-            state.update(quantity=0.0, entry_price=0.0, opened_at=None, entry_fee=0.0)
-    result.sort(key=lambda row: str(row.get("closed_at") or ""), reverse=True)
-    return {"supported": True, "positions": result[:50]}
+    leg["quantity"] -= closed
+    leg["entry_fee"] -= entry_fee
+    if not leg["quantity"]:
+        leg.update(entry_price=0.0, opened_at=None, entry_fee=0.0, leverage=1)
+    return quantity - closed
+
+
+def _replay_quick_trades(rows, market, symbol=None):
+    legs = {
+        side: dict(side=side, quantity=Decimal(0), entry_price=0.0, opened_at=None, entry_fee=0.0, leverage=1)
+        for side in ("long", "short")
+    }
+    recorded_ids = set()
+    history = []
+    for row in sorted(rows or [], key=lambda item: str(item.get("created_at") or "")):
+        if str(row.get("status") or "").lower() != "filled":
+            continue
+        raw = _raw_dict(row.get("raw_result"))
+        order_id = str(row.get("exchange_order_id") or "").strip()
+        if order_id:
+            recorded_ids.add(order_id)
+        recorded_ids.update(_component_ids(raw))
+
+        quantity = _fill_quantity(row)
+        price = _number(row.get("avg_fill_price") or row.get("price"))
+        side = str(row.get("side") or "").strip().lower()
+        if not quantity or side not in {"buy", "sell"} or (symbol is not None and price <= 0):
+            continue
+        quote_fee = row.get("commission_quote")
+        fee = abs(_number(quote_fee if quote_fee is not None else row.get("commission")))
+        closing, opening = _trade_sides(raw, side, market)
+        remainder = quantity
+        if closing in legs:
+            remainder = _reduce_leg(legs[closing], quantity, fee, price, row, symbol, history)
+        if not opening or not remainder:
+            continue
+        leg = legs[opening]
+        previous = leg["quantity"]
+        leg["quantity"] += remainder
+        if price > 0:
+            leg["entry_price"] += (price - leg["entry_price"]) * float(remainder / leg["quantity"])
+        if not previous:
+            leg["opened_at"] = row.get("created_at")
+        leg["entry_fee"] += fee * float(remainder / quantity)
+        leg["leverage"] = int(_number(row.get("leverage")) or 1)
+    return legs, recorded_ids, history
+
+
+def tracked_quick_trade_legs(rows, market_type="swap"):
+    """Build unresolved account legs and recorded exchange references."""
+    legs, recorded_ids, _ = _replay_quick_trades(rows, str(market_type or "swap").strip().lower())
+    active = []
+    for leg in legs.values():
+        if leg["quantity"]:
+            leg.pop("entry_fee")
+            active.append(dict(leg, quantity=float(leg["quantity"])))
+    return {"legs": active, "recorded_ids": recorded_ids}
+
+
+def quick_trade_position_history(rows, symbol):
+    """Build derivative close history when a venue has no native position-history API."""
+    _, _, history = _replay_quick_trades(rows, "swap", symbol)
+    history.sort(key=lambda row: str(row.get("closed_at") or ""), reverse=True)
+    return {"supported": True, "positions": history[:50]}

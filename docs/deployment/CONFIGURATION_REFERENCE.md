@@ -17,6 +17,10 @@ Do not maintain conflicting `.env` files in multiple installation directories. H
 
 The UI groups Product features, Security & Authentication, AI / LLM, Live Trading, Market Modules, Professional report data, News & web search, AI Agent, Data status & sync, Email, SMS, Network & Proxy, Registration & Security, System runtime, and organization settings.
 
+## Market data adapters
+
+`QD_MARKET_DATA_ROUTES` is an optional, non-secret JSON array. The default is empty and keeps existing feeds. A route changes chart and strategy inputs for the deployment. Verify distribution rights and recreate all market data consumers after changing it. See [adapter setup and rollback](../architecture/CORE_SERVICES.md).
+
 ## Durable secrets
 
 Back up and never casually regenerate `POSTGRES_PASSWORD`, `SECRET_KEY`, `CREDENTIAL_ENCRYPTION_KEY`, or `DATABASE_URL`. Protect OAuth, SMTP, and billing secrets as production credentials. Rotation requires a planned procedure and validation.

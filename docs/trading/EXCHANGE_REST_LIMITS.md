@@ -1,5 +1,37 @@
 # Exchange REST coordination
 
+## Request priority under contention
+
+Binance, OKX, Bybit, Bitget, Gate and HTX share one admission policy. Each venue
+keeps its own counters for each environment and read lane. Order preparation,
+position and risk checks, protection, and fill processing can use any remaining
+slot. Live strategy candles and ordinary reads share the same ceilings.
+
+| Read priority | Penultimate slot available | Last slot available | Maximum local wait per read |
+| --- | --- | --- | --- |
+| Trading, risk and fill processing | Immediately | Immediately | 2 s |
+| Live strategy data | Immediately | 600 ms | 6 s |
+| Ordinary data and backtests | 350 ms | 800 ms | 2 s |
+
+Times are relative to the first accepted read in the one-second window. The
+first slot is always available, even at a limit of one. Unused capacity returns
+to ordinary reads within the same window. This is a reservation policy, not
+preemption of in-flight calls or a guarantee of execution latency. OKX account
+configuration requests consume both the account budget and a separate two-read
+limit. Balance and position reads consume only the account budget.
+
+On a local timeout look for `Local REST queue full` and `local read budget`.
+For an exchange response look for `Exchange REST cooldown` or `Binance REST cooldown`.
+The guard checks cooldowns again after waiting. No extra HTTP submissions are
+made by admission. Explicit authenticated manual commands keep their existing
+policy. Priority alone never grants that policy. Roll out to all processes using
+the same Redis namespace together.
+
+IBKR keeps a single socket owner and reserves two queue entries for non-quote
+work. Ordinary quotes age into submission order after two seconds. Forthright
+keeps its per-application, per-gateway 1.05-second interval within a process.
+New trading calls may pass ordinary reads for up to four intervals.
+
 ## Strategy recovery during throttling
 
 Exchange cooldowns preserve the strategy's desired `running` state. Runtime
@@ -35,7 +67,7 @@ Reviewed against official documentation on 2026-11-28. The implementation supple
 
 Upgrade all coordinating workers together: older plain-hash account identifiers do not share endpoint cooldowns with the new identifiers. IP cooldowns and shared read budgets keep their existing keys. No durable trading records or credentials are rewritten.
 
-Each venue has two shared read budgets: public market data and authenticated reads, defaulting to five requests/second **per lane across processes**, not per strategy. Configure `OKX_REST_READS_PER_SECOND`, `BYBIT_REST_READS_PER_SECOND`, `BITGET_REST_READS_PER_SECOND`, `GATE_REST_READS_PER_SECOND`, and `HTX_REST_READS_PER_SECOND`. Brief congestion waits up to two seconds; longer congestion returns a rate-limit error before sending HTTP. Writes do not consume the read budget. Endpoint cooldowns include the method and credential, so an unrelated query/account/cancel is not blocked; actual IP cooldowns include writes. Live and demo are separated.
+Each venue has two shared read budgets for public market data and authenticated reads, defaulting to five requests/second **per lane across processes**. Configure `OKX_REST_READS_PER_SECOND`, `BYBIT_REST_READS_PER_SECOND`, `BITGET_REST_READS_PER_SECOND`, `GATE_REST_READS_PER_SECOND`, and `HTX_REST_READS_PER_SECOND`. Local waiting follows the priority table above. Writes do not consume the read budget. Endpoint cooldowns include the method and credential, so an unrelated query/account/cancel is not blocked. IP cooldowns include writes. Live and demo are separated.
 
 All processes sharing an outbound IP should use the same `EXCHANGE_REST_REDIS_URL` and `EXCHANGE_REST_NAMESPACE`. An empty URL defaults to jobs Redis when configured; standalone deployments without Redis only coordinate locally. A configured coordinator outage defers requests. These conservative request-count budgets do not fully model every UID, endpoint weight, VIP tier, multiple API keys belonging to one UID, WS quotas, or traffic outside QuantDinger.
 
@@ -44,6 +76,12 @@ Coverage includes native public candles/quotes, BaseRestClient account/trading R
 Deploy the backend and restart API/market-data/trading workers to apply the code and environment settings. No database migration is needed. Already active exchange bans must expire; this does not bypass restrictions or guarantee uninterrupted execution during a ban.
 
 ## 中文说明
+
+币安、OKX、Bybit、Bitget、Gate、HTX 分别按环境和读取类型计数。按默认每组每秒 5 次计算，普通行情可以立即使用前 3 次，剩余两次在窗口开始后 350 和 800 毫秒开放。策略运行所需行情可以立即使用前 4 次，600 毫秒后可使用最后一次。交易准备、仓位核验、风控、保护单和成交记账可以立即使用任意剩余额度。每个窗口的首次请求始终可用。总额度用尽仍须等待，已发出的请求不会被抢占。
+
+普通请求和关键请求每次最多等待本地额度 2 秒，策略运行所需行情最多等待 6 秒。OKX 账户配置查询同时受账户总额度和每秒 2 次的独立限制，查余额和持仓只占账户总额度。日志中的 `Local REST queue full` 表示平台本地额度耗尽，`Exchange REST cooldown` 或 `Binance REST cooldown` 表示收到交易所限流响应。排队结束会重新检查冷却状态。手动交易原有规则保持不变。
+
+IBKR 继续使用单线程处理同一连接，保留两个队列位置给普通报价以外的操作。方德继续按应用和网关在进程内保持 1.05 秒间隔。为防止普通请求长期等待，IBKR 报价等待 2 秒、方德普通读取等待 4 个间隔后，新来的交易请求不再插到它们前面。
 
 已按上表官方文档接入 OKX、Bybit、Bitget、Gate、HTX。各交易所独立计算；公共行情与账户读取分别共享预算，默认每组每秒 5 次，支持上述环境变量调整。它是保守的请求次数控制，不是交易所全部权重、UID、VIP 或 WebSocket 限额的完整模型。
 

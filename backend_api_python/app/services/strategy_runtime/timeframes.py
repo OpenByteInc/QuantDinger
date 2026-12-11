@@ -19,6 +19,7 @@ from app.services.strategy_v2.frequencies import frequency_seconds
 from app.services.strategy_v2.models import StrategyManifest
 from app.services.strategy_v2.readiness import warmup_shortfalls
 from app.services.strategy_v2.service import StrategyV2BacktestService
+from app.utils.request_priority import Priority, request_priority
 
 
 _STOCK_INTRADAY_HISTORY_DAY_CAPS = {
@@ -135,6 +136,7 @@ class LiveFrameWarningState:
         return changed
 
 
+@request_priority(Priority.LIVE_DATA)
 def load_live_frequency_frames(
     *,
     service: StrategyV2BacktestService,

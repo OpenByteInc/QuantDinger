@@ -21,7 +21,9 @@ from app.services.live_trading.symbols import (
     to_gate_currency_pair,
     to_okx_swap_inst_id,
 )
+from app.utils.exchange_request_budget import ExchangeRateLimitError
 from app.utils.logger import get_logger
+from app.utils.request_priority import request_priority
 
 logger = get_logger(__name__)
 
@@ -131,6 +133,9 @@ def _read_position_snapshot(
     for attempt in range(1, attempts + 1):
         try:
             return fetch()
+        except ExchangeRateLimitError:
+            # The shared guard already waited or supplied a cooldown deadline.
+            raise
         except Exception as exc:
             if not _is_transient_position_snapshot_error(exc):
                 raise
@@ -181,6 +186,7 @@ from app.services.live_trading.position_row_parse import (
 )
 
 
+@request_priority()
 def query_exchange_position_size(
     *,
     client: Any,

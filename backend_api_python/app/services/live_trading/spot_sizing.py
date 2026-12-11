@@ -340,23 +340,12 @@ def get_spot_total_base_balance(
 
 
 def fetch_spot_last_price(client: BaseRestClient, *, symbol: str) -> float:
-    """Best-effort last price for quote-to-base conversion."""
-    if not hasattr(client, "get_ticker"):
-        return 0.0
+    """Best-effort current price for spot sizing."""
+    from app.services.market_data_service import market_data
     try:
-        ticker = client.get_ticker(symbol=symbol)
+        return market_data.execution_price(client, symbol, "spot")
     except Exception:
         return 0.0
-    if not isinstance(ticker, dict):
-        return 0.0
-    for key in ("last", "lastPrice", "lastPx", "lastPr", "close", "price"):
-        try:
-            px = float(ticker.get(key) or 0.0)
-        except Exception:
-            px = 0.0
-        if px > 0:
-            return px
-    return 0.0
 
 
 def prepare_spot_live_order_sizes(

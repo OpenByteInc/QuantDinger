@@ -1,3 +1,5 @@
+from dataclasses import replace
+
 import pytest
 
 from app.services.live_trading.base import LiveOrderResult
@@ -136,6 +138,44 @@ def test_full_account_close_uses_verified_position_when_fill_status_is_optimisti
 
     assert expected == 0.0
     assert remaining == 1.9
+
+
+@pytest.mark.parametrize("filled,observed,expected", [
+    (4.76, 0.0, "closed"),
+    (4.76, 4.76, "awaiting_exchange"),
+    (4.76, None, "awaiting_exchange"),
+    (0.0, 4.76, "awaiting_exchange"),
+    (2.86, None, "awaiting_exchange"),
+    (2.86, float("nan"), "awaiting_exchange"),
+])
+def test_binance_net_exit_does_not_replay_fills_or_guess_unverified_inventory(filled, observed, expected):
+    adapter = RetryAdapter()
+    initial = replace(
+        initial_result(filled=filled), exchange_id="binance",
+        raw={"place": {"positionSide": "BOTH", "reduceOnly": False}},
+    )
+    result = reconcile_reduce_only_market_close(
+        adapter=adapter, intent=close_intent(), initial_result=initial, pre_position=4.76,
+        query_position=lambda: observed, normalize_quantity=lambda qty: qty,
+        client_order_id=lambda attempt: f"retry-{attempt}",
+    )
+    assert adapter.intents == []
+    assert result.status == expected
+    assert result.remaining_quantity == pytest.approx(4.76 - filled)
+
+
+def test_binance_retry_capped_by_unfilled_quantity_even_if_position_lags_both_fills():
+    adapter = RetryAdapter(filled=1.9)
+    initial = replace(initial_result(filled=2.86, status="cancelled"), exchange_id="binance")
+    result = reconcile_reduce_only_market_close(
+        adapter=adapter, intent=close_intent(), initial_result=initial, pre_position=4.76,
+        query_position=lambda: 4.76, normalize_quantity=lambda qty: qty,
+        client_order_id=lambda attempt: f"retry-{attempt}",
+    )
+    assert result.status == "awaiting_exchange"
+    assert result.remaining_quantity == 0
+    assert result.retry_count == 1
+    assert adapter.intents[0].quantity == pytest.approx(1.9)
 
 
 def test_material_partial_fill_is_reported_by_close_reconciliation():

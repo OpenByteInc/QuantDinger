@@ -5,6 +5,7 @@ import pytest
 from app.services.pending_orders.error_classification import (
     classify_exchange_order_error,
     classify_strategy_exchange_log,
+    exit_size_rejection_kind,
 )
 from app.services.pending_orders.order_budget import strategy_order_budget_snapshot
 from app.services.pending_orders.order_quantities import (
@@ -90,6 +91,21 @@ def test_exchange_precision_quantity_is_terminal_after_full_executable_fill(
     assert executable == pytest.approx(filled)
     assert reconciled == pytest.approx(filled)
     assert status == "filled"
+
+
+@pytest.mark.parametrize("code,category,dust", [
+    (-2022, "position_conflict", ""), (-4061, "position_conflict", ""),
+    (-4164, "order_size", "notional"), (-9999, "exchange_rejected", ""),
+])
+def test_binance_diagnostics_cannot_turn_exit_rejections_into_dust(code, category, dust):
+    message = (
+        f"Binance WebSocket order rejected: {{'status': 400, 'error': {{'code': {code}}}}}"
+        " | debug: symbol=BTCUSDT side=BUY qty_req=0.0053 minNotional=50 reduceOnly=omitted"
+    )
+    result = classify_exchange_order_error(message)
+    assert result["category"] == category
+    assert result["raw"] == message
+    assert exit_size_rejection_kind(message) == dust
 
 
 def test_http_502_is_not_classified_as_order_size():

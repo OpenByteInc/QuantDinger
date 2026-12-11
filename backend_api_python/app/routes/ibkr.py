@@ -9,6 +9,8 @@ caches do not establish ownership of the accounts exposed by a shared gateway.
 
 from flask import g, jsonify, request
 from app.utils.manual_order_idempotency import manual_order_idempotency
+from app.services.trade_service import trade_service
+from app.services.account_service import account_service
 from app.openapi.blueprint import HumanBlueprint as Blueprint
 from app.utils.auth import admin_required, login_required, trading_required
 
@@ -170,6 +172,7 @@ def disconnect():
 @ibkr_blp.route('/account', methods=['GET'])
 @login_required
 @admin_required
+@account_service.read()
 def get_account():
     """Get IBKR account information."""
     try:
@@ -195,6 +198,7 @@ def get_account():
 @ibkr_blp.route('/positions', methods=['GET'])
 @login_required
 @admin_required
+@account_service.read()
 def get_positions():
     """Get IBKR positions."""
     try:
@@ -219,6 +223,7 @@ def get_positions():
 @ibkr_blp.route('/orders', methods=['GET'])
 @login_required
 @admin_required
+@account_service.read()
 def get_orders():
     """Get open IBKR orders."""
     try:
@@ -242,6 +247,7 @@ def get_orders():
 @ibkr_blp.route('/fills', methods=['GET'])
 @login_required
 @admin_required
+@account_service.read()
 def get_fills():
     """Read actual executions; open orders are never transaction history."""
     try:
@@ -277,6 +283,7 @@ def get_fills():
 @trading_required
 @admin_required
 @manual_order_idempotency
+@trade_service.command()
 def place_order():
     """
     Place an IBKR order.
@@ -371,6 +378,7 @@ def place_order():
 @login_required
 @trading_required
 @admin_required
+@trade_service.command()
 def cancel_order(order_id: int):
     """Cancel an IBKR order by ID."""
     try:

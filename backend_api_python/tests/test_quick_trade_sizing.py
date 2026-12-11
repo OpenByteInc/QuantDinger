@@ -136,12 +136,29 @@ def test_sizing_response_does_not_expose_exception_details(order_route, monkeypa
 @pytest.mark.parametrize("price", [60000, 1])
 @pytest.mark.parametrize("order_type", ["market", "limit"])
 def test_valid_orders_still_submit_correct_notional_quantity(order_route, price, order_type):
-    body, status = order_route.request(order_type=order_type, price=price, reference_price=price,
+    order_route.client.get_ticker.side_effect = None
+    order_route.client.get_ticker.return_value = {"last": price}
+    body, status = order_route.request(order_type=order_type, price=price, reference_price=price * 100,
                                      reference_price_at_ms=int(quick_trade.time.time() * 1000))
     assert status == 200 and body["code"] == 1
     quantity_key = "amount" if order_type == "market" else "qty"
     assert order_route.submit.call_args.kwargs[quantity_key] == pytest.approx(5000 / price)
-    order_route.client.get_ticker.assert_not_called()
+    assert order_route.client.get_ticker.call_count == int(order_type == "market")
+
+
+def test_browser_timestamp_cannot_rescue_unavailable_execution_quote(order_route):
+    _, status = order_route.request(reference_price=60000, reference_price_at_ms=int(quick_trade.time.time() * 1000))
+    assert status == 400
+    order_route.submit.assert_not_called()
+
+
+@pytest.mark.parametrize("age", [6000, -5000])
+def test_stale_or_future_execution_quote_never_sizes_market_order(order_route, age):
+    order_route.client.get_ticker.side_effect = None
+    order_route.client.get_ticker.return_value = {"last": 100, "ts": int(quick_trade.time.time() * 1000) - age}
+    _, status = order_route.request()
+    assert status == 400
+    order_route.submit.assert_not_called()
 
 
 def test_spot_base_quantity_sell_does_not_require_quote_conversion(order_route):

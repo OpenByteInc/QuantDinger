@@ -8,6 +8,7 @@ from concurrent.futures import Future, ThreadPoolExecutor, TimeoutError as Futur
 from typing import Any, Callable
 
 from app.utils.cache import CacheManager
+from app.utils.request_priority import current_priority, request_priority
 from app.utils.logger import get_logger
 
 logger = get_logger(__name__)
@@ -18,6 +19,7 @@ _executor = ThreadPoolExecutor(
     thread_name_prefix="request-guard",
 )
 _inflight: dict[str, Future] = {}
+_account_executor = ThreadPoolExecutor(max_workers=4, thread_name_prefix="account-read")
 _inflight_lock = threading.Lock()
 _semaphores: dict[str, threading.BoundedSemaphore] = {}
 _semaphores_lock = threading.Lock()
@@ -94,13 +96,17 @@ def guarded_cached(
                     return stale
                 raise RequestGuardError("Server is busy, please retry shortly.", status_code=429)
 
+            priority = current_priority()
+
             def _run():
                 try:
-                    value = compute()
+                    with request_priority(priority):
+                        value = compute()
                     should_cache = cache_if(value) if cache_if is not None else True
                     if should_cache:
                         _cache.set(fresh_key, value, ttl)
-                        _cache.set(stale_key, value, stale_ttl)
+                        if allow_stale:
+                            _cache.set(stale_key, value, stale_ttl)
                     return value
                 finally:
                     try:
@@ -108,7 +114,8 @@ def guarded_cached(
                     except Exception:
                         pass
 
-            fut = _executor.submit(_run)
+            pool = _account_executor if namespace in {"quick_trade_balance", "quick_trade_position"} else _executor
+            fut = pool.submit(_run)
             _inflight[work_key] = fut
             created = True
 

@@ -40,11 +40,21 @@ Forced-close classification uses explicit semantic fields, not arbitrary client 
 
 Both OKX close-history paths classify position-history types `5` and `6` as ADL, preserving the forced-close stop handling. Ordinary closes (`1`/`2`) and liquidations (`3`/`4`) retain their classifications. Deploy the backend and trading workers together. No schema migration or historical trade rewrite is required.
 
+## Binance close-order validation
+
+Quick Trade and strategy exits on Binance USD-M use ordinary market or limit orders in one-way mode. Both demo and live accounts omit `reduceOnly` over REST and WebSocket. Internal close intent still controls sizing and strategy allocation. Hedge mode uses the corresponding `positionSide`. Native protective orders and resting grid exits retain their venue protections. Only an explicit `-4061` permits a mode correction, once. A `-2022` does not trigger resubmission or automatic cancellation.
+
+**An ordinary exit can open a reverse position.** A stop, another client, or a strategy can change the position after the size check. A pending limit exit can outlive the original position. Review outstanding orders when closing elsewhere. Binance may reject small exits below its minimum notional. Market exits skip the local opening-size check but still follow quantity steps and minimum quantity. Strategy market retries require an observed residual and cannot exceed the unfilled target in one-way mode.
+
+Quick Trade and strategy workers classify the original exchange error so debug fields cannot turn a position conflict into a minimum-size rejection. If a full market exit is filled but the position still appears open, the worker waits for reconciliation without submitting another exit. Deploy the backend and trading workers together; no database migration is required. Offline contract tests cover parameter generation and rejected-order behavior, not acceptance by a live or demo account.
+
 ## Quick Trade quantity conversion
 
 Quick Trade rejects quote-amount orders with HTTP 400 when it cannot obtain a positive, finite conversion price or calculate a positive, finite base quantity. It never treats the input USDT amount as a base-asset quantity on failure. Rejection happens before derivative account configuration and order submission; no order is automatically retried. Valid limit prices and recent reference prices retain their existing conversion paths. Spot orders explicitly entered in base quantity retain their separate sizing path. Deploy the backend fix for enforcement and the desktop/mobile locale updates for the translated rejection message; no database migration is required.
 
 ## Quick Trade position and account reconciliation
+
+Quick Trade reconstructs local exposure and fallback history from filled orders. In one-way mode (`positionSide=BOTH`, `posSide=net` or `positionIdx=0`), a trade offsets the opposite position first. Only the excess can open a new position. Local replay does not infer a reverse position from fills marked as closes or reduce-only. Verify actual exposure with the exchange because an ordinary Binance one-way exit can reverse the position. Hedge legs stay separate. Records without mode evidence retain the previous separate-leg behavior. Replaying history needs no database rewrite or extra exchange calls. Full closes still use a fresh exchange position.
 
 Balance reads and draft leverage edits do not configure the exchange account. Configuration occurs on an explicit order path; exchange leverage may still be shared by other positions or strategies using that account and contract. OKX rechecks configured leverage, and Bitget reapplies explicit leverage requests instead of trusting a previous successful setting.
 
@@ -206,7 +216,7 @@ The first size-rejection notification is sent normally; equivalent failures are 
 
 Forthright authorization failures have a separate credential-wide gate: saved `needs_sms` or an observed unlock requirement blocks new live intents and subsequent trade calls until successful manual authorization. Account reads cannot clear the gate, and pending/unknown submissions retain their reconciliation path. The first per-order authorization failure notification is retained per strategy and credential; changing symbols, quantities, actions, pending IDs or run IDs does not create another alert. Successful submission clears older authorization claims for that strategy and credential. Existing portfolio-batch summaries retain their own aggregation. See [Forthright authorization](FORTHRIGHT.md#currency-presentation-and-authorization-observations) for rollout and recovery behavior.
 
-Derivative closes retain the venue's reduce-only/full-close path; opening-order minimum notionals do not preemptively discard positions. Hong Kong odd lots remain holdings, not zero-value dust; only an explicit below-minimum rejection suppresses identical requests. This does not add an odd-lot execution channel or extend live-broker support. Existing queued orders are not cancelled. A residual that becomes tradable without changing quantity may require operator handling; there is no new automatic recovery service.
+Except for the ordinary Binance one-way exits described above, derivative closes retain the venue's reduce-only or full-close path. Opening-order minimum notionals do not preemptively discard positions. Hong Kong odd lots remain holdings, not zero-value dust; only an explicit below-minimum rejection suppresses identical requests. This does not add an odd-lot execution channel or extend live-broker support. Existing queued orders are not cancelled. A residual that becomes tradable without changing quantity may require operator handling; there is no new automatic recovery service.
 
 ## Exchange-native flat closes
 

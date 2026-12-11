@@ -24,6 +24,7 @@ from app.services.live_trading.symbols import (
     to_okx_swap_inst_id,
 )
 from app.utils.logger import get_logger
+from app.utils.request_priority import request_priority
 from app.utils.trade_close_reason import (
     EXCHANGE_ADL,
     EXCHANGE_LIQUIDATION,
@@ -579,6 +580,7 @@ def _select_exact_close(
     }
 
 
+@request_priority()
 def resolve_exchange_external_close(
     client: Any,
     *,

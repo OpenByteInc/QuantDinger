@@ -45,6 +45,7 @@ CASES = (
             "quantity": 0.01,
             "price": 70000.0,
             "reduce_only": True,
+            "protect_resting_exit": True,
             "position_side": "long",
             "client_order_id": "coid-1",
         },

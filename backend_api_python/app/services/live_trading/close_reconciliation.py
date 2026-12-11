@@ -1,8 +1,9 @@
-"""Post-trade verification and bounded retries for reduce-only market exits."""
+"""Post-trade verification and bounded retries for market exits."""
 
 from __future__ import annotations
 
 from dataclasses import dataclass, field, replace
+from math import isfinite
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from app.services.live_trading.contracts import OrderIntent
@@ -93,7 +94,7 @@ def reconcile_reduce_only_market_close(
     max_retries: int = 2,
     max_wait_sec: float = 12.0,
 ) -> CloseReconciliationResult:
-    """Verify a reduce-only market exit and retry only a confirmed residual.
+    """Verify a market exit and retry only a confirmed residual.
 
     The target is the strategy-owned quantity in ``intent``. Exchange account
     inventory is used as a safety boundary, never as permission to sell another
@@ -103,6 +104,14 @@ def reconcile_reduce_only_market_close(
     before = max(0.0, float(pre_position or 0.0))
     total_filled = max(0.0, float(initial_result.filled_qty or 0.0))
     latest = initial_result
+    raw = initial_result.raw if isinstance(initial_result.raw, dict) else {}
+    placed = raw["place"] if isinstance(raw.get("place"), dict) else raw
+    exchange = initial_result.exchange_id or getattr(adapter, "exchange_id", "")
+    binance_net_exit = (
+        str(exchange).lower() == "binance"
+        and intent.market_type != "spot"
+        and str(placed.get("positionSide") or "").upper() not in {"LONG", "SHORT"}
+    )
     retries: List[OrderExecutionResult] = []
     after: Optional[float] = None
     verification_error = ""
@@ -110,8 +119,8 @@ def reconcile_reduce_only_market_close(
     for attempt in range(max(0, int(max_retries or 0)) + 1):
         try:
             observed = float(query_position())
-            if observed < 0:
-                raise ValueError("negative exchange position")
+            if not isfinite(observed) or observed < 0:
+                raise ValueError("invalid exchange position")
             after = observed
             verification_error = ""
         except Exception as exc:
@@ -125,7 +134,17 @@ def reconcile_reduce_only_market_close(
             post_position=after,
         )
         tolerance = max(_EPSILON, target * 1e-9)
-        if remaining <= tolerance:
+        exchange_status = normalize_live_order_status(str(latest.status or ""))
+        unverified_exit = False
+        if binance_net_exit:
+            # A lagging position snapshot cannot authorize another ordinary BUY/SELL.
+            unverified_exit = (
+                after is None
+                or (remaining > tolerance and total_filled + tolerance >= target)
+                or (exchange_status == "filled" and not latest.filled_qty and remaining > tolerance)
+            )
+            remaining = min(remaining, max(0.0, target - total_filled))
+        if remaining <= tolerance and not unverified_exit:
             return CloseReconciliationResult(
                 status="closed",
                 target_quantity=target,
@@ -139,8 +158,7 @@ def reconcile_reduce_only_market_close(
                 error=verification_error,
             )
 
-        exchange_status = normalize_live_order_status(str(latest.status or ""))
-        if exchange_status not in {"filled", "cancelled"}:
+        if unverified_exit or exchange_status not in {"filled", "cancelled"}:
             return CloseReconciliationResult(
                 status="awaiting_exchange",
                 target_quantity=target,
