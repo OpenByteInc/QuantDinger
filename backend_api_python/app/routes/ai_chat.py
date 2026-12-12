@@ -13,7 +13,7 @@ import requests
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import date, datetime, timezone
 from time import perf_counter, sleep
-from typing import Any
+from typing import Any, NamedTuple
 
 from flask import Response, g, jsonify, request, stream_with_context
 
@@ -662,33 +662,40 @@ def _classify_agent_intent(message: str, attachments: list[dict], context: dict,
         raise AgentRoutingUnavailable("researchTask.routingUnavailable") from exc
 
 
-def _simple_read_kind(message: str, context: dict) -> str:
+class _SimpleRead(NamedTuple):
+    kind: str = ""
+    symbol: str = ""
+
+
+def _parse_simple_read(message: str, context: dict) -> _SimpleRead:
     if len(message) > 140 or any(context.get(k) for k in (
         "_routing_history", "agent_task", "strategy_id", "referenced_report", "report_id",
     )):
-        return ""
+        return _SimpleRead()
     text = message.strip().rstrip("。?!？！. ").strip()
     if simple_movers_request(text):
-        return "direct_movers"
+        return _SimpleRead("direct_movers")
     if re.fullmatch(
         r"(?:(?:请|請)?(?:用[一两兩三123]句话)?(?:解释(?:一下)?|什么是|介紹|介绍一下|簡述|简述)\s*"
         r"(?:最大回撤|夏普比率|波动率|市盈率|市净率|移动平均线|RSI|MACD)(?:[，,]\s*不要查行情)?"
         r"|(?:what is|explain) (?:the )?(?:maximum drawdown|sharpe ratio|volatility|RSI|MACD))", text, re.I,
     ):
-        return "direct_definition"
-    pair = r"(?:BTC|ETH|SOL|BNB|XRP|DOGE|ADA|LTC|AVAX|LINK)\s*/\s*USDT"
-    if re.fullmatch(
+        return _SimpleRead("direct_definition")
+    pair = r"(BTC|ETH|SOL|BNB|XRP|DOGE|ADA|LTC|AVAX|LINK)\s*/\s*USDT"
+    quote = re.fullmatch(
         rf"(?:{pair}\s*(?:现在|当前|最新|目前|的)?(?:多少钱|价格|报价|现价|实时价格)"
         rf"(?:[，,？?。]\s*(?:简短回答|一句话回答|(?:请)?(?:标明|注明|给出)(?:报价|数据)?(?:来源和时间|时间和来源|时间|来源))){{0,2}}"
         rf"|(?:what is (?:the )?)?(?:current |latest )?(?:price|quote) (?:of |for )?{pair}"
         rf"|{pair}\s+(?:current )?price(?: now)?)", text, re.I,
-    ):
-        return "direct_quote"
-    return ""
+    )
+    if quote:
+        base = next(group for group in quote.groups() if group)
+        return _SimpleRead("direct_quote", f"{base.upper()}/USDT")
+    return _SimpleRead()
 
 
 def _resolve_agent_intent(message: str, attachments: list[dict], context: dict, language: str) -> dict:
-    kind = "" if attachments else _simple_read_kind(message, context)
+    kind = "" if attachments else _parse_simple_read(message, context).kind
     if kind:
         quote = kind == "direct_quote"
         research = kind != "direct_definition"
@@ -3214,12 +3221,12 @@ def _enrich_context(context: dict, has_image: bool = False) -> dict:
     enriched = dict(context or {})
     message = str(enriched.get("user_message") or "")
     source = (enriched.get("agent_intent") or {}).get("source")
-    shortcut = _simple_read_kind(message, enriched) if not has_image and source in {
+    shortcut = _parse_simple_read(message, enriched) if not has_image and source in {
         "direct_definition", "direct_movers", "direct_quote",
-    } else ""
-    if shortcut == "direct_definition":
+    } else _SimpleRead()
+    if shortcut.kind == "direct_definition":
         return enriched
-    if shortcut == "direct_movers":
+    if shortcut.kind == "direct_movers":
         scan = screen_watchlist(int(g.user_id), message)
         enriched["research_context"] = {
             "market_data": {"watchlist_scan": scan},
@@ -3230,9 +3237,8 @@ def _enrich_context(context: dict, has_image: bool = False) -> dict:
         enriched["research_context"] = _build_research_context(enriched, has_image=has_image)
         enriched["market_query_plan"] = enriched["research_context"]["request"]["market_query_plan"]
         return enriched
-    if shortcut == "direct_quote":
-        pair = re.search(r"[A-Z]+\s*/\s*USDT", message, re.I)
-        requested = [{"market": "Crypto", "symbol": re.sub(r"\s+", "", pair.group()).upper()}]
+    if shortcut.symbol:
+        requested = [{"market": "Crypto", "symbol": shortcut.symbol}]
     else:
         requested = _requested_symbol_candidates(message)
     targets = _research_targets(message, enriched, requested)
@@ -3423,7 +3429,7 @@ def _build_system_prompt(language: str, context: dict, intent: str, has_image: b
     lang_name = _agent_response_language_name(language)
     kind = (context.get("agent_intent") or {}).get("source")
     if (kind in {"direct_definition", "direct_quote", "direct_movers"} and not has_image and not json_response
-            and _simple_read_kind(context.get("user_message") or "", context) == kind):
+            and _parse_simple_read(context.get("user_message") or "", context).kind == kind):
         short = f"You are QuantDinger Copilot. Reply briefly in {lang_name}. No trading advice or actions. "
         if kind == "direct_definition":
             return short + "Explain the concept in plain language with one short hypothetical example."

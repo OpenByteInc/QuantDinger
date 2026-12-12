@@ -13,6 +13,8 @@ from app.services import ai_market_query as market, copilot_watchlist as watchli
     ("Explain the Sharpe ratio.", "direct_definition"),
     ("BTC/USDT 现在多少钱？", "direct_quote"),
     ("current price of eth/usdt", "direct_quote"),
+    ("current price of OTHER/USDT", ""),
+    ("BTC/USDT" + " " * 140 + "price", ""),
     ("写个 RSI 策略", ""),
     ("ETH/USDT 现在多少钱？买入 1 个", ""),
     ("What is the price of BTC/USDT and SOL/USDT?", ""),
@@ -84,11 +86,13 @@ def test_provider_errors_are_categorized_without_sending_secrets_to_the_model(mo
     assert snapshot["timeframes"]["1D"]["reason"] == "rate_limited"
 
 
-def test_missing_quote_is_not_refetched_or_confused_with_selected_chart(monkeypatch):
+@pytest.mark.parametrize("message", [
+    "latest price of eth/usdt", "eth / usdt 现在多少钱？", "ETH / USDT price now?",
+])
+def test_missing_quote_is_not_refetched_or_confused_with_selected_chart(monkeypatch, message):
     calls = []
     monkeypatch.setattr(chat, "_snapshot_for_candidate", lambda target, opts: calls.append((target, opts)))
     monkeypatch.setattr(chat, "_search_intelligence", lambda *args: pytest.fail("Unexpected news search"))
-    message = "latest price of eth/usdt"
     ctx = {"symbol": "BTC/USDT", "market": "Crypto", "instrument_id": "BTC-USDT", "timeframe": "1H"}
     plan = chat._resolve_agent_intent(message, [], ctx, "en-US")
     result = chat._enrich_context(dict(ctx, agent_intent=plan, intent=plan["intent"], user_message=message))

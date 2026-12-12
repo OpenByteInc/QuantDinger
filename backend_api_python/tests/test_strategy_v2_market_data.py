@@ -294,6 +294,24 @@ def test_short_tail_refresh_preserves_wide_closed_window_across_processes(monkey
     assert len(fetched) == 1
 
 
+def test_partial_window_waits_for_peer_and_reuses_completed_frame(monkeypatch):
+    start = datetime(2025, 8, 1, tzinfo=timezone.utc)
+    index = pd.date_range("2025-08-01", periods=5, freq="1min")
+    frame = pd.DataFrame(dict.fromkeys(("open", "high", "low", "close", "volume"), 42), index=index)
+    windows = iter([frame.iloc[:-1], frame])
+    reads = []
+    monkeypatch.setattr(market_data, "_cache", SimpleNamespace(
+        redis_client=SimpleNamespace(set=lambda *args, **kwargs: False),
+        read_window=lambda key: reads.append(key) or next(windows),
+    ))
+    monkeypatch.setattr(market_data, "_load_strategy_frame_uncached",
+                        lambda *args, **kwargs: pytest.fail("Unexpected upstream fetch"))
+    params = ("Crypto", "BTC/USDT", "1m", start, start + timedelta(minutes=4))
+    for _ in range(2):
+        pd.testing.assert_frame_equal(market_data.load_strategy_frame(*params), frame)
+    assert len(reads) == 2
+
+
 def test_shared_market_data_extends_only_uncovered_tail(monkeypatch):
     windows = []
 

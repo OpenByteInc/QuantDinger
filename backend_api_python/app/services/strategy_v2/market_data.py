@@ -627,36 +627,45 @@ def _resolve_catalog_product(
         return None
 
 
+@dataclass
+class _ClosedWindowReader:
+    """Keep a validated prefix for local backfill while waiting for full coverage."""
+
+    window_key: str
+    start: pd.Timestamp
+    end: pd.Timestamp
+    seconds: int
+    latest: _SharedFrameEntry | None = None
+
+    def __call__(self) -> _SharedFrameEntry | None:
+        df = _cache.read_window(self.window_key)
+        if df is None or df.empty or not {"open", "high", "low", "close", "volume"}.issubset(df):
+            return None
+        df = df.loc[df.index <= self.end].tail(2048)
+        if df.empty or df.index.max() < self.start - pd.Timedelta(seconds=self.seconds):
+            return None
+        first, last = df.index.min(), df.index.max()
+        if not _covers_crypto_window(df, first, last, self.seconds):
+            return None
+        now = time.monotonic()
+        self.latest = _SharedFrameEntry(df, first, last, _frame_bytes(df), now, now)
+        if first <= self.start and last >= self.end:
+            return self.latest
+        return None
+
+
 def _restored_window(stack, key, window_key, start, end, seconds, live_request):
-    # Only continuous, closed candles can be safely reused across different ranges.
     client = getattr(_cache, "redis_client", None)
     if client is None or (end - start).total_seconds() >= 2048 * seconds:
         return None
-    partial = None
-
-    def read():
-        nonlocal partial
-        df = _cache.read_window(window_key)
-        if df is None or df.empty or not {"open", "high", "low", "close", "volume"}.issubset(df):
-            return None
-        # Retain the validated prefix for the next, possibly wider, request.
-        df = df.loc[df.index <= end].tail(2048)
-        if not df.empty and df.index.max() < start - pd.Timedelta(seconds=seconds):
-            return None
-        if df.empty or not _covers_crypto_window(df, df.index.min(), df.index.max(), seconds):
-            return None
-        partial = _SharedFrameEntry(df, df.index.min(), df.index.max(), _frame_bytes(df),
-                                    time.monotonic(), time.monotonic())
-        if partial.coverage_start <= start and partial.coverage_end >= end:
-            return partial
-        return None
-
+    reader = _ClosedWindowReader(window_key, start, end, seconds)
     shared = stack.enter_context(shared_fill(
-        client, f"{window_key}:{start}:{end}", read, timeout=1 if live_request else 8, path="crypto_history",
+        client, f"{window_key}:{start}:{end}", reader, timeout=1 if live_request else 8, path="crypto_history",
     ))
-    if partial is not None:
-        _remember_shared_frame(key, partial.frame, partial.coverage_start, partial.coverage_end)
-    return shared or partial
+    entry = shared or reader.latest
+    if entry is not None:
+        _remember_shared_frame(key, entry.frame, entry.coverage_start, entry.coverage_end)
+    return entry
 
 
 def clear_shared_strategy_frame_cache() -> None:
