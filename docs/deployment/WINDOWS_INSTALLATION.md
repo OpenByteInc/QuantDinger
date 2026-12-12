@@ -1,5 +1,7 @@
 # Install QuantDinger on Windows
 
+Windows and macOS · [Desktop launcher](DESKTOP_LAUNCHER.md) · [Docker Desktop](https://www.docker.com/products/docker-desktop/) · [Download launcher ZIP](https://quantdinger.com/assets/launcher/QuantDinger-Launcher.zip) · [SHA-256](https://quantdinger.com/assets/launcher/QuantDinger-Launcher.zip.sha256) · [Troubleshooting](INSTALL_TROUBLESHOOTING.md)
+
 This guide targets personal use and LAN testing on Windows 10/11. Use a Linux cloud host for a public production service.
 
 ## 1. Prerequisites
@@ -22,6 +24,8 @@ If `docker info` fails, Docker Desktop is usually not running; that is not a Qua
 ## 2. Install
 
 Open PowerShell as your normal user:
+
+[Review the installer on GitHub `install.ps1`](../../install.ps1)
 
 ```powershell
 irm https://raw.githubusercontent.com/OpenByteInc/QuantDinger/main/install.ps1 | iex

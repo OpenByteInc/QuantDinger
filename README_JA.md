@@ -1,4 +1,4 @@
-<!-- README source: sha256:79accd1f6cd96cefb41df23b166f998ca2d4ce874d5d2e381bed70865d86e2db -->
+<!-- README source: sha256:fcce0b9bdb8713a6c91b7bac6684723b5fd3cc194f51e33a3e9c3ac61867efd5 -->
 
 <div align="center">
   <a href="https://github.com/OpenByteInc/QuantDinger">
@@ -119,17 +119,24 @@
 
 ## クイックスタート
 
+**Windows / macOS** · [デスクトップランチャー](docs/deployment/DESKTOP_LAUNCHER.md) · [トラブルシューティング](docs/deployment/INSTALL_TROUBLESHOOTING.md)
+
+1. [Docker Desktop をインストール](https://www.docker.com/products/docker-desktop/) · [Windows](https://docs.docker.com/desktop/setup/install/windows-install/) · [macOS](https://docs.docker.com/desktop/setup/install/mac-install/)
+2. **[起動用 ZIP をダウンロード](https://quantdinger.com/assets/launcher/QuantDinger-Launcher.zip)** · [SHA-256](https://quantdinger.com/assets/launcher/QuantDinger-Launcher.zip.sha256)
+3. すべて展開してから、お使いの OS のファイルをダブルクリックします。<br>
+   Windows [`QuantDinger-Start.bat`](QuantDinger-Start.bat) · macOS [`QuantDinger-Start.command`](QuantDinger-Start.command)
+
 環境に合った方法を[インストールガイド](docs/getting-started/INSTALLATION.md)から選びます。
 
 ### 方法 1：ビルド済みイメージ
 
-Docker と Compose v2 を準備します。Linux または macOS では以下を実行します。
+Docker と Compose v2 を準備します。[Linux または macOS](docs/deployment/LINUX_MACOS_INSTALLATION.md) では以下を実行します。 · [スクリプトを確認 `install.sh`](install.sh)
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/OpenByteInc/QuantDinger/main/install.sh | bash
 ```
 
-Windows PowerShell では以下を実行します。
+[Windows PowerShell](docs/deployment/WINDOWS_INSTALLATION.md) では以下を実行します。 · [スクリプトを確認 `install.ps1`](install.ps1)
 
 ```powershell
 irm https://raw.githubusercontent.com/OpenByteInc/QuantDinger/main/install.ps1 | iex

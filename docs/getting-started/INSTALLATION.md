@@ -1,5 +1,7 @@
 # QuantDinger installation and deployment overview
 
+Windows and macOS · [Desktop launcher](../deployment/DESKTOP_LAUNCHER.md) · [Docker Desktop](https://www.docker.com/products/docker-desktop/) · [Download launcher ZIP](https://quantdinger.com/assets/launcher/QuantDinger-Launcher.zip) · [SHA-256](https://quantdinger.com/assets/launcher/QuantDinger-Launcher.zip.sha256) · [Troubleshooting](../deployment/INSTALL_TROUBLESHOOTING.md)
+
 Use this page to choose the correct installation path before following a platform guide. The QuantDinger server, web surfaces, and mobile clients are separate layers: Windows, Linux, or a cloud host runs the service; H5, Android, and iOS connect to that service.
 
 ## Choose your goal

@@ -1,5 +1,7 @@
 # QuantDinger 安装与部署总览
 
+Windows 和 macOS · [本地启动器](../deployment/DESKTOP_LAUNCHER_CN.md) · [Docker Desktop](https://www.docker.com/products/docker-desktop/) · [下载启动包 ZIP](https://quantdinger.com/assets/launcher/QuantDinger-Launcher.zip) · [SHA-256](https://quantdinger.com/assets/launcher/QuantDinger-Launcher.zip.sha256) · [安装排查](../deployment/INSTALL_TROUBLESHOOTING_CN.md)
+
 这篇文档用于先选对安装方式，再进入对应的逐步教程。QuantDinger 的服务端、Web 页面和手机客户端是不同层次：Windows、Linux 或云服务器负责运行服务；H5、Android 和 iOS 是访问同一服务的客户端。
 
 ## 先选择你的目标

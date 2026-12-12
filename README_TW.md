@@ -1,4 +1,4 @@
-<!-- README source: sha256:79accd1f6cd96cefb41df23b166f998ca2d4ce874d5d2e381bed70865d86e2db -->
+<!-- README source: sha256:fcce0b9bdb8713a6c91b7bac6684723b5fd3cc194f51e33a3e9c3ac61867efd5 -->
 
 <div align="center">
   <a href="https://github.com/OpenByteInc/QuantDinger">
@@ -119,6 +119,13 @@
 
 ## 快速開始
 
+**Windows 和 macOS** · [本機啟動器](docs/deployment/DESKTOP_LAUNCHER_CN.md) · [安裝疑難排解](docs/deployment/INSTALL_TROUBLESHOOTING_CN.md)
+
+1. [安裝 Docker Desktop](https://www.docker.com/products/docker-desktop/) · [Windows](https://docs.docker.com/desktop/setup/install/windows-install/) · [macOS](https://docs.docker.com/desktop/setup/install/mac-install/)
+2. **[下載啟動包 ZIP](https://quantdinger.com/assets/launcher/QuantDinger-Launcher.zip)** · [SHA-256](https://quantdinger.com/assets/launcher/QuantDinger-Launcher.zip.sha256)
+3. 完整解壓縮後，按兩下對應系統的啟動檔。<br>
+   Windows [`QuantDinger-Start.bat`](QuantDinger-Start.bat) · macOS [`QuantDinger-Start.command`](QuantDinger-Start.command)
+
 不確定該選擇 Windows、Linux/macOS、云服務器、SaaS 還是移動端？先閱讀
 [安裝與部署總覽](docs/getting-started/INSTALLATION_CN.md)。每條路徑都包含安裝、驗證、升級、
 部署后設置和常見問題。
@@ -127,13 +134,13 @@
 
 前置要求：安裝支持 Compose v2 的 Docker。無需安裝 Node.js 或本地 Python 環境。
 
-Linux 或 macOS：
+[Linux 或 macOS](docs/deployment/LINUX_MACOS_INSTALLATION_CN.md) · [查看指令碼 `install.sh`](install.sh)
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/OpenByteInc/QuantDinger/main/install.sh | bash
 ```
 
-Windows PowerShell：
+[Windows PowerShell](docs/deployment/WINDOWS_INSTALLATION_CN.md) · [查看指令碼 `install.ps1`](install.ps1)
 
 ```powershell
 irm https://raw.githubusercontent.com/OpenByteInc/QuantDinger/main/install.ps1 | iex

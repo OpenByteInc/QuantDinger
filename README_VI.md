@@ -1,4 +1,4 @@
-<!-- README source: sha256:79accd1f6cd96cefb41df23b166f998ca2d4ce874d5d2e381bed70865d86e2db -->
+<!-- README source: sha256:fcce0b9bdb8713a6c91b7bac6684723b5fd3cc194f51e33a3e9c3ac61867efd5 -->
 
 <div align="center">
   <a href="https://github.com/OpenByteInc/QuantDinger">
@@ -119,17 +119,24 @@
 
 ## Bắt đầu nhanh
 
+**Windows và macOS** · [Trình khởi chạy](docs/deployment/DESKTOP_LAUNCHER.md) · [Khắc phục sự cố](docs/deployment/INSTALL_TROUBLESHOOTING.md)
+
+1. [Cài đặt Docker Desktop](https://www.docker.com/products/docker-desktop/) · [Windows](https://docs.docker.com/desktop/setup/install/windows-install/) · [macOS](https://docs.docker.com/desktop/setup/install/mac-install/)
+2. **[Tải trình khởi chạy ZIP](https://quantdinger.com/assets/launcher/QuantDinger-Launcher.zip)** · [SHA-256](https://quantdinger.com/assets/launcher/QuantDinger-Launcher.zip.sha256)
+3. Giải nén toàn bộ rồi nhấp đúp vào tệp tương ứng với hệ điều hành của bạn.<br>
+   Windows [`QuantDinger-Start.bat`](QuantDinger-Start.bat) · macOS [`QuantDinger-Start.command`](QuantDinger-Start.command)
+
 Chọn nền tảng trong [hướng dẫn cài đặt](docs/getting-started/INSTALLATION.md).
 
 ### Cách 1: Dùng image dựng sẵn
 
-Cài Docker có Compose v2. Với Linux hoặc macOS, chạy lệnh sau.
+Cài Docker có Compose v2. Với [Linux hoặc macOS](docs/deployment/LINUX_MACOS_INSTALLATION.md), chạy lệnh sau. · [Xem tập lệnh `install.sh`](install.sh)
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/OpenByteInc/QuantDinger/main/install.sh | bash
 ```
 
-Với Windows PowerShell, chạy lệnh này.
+Với [Windows PowerShell](docs/deployment/WINDOWS_INSTALLATION.md), chạy lệnh này. · [Xem tập lệnh `install.ps1`](install.ps1)
 
 ```powershell
 irm https://raw.githubusercontent.com/OpenByteInc/QuantDinger/main/install.ps1 | iex

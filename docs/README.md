@@ -16,6 +16,7 @@ AI-agent access. This documentation describes the current v5 release.
 
 | Goal | Start here | Continue with |
 | --- | --- | --- |
+| Windows and macOS launcher | [Desktop setup](deployment/DESKTOP_LAUNCHER.md) | [本地启动器](deployment/DESKTOP_LAUNCHER_CN.md) |
 | Install or deploy | [Installation overview](getting-started/INSTALLATION.md) | [Post-installation setup](getting-started/POST_INSTALL_SETUP.md) |
 | First use | [30-minute quickstart](getting-started/QUICKSTART_30_MINUTES.md) | [First-run guide](getting-started/FIRST_RUN.md) |
 | Configure integrations | [Configuration reference](deployment/CONFIGURATION_REFERENCE.md) | [Broker, data, and AI integrations](deployment/INTEGRATION_GUIDE.md) |

@@ -1,4 +1,4 @@
-<!-- README source: sha256:79accd1f6cd96cefb41df23b166f998ca2d4ce874d5d2e381bed70865d86e2db -->
+<!-- README source: sha256:fcce0b9bdb8713a6c91b7bac6684723b5fd3cc194f51e33a3e9c3ac61867efd5 -->
 
 <div align="center">
   <a href="https://github.com/OpenByteInc/QuantDinger">
@@ -119,17 +119,24 @@
 
 ## Démarrage rapide
 
+**Windows et macOS** · [Lanceur de bureau](docs/deployment/DESKTOP_LAUNCHER.md) · [Dépannage](docs/deployment/INSTALL_TROUBLESHOOTING.md)
+
+1. [Installer Docker Desktop](https://www.docker.com/products/docker-desktop/) · [Windows](https://docs.docker.com/desktop/setup/install/windows-install/) · [macOS](https://docs.docker.com/desktop/setup/install/mac-install/)
+2. **[Télécharger le lanceur ZIP](https://quantdinger.com/assets/launcher/QuantDinger-Launcher.zip)** · [SHA-256](https://quantdinger.com/assets/launcher/QuantDinger-Launcher.zip.sha256)
+3. Extrayez toute l’archive et double-cliquez sur le fichier de votre système.<br>
+   Windows [`QuantDinger-Start.bat`](QuantDinger-Start.bat) · macOS [`QuantDinger-Start.command`](QuantDinger-Start.command)
+
 Choisissez votre plateforme dans le [guide d’installation](docs/getting-started/INSTALLATION.md).
 
 ### Option 1 : Images prêtes à l’emploi
 
-Installez Docker avec Compose v2. Pour Linux ou macOS, exécutez cette commande.
+Installez Docker avec Compose v2. Pour [Linux ou macOS](docs/deployment/LINUX_MACOS_INSTALLATION.md), exécutez cette commande. · [Voir le script `install.sh`](install.sh)
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/OpenByteInc/QuantDinger/main/install.sh | bash
 ```
 
-Sous Windows PowerShell, exécutez celle-ci.
+Sous [Windows PowerShell](docs/deployment/WINDOWS_INSTALLATION.md), exécutez celle-ci. · [Voir le script `install.ps1`](install.ps1)
 
 ```powershell
 irm https://raw.githubusercontent.com/OpenByteInc/QuantDinger/main/install.ps1 | iex

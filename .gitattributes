@@ -1,1 +1,5 @@
 *.sh text eol=lf
+*.command text eol=lf
+*.bat text eol=crlf
+QuantDinger.app/Contents/MacOS/QuantDinger text eol=lf
+scripts/launcher/messages.tsv text eol=lf

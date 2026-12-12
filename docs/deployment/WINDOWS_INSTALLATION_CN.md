@@ -1,5 +1,7 @@
 # Windows 安装 QuantDinger
 
+Windows 和 macOS · [本地启动器](DESKTOP_LAUNCHER_CN.md) · [Docker Desktop](https://www.docker.com/products/docker-desktop/) · [下载启动包 ZIP](https://quantdinger.com/assets/launcher/QuantDinger-Launcher.zip) · [SHA-256](https://quantdinger.com/assets/launcher/QuantDinger-Launcher.zip.sha256) · [安装排查](INSTALL_TROUBLESHOOTING_CN.md)
+
 本指南适用于 Windows 10/11 本机自用或局域网测试。生产公网部署建议使用 Linux 云服务器。
 
 ## 1. 前置条件
@@ -22,6 +24,8 @@ docker info
 ## 2. 一键安装
 
 以普通用户打开 PowerShell：
+
+[在 GitHub 查看安装脚本 `install.ps1`](../../install.ps1)
 
 ```powershell
 irm https://raw.githubusercontent.com/OpenByteInc/QuantDinger/main/install.ps1 | iex

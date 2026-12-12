@@ -7,6 +7,7 @@ The end-user installers live at the repository root:
 
 | Script | Purpose |
 | --- | --- |
+| [Desktop launcher](../docs/deployment/DESKTOP_LAUNCHER.md) | Double-click entry points and cold backups for local Docker Desktop installs. Build the ZIP with `python scripts/launcher/package.py OUTPUT_DIR`. |
 | `../install.sh` | Interactive Linux/macOS one-command installer. |
 | `../install.ps1` | Interactive Windows PowerShell one-command installer. |
 

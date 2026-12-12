@@ -1,4 +1,4 @@
-<!-- README source: sha256:79accd1f6cd96cefb41df23b166f998ca2d4ce874d5d2e381bed70865d86e2db -->
+<!-- README source: sha256:fcce0b9bdb8713a6c91b7bac6684723b5fd3cc194f51e33a3e9c3ac61867efd5 -->
 
 <div align="center">
   <a href="https://github.com/OpenByteInc/QuantDinger">
@@ -119,17 +119,24 @@
 
 ## เริ่มต้นอย่างรวดเร็ว
 
+**Windows และ macOS** · [ตัวเปิดแอปบนเดสก์ท็อป](docs/deployment/DESKTOP_LAUNCHER.md) · [แก้ปัญหาการติดตั้ง](docs/deployment/INSTALL_TROUBLESHOOTING.md)
+
+1. [ติดตั้ง Docker Desktop](https://www.docker.com/products/docker-desktop/) · [Windows](https://docs.docker.com/desktop/setup/install/windows-install/) · [macOS](https://docs.docker.com/desktop/setup/install/mac-install/)
+2. **[ดาวน์โหลดตัวเปิดแอป ZIP](https://quantdinger.com/assets/launcher/QuantDinger-Launcher.zip)** · [SHA-256](https://quantdinger.com/assets/launcher/QuantDinger-Launcher.zip.sha256)
+3. แตกไฟล์ทั้งหมดแล้วดับเบิลคลิกไฟล์สำหรับระบบของคุณ<br>
+   Windows [`QuantDinger-Start.bat`](QuantDinger-Start.bat) · macOS [`QuantDinger-Start.command`](QuantDinger-Start.command)
+
 เลือกแพลตฟอร์มจาก[คู่มือติดตั้ง](docs/getting-started/INSTALLATION.md)
 
 ### วิธีที่ 1: ใช้อิมเมจสำเร็จรูป
 
-ติดตั้ง Docker พร้อม Compose v2 แล้วรันคำสั่งนี้บน Linux หรือ macOS
+ติดตั้ง Docker พร้อม Compose v2 แล้วรันคำสั่งนี้บน [Linux หรือ macOS](docs/deployment/LINUX_MACOS_INSTALLATION.md) · [ดูสคริปต์ `install.sh`](install.sh)
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/OpenByteInc/QuantDinger/main/install.sh | bash
 ```
 
-บน Windows PowerShell ใช้คำสั่งนี้
+บน [Windows PowerShell](docs/deployment/WINDOWS_INSTALLATION.md) ใช้คำสั่งนี้ · [ดูสคริปต์ `install.ps1`](install.ps1)
 
 ```powershell
 irm https://raw.githubusercontent.com/OpenByteInc/QuantDinger/main/install.ps1 | iex
