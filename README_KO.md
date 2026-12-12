@@ -1,4 +1,4 @@
-<!-- README source: sha256:b208c208ada5ed80a3e33fa28f910f3ee2d1913f61fef0eb2173cd91d9cbe78a -->
+<!-- README source: sha256:fcce0b9bdb8713a6c91b7bac6684723b5fd3cc194f51e33a3e9c3ac61867efd5 -->
 
 <div align="center">
   <a href="https://github.com/OpenByteInc/QuantDinger">
@@ -119,17 +119,24 @@
 
 ## 빠른 시작
 
+**Windows 및 macOS** · [데스크톱 실행기](docs/deployment/DESKTOP_LAUNCHER.md) · [설치 문제 해결](docs/deployment/INSTALL_TROUBLESHOOTING.md)
+
+1. [Docker Desktop 설치](https://www.docker.com/products/docker-desktop/) · [Windows](https://docs.docker.com/desktop/setup/install/windows-install/) · [macOS](https://docs.docker.com/desktop/setup/install/mac-install/)
+2. **[실행기 ZIP 다운로드](https://quantdinger.com/assets/launcher/QuantDinger-Launcher.zip)** · [SHA-256](https://quantdinger.com/assets/launcher/QuantDinger-Launcher.zip.sha256)
+3. 전체 압축을 풀고 운영 체제에 맞는 파일을 두 번 클릭하세요.<br>
+   Windows [`QuantDinger-Start.bat`](QuantDinger-Start.bat) · macOS [`QuantDinger-Start.command`](QuantDinger-Start.command)
+
 [설치 개요](docs/getting-started/INSTALLATION.md)에서 사용할 플랫폼을 선택하세요.
 
 ### 옵션 1: 사전 빌드 이미지
 
-Docker와 Compose v2를 설치합니다. Linux 또는 macOS에서 다음을 실행합니다.
+Docker와 Compose v2를 설치합니다. [Linux 또는 macOS](docs/deployment/LINUX_MACOS_INSTALLATION.md)에서 다음을 실행합니다. · [스크립트 보기 `install.sh`](install.sh)
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/OpenByteInc/QuantDinger/main/install.sh | bash
 ```
 
-Windows PowerShell에서는 다음을 실행합니다.
+[Windows PowerShell](docs/deployment/WINDOWS_INSTALLATION.md)에서는 다음을 실행합니다. · [스크립트 보기 `install.ps1`](install.ps1)
 
 ```powershell
 irm https://raw.githubusercontent.com/OpenByteInc/QuantDinger/main/install.ps1 | iex
@@ -478,6 +485,12 @@ HTTP 라우트는 입력을 검증하고 서비스에 위임합니다. 명령은
 <a id="contributing"></a>
 
 ## 기여
+
+| [직접 개발하기](docs/getting-started/FIRST_PR.md) | [AI와 함께 개발하기](docs/llm-guides/README.md) |
+| --- | --- |
+| 저장소를 포크하고 익숙한 편집기에서 수정한 뒤 관련 테스트를 실행하세요. | Codex, Claude Code 등에 작업을 맡긴 뒤 변경 사항을 검토하고 테스트를 실행하세요. |
+
+두 방식 모두 같은 테스트, DCO 서명 및 사람의 코드 검토 기준을 따릅니다.
 
 [CONTRIBUTING.md](CONTRIBUTING.md)와 [DEVELOPMENT.md](DEVELOPMENT.md)를 읽으세요. [지표](library/indicators/)와 [전략](library/strategies/) 기여에는 차트 또는 백테스트 결과를 첨부하세요. [로드맵](ROADMAP.md)에서 기여할 항목을 찾을 수 있습니다.
 

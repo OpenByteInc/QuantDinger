@@ -1,5 +1,7 @@
 # Linux 与 macOS 安装 QuantDinger
 
+Windows 和 macOS · [本地启动器](DESKTOP_LAUNCHER_CN.md) · [Docker Desktop](https://www.docker.com/products/docker-desktop/) · [下载启动包 ZIP](https://quantdinger.com/assets/launcher/QuantDinger-Launcher.zip) · [SHA-256](https://quantdinger.com/assets/launcher/QuantDinger-Launcher.zip.sha256) · [安装排查](INSTALL_TROUBLESHOOTING_CN.md)
+
 本指南适用于 Linux 工作站、Linux 单机服务器和 macOS 本机体验。公网生产环境还需继续完成域名、HTTPS、备份与监控配置。
 
 ## 1. 前置条件
@@ -22,6 +24,8 @@ docker compose version
 macOS 请安装 Docker Desktop 并等待状态显示 Docker Engine 正在运行。
 
 ## 2. 一键安装
+
+[在 GitHub 查看安装脚本 `install.sh`](../../install.sh)
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/OpenByteInc/QuantDinger/main/install.sh | bash

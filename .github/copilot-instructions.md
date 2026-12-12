@@ -1,0 +1,1 @@
+Follow [AGENTS.md](../AGENTS.md) for repository boundaries and verification. For a code contribution or PR draft, use the [shared contribution workflow](../.agents/skills/quantdinger-contribute/SKILL.md).

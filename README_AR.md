@@ -1,4 +1,4 @@
-<!-- README source: sha256:b208c208ada5ed80a3e33fa28f910f3ee2d1913f61fef0eb2173cd91d9cbe78a -->
+<!-- README source: sha256:fcce0b9bdb8713a6c91b7bac6684723b5fd3cc194f51e33a3e9c3ac61867efd5 -->
 
 <div align="center">
   <a href="https://github.com/OpenByteInc/QuantDinger">
@@ -119,17 +119,24 @@
 
 ## البدء السريع
 
+**Windows وmacOS** · [مشغّل سطح المكتب](docs/deployment/DESKTOP_LAUNCHER.md) · [حل مشكلات التثبيت](docs/deployment/INSTALL_TROUBLESHOOTING.md)
+
+1. [تثبيت Docker Desktop](https://www.docker.com/products/docker-desktop/) · [Windows](https://docs.docker.com/desktop/setup/install/windows-install/) · [macOS](https://docs.docker.com/desktop/setup/install/mac-install/)
+2. **[تنزيل المشغّل بصيغة ZIP](https://quantdinger.com/assets/launcher/QuantDinger-Launcher.zip)** · [SHA-256](https://quantdinger.com/assets/launcher/QuantDinger-Launcher.zip.sha256)
+3. فك ضغط الأرشيف بالكامل ثم انقر مرتين على الملف المناسب لنظامك.<br>
+   Windows [`QuantDinger-Start.bat`](QuantDinger-Start.bat) · macOS [`QuantDinger-Start.command`](QuantDinger-Start.command)
+
 اختر المنصة من [نظرة عامة على التثبيت](docs/getting-started/INSTALLATION.md).
 
 ### الخيار 1: صور جاهزة
 
-ثبّت Docker مع Compose v2. على Linux أو macOS شغّل الأمر التالي.
+ثبّت Docker مع Compose v2. على [Linux أو macOS](docs/deployment/LINUX_MACOS_INSTALLATION.md) شغّل الأمر التالي. · [عرض البرنامج النصي `install.sh`](install.sh)
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/OpenByteInc/QuantDinger/main/install.sh | bash
 ```
 
-استخدم Windows PowerShell للأمر التالي.
+استخدم [Windows PowerShell](docs/deployment/WINDOWS_INSTALLATION.md) للأمر التالي. · [عرض البرنامج النصي `install.ps1`](install.ps1)
 
 ```powershell
 irm https://raw.githubusercontent.com/OpenByteInc/QuantDinger/main/install.ps1 | iex
@@ -478,6 +485,12 @@ QuantDinger/
 <a id="contributing"></a>
 
 ## المساهمة
+
+| [التطوير بنفسك](docs/getting-started/FIRST_PR.md) | [التطوير بمساعدة الذكاء الاصطناعي](docs/llm-guides/README.md) |
+| --- | --- |
+| أنشئ نسخة متفرعة من المستودع، وعدّل الملفات في محررك المفضل ثم شغّل الاختبارات المناسبة. | اختر مهمة لـ Codex أو Claude Code أو مساعد آخر، ثم راجع التغييرات وشغّل الاختبارات. |
+
+تسري متطلبات الاختبار وتوقيع DCO والمراجعة البشرية نفسها على الطريقتين.
 
 اقرأ [CONTRIBUTING.md](CONTRIBUTING.md) و[DEVELOPMENT.md](DEVELOPMENT.md). أرفق مخططًا أو اختبارًا عند تقديم [مؤشر](library/indicators/) أو [استراتيجية](library/strategies/). انظر [خريطة الطريق](ROADMAP.md).
 

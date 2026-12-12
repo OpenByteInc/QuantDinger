@@ -1,4 +1,4 @@
-<!-- README source: sha256:b208c208ada5ed80a3e33fa28f910f3ee2d1913f61fef0eb2173cd91d9cbe78a -->
+<!-- README source: sha256:fcce0b9bdb8713a6c91b7bac6684723b5fd3cc194f51e33a3e9c3ac61867efd5 -->
 
 <div align="center">
   <a href="https://github.com/OpenByteInc/QuantDinger">
@@ -119,17 +119,24 @@
 
 ## Быстрый старт
 
+**Windows и macOS** · [Программа запуска](docs/deployment/DESKTOP_LAUNCHER.md) · [Решение проблем](docs/deployment/INSTALL_TROUBLESHOOTING.md)
+
+1. [Установить Docker Desktop](https://www.docker.com/products/docker-desktop/) · [Windows](https://docs.docker.com/desktop/setup/install/windows-install/) · [macOS](https://docs.docker.com/desktop/setup/install/mac-install/)
+2. **[Скачать ZIP с программой запуска](https://quantdinger.com/assets/launcher/QuantDinger-Launcher.zip)** · [SHA-256](https://quantdinger.com/assets/launcher/QuantDinger-Launcher.zip.sha256)
+3. Полностью распакуйте архив и дважды щёлкните по файлу для вашей системы.<br>
+   Windows [`QuantDinger-Start.bat`](QuantDinger-Start.bat) · macOS [`QuantDinger-Start.command`](QuantDinger-Start.command)
+
 Выберите платформу в [обзоре установки](docs/getting-started/INSTALLATION.md).
 
 ### Вариант 1: Готовые образы
 
-Установите Docker с Compose v2. В Linux или macOS выполните команду.
+Установите Docker с Compose v2. В [Linux или macOS](docs/deployment/LINUX_MACOS_INSTALLATION.md) выполните команду. · [Просмотреть скрипт `install.sh`](install.sh)
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/OpenByteInc/QuantDinger/main/install.sh | bash
 ```
 
-В Windows PowerShell используйте этот вариант.
+В [Windows PowerShell](docs/deployment/WINDOWS_INSTALLATION.md) используйте этот вариант. · [Просмотреть скрипт `install.ps1`](install.ps1)
 
 ```powershell
 irm https://raw.githubusercontent.com/OpenByteInc/QuantDinger/main/install.ps1 | iex
@@ -478,6 +485,12 @@ HTTP-маршруты проверяют ввод и делегируют сер
 <a id="contributing"></a>
 
 ## Участие
+
+| [Самостоятельная разработка](docs/getting-started/FIRST_PR.md) | [Разработка с ИИ](docs/llm-guides/README.md) |
+| --- | --- |
+| Создайте форк, внесите изменения в привычном редакторе и запустите нужные тесты. | Поручите задачу Codex, Claude Code или другому помощнику. Проверьте изменения и запустите тесты. |
+
+В обоих случаях действуют одинаковые требования к тестам, подписи DCO и проверке кода человеком.
 
 Прочитайте [CONTRIBUTING.md](CONTRIBUTING.md) и [DEVELOPMENT.md](DEVELOPMENT.md). Для [индикаторов](library/indicators/) и [стратегий](library/strategies/) приложите графики или результаты бэктеста. Список тем есть в [дорожной карте](ROADMAP.md).
 

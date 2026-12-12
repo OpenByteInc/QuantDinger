@@ -1,4 +1,4 @@
-<!-- README source: sha256:b208c208ada5ed80a3e33fa28f910f3ee2d1913f61fef0eb2173cd91d9cbe78a -->
+<!-- README source: sha256:fcce0b9bdb8713a6c91b7bac6684723b5fd3cc194f51e33a3e9c3ac61867efd5 -->
 
 <div align="center">
   <a href="https://github.com/OpenByteInc/QuantDinger">
@@ -119,6 +119,13 @@
 
 ## 快速开始
 
+**Windows 和 macOS** · [本地启动器](docs/deployment/DESKTOP_LAUNCHER_CN.md) · [安装排查](docs/deployment/INSTALL_TROUBLESHOOTING_CN.md)
+
+1. [安装 Docker Desktop](https://www.docker.com/products/docker-desktop/) · [Windows](https://docs.docker.com/desktop/setup/install/windows-install/) · [macOS](https://docs.docker.com/desktop/setup/install/mac-install/)
+2. **[下载启动包 ZIP](https://quantdinger.com/assets/launcher/QuantDinger-Launcher.zip)** · [SHA-256](https://quantdinger.com/assets/launcher/QuantDinger-Launcher.zip.sha256)
+3. 完整解压后，双击对应系统的启动文件。<br>
+   Windows [`QuantDinger-Start.bat`](QuantDinger-Start.bat) · macOS [`QuantDinger-Start.command`](QuantDinger-Start.command)
+
 不确定该选择 Windows、Linux/macOS、云服务器、SaaS 还是移动端？先阅读
 [安装与部署总览](docs/getting-started/INSTALLATION_CN.md)。每条路径都包含安装、验证、升级、
 部署后设置和常见问题。
@@ -127,13 +134,13 @@
 
 前置要求：安装支持 Compose v2 的 Docker。无需安装 Node.js 或本地 Python 环境。
 
-Linux 或 macOS：
+[Linux 或 macOS](docs/deployment/LINUX_MACOS_INSTALLATION_CN.md) · [查看脚本 `install.sh`](install.sh)
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/OpenByteInc/QuantDinger/main/install.sh | bash
 ```
 
-Windows PowerShell：
+[Windows PowerShell](docs/deployment/WINDOWS_INSTALLATION_CN.md) · [查看脚本 `install.ps1`](install.ps1)
 
 ```powershell
 irm https://raw.githubusercontent.com/OpenByteInc/QuantDinger/main/install.ps1 | iex
@@ -634,6 +641,12 @@ Web 与移动端仓库分别发布自己的 GHCR 镜像。只有从源码构建�
 <a id="contributing"></a>
 
 ## 参与贡献
+
+| [手动开发](docs/getting-started/FIRST_PR_CN.md) | [AI 辅助开发](docs/llm-guides/README_CN.md) |
+| --- | --- |
+| Fork 仓库，用自己的编辑器修改代码或文档，运行相关测试。 | 选择任务交给 Codex、Claude Code 等助手，逐行审阅改动并运行测试。 |
+
+两种方式都遵循相同的测试、DCO 签署和人工审查要求。
 
 提交 Pull Request 前，请阅读 [CONTRIBUTING.md](CONTRIBUTING.md) 和
 [DEVELOPMENT.md](DEVELOPMENT.md)。保持路由轻量，维护 API 兼容性，将长期运行行为放入正确的进程，

@@ -1,5 +1,7 @@
 # Install QuantDinger on Linux and macOS
 
+Windows and macOS · [Desktop launcher](DESKTOP_LAUNCHER.md) · [Docker Desktop](https://www.docker.com/products/docker-desktop/) · [Download launcher ZIP](https://quantdinger.com/assets/launcher/QuantDinger-Launcher.zip) · [SHA-256](https://quantdinger.com/assets/launcher/QuantDinger-Launcher.zip.sha256) · [Troubleshooting](INSTALL_TROUBLESHOOTING.md)
+
 This guide covers Linux workstations, single Linux servers, and local macOS evaluation. Public production systems must also configure a domain, HTTPS, backups, and monitoring.
 
 ## 1. Prerequisites
@@ -22,6 +24,8 @@ docker compose version
 On macOS, install Docker Desktop and wait for the engine to become ready.
 
 ## 2. Install
+
+[Review the installer on GitHub `install.sh`](../../install.sh)
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/OpenByteInc/QuantDinger/main/install.sh | bash

@@ -123,9 +123,19 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Package desktop launcher
+        working-directory: ${{ runner.temp }}
+        run: python3 "$GITHUB_WORKSPACE/scripts/launcher/package.py"
       - name: Create or update GitHub Release
         uses: softprops/action-gh-release@efb35369e0ad2afab669f228072c1b0d510eae64 # v3
         with:
+          files: |
+            ${{ runner.temp }}/QuantDinger-Launcher.zip
+            ${{ runner.temp }}/QuantDinger-Launcher.zip.sha256
+          fail_on_unmatched_files: true
           generate_release_notes: true
           append_body: true   # preserve UI-authored notes; append our snippet
           body: |

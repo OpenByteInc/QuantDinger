@@ -1,4 +1,4 @@
-<!-- README source: sha256:b208c208ada5ed80a3e33fa28f910f3ee2d1913f61fef0eb2173cd91d9cbe78a -->
+<!-- README source: sha256:fcce0b9bdb8713a6c91b7bac6684723b5fd3cc194f51e33a3e9c3ac61867efd5 -->
 
 <div align="center">
   <a href="https://github.com/OpenByteInc/QuantDinger">
@@ -119,17 +119,24 @@
 
 ## Bắt đầu nhanh
 
+**Windows và macOS** · [Trình khởi chạy](docs/deployment/DESKTOP_LAUNCHER.md) · [Khắc phục sự cố](docs/deployment/INSTALL_TROUBLESHOOTING.md)
+
+1. [Cài đặt Docker Desktop](https://www.docker.com/products/docker-desktop/) · [Windows](https://docs.docker.com/desktop/setup/install/windows-install/) · [macOS](https://docs.docker.com/desktop/setup/install/mac-install/)
+2. **[Tải trình khởi chạy ZIP](https://quantdinger.com/assets/launcher/QuantDinger-Launcher.zip)** · [SHA-256](https://quantdinger.com/assets/launcher/QuantDinger-Launcher.zip.sha256)
+3. Giải nén toàn bộ rồi nhấp đúp vào tệp tương ứng với hệ điều hành của bạn.<br>
+   Windows [`QuantDinger-Start.bat`](QuantDinger-Start.bat) · macOS [`QuantDinger-Start.command`](QuantDinger-Start.command)
+
 Chọn nền tảng trong [hướng dẫn cài đặt](docs/getting-started/INSTALLATION.md).
 
 ### Cách 1: Dùng image dựng sẵn
 
-Cài Docker có Compose v2. Với Linux hoặc macOS, chạy lệnh sau.
+Cài Docker có Compose v2. Với [Linux hoặc macOS](docs/deployment/LINUX_MACOS_INSTALLATION.md), chạy lệnh sau. · [Xem tập lệnh `install.sh`](install.sh)
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/OpenByteInc/QuantDinger/main/install.sh | bash
 ```
 
-Với Windows PowerShell, chạy lệnh này.
+Với [Windows PowerShell](docs/deployment/WINDOWS_INSTALLATION.md), chạy lệnh này. · [Xem tập lệnh `install.ps1`](install.ps1)
 
 ```powershell
 irm https://raw.githubusercontent.com/OpenByteInc/QuantDinger/main/install.ps1 | iex
@@ -478,6 +485,12 @@ Hướng dẫn phát triển, vận hành và tích hợp.
 <a id="contributing"></a>
 
 ## Đóng góp
+
+| [Tự phát triển](docs/getting-started/FIRST_PR.md) | [Phát triển với AI](docs/llm-guides/README.md) |
+| --- | --- |
+| Tạo bản fork, chỉnh sửa tệp bằng trình soạn thảo quen thuộc và chạy các bài kiểm thử liên quan. | Giao việc cho Codex, Claude Code hoặc trợ lý khác. Xem lại các thay đổi và chạy kiểm thử. |
+
+Cả hai cách đều áp dụng cùng yêu cầu về kiểm thử, ký xác nhận DCO và đánh giá của con người.
 
 Đọc [CONTRIBUTING.md](CONTRIBUTING.md) và [DEVELOPMENT.md](DEVELOPMENT.md). Thêm biểu đồ hoặc backtest khi đóng góp [chỉ báo](library/indicators/) hoặc [chiến lược](library/strategies/). [Lộ trình](ROADMAP.md) liệt kê việc đang mở.
 

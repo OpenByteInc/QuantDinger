@@ -1,4 +1,4 @@
-<!-- README source: sha256:b208c208ada5ed80a3e33fa28f910f3ee2d1913f61fef0eb2173cd91d9cbe78a -->
+<!-- README source: sha256:fcce0b9bdb8713a6c91b7bac6684723b5fd3cc194f51e33a3e9c3ac61867efd5 -->
 
 <div align="center">
   <a href="https://github.com/OpenByteInc/QuantDinger">
@@ -119,17 +119,24 @@
 
 ## Schnellstart
 
+**Windows und macOS** · [Desktop-Launcher](docs/deployment/DESKTOP_LAUNCHER.md) · [Fehlerbehebung](docs/deployment/INSTALL_TROUBLESHOOTING.md)
+
+1. [Docker Desktop installieren](https://www.docker.com/products/docker-desktop/) · [Windows](https://docs.docker.com/desktop/setup/install/windows-install/) · [macOS](https://docs.docker.com/desktop/setup/install/mac-install/)
+2. **[Launcher-ZIP herunterladen](https://quantdinger.com/assets/launcher/QuantDinger-Launcher.zip)** · [SHA-256](https://quantdinger.com/assets/launcher/QuantDinger-Launcher.zip.sha256)
+3. Entpacke das gesamte Archiv und doppelklicke auf die Datei für dein System.<br>
+   Windows [`QuantDinger-Start.bat`](QuantDinger-Start.bat) · macOS [`QuantDinger-Start.command`](QuantDinger-Start.command)
+
 Wählen Sie eine Plattform in der [Installationsübersicht](docs/getting-started/INSTALLATION.md).
 
 ### Option 1: Fertige Images
 
-Installieren Sie Docker mit Compose v2. Unter Linux oder macOS führen Sie Folgendes aus.
+Installieren Sie Docker mit Compose v2. Unter [Linux oder macOS](docs/deployment/LINUX_MACOS_INSTALLATION.md) führen Sie Folgendes aus. · [Skript ansehen `install.sh`](install.sh)
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/OpenByteInc/QuantDinger/main/install.sh | bash
 ```
 
-Unter Windows PowerShell führen Sie Folgendes aus.
+Unter [Windows PowerShell](docs/deployment/WINDOWS_INSTALLATION.md) führen Sie Folgendes aus. · [Skript ansehen `install.ps1`](install.ps1)
 
 ```powershell
 irm https://raw.githubusercontent.com/OpenByteInc/QuantDinger/main/install.ps1 | iex
@@ -478,6 +485,12 @@ Leitfäden für Entwicklung, Betrieb und Integration.
 <a id="contributing"></a>
 
 ## Mitwirken
+
+| [Selbst entwickeln](docs/getting-started/FIRST_PR.md) | [Mit KI entwickeln](docs/llm-guides/README.md) |
+| --- | --- |
+| Erstelle einen Fork, bearbeite die Dateien im Editor deiner Wahl und führe die passenden Tests aus. | Wähle eine Aufgabe für Codex, Claude Code oder einen anderen Assistenten. Prüfe die Änderungen und führe die Tests aus. |
+
+Für beide Wege gelten dieselben Anforderungen an Tests, DCO-Sign-off und die Prüfung durch Menschen.
 
 Lesen Sie [CONTRIBUTING.md](CONTRIBUTING.md) und [DEVELOPMENT.md](DEVELOPMENT.md). Beiträge zu [Indikatoren](library/indicators/) oder [Strategien](library/strategies/) sollten Charts oder Backtests als Nachweis enthalten. Die [Roadmap](ROADMAP.md) zeigt geeignete Aufgaben.
 

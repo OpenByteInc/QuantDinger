@@ -38,6 +38,16 @@ agent-tools/
 .codex/
 .codex-logs/
 .agents/
+!/.agents/
+/.agents/*
+!/.agents/skills/
+/.agents/skills/*
+!/.agents/skills/quantdinger-contribute/
+/.agents/skills/quantdinger-contribute/*
+!/.agents/skills/quantdinger-contribute/SKILL.md
+!/.agents/skills/quantdinger-contribute/agents/
+/.agents/skills/quantdinger-contribute/agents/*
+!/.agents/skills/quantdinger-contribute/agents/openai.yaml
 .local_tools/
 outputs/
 .pytest_cache/

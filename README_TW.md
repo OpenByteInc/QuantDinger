@@ -1,4 +1,4 @@
-<!-- README source: sha256:b208c208ada5ed80a3e33fa28f910f3ee2d1913f61fef0eb2173cd91d9cbe78a -->
+<!-- README source: sha256:fcce0b9bdb8713a6c91b7bac6684723b5fd3cc194f51e33a3e9c3ac61867efd5 -->
 
 <div align="center">
   <a href="https://github.com/OpenByteInc/QuantDinger">
@@ -119,6 +119,13 @@
 
 ## 快速開始
 
+**Windows 和 macOS** · [本機啟動器](docs/deployment/DESKTOP_LAUNCHER_CN.md) · [安裝疑難排解](docs/deployment/INSTALL_TROUBLESHOOTING_CN.md)
+
+1. [安裝 Docker Desktop](https://www.docker.com/products/docker-desktop/) · [Windows](https://docs.docker.com/desktop/setup/install/windows-install/) · [macOS](https://docs.docker.com/desktop/setup/install/mac-install/)
+2. **[下載啟動包 ZIP](https://quantdinger.com/assets/launcher/QuantDinger-Launcher.zip)** · [SHA-256](https://quantdinger.com/assets/launcher/QuantDinger-Launcher.zip.sha256)
+3. 完整解壓縮後，按兩下對應系統的啟動檔。<br>
+   Windows [`QuantDinger-Start.bat`](QuantDinger-Start.bat) · macOS [`QuantDinger-Start.command`](QuantDinger-Start.command)
+
 不確定該選擇 Windows、Linux/macOS、云服務器、SaaS 還是移動端？先閱讀
 [安裝與部署總覽](docs/getting-started/INSTALLATION_CN.md)。每條路徑都包含安裝、驗證、升級、
 部署后設置和常見問題。
@@ -127,13 +134,13 @@
 
 前置要求：安裝支持 Compose v2 的 Docker。無需安裝 Node.js 或本地 Python 環境。
 
-Linux 或 macOS：
+[Linux 或 macOS](docs/deployment/LINUX_MACOS_INSTALLATION_CN.md) · [查看指令碼 `install.sh`](install.sh)
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/OpenByteInc/QuantDinger/main/install.sh | bash
 ```
 
-Windows PowerShell：
+[Windows PowerShell](docs/deployment/WINDOWS_INSTALLATION_CN.md) · [查看指令碼 `install.ps1`](install.ps1)
 
 ```powershell
 irm https://raw.githubusercontent.com/OpenByteInc/QuantDinger/main/install.ps1 | iex
@@ -634,6 +641,12 @@ Web 與移動端倉庫分別發布自己的 GHCR 鏡像。只有從源碼構建�
 <a id="contributing"></a>
 
 ## 參與貢獻
+
+| [手動開發](docs/getting-started/FIRST_PR_CN.md) | [AI 輔助開發](docs/llm-guides/README_CN.md) |
+| --- | --- |
+| Fork 儲存庫，用自己的編輯器修改程式碼或文件，執行相關測試。 | 選擇任務交給 Codex、Claude Code 等助手，逐行檢查變更並執行測試。 |
+
+兩種方式都遵循相同的測試、DCO 簽署和人工審查要求。
 
 提交 Pull Request 前，請閱讀 [CONTRIBUTING.md](CONTRIBUTING.md) 和
 [DEVELOPMENT.md](DEVELOPMENT.md)。保持路由輕量，維護 API 兼容性，將長期運行行為放入正確的程序，

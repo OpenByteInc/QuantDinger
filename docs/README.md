@@ -16,6 +16,7 @@ AI-agent access. This documentation describes the current v5 release.
 
 | Goal | Start here | Continue with |
 | --- | --- | --- |
+| Windows and macOS launcher | [Desktop setup](deployment/DESKTOP_LAUNCHER.md) | [本地启动器](deployment/DESKTOP_LAUNCHER_CN.md) |
 | Install or deploy | [Installation overview](getting-started/INSTALLATION.md) | [Post-installation setup](getting-started/POST_INSTALL_SETUP.md) |
 | First use | [30-minute quickstart](getting-started/QUICKSTART_30_MINUTES.md) | [First-run guide](getting-started/FIRST_RUN.md) |
 | Configure integrations | [Configuration reference](deployment/CONFIGURATION_REFERENCE.md) | [Broker, data, and AI integrations](deployment/INTEGRATION_GUIDE.md) |
@@ -30,6 +31,8 @@ AI-agent access. This documentation describes the current v5 release.
 | Release or scale runtime workers | [Distributed runtime scaling](deployment/DISTRIBUTED_RUNTIME_SCALING.md) | [V6 capacity plan](architecture/V6_HYPERSCALE_ARCHITECTURE_PLAN.md) |
 | Connect an AI agent | [MCP setup](agent/MCP_SETUP.md) | [Agent Gateway quickstart](agent/AGENT_QUICKSTART.md) |
 | Integrate over HTTP | [Human OpenAPI](api/README.md) | [API conventions](architecture/API_CONVENTIONS.md) |
+| Contribute from your editor | [First pull request](getting-started/FIRST_PR.md) | [手动提交第一个 PR](getting-started/FIRST_PR_CN.md) |
+| Contribute with a coding assistant | [Task guides](llm-guides/README.md) | [中文任务指南](llm-guides/README_CN.md) |
 | Extend the backend | [Architecture overview](architecture/README.md) | [Extension guide](architecture/EXTENSION_GUIDE.md) |
 
 ## Five-minute installation

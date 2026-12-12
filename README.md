@@ -117,6 +117,13 @@
 
 ## Quick start
 
+**Windows and macOS** · [Desktop launcher](docs/deployment/DESKTOP_LAUNCHER.md) · [Troubleshooting](docs/deployment/INSTALL_TROUBLESHOOTING.md)
+
+1. [Install Docker Desktop](https://www.docker.com/products/docker-desktop/) · [Windows](https://docs.docker.com/desktop/setup/install/windows-install/) · [macOS](https://docs.docker.com/desktop/setup/install/mac-install/)
+2. **[Download launcher ZIP](https://quantdinger.com/assets/launcher/QuantDinger-Launcher.zip)** · [SHA-256](https://quantdinger.com/assets/launcher/QuantDinger-Launcher.zip.sha256)
+3. Extract the entire folder, then double-click the file for your system.<br>
+   Windows [`QuantDinger-Start.bat`](QuantDinger-Start.bat) · macOS [`QuantDinger-Start.command`](QuantDinger-Start.command)
+
 If you are unsure whether to choose Windows, Linux/macOS, a cloud server, SaaS,
 or a mobile client, start with the
 [installation and deployment overview](docs/getting-started/INSTALLATION.md).
@@ -127,13 +134,13 @@ Each path covers installation, verification, upgrades, post-install setup, and t
 Prerequisites: Docker with Compose v2. Node.js and a local Python environment are
 not required.
 
-Linux or macOS:
+[Linux or macOS](docs/deployment/LINUX_MACOS_INSTALLATION.md) · [View script `install.sh`](install.sh)
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/OpenByteInc/QuantDinger/main/install.sh | bash
 ```
 
-Windows PowerShell:
+[Windows PowerShell](docs/deployment/WINDOWS_INSTALLATION.md) · [View script `install.ps1`](install.ps1)
 
 ```powershell
 irm https://raw.githubusercontent.com/OpenByteInc/QuantDinger/main/install.ps1 | iex
@@ -672,6 +679,12 @@ The maintained documentation index is available at [`docs/README.md`](docs/READM
 <a id="contributing"></a>
 
 ## Contributing
+
+| [Develop locally](docs/getting-started/FIRST_PR.md) | [Use a coding assistant](docs/llm-guides/README.md) |
+| --- | --- |
+| Fork the repository, make a change in your editor and run the relevant tests. | Choose a task for Codex, Claude Code or another assistant. Review the patch and run the tests. |
+
+Both paths use the same tests, DCO sign-off and human review.
 
 Read [CONTRIBUTING.md](CONTRIBUTING.md) and [DEVELOPMENT.md](DEVELOPMENT.md)
 before opening a pull request. Keep routes thin, preserve API compatibility,

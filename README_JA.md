@@ -1,4 +1,4 @@
-<!-- README source: sha256:b208c208ada5ed80a3e33fa28f910f3ee2d1913f61fef0eb2173cd91d9cbe78a -->
+<!-- README source: sha256:fcce0b9bdb8713a6c91b7bac6684723b5fd3cc194f51e33a3e9c3ac61867efd5 -->
 
 <div align="center">
   <a href="https://github.com/OpenByteInc/QuantDinger">
@@ -119,17 +119,24 @@
 
 ## クイックスタート
 
+**Windows / macOS** · [デスクトップランチャー](docs/deployment/DESKTOP_LAUNCHER.md) · [トラブルシューティング](docs/deployment/INSTALL_TROUBLESHOOTING.md)
+
+1. [Docker Desktop をインストール](https://www.docker.com/products/docker-desktop/) · [Windows](https://docs.docker.com/desktop/setup/install/windows-install/) · [macOS](https://docs.docker.com/desktop/setup/install/mac-install/)
+2. **[起動用 ZIP をダウンロード](https://quantdinger.com/assets/launcher/QuantDinger-Launcher.zip)** · [SHA-256](https://quantdinger.com/assets/launcher/QuantDinger-Launcher.zip.sha256)
+3. すべて展開してから、お使いの OS のファイルをダブルクリックします。<br>
+   Windows [`QuantDinger-Start.bat`](QuantDinger-Start.bat) · macOS [`QuantDinger-Start.command`](QuantDinger-Start.command)
+
 環境に合った方法を[インストールガイド](docs/getting-started/INSTALLATION.md)から選びます。
 
 ### 方法 1：ビルド済みイメージ
 
-Docker と Compose v2 を準備します。Linux または macOS では以下を実行します。
+Docker と Compose v2 を準備します。[Linux または macOS](docs/deployment/LINUX_MACOS_INSTALLATION.md) では以下を実行します。 · [スクリプトを確認 `install.sh`](install.sh)
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/OpenByteInc/QuantDinger/main/install.sh | bash
 ```
 
-Windows PowerShell では以下を実行します。
+[Windows PowerShell](docs/deployment/WINDOWS_INSTALLATION.md) では以下を実行します。 · [スクリプトを確認 `install.ps1`](install.ps1)
 
 ```powershell
 irm https://raw.githubusercontent.com/OpenByteInc/QuantDinger/main/install.ps1 | iex
@@ -478,6 +485,12 @@ HTTP ルートは検証後にサービスへ処理を委譲します。永続コ
 <a id="contributing"></a>
 
 ## 貢献
+
+| [自分で開発する](docs/getting-started/FIRST_PR.md) | [AI を活用して開発する](docs/llm-guides/README.md) |
+| --- | --- |
+| リポジトリをフォークし、使い慣れたエディタで変更を加えて関連テストを実行します。 | Codex や Claude Code などにタスクを依頼し、差分を確認してテストを実行します。 |
+
+どちらもテスト、DCO サインオフ、人によるレビューの要件は同じです。
 
 [CONTRIBUTING.md](CONTRIBUTING.md) と [DEVELOPMENT.md](DEVELOPMENT.md) を読み、[指標](library/indicators/)や[戦略](library/strategies/)の投稿にはチャートかバックテスト結果を添えてください。[公開ロードマップ](ROADMAP.md)で作業を探せます。
 
