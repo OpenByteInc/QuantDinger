@@ -12,6 +12,8 @@ This is the canonical instruction file for coding agents working in this reposit
 
 ## Read by task
 
+For contributor onboarding, scoped contributions or a PR draft, follow the [shared contribution workflow](.agents/skills/quantdinger-contribute/SKILL.md). Run `python scripts/contribute.py` for task names.
+
 Read only the documentation relevant to the change:
 
 - Agent Gateway or MCP: [Agent documentation](docs/agent/README.md), [Agent OpenAPI](docs/agent/agent-openapi.json), and [MCP package documentation](mcp_server/README.md).

@@ -2,6 +2,8 @@
 
 Thanks for your interest in contributing to **QuantDinger**.
 
+**Using Codex, Claude Code or another coding assistant?** Start with the [task guides](docs/llm-guides/README.md) or [中文指南](docs/llm-guides/README_CN.md). Run `python scripts/contribute.py factor` for a first test using synthetic prices. You own the resulting patch, its test evidence and your DCO sign-off.
+
 QuantDinger is a **local-first, private AI-driven quantitative trading workspace**.
 It is built for people who care about:
 - data sovereignty

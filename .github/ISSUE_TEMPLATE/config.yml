@@ -1,5 +1,8 @@
 blank_issues_enabled: false
 contact_links:
+  - name: Contribute with a coding assistant
+    url: https://github.com/OpenByteInc/QuantDinger/blob/main/docs/llm-guides/README.md
+    about: Choose a scoped contribution, see an example prompt and run focused checks.
   - name: Roadmap ideas and architecture discussions
     url: https://github.com/OpenByteInc/QuantDinger/discussions
     about: Discuss broad product directions before implementation.

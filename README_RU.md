@@ -1,4 +1,4 @@
-<!-- README source: sha256:b208c208ada5ed80a3e33fa28f910f3ee2d1913f61fef0eb2173cd91d9cbe78a -->
+<!-- README source: sha256:02061eb443c09f9e56bafa759f402c97baab04b95cca784177f34123a720e4dc -->
 
 <div align="center">
   <a href="https://github.com/OpenByteInc/QuantDinger">
@@ -478,6 +478,8 @@ HTTP-маршруты проверяют ввод и делегируют сер
 <a id="contributing"></a>
 
 ## Участие
+
+[Участие с помощью Codex, Claude Code и других ИИ-ассистентов](docs/llm-guides/README.md). Выберите один из девяти типов задач или выполните `python scripts/contribute.py factor`, чтобы увидеть пример.
 
 Прочитайте [CONTRIBUTING.md](CONTRIBUTING.md) и [DEVELOPMENT.md](DEVELOPMENT.md). Для [индикаторов](library/indicators/) и [стратегий](library/strategies/) приложите графики или результаты бэктеста. Список тем есть в [дорожной карте](ROADMAP.md).
 

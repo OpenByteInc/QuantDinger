@@ -673,6 +673,8 @@ The maintained documentation index is available at [`docs/README.md`](docs/READM
 
 ## Contributing
 
+[Contribute with Codex, Claude Code or another coding assistant](docs/llm-guides/README.md). Pick one of nine tasks and run `python scripts/contribute.py factor` to see a first example.
+
 Read [CONTRIBUTING.md](CONTRIBUTING.md) and [DEVELOPMENT.md](DEVELOPMENT.md)
 before opening a pull request. Keep routes thin, preserve API compatibility,
 place long-running behavior in the correct process, and include focused tests

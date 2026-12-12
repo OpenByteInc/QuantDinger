@@ -1,4 +1,4 @@
-<!-- README source: sha256:b208c208ada5ed80a3e33fa28f910f3ee2d1913f61fef0eb2173cd91d9cbe78a -->
+<!-- README source: sha256:02061eb443c09f9e56bafa759f402c97baab04b95cca784177f34123a720e4dc -->
 
 <div align="center">
   <a href="https://github.com/OpenByteInc/QuantDinger">
@@ -478,6 +478,8 @@ Guides de développement, d’exploitation et d’intégration.
 <a id="contributing"></a>
 
 ## Contribuer
+
+[Contribuer avec Codex, Claude Code ou un autre assistant](docs/llm-guides/README.md). Choisissez parmi neuf types de tâches et lancez `python scripts/contribute.py factor` pour voir un exemple.
 
 Consultez [CONTRIBUTING.md](CONTRIBUTING.md) et [DEVELOPMENT.md](DEVELOPMENT.md). Joignez un visuel ou un backtest à la contribution d’un [indicateur](library/indicators/) ou d’une [stratégie](library/strategies/). La [feuille de route](ROADMAP.md) présente les sujets ouverts.
 

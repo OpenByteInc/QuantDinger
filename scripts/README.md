@@ -17,6 +17,7 @@ The end-user installers live at the repository root:
 | `bootstrap_env.py` | Create or safely upgrade `.env`, generate missing credentials, and preserve existing database access. | Keep |
 | `sync_env.py` | Add missing keys from `.env.example` without overwriting existing values. | Keep |
 | `bump_version.py` | Update the repo-root `VERSION` and `backend_api_python/VERSION` fallback files. | Keep |
+| [`contribute.py`](../docs/llm-guides/README.md) | Print a contribution guide and run task-specific checks on request. | Keep |
 | `check_docs.py` | Validate documentation structure, links, assets, and README translation alignment. | Keep |
 | `check_mojibake.py` | Detect common text-encoding corruption in tracked files. | Keep |
 | `check_version.py` | Verify version fallback files stay aligned; used by CI. | Keep |

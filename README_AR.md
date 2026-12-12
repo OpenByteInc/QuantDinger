@@ -1,4 +1,4 @@
-<!-- README source: sha256:b208c208ada5ed80a3e33fa28f910f3ee2d1913f61fef0eb2173cd91d9cbe78a -->
+<!-- README source: sha256:02061eb443c09f9e56bafa759f402c97baab04b95cca784177f34123a720e4dc -->
 
 <div align="center">
   <a href="https://github.com/OpenByteInc/QuantDinger">
@@ -478,6 +478,8 @@ QuantDinger/
 <a id="contributing"></a>
 
 ## المساهمة
+
+[ساهم باستخدام Codex أو Claude Code أو مساعد برمجي آخر](docs/llm-guides/README.md). اختر من بين تسعة أنواع من المهام وشغّل `python scripts/contribute.py factor` للاطلاع على مثال.
 
 اقرأ [CONTRIBUTING.md](CONTRIBUTING.md) و[DEVELOPMENT.md](DEVELOPMENT.md). أرفق مخططًا أو اختبارًا عند تقديم [مؤشر](library/indicators/) أو [استراتيجية](library/strategies/). انظر [خريطة الطريق](ROADMAP.md).
 

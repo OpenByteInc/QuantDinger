@@ -1,4 +1,4 @@
-<!-- README source: sha256:b208c208ada5ed80a3e33fa28f910f3ee2d1913f61fef0eb2173cd91d9cbe78a -->
+<!-- README source: sha256:02061eb443c09f9e56bafa759f402c97baab04b95cca784177f34123a720e4dc -->
 
 <div align="center">
   <a href="https://github.com/OpenByteInc/QuantDinger">
@@ -478,6 +478,8 @@ Hướng dẫn phát triển, vận hành và tích hợp.
 <a id="contributing"></a>
 
 ## Đóng góp
+
+[Đóng góp với Codex, Claude Code hoặc trợ lý lập trình khác](docs/llm-guides/README.md). Chọn một trong chín loại tác vụ và chạy `python scripts/contribute.py factor` để xem ví dụ.
 
 Đọc [CONTRIBUTING.md](CONTRIBUTING.md) và [DEVELOPMENT.md](DEVELOPMENT.md). Thêm biểu đồ hoặc backtest khi đóng góp [chỉ báo](library/indicators/) hoặc [chiến lược](library/strategies/). [Lộ trình](ROADMAP.md) liệt kê việc đang mở.
 

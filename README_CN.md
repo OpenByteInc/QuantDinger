@@ -1,4 +1,4 @@
-<!-- README source: sha256:b208c208ada5ed80a3e33fa28f910f3ee2d1913f61fef0eb2173cd91d9cbe78a -->
+<!-- README source: sha256:02061eb443c09f9e56bafa759f402c97baab04b95cca784177f34123a720e4dc -->
 
 <div align="center">
   <a href="https://github.com/OpenByteInc/QuantDinger">
@@ -634,6 +634,8 @@ Web 与移动端仓库分别发布自己的 GHCR 镜像。只有从源码构建�
 <a id="contributing"></a>
 
 ## 参与贡献
+
+[用 Codex、Claude Code 等编程助手参与贡献](docs/llm-guides/README_CN.md)。从九类任务中选一项，运行 `python scripts/contribute.py factor --zh` 查看因子测试示例。
 
 提交 Pull Request 前，请阅读 [CONTRIBUTING.md](CONTRIBUTING.md) 和
 [DEVELOPMENT.md](DEVELOPMENT.md)。保持路由轻量，维护 API 兼容性，将长期运行行为放入正确的进程，
