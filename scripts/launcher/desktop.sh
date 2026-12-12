@@ -14,13 +14,13 @@ field=2
 case "$language" in zh*) field=3;; esac
 msg() { awk -F '\t' -v k="$1" -v f="$field" '$1==k {sub(/\r$/,"",$f);print $f}' "$ROOT/scripts/launcher/messages.tsv"; }
 fail() { msg "$1" >&2; exit 1; }
-ask() { msg "$1"; read -r answer; if [ "$answer" != YES ]; then msg cancel; exit 0; fi; }
+ask() { msg "$1"; read -r answer; if [[ "$answer" != YES ]]; then msg cancel; exit 0; fi; }
 new_slot() { printf 'qd%s' "$(openssl rand -hex 8)"; }
 stack() {
     local dir="$STATE/$1"
     shift
     local opts=(compose -p "$PROJECT" --env-file "$dir/.env" -f "$dir/compose.yml" -f "$dir/storage.yml")
-    if [ "$1" = base ]; then shift; else opts+=(-f "$dir/images.yml"); fi
+    if [[ "$1" = base ]]; then shift; else opts+=(-f "$dir/images.yml"); fi
     docker "${opts[@]}" "$@"
 }
 state_task() {
@@ -36,7 +36,7 @@ state_task() {
         init|backup|restore)
             for name in "${volumes[@]}"; do
                 spec="type=volume,source=${id}_$name,target=/volumes/$name"
-                if [ "$task" = backup ]; then spec="$spec,readonly"; fi
+                if [[ "$task" = backup ]]; then spec="$spec,readonly"; fi
                 opts+=(--mount "$spec")
             done ;;
     esac
@@ -48,7 +48,7 @@ connect_desktop() {
         open 'https://www.docker.com/products/docker-desktop/' || true
         fail install
     fi
-    [ -z "${DOCKER_HOST:-}" ] || fail local
+    [[ -z "${DOCKER_HOST:-}" ]] || fail local
     case "$(docker context show)" in desktop-linux|default) ;; *) fail local;; esac
     case "$(docker context inspect --format '{{.Endpoints.docker.Host}}')" in unix://*) ;; *) fail local;; esac
     if ! docker info >/dev/null 2>&1; then
@@ -58,7 +58,7 @@ connect_desktop() {
             sleep 2
         done
     fi
-    [ "$(docker info --format '{{.OSType}}')" = linux ] || fail offline
+    [[ "$(docker info --format '{{.OSType}}')" = linux ]] || fail offline
     docker compose version
 }
 latest() {
@@ -79,16 +79,16 @@ choose_ports() {
         p=$base
         while occupied "$p" || [[ " ${picked[*]-} " = *" $p "* ]]; do
             p=$((p+1))
-            [ "$p" -le $((base+100)) ] || fail port
+            [[ "$p" -le $((base+100)) ]] || fail port
         done
-        if [ "$p" != "$base" ]; then echo "$(msg port) $base -> $p"; fi
+        if [[ "$p" != "$base" ]]; then echo "$(msg port) $base -> $p"; fi
         picked+=("$p")
     done
 }
 healthy() {
     local route
     for route in /health /api/health; do
-        [ "$(curl --noproxy '*' -s --max-time 2 -o /dev/null -w '%{http_code}' "http://127.0.0.1:$1$route")" = 200 ] || return 1
+        [[ "$(curl --noproxy '*' -s --max-time 2 -o /dev/null -w '%{http_code}' "http://127.0.0.1:$1$route")" = 200 ]] || return 1
     done
 }
 lock_images() {
@@ -102,7 +102,7 @@ start_app() {
     web=$(setting "$id" FRONTEND_PORT)
     [[ "$web" =~ ^[0-9]{4,5}$ ]] || fail invalid
     running=$(stack "$id" ps --status running --services)
-    if [ -z "$running" ]; then
+    if [[ -z "$running" ]]; then
         for key in "${ports[@]}"; do
             port=$(setting "$id" "$key")
             port="${port##*:}"
@@ -117,7 +117,7 @@ start_app() {
     for ((i=0; i<60; i++)); do
         if healthy "$web"; then
             echo "$(msg ready) http://localhost:$web/"
-            if [ -f "$STATE/$id/first-login" ]; then
+            if [[ -f "$STATE/$id/first-login" ]]; then
                 msg admin
                 read -r answer
                 if [[ "$answer" = [Yy] ]]; then
@@ -133,7 +133,7 @@ start_app() {
     fail timeout
 }
 
-if [ "$action" = menu ]; then
+if [[ "$action" = menu ]]; then
     labels=$(msg actions)
     selected=$(osascript - "$(msg maintenance)" "$labels" <<'APPLESCRIPT'
 on run argv
@@ -155,14 +155,14 @@ connect_desktop
 mkdir -p "$STATE"
 cd "$STATE"
 for key in "${ports[@]}" POSTGRES_DATA_SOURCE POSTGRES_PGDATA POSTGRES_PASSWORD IMAGE_TAG BACKEND_TAG FRONTEND_TAG MOBILE_TAG IMAGE_PREFIX FRONTEND_HOST MOBILE_HOST BACKEND_IMAGE FRONTEND_IMAGE MOBILE_IMAGE KAFKA_IMAGE REDIS_IMAGE POSTGRES_IMAGE COMPOSE_FILE COMPOSE_ENV_FILES; do
-    if [ -n "${!key:-}" ]; then echo "$key"; fail wrong; fi
+    if [[ -n "${!key:-}" ]]; then echo "$key"; fail wrong; fi
 done
 mkdir "$STATE/lock" 2>/dev/null || fail busy
 trap 'rmdir "$STATE/lock"' EXIT
 trap 'msg failed >&2' ERR
 msg config
 slot=''
-if [ -f current ]; then
+if [[ -f current ]]; then
     slot=$(cat current)
     [[ "$slot" =~ ^qd[a-f0-9]{16}$ ]] || fail invalid
 fi
@@ -170,15 +170,15 @@ owned=$(docker ps -a --format '{{.Names}}' --filter "label=com.docker.compose.pr
 existing=$(docker ps -a --format '{{.Names}}' --filter 'name=^/quantdinger-')
 for name in $existing; do
     if ! grep -Fxq "$name" <<<"$owned"; then
-        if [ -z "$slot" ] && [[ "$action" = start || "$action" = restore ]]; then fail conflict; fi
-        if [ "$action" = diagnose ]; then msg conflict; fi
+        if [[ -z "$slot" && ( "$action" = start || "$action" = restore ) ]]; then fail conflict; fi
+        if [[ "$action" = diagnose ]]; then msg conflict; fi
     fi
 done
 
-if [ "$action" = diagnose ]; then
+if [[ "$action" = diagnose ]]; then
     msg diagnose
     echo "$STATE"
-    [ -n "$slot" ] || fail empty
+    [[ -n "$slot" ]] || fail empty
     stack "$slot" config --quiet
     stack "$slot" ps -a --format 'table {{.Service}}\t{{.State}}\t{{.Health}}\t{{.Ports}}'
     echo "$(msg version) $(setting "$slot" BACKEND_TAG)"
@@ -187,8 +187,8 @@ if [ "$action" = diagnose ]; then
     if healthy "$web"; then msg ready; else msg timeout; fi
     exit 0
 fi
-if [ -z "$slot" ] && [ "$action" = start ]; then
-    [ -z "$owned" ] || fail conflict
+if [[ -z "$slot" && "$action" = start ]]; then
+    [[ -z "$owned" ]] || fail conflict
     latest
     choose_ports
     slot=$(new_slot)
@@ -196,55 +196,55 @@ if [ -z "$slot" ] && [ "$action" = start ]; then
     lock_images "$slot"
     state_task activate "$slot"
 fi
-if [ -z "$slot" ] && [ "$action" != restore ]; then fail empty; fi
-if [ -n "$slot" ]; then
+if [[ -z "$slot" && "$action" != restore ]]; then fail empty; fi
+if [[ -n "$slot" ]]; then
     stack "$slot" config --quiet
-    if [ "$action" != stop ] && [ "$action" != restore ]; then
+    if [[ "$action" != stop && "$action" != restore ]]; then
         names=()
         for name in "${volumes[@]}"; do names+=("${slot}_$name"); done
         docker volume inspect --format '{{.Name}}' "${names[@]}" >/dev/null
     fi
 fi
-if [ "$action" = start ]; then start_app "$slot"; exit 0; fi
-if [ "$action" = update ]; then
+if [[ "$action" = start ]]; then start_app "$slot"; exit 0; fi
+if [[ "$action" = update ]]; then
     installed=$(setting "$slot" BACKEND_TAG)
     echo "$(msg version) $installed"
     latest
     awk -v old="$installed" -v new="$version" 'BEGIN{split(old,a,"[.]"); split(new,b,"[.]"); for(i=1;i<=3;i++)if(a[i]+0!=b[i]+0)exit(a[i]+0>b[i]+0)}' || fail invalid
     ask update
 fi
-if [ "$action" = restore ]; then
+if [[ "$action" = restore ]]; then
     for f in backups/*/complete.json; do
-        [ -f "$f" ] || fail empty
+        [[ -f "$f" ]] || fail empty
         basename "$(dirname "$f")"
     done
     msg restore
     read -r backup
-    [[ "$backup" =~ ^[0-9]{8}-[0-9]{6}-[a-f0-9]{6}$ ]] && [ -f "backups/$backup/complete.json" ] || fail invalid
+    [[ "$backup" =~ ^[0-9]{8}-[0-9]{6}-[a-f0-9]{6}$ ]] && [[ -f "backups/$backup/complete.json" ]] || fail invalid
 fi
 ask confirm
-if [ -n "$slot" ]; then
+if [[ -n "$slot" ]]; then
     stack "$slot" stop
     running=$(stack "$slot" ps -q --status running)
-    [ -z "$running" ] || fail failed
+    [[ -z "$running" ]] || fail failed
     msg stopped
 fi
-if [ "$action" = stop ]; then exit 0; fi
-if [ "$action" = update ] || [ "$action" = backup ]; then
+if [[ "$action" = stop ]]; then exit 0; fi
+if [[ "$action" = update || "$action" = backup ]]; then
     backup="$(date +%Y%m%d-%H%M%S)-$(openssl rand -hex 3)"
     echo "$(msg backup) $STATE/backups/$backup"
     state_task backup "$slot" "$backup"
     msg saved
-    if [ "$action" = backup ]; then exit 0; fi
+    if [[ "$action" = backup ]]; then exit 0; fi
 fi
 next=$(new_slot)
 state_task restore "$next" "$backup"
-if [ "$action" = update ]; then
+if [[ "$action" = update ]]; then
     state_task prepare "$next" "$version"
     lock_images "$next"
 fi
 stack "$next" config --quiet
-if [ -n "$slot" ]; then stack "$slot" down; fi
+if [[ -n "$slot" ]]; then stack "$slot" down; fi
 state_task activate "$next"
-if [ "$action" = restore ]; then msg restored; exit 0; fi
+if [[ "$action" = restore ]]; then msg restored; exit 0; fi
 start_app "$next"
