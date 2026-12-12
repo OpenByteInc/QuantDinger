@@ -1,4 +1,4 @@
-<!-- README source: sha256:02061eb443c09f9e56bafa759f402c97baab04b95cca784177f34123a720e4dc -->
+<!-- README source: sha256:79accd1f6cd96cefb41df23b166f998ca2d4ce874d5d2e381bed70865d86e2db -->
 
 <div align="center">
   <a href="https://github.com/OpenByteInc/QuantDinger">
@@ -479,7 +479,11 @@ Leitfäden für Entwicklung, Betrieb und Integration.
 
 ## Mitwirken
 
-[Mit Codex, Claude Code oder anderen Programmierassistenten beitragen](docs/llm-guides/README.md). Wähle eine von neun Aufgaben oder starte mit `python scripts/contribute.py factor` für ein Beispiel.
+| [Selbst entwickeln](docs/getting-started/FIRST_PR.md) | [Mit KI entwickeln](docs/llm-guides/README.md) |
+| --- | --- |
+| Erstelle einen Fork, bearbeite die Dateien im Editor deiner Wahl und führe die passenden Tests aus. | Wähle eine Aufgabe für Codex, Claude Code oder einen anderen Assistenten. Prüfe die Änderungen und führe die Tests aus. |
+
+Für beide Wege gelten dieselben Anforderungen an Tests, DCO-Sign-off und die Prüfung durch Menschen.
 
 Lesen Sie [CONTRIBUTING.md](CONTRIBUTING.md) und [DEVELOPMENT.md](DEVELOPMENT.md). Beiträge zu [Indikatoren](library/indicators/) oder [Strategien](library/strategies/) sollten Charts oder Backtests als Nachweis enthalten. Die [Roadmap](ROADMAP.md) zeigt geeignete Aufgaben.
 

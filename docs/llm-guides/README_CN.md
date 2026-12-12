@@ -1,6 +1,6 @@
 # 用编程助手为 QuantDinger 贡献代码
 
-[English](README.md) · [贡献规则](../../CONTRIBUTING.md) · [开发环境](../../DEVELOPMENT.md)
+[English](README.md) · [手动提交 PR](../getting-started/FIRST_PR_CN.md) · [贡献规则](../../CONTRIBUTING.md) · [开发环境](../../DEVELOPMENT.md)
 
 在编程助手中打开可信的仓库副本或自己的 Fork。给出具体任务或脱敏的复现样例。查看指南无需交易账户、API 令牌、运行中的服务或模型密钥。
 

@@ -14,7 +14,7 @@
 
 ## Test plan
 
-<!-- Include the exact commands, outcomes and any missing checks. For AI-assisted work, explain what you verified yourself. Remove private data from examples. -->
+<!-- Include the exact commands, outcomes and any missing checks. Describe how you verified the change. Remove private data from examples. -->
 
 - [ ] Tested locally with `docker compose up -d --build`
 - [ ] Backend logs show no errors

@@ -1,6 +1,6 @@
 # Contribute to QuantDinger with a coding assistant
 
-[简体中文](README_CN.md) · [Contribution policy](../../CONTRIBUTING.md) · [Development](../../DEVELOPMENT.md)
+[简体中文](README_CN.md) · [Submit a PR manually](../getting-started/FIRST_PR.md) · [Contribution policy](../../CONTRIBUTING.md) · [Development](../../DEVELOPMENT.md)
 
 Open a trusted clone or fork in your coding assistant. Start with a specific task or a sanitized reproducer. Reading the guides requires no trading account, API token, running server or model key.
 

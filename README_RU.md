@@ -1,4 +1,4 @@
-<!-- README source: sha256:02061eb443c09f9e56bafa759f402c97baab04b95cca784177f34123a720e4dc -->
+<!-- README source: sha256:79accd1f6cd96cefb41df23b166f998ca2d4ce874d5d2e381bed70865d86e2db -->
 
 <div align="center">
   <a href="https://github.com/OpenByteInc/QuantDinger">
@@ -479,7 +479,11 @@ HTTP-маршруты проверяют ввод и делегируют сер
 
 ## Участие
 
-[Участие с помощью Codex, Claude Code и других ИИ-ассистентов](docs/llm-guides/README.md). Выберите один из девяти типов задач или выполните `python scripts/contribute.py factor`, чтобы увидеть пример.
+| [Самостоятельная разработка](docs/getting-started/FIRST_PR.md) | [Разработка с ИИ](docs/llm-guides/README.md) |
+| --- | --- |
+| Создайте форк, внесите изменения в привычном редакторе и запустите нужные тесты. | Поручите задачу Codex, Claude Code или другому помощнику. Проверьте изменения и запустите тесты. |
+
+В обоих случаях действуют одинаковые требования к тестам, подписи DCO и проверке кода человеком.
 
 Прочитайте [CONTRIBUTING.md](CONTRIBUTING.md) и [DEVELOPMENT.md](DEVELOPMENT.md). Для [индикаторов](library/indicators/) и [стратегий](library/strategies/) приложите графики или результаты бэктеста. Список тем есть в [дорожной карте](ROADMAP.md).
 

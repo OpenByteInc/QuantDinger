@@ -1,4 +1,4 @@
-<!-- README source: sha256:02061eb443c09f9e56bafa759f402c97baab04b95cca784177f34123a720e4dc -->
+<!-- README source: sha256:79accd1f6cd96cefb41df23b166f998ca2d4ce874d5d2e381bed70865d86e2db -->
 
 <div align="center">
   <a href="https://github.com/OpenByteInc/QuantDinger">
@@ -479,7 +479,11 @@ QuantDinger/
 
 ## การมีส่วนร่วม
 
-[ร่วมพัฒนาด้วย Codex, Claude Code หรือผู้ช่วยเขียนโค้ดอื่น](docs/llm-guides/README.md) เลือกงานจาก 9 ประเภท แล้วเรียก `python scripts/contribute.py factor` เพื่อดูตัวอย่าง
+| [พัฒนาด้วยตนเอง](docs/getting-started/FIRST_PR.md) | [พัฒนาโดยใช้ AI ช่วย](docs/llm-guides/README.md) |
+| --- | --- |
+| Fork ที่เก็บโค้ด แก้ไขไฟล์ในโปรแกรมที่ถนัด แล้วรันการทดสอบที่เกี่ยวข้อง | เลือกงานให้ Codex, Claude Code หรือผู้ช่วยอื่น ตรวจทานการเปลี่ยนแปลงแล้วรันการทดสอบ |
+
+ทั้งสองวิธีใช้เกณฑ์เดียวกันในการทดสอบ การลงนาม DCO และการตรวจทานโดยมนุษย์
 
 อ่าน [CONTRIBUTING.md](CONTRIBUTING.md) และ [DEVELOPMENT.md](DEVELOPMENT.md) แนบกราฟหรือผลทดสอบเมื่อส่ง[อินดิเคเตอร์](library/indicators/)หรือ[กลยุทธ์](library/strategies/) ดูงานที่เปิดอยู่ใน[แผนงาน](ROADMAP.md)
 

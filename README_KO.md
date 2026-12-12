@@ -1,4 +1,4 @@
-<!-- README source: sha256:02061eb443c09f9e56bafa759f402c97baab04b95cca784177f34123a720e4dc -->
+<!-- README source: sha256:79accd1f6cd96cefb41df23b166f998ca2d4ce874d5d2e381bed70865d86e2db -->
 
 <div align="center">
   <a href="https://github.com/OpenByteInc/QuantDinger">
@@ -479,7 +479,11 @@ HTTP 라우트는 입력을 검증하고 서비스에 위임합니다. 명령은
 
 ## 기여
 
-[Codex, Claude Code 등 코딩 도구로 기여하기](docs/llm-guides/README.md). 아홉 가지 작업 중 하나를 선택하거나 `python scripts/contribute.py factor`로 예시를 확인하세요.
+| [직접 개발하기](docs/getting-started/FIRST_PR.md) | [AI와 함께 개발하기](docs/llm-guides/README.md) |
+| --- | --- |
+| 저장소를 포크하고 익숙한 편집기에서 수정한 뒤 관련 테스트를 실행하세요. | Codex, Claude Code 등에 작업을 맡긴 뒤 변경 사항을 검토하고 테스트를 실행하세요. |
+
+두 방식 모두 같은 테스트, DCO 서명 및 사람의 코드 검토 기준을 따릅니다.
 
 [CONTRIBUTING.md](CONTRIBUTING.md)와 [DEVELOPMENT.md](DEVELOPMENT.md)를 읽으세요. [지표](library/indicators/)와 [전략](library/strategies/) 기여에는 차트 또는 백테스트 결과를 첨부하세요. [로드맵](ROADMAP.md)에서 기여할 항목을 찾을 수 있습니다.
 

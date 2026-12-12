@@ -2,7 +2,11 @@
 
 Thanks for your interest in contributing to **QuantDinger**.
 
-**Using Codex, Claude Code or another coding assistant?** Start with the [task guides](docs/llm-guides/README.md) or [中文指南](docs/llm-guides/README_CN.md). Run `python scripts/contribute.py factor` for a first test using synthetic prices. You own the resulting patch, its test evidence and your DCO sign-off.
+| [Develop locally](docs/getting-started/FIRST_PR.md) · [手动开发](docs/getting-started/FIRST_PR_CN.md) | [Use a coding assistant](docs/llm-guides/README.md) · [AI 辅助开发](docs/llm-guides/README_CN.md) |
+| --- | --- |
+| Fork the repository, work in your editor and run the relevant checks. The first PR guide walks through a documentation fix. | Pick one of nine tasks for Codex, Claude Code or another assistant. Review the patch and verify the results. |
+
+AI is optional. Both paths follow the same scope, testing, DCO sign-off and human review requirements.
 
 QuantDinger is a **local-first, private AI-driven quantitative trading workspace**.
 It is built for people who care about:

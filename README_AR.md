@@ -1,4 +1,4 @@
-<!-- README source: sha256:02061eb443c09f9e56bafa759f402c97baab04b95cca784177f34123a720e4dc -->
+<!-- README source: sha256:79accd1f6cd96cefb41df23b166f998ca2d4ce874d5d2e381bed70865d86e2db -->
 
 <div align="center">
   <a href="https://github.com/OpenByteInc/QuantDinger">
@@ -479,7 +479,11 @@ QuantDinger/
 
 ## المساهمة
 
-[ساهم باستخدام Codex أو Claude Code أو مساعد برمجي آخر](docs/llm-guides/README.md). اختر من بين تسعة أنواع من المهام وشغّل `python scripts/contribute.py factor` للاطلاع على مثال.
+| [التطوير بنفسك](docs/getting-started/FIRST_PR.md) | [التطوير بمساعدة الذكاء الاصطناعي](docs/llm-guides/README.md) |
+| --- | --- |
+| أنشئ نسخة متفرعة من المستودع، وعدّل الملفات في محررك المفضل ثم شغّل الاختبارات المناسبة. | اختر مهمة لـ Codex أو Claude Code أو مساعد آخر، ثم راجع التغييرات وشغّل الاختبارات. |
+
+تسري متطلبات الاختبار وتوقيع DCO والمراجعة البشرية نفسها على الطريقتين.
 
 اقرأ [CONTRIBUTING.md](CONTRIBUTING.md) و[DEVELOPMENT.md](DEVELOPMENT.md). أرفق مخططًا أو اختبارًا عند تقديم [مؤشر](library/indicators/) أو [استراتيجية](library/strategies/). انظر [خريطة الطريق](ROADMAP.md).
 

@@ -1,4 +1,4 @@
-<!-- README source: sha256:02061eb443c09f9e56bafa759f402c97baab04b95cca784177f34123a720e4dc -->
+<!-- README source: sha256:79accd1f6cd96cefb41df23b166f998ca2d4ce874d5d2e381bed70865d86e2db -->
 
 <div align="center">
   <a href="https://github.com/OpenByteInc/QuantDinger">
@@ -479,7 +479,11 @@ HTTP ルートは検証後にサービスへ処理を委譲します。永続コ
 
 ## 貢献
 
-[Codex や Claude Code などのコーディング支援ツールで貢献する](docs/llm-guides/README.md)。9 種類のタスクから選べます。`python scripts/contribute.py factor` で例を確認できます。
+| [自分で開発する](docs/getting-started/FIRST_PR.md) | [AI を活用して開発する](docs/llm-guides/README.md) |
+| --- | --- |
+| リポジトリをフォークし、使い慣れたエディタで変更を加えて関連テストを実行します。 | Codex や Claude Code などにタスクを依頼し、差分を確認してテストを実行します。 |
+
+どちらもテスト、DCO サインオフ、人によるレビューの要件は同じです。
 
 [CONTRIBUTING.md](CONTRIBUTING.md) と [DEVELOPMENT.md](DEVELOPMENT.md) を読み、[指標](library/indicators/)や[戦略](library/strategies/)の投稿にはチャートかバックテスト結果を添えてください。[公開ロードマップ](ROADMAP.md)で作業を探せます。
 

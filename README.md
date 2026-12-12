@@ -673,7 +673,11 @@ The maintained documentation index is available at [`docs/README.md`](docs/READM
 
 ## Contributing
 
-[Contribute with Codex, Claude Code or another coding assistant](docs/llm-guides/README.md). Pick one of nine tasks and run `python scripts/contribute.py factor` to see a first example.
+| [Develop locally](docs/getting-started/FIRST_PR.md) | [Use a coding assistant](docs/llm-guides/README.md) |
+| --- | --- |
+| Fork the repository, make a change in your editor and run the relevant tests. | Choose a task for Codex, Claude Code or another assistant. Review the patch and run the tests. |
+
+Both paths use the same tests, DCO sign-off and human review.
 
 Read [CONTRIBUTING.md](CONTRIBUTING.md) and [DEVELOPMENT.md](DEVELOPMENT.md)
 before opening a pull request. Keep routes thin, preserve API compatibility,
