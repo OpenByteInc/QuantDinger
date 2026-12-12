@@ -7,14 +7,14 @@ import hmac
 import json
 import logging
 import math
-import os
 import re
 import time
 from dataclasses import dataclass
 from email.utils import parsedate_to_datetime
 from urllib.parse import parse_qs, urlsplit
 
-from app.utils.exchange_request_budget import ExchangeRateLimitError, SharedRequestBudget
+from app.utils.exchange_request_budget import ExchangeRateLimitError, RequestQuota, SharedRequestBudget
+from app.utils.exchange_request_policy import is_public_read, legacy_read_limit, read_quotas, write_ip_quotas
 from app.utils.manual_exchange_request import is_manual_exchange_request
 
 logger = logging.getLogger(__name__)
@@ -58,6 +58,7 @@ def _number(value):
 
 def _endpoint(path):
     path = re.sub(r"/(orders|accounts)/[^/]+(?=/|$)", r"/\1/*", path)
+    path = re.sub(r"/stock/market/[^/]+(?=/)", "/stock/market/*", path)
     return re.sub(r"/(contracts|currency_pairs)/[^/]+(?=/|$)", r"/\1/*", path)
 
 
@@ -67,9 +68,10 @@ class RequestScope:
     ip: str
     endpoint: str
     lane: str
-    limit: int
+    limit: int | None
     order_budget: str = ""
     sublimit: tuple[str, int] | None = None
+    quotas: tuple[RequestQuota, ...] = ()
 
 
 class ExchangeRequestGuard:
@@ -88,10 +90,12 @@ class ExchangeRequestGuard:
         key = headers.get(_KEY_HEADERS.get(venue, ""), "")
         if venue == "htx":
             key = str(params.get("AccessKeyId") or (query.get("AccessKeyId") or [""])[0])
-        demo = any(token in host for token in ("testnet", "demo", "test")) or (
+        separate_demo_host = any(token in host for token in ("testnet", "demo", "test"))
+        demo = separate_demo_host or (
             headers.get("x-simulated-trading") == "1" or headers.get("paptrading") == "1"
         )
-        ip = f"{venue}:{'demo' if demo else 'live'}"
+        environment = f"{venue}:{'demo' if demo else 'live'}"
+        ip = f"{venue}:{'demo' if separate_demo_host else 'live'}"
         # A high-entropy API key keys a domain-separated MAC, not a password hash.
         # Keep the identifier stable across workers without storing the credential.
         owner = hmac.new(key.encode(), b"quantdinger:exchange-rest:account:v1", hashlib.sha256).hexdigest() if key else "public"
@@ -100,18 +104,19 @@ class ExchangeRequestGuard:
         # HTX swap reads also use POST. Match known read operations, never arbitrary POSTs.
         if venue == "htx" and method == "POST":
             read = bool(re.search(r"(?:account_info|position_info|order_info|order_detail|matchresults|openorders|hisorders|query|balance|positions|position_all|order_opens|order_history|order_trades)$", parts.path))
-        lane = "public" if not key else "account"
+        public = is_public_read(venue, parts.path, bool(key))
+        if read and public:
+            owner = "public"
+        lane = "public" if public else "account"
         if not read:
             lane = "write"
-        endpoint = f"{ip}:{owner}:{method}:{_endpoint(parts.path)}"
+        endpoint = f"{ip if read and public else environment}:{owner}:{method}:{_endpoint(parts.path)}"
         # HTX derivatives publish shared read/trade budgets for each contract family.
-        if venue == "htx" and (host == "hbdm.com" or host.endswith(".hbdm.com")) and key and not parts.path.startswith("/v5/"):
+        derivatives = host == "hbdm.com" or host.endswith(".hbdm.com")
+        if venue == "htx" and derivatives and key and not public and not parts.path.startswith("/v5/"):
             family = "linear" if "linear" in parts.path else ("inverse" if "swap" in parts.path else "delivery")
             endpoint = f"{ip}:{owner}:{family}:{'read' if read else 'trade'}"
-        try:
-            limit = max(1, int(os.getenv(f"{venue.upper()}_REST_READS_PER_SECOND", "5")))
-        except ValueError:
-            limit = 5
+        limit = legacy_read_limit(venue)
         sublimit = None
         if venue == "okx" and read and parts.path == "/api/v5/account/config":
             sublimit = ("account:config", 2)
@@ -121,7 +126,8 @@ class ExchangeRequestGuard:
             "/api/v5/trade/amend-order", "/api/v5/trade/amend-batch-orders",
         }:
             order_budget = f"{ip}:{owner}:new-amend-orders"
-        return RequestScope(venue, ip, endpoint, lane, limit, order_budget, sublimit)
+        quotas = read_quotas(venue, parts.path, endpoint, public=public, derivatives=derivatives) if read else write_ip_quotas(venue)
+        return RequestScope(venue, ip, endpoint, lane, limit, order_budget, sublimit, quotas)
 
     def before_request(self, url, method="GET", *, headers=None, params=None):
         scope = self.scope(url, method, headers=headers, params=params)
@@ -130,11 +136,27 @@ class ExchangeRequestGuard:
         if is_manual_exchange_request():
             return scope
         budget = self.budgets[scope.venue]
-        budget.admit(
-            scope.ip, scope.lane, scope.limit,
-            cooldown_scopes=(scope.endpoint, scope.order_budget), sublimit=scope.sublimit,
-        )
+        if scope.limit is not None:
+            budget.admit(
+                scope.ip, scope.lane, scope.limit,
+                cooldown_scopes=(scope.endpoint, scope.order_budget), sublimit=scope.sublimit,
+            )
+        else:
+            budget.admit_quotas(scope.ip, scope.lane, scope.quotas,
+                                cooldown_scopes=(scope.endpoint, scope.order_budget))
         return scope
+
+    def _observe_endpoint_remaining(self, scope, remaining, *, reset_after=None):
+        if (scope.limit is not None or scope.lane == "write" or not scope.quotas
+                or scope.quotas[0].key != scope.endpoint):
+            return
+        try:
+            self.budgets[scope.venue].observe_remaining(
+                scope.ip, scope.quotas[0], remaining, reset_after=reset_after,
+            )
+        except ExchangeRateLimitError:
+            # A successful exchange result stays successful during a storage outage.
+            pass
 
     def observe(self, scope, status, headers, text="", payload=None):
         if scope is None:
@@ -161,16 +183,19 @@ class ExchangeRequestGuard:
                 delays.append(parsedate_to_datetime(retry).timestamp() - time.time())
             except (ValueError, TypeError, OverflowError):
                 pass
-        exhausted = False
+        remaining_values = []
         for remaining, reset in _HEADER_LIMITS.get(scope.venue, ()):
             available = _number(headers.get(remaining))
-            if available is not None and available <= 0:
-                exhausted = True
-            if limited or exhausted:
+            if available is not None:
+                remaining_values.append(available)
+            if limited or (available is not None and available <= 0):
                 stamp = _number(headers.get(reset))
                 if stamp is not None:
                     delays.append((stamp / 1000 if stamp > 10**11 else stamp) - time.time())
-        if not (limited or ip_banned or exhausted):
+        available = min(remaining_values, default=None)
+        if not (limited or ip_banned) and (available is None or available > 0):
+            if available is not None:
+                self._observe_endpoint_remaining(scope, available)
             return
         seconds = max([v for v in delays if v > 0] or [_FALLBACK_SECONDS[scope.venue]]) + 0.1
         if ip_banned:
@@ -185,6 +210,8 @@ class ExchangeRequestGuard:
             if limited or ip_banned:
                 raise
             # A success must stay successful, even when its last quota was consumed.
+        if target == scope.endpoint and scope.venue in _HEADER_LIMITS:
+            self._observe_endpoint_remaining(scope, 0, reset_after=seconds)
         if limited or ip_banned:
             logger.warning("Exchange REST cooldown: venue=%s status=%s code=%s retry_after_sec=%s",
                            scope.venue, status, code, math.ceil(seconds))

@@ -31,6 +31,7 @@ def runtime_db(monkeypatch):
         "qd_strategy_event_subscriptions", "strategy_runs", "strategy_runtime_state",
         "strategy_runtime_events",
         "pending_orders", "strategy_order_fills", "qd_strategy_virtual_trades",
+        "qd_strategy_virtual_orders", "qd_execution_events", "qd_grid_actor_events",
     )
     with admin.cursor() as cur:
         cur.execute(sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(schema)))
@@ -72,6 +73,50 @@ def runtime_db(monkeypatch):
         with admin.cursor() as cur:
             cur.execute(sql.SQL("DROP SCHEMA {} CASCADE").format(sql.Identifier(schema)))
         admin.close()
+
+
+def test_old_virtual_grid_cannot_lock_a_new_risk_exit(runtime_db):
+    from dataclasses import replace
+    from app.services.strategy_v2.live_execution import LiveOrderRequest, StrategyV2OrderGateway
+
+    query, _, _ = runtime_db
+    query("""WITH orders AS (
+        INSERT INTO pending_orders
+          (strategy_id,strategy_run_id,user_id,symbol,signal_type,status,execution_mode,idempotency_key)
+        SELECT 1324,4360,1,'BTC/USDT','open_long','sent','signal','level-' || n
+        FROM generate_series(1,171) n RETURNING id
+    )
+    INSERT INTO qd_strategy_virtual_orders
+      (strategy_id,strategy_run_id,user_id,pending_order_id,symbol,action,order_type,status)
+    SELECT 1324,4360,1,id,'BTC/USDT','open_long','limit','open' FROM orders""")
+    gateway = StrategyV2OrderGateway()
+    order = LiveOrderRequest(
+        strategy_id=1324, strategy_run_id=4361, user_id=1, symbol="BTC/USDT",
+        action="close_long", quantity=1, reference_price=10, signal_timestamp=1,
+        market_type="swap", execution_mode="signal",
+    )
+    assert not gateway.has_inflight(order)
+    assert gateway.has_inflight(replace(order, strategy_run_id=4360))
+    assert gateway.has_inflight(replace(order, execution_mode="live"))
+    query("UPDATE pending_orders SET status='processing' WHERE idempotency_key='level-1'")
+    assert gateway.has_inflight(order)
+
+
+def test_binding_wait_yields_oldest_slot_without_recording_a_failure(runtime_db):
+    from app.services.execution_streams.repository import ExecutionEventRepository
+
+    query, _, _ = runtime_db
+    query("""INSERT INTO qd_execution_events (event_key,exchange_id,occurred_at,received_at)
+          VALUES ('old','okx',NOW(),NOW()-INTERVAL '20 seconds'),('new','okx',NOW(),NOW())""")
+    repo = ExecutionEventRepository()
+    old, new = repo.pending(limit=2)
+    assert old["event_key"] == "old"
+    repo.defer_binding_lookup(old["id"], 3.0)
+    assert repo.pending(limit=1)[0]["id"] == new["id"]
+    row = query("SELECT * FROM qd_execution_events WHERE id=%s", (old["id"],))[0]
+    assert row["processed_at"] is None and row["process_attempts"] == 0 and not row["process_error"]
+    query("UPDATE qd_execution_events SET next_attempt_at=NOW()")
+    assert repo.pending(limit=1)[0]["id"] == old["id"]
 
 
 def test_history_health_reads_only_latest_indexed_rows(runtime_db, monkeypatch):
@@ -176,6 +221,14 @@ def test_command_startup_clock_resets_only_on_expired_claim_handoff(runtime_db):
 
 @pytest.mark.parametrize("new_owner", ["evaluator", "replacement"])
 def test_lease_takeover_requires_fresh_readiness_even_for_same_owner(runtime_db, new_owner):
+    from app.services.strategy_runtime import health
+
+    def ready():
+        snapshots = {1324: health._empty_snapshot()}
+        health._load_runtime_leases(snapshots, "%s", [1324])
+        assert snapshots[1324]["runtime_lease_active"]
+        return snapshots[1324]["runtime_ready"]
+
     query, repository, subscriptions = runtime_db
     run = ensure_strategy_run(strategy_id=1324, runtime_epoch=6)
     token = repository.acquire_strategy_lease(strategy_id=1324, owner_id="evaluator", lease_seconds=30)
@@ -183,9 +236,11 @@ def test_lease_takeover_requires_fresh_readiness_even_for_same_owner(runtime_db,
     query("UPDATE qd_strategy_runtime_leases SET lease_expires_at = NOW() - INTERVAL '1 second'")
     newer = repository.acquire_strategy_lease(strategy_id=1324, owner_id=new_owner, lease_seconds=30)
     assert newer > token
+    assert not ready()
     assert subscriptions.unready_strategy_ids() == [1324]
     assert not repository.acknowledge_runtime_ready(strategy_id=1324, run_id=run.strategy_run_id, epoch=6, token=token)
     assert repository.acknowledge_runtime_ready(strategy_id=1324, run_id=run.strategy_run_id, epoch=6, token=newer)
+    assert ready()
 
 
 def test_start_polling_is_durable_without_consuming_failure_attempts(runtime_db):

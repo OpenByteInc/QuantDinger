@@ -18,3 +18,9 @@ def safe_json_loads(value: Any, default: Any = None) -> Any:
         except Exception:
             return default
     return default
+
+
+def json_object(value: Any) -> dict:
+    """Read object-shaped metadata from text or a decoded database column."""
+    result = safe_json_loads(value)
+    return result if isinstance(result, dict) else {}

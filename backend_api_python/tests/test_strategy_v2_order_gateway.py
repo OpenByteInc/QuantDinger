@@ -95,6 +95,41 @@ def test_inflight_lookup_keeps_short_hedge_leg_independent(monkeypatch):
     )
 
 
+@pytest.mark.parametrize("request_mode,run,mode,state,virtual,blocked", [
+    ("signal", 41, "signal", "sent", "limit", False),
+    ("signal", 0, "signal", "sent", "limit", True),
+    ("signal", 42, "signal", "sent", "limit", True),
+    ("signal", 43, "signal", "sent", "limit", True),
+    ("signal", 41, "signal", "processing", "limit", True),
+    ("signal", 41, "signal", "sent", "market", True),
+    ("signal", 41, "signal", "sent", None, True),
+    ("signal", 41, "live", "sent", "limit", True),
+    ("live", 41, "signal", "sent", "limit", True),
+])
+def test_previous_run_virtual_limits_do_not_block_signal_exits(
+    monkeypatch, request_mode, run, mode, state, virtual, blocked,
+):
+    import sqlite3
+
+    with sqlite3.connect(":memory:") as con:
+        con.row_factory = sqlite3.Row
+        con.execute("CREATE TABLE pending_orders(id, strategy_id, symbol, signal_type, status, execution_mode, strategy_run_id)")
+        con.execute("CREATE TABLE qd_strategy_virtual_orders(pending_order_id, strategy_id, strategy_run_id, status, order_type)")
+        con.execute("INSERT INTO pending_orders VALUES(9,7,'BTC/USDT','open_long',?,?,?)", (state, mode, run))
+        if virtual:
+            con.execute("INSERT INTO qd_strategy_virtual_orders VALUES(9,7,?,'open',?)", (run, virtual))
+
+        class Cursor(_Cursor):
+            def execute(self, sql, params):
+                row = con.execute(sql.replace("%s", "?"), params).fetchone()
+                self.row = dict(row) if row else {}
+
+        monkeypatch.setattr(live_execution, "get_db_connection", lambda: _Db(Cursor(None)))
+        order = _request("close_long", execution_mode=request_mode)
+        assert StrategyV2OrderGateway().has_inflight(order) is blocked
+    con.close()
+
+
 def test_signal_grid_limits_allow_parallel_price_levels_without_database_lookup(monkeypatch):
     monkeypatch.setattr(
         live_execution,

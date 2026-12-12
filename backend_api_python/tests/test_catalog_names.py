@@ -52,6 +52,18 @@ def test_names_and_codes_resolve_to_same_asset(catalog, keyword):
     assert [(row['asset_id'], row['symbol']) for row in rows] == [(1, '00700')]
 
 
+def test_us_asset_search_checks_dotted_symbols_and_alias_scope_before_limiting(catalog):
+    for identity, symbol, venue in [(10, 'GTC.V', ''), (11, 'MKC.V', 'NYSE'), (12, '1310', '')]:
+        catalog.execute("INSERT INTO qd_market_assets VALUES (?, ?, 'USStock', ?, 'Review', 'equity', 'stock', '', '', 1, '', '')",
+                        (identity, str(identity), symbol))
+        catalog.execute("INSERT INTO qd_market_symbols VALUES (?, ?, 'spot', '', 'USD', 'stock', 'spot', '{}', 1)",
+                        (identity, venue))
+    catalog.execute("INSERT INTO qd_market_symbol_aliases VALUES ('HKStock', 'MKC.V', 'HK-only', 1)")
+    assert not assets.search_market_assets(market='USStock', keyword='HK-only')
+    rows = assets.search_market_assets(market='USStock', keyword='Review', limit=1)
+    assert [row['symbol'] for row in rows] == ['MKC.V']
+
+
 def test_search_keeps_market_activity_and_literal_wildcards(catalog):
     assert assets.search_market_assets(market='HKStock', keyword='苹果') == []
     assert assets.search_market_assets(market='USStock', keyword='蘋果')[0]['asset_id'] == 2

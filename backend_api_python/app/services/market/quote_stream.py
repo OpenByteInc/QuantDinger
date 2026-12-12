@@ -1,7 +1,9 @@
 """Shared, evictable watchlist snapshots and expiring demand, never trading state."""
 
+from functools import lru_cache
 import hashlib
 import json
+import math
 import os
 import threading
 import time
@@ -25,6 +27,36 @@ def acquire_stream_slot():
 
 def release_stream_slot():
     _stream_slots.release()
+
+
+@lru_cache(maxsize=8192)
+def _snapshot_key(asset_id, market, symbol, exchange, namespace):
+    identity = [asset_id, market, symbol, exchange]
+    if namespace:
+        identity.append(namespace)
+    return hashlib.sha256(json.dumps(identity).encode()).hexdigest()[:32]
+
+
+def _finite_number(text):
+    value = float(text)
+    if not math.isfinite(value):
+        raise ValueError("Invalid snapshot number")
+    return value
+
+
+_decoder = json.JSONDecoder(parse_float=_finite_number, parse_constant=_finite_number)
+
+
+def _read_record(value):
+    if not isinstance(value, (str, bytes)) or not value:
+        return None
+    try:
+        record = _decoder.decode(value if isinstance(value, str) else value.decode("utf-8"))
+    except (ValueError, TypeError, RecursionError):
+        return None
+    if not isinstance(record, dict):
+        return None
+    return record
 
 
 class QuoteSnapshotStore:
@@ -52,21 +84,35 @@ class QuoteSnapshotStore:
         self.client.zrem(lease[0], lease[1])
 
     def key(self, row):
-        identity = [row.get("asset_id"), row.get("market"), row.get("symbol"), default_crypto_exchange_id()]
-        if market_data.namespace:
-            identity.append(market_data.namespace)
-        return hashlib.sha256(json.dumps(identity).encode()).hexdigest()[:32]
+        return _snapshot_key(row.get("asset_id"), row.get("market"), row.get("symbol"),
+                             default_crypto_exchange_id(), market_data.namespace)
 
     def touch(self, rows):
         now = time.time()
-        pipe = self.client.pipeline(transaction=False)
+        demand = {}
         for row in rows[:500]:
             key = self.key(row)
             descriptor = {field: row.get(field) for field in ("asset_id", "market", "symbol")}
             descriptor["preferred_exchange_id"] = default_crypto_exchange_id()
-            pipe.setex(self.prefix + "demand:" + key, 60, json.dumps(descriptor))
-            pipe.zadd(self.prefix + "active", {key: now + 60})
-        pipe.execute()
+            demand[key] = json.dumps(descriptor)
+        if not demand:
+            return
+        # A shared watchlist can reconnect many times within one renewal window.
+        self.client.eval("""
+            local changes = {}
+            for i = 2, #KEYS do
+                local member = ARGV[i]
+                local expiry = tonumber(redis.call('ZSCORE', KEYS[1], member) or '0')
+                if expiry <= tonumber(ARGV[1]) + 45 or redis.call('EXISTS', KEYS[i]) == 0 then
+                    redis.call('SETEX', KEYS[i], 60, ARGV[i + #KEYS - 1])
+                    table.insert(changes, tonumber(ARGV[1]) + 60)
+                    table.insert(changes, member)
+                end
+            end
+            if #changes > 0 then redis.call('ZADD', KEYS[1], unpack(changes)) end
+            return #changes / 2
+        """, len(demand) + 1, self.prefix + "active",
+            *(self.prefix + "demand:" + k for k in demand), now, *demand, *demand.values())
 
     def active(self):
         now = time.time()
@@ -75,7 +121,11 @@ class QuoteSnapshotStore:
         if not keys:
             return {}
         values = self.client.mget([self.prefix + "demand:" + key for key in keys])
-        return {key: json.loads(value) for key, value in zip(keys, values) if value}
+        return {
+            key: row for key, value in zip(keys, values)
+            if (row := _read_record(value)) and row.get("market") and row.get("symbol")
+            and "asset_id" in row and "preferred_exchange_id" in row
+        }
 
     def write(self, key, value):
         self.client.setex(self.prefix + "quote:" + key, 120, json.dumps(value, allow_nan=False))
@@ -87,22 +137,34 @@ class QuoteSnapshotStore:
         now = time.time() * 1000
         result = []
         for value in values:
-            if not value:
+            quote = _read_record(value)
+            if not quote:
                 continue
-            quote = json.loads(value)
-            quote["age_ms"] = max(0, int(now - quote.get("received_at_ms", 0)))
-            if quote.get("source") == "public_websocket" and quote.get("event_at_ms"):
-                quote["age_ms"] = max(quote["age_ms"], int(now - quote["event_at_ms"]))
-            quote["stale"] = bool(quote.get("stale") or quote["age_ms"] > 15000)
+            try:
+                if not 0 < float(quote.get("price", 0)) < math.inf:
+                    continue
+                if not all(math.isfinite(float(quote[k])) for k in ("change", "changePercent") if quote.get(k) is not None):
+                    continue
+                update_snapshot_age(quote, now)
+            except (TypeError, ValueError, OverflowError):
+                continue
             result.append(quote)
         return result
 
 
-def stream_watchlist_quotes(rows, store, *, lifetime=25, interval=0.5):
+def update_snapshot_age(quote, now):
+    received = int(quote.get("received_at_ms") or 0)
+    event = int(quote.get("event_at_ms") or received)
+    quote["age_ms"] = max(0, int(now - min(received, event)))
+    quote["stale"] = bool(quote.get("stale") or quote["age_ms"] > 15000 or max(received, event) > now + 5000)
+
+
+def stream_watchlist_quotes(rows, store, *, lifetime=25, interval=0.5, registered=False):
     """A bounded authenticated HTTP stream; reconnect revalidates identity."""
     started = time.monotonic()
     previous = {}
-    touch_at = heartbeat_at = 0.0
+    touch_at = started + 15 if registered else 0.0
+    heartbeat_at = 0.0
     first = True
     while first or time.monotonic() - started < lifetime:
         now = time.monotonic()
@@ -113,7 +175,8 @@ def stream_watchlist_quotes(rows, store, *, lifetime=25, interval=0.5):
         changed = []
         for quote in snapshots:
             key = str(quote.get("asset_id") or f'{quote.get("market")}:{quote.get("symbol")}')
-            signature = json.dumps({k: v for k, v in quote.items() if k != "age_ms"}, sort_keys=True)
+            signature = quote.copy()
+            signature.pop("age_ms", None)
             if previous.get(key) != signature:
                 previous[key] = signature
                 changed.append(quote)

@@ -7,7 +7,7 @@ import re
 from typing import Any
 
 from app.services.market.instrument_products import PRODUCT_CRYPTO
-from app.services.market.names import normalize_catalog_keyword, search_condition
+from app.services.market.names import listing_filter, normalize_catalog_keyword, search_condition
 from app.services.openapi_brokers.symbols import equity_symbol
 from app.utils.db import get_db_connection
 
@@ -163,11 +163,12 @@ def search_market_assets(*, market: str, keyword: str, limit: int = 20) -> list[
             catalog_params.append(normalized_keyword)
             like_value = '%%'
     name_clause, name_params = search_condition(
-        'qd_market_assets.market', 'qd_market_assets.symbol',
+        normalized_market, 'qd_market_assets.symbol',
         ['qd_market_assets.name', 'qd_market_assets.underlying_symbol'], normalized_keyword,
     )
     if like_value == '%%':
         name_clause, name_params = '1 = 1', []
+    listing_clause, listing_params = listing_filter(normalized_market, 'qd_market_assets.symbol', 's.exchange')
     with get_db_connection() as db:
         cur = db.cursor()
         cur.execute(
@@ -180,6 +181,7 @@ def search_market_assets(*, market: str, keyword: str, limit: int = 20) -> list[
               AND EXISTS (
                 SELECT 1 FROM qd_market_symbols s
                 WHERE s.asset_id = qd_market_assets.id AND s.is_active = 1
+                {listing_clause}
                 {futures_clause}
               )
             ORDER BY
@@ -190,6 +192,7 @@ def search_market_assets(*, market: str, keyword: str, limit: int = 20) -> list[
             (
                 normalized_market,
                 *name_params,
+                *listing_params,
                 *catalog_params,
                 normalized_keyword,
                 f"{normalized_keyword}%",

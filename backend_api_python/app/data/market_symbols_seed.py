@@ -9,26 +9,30 @@ from __future__ import annotations
 
 from typing import Dict, List, Optional
 
+from app.services.market.names import listing_filter, normalize_catalog_keyword, search_condition
 from app.utils.logger import get_logger
-from app.services.market.names import normalize_catalog_keyword, search_condition
 
 logger = get_logger(__name__)
 
 
-_SEARCHABLE_SYMBOLS = """(
-    SELECT market, symbol, name, sort_order, is_active, is_hot
+def _searchable_symbols(market: str) -> tuple[str, tuple]:
+    """Filter the catalogue before ranking duplicates or applying a page limit."""
+    clause, params = listing_filter(market, 'symbol', 'exchange')
+    sql = f"""(
+    SELECT market, symbol, name, sort_order, is_hot
     FROM (
-        SELECT market, symbol, name, sort_order, is_active,
+        SELECT market, symbol, name, sort_order,
                MAX(is_hot) OVER (PARTITION BY market, UPPER(symbol)) AS is_hot,
                ROW_NUMBER() OVER (
                    PARTITION BY market, UPPER(symbol)
                    ORDER BY sort_order DESC, id ASC
                ) AS occurrence
         FROM qd_market_symbols
-        WHERE is_active = 1
+        WHERE market = ? AND is_active = 1 {clause}
     ) ranked
     WHERE occurrence = 1
 )"""
+    return sql, (market, *params)
 
 
 def _get_db_connection():
@@ -55,17 +59,18 @@ def get_hot_symbols(market: str, limit: int = 10) -> List[Dict]:
     if not market:
         return []
     
+    catalog, params = _searchable_symbols(market)
     try:
         with _get_db_connection() as db:
             cur = db.cursor()
             cur.execute(
                 f"""
-                SELECT market, symbol, name FROM {_SEARCHABLE_SYMBOLS} s
-                WHERE market = ? AND is_active = 1 AND is_hot = 1
+                SELECT market, symbol, name FROM {catalog} s
+                WHERE is_hot = 1
                 ORDER BY sort_order DESC
                 LIMIT ?
                 """,
-                (market, max(limit, 0))
+                (*params, max(limit, 0))
             )
             rows = cur.fetchall() or []
             cur.close()
@@ -94,18 +99,19 @@ def search_symbols(market: str, keyword: str, limit: int = 20) -> List[Dict]:
     
     pattern = f'%{kw}%'
     prefix_pattern = f'{kw}%'
-    name_clause, name_params = search_condition('s.market', 's.symbol', ['s.name'], kw)
+    name_clause, name_params = search_condition(market, 's.symbol', ['s.name'], kw)
+    catalog, params = _searchable_symbols(market)
     
     try:
         with _get_db_connection() as db:
             cur = db.cursor()
             cur.execute(
                 f"""
-                SELECT market, symbol, name FROM {_SEARCHABLE_SYMBOLS} s
-                WHERE market = ? AND is_active = 1 AND UPPER(symbol) = UPPER(?)
+                SELECT market, symbol, name FROM {catalog} s
+                WHERE UPPER(symbol) = UPPER(?)
                 LIMIT ?
                 """,
-                (market, kw, max(limit, 0))
+                (*params, kw, max(limit, 0))
             )
             exact_rows = cur.fetchall() or []
             if exact_rows:
@@ -117,28 +123,21 @@ def search_symbols(market: str, keyword: str, limit: int = 20) -> List[Dict]:
 
             cur.execute(
                 f"""
-                SELECT market, symbol, name FROM {_SEARCHABLE_SYMBOLS} s
-                WHERE market = ? AND is_active = 1
-                  AND {name_clause}
+                SELECT market, symbol, name FROM {catalog} s
+                WHERE {name_clause}
                 ORDER BY
                   CASE
                     WHEN UPPER(symbol) = UPPER(?) THEN 0
                     WHEN UPPER(symbol) LIKE UPPER(?) THEN 1
                     WHEN UPPER(symbol) LIKE UPPER(?) THEN 2
                     WHEN UPPER(name) LIKE UPPER(?) THEN 3
-                    WHEN EXISTS (
-                      SELECT 1 FROM qd_market_symbol_aliases a
-                      WHERE a.market = s.market
-                        AND UPPER(a.symbol) = UPPER(s.symbol)
-                        AND a.is_active = 1
-                        AND UPPER(a.alias) = UPPER(?)
+                    WHEN UPPER(s.symbol) IN (
+                      SELECT UPPER(symbol) FROM qd_market_symbol_aliases
+                      WHERE market = ? AND is_active = 1 AND UPPER(alias) = UPPER(?)
                     ) THEN 4
-                    WHEN EXISTS (
-                      SELECT 1 FROM qd_market_symbol_aliases a
-                      WHERE a.market = s.market
-                        AND UPPER(a.symbol) = UPPER(s.symbol)
-                        AND a.is_active = 1
-                        AND UPPER(a.alias) LIKE UPPER(?)
+                    WHEN UPPER(s.symbol) IN (
+                      SELECT UPPER(symbol) FROM qd_market_symbol_aliases
+                      WHERE market = ? AND is_active = 1 AND UPPER(alias) LIKE UPPER(?)
                     ) THEN 5
                     ELSE 6
                   END,
@@ -148,13 +147,15 @@ def search_symbols(market: str, keyword: str, limit: int = 20) -> List[Dict]:
                 LIMIT ?
                 """,
                 (
-                    market,
+                    *params,
                     *name_params,
                     kw,
                     prefix_pattern,
                     pattern,
                     prefix_pattern,
+                    market,
                     kw,
+                    market,
                     prefix_pattern,
                     max(limit, 0),
                 )
@@ -170,14 +171,14 @@ def search_symbols(market: str, keyword: str, limit: int = 20) -> List[Dict]:
 def _search_symbols_without_aliases(market: str, keyword: str, limit: int) -> List[Dict]:
     pattern = f'%{keyword}%'
     prefix_pattern = f'{keyword}%'
+    catalog, params = _searchable_symbols(market)
     try:
         with _get_db_connection() as db:
             cur = db.cursor()
             cur.execute(
                 f"""
-                SELECT market, symbol, name FROM {_SEARCHABLE_SYMBOLS} s
-                WHERE market = ? AND is_active = 1
-                  AND (UPPER(symbol) LIKE UPPER(?) OR UPPER(name) LIKE UPPER(?))
+                SELECT market, symbol, name FROM {catalog} s
+                WHERE UPPER(symbol) LIKE UPPER(?) OR UPPER(name) LIKE UPPER(?)
                 ORDER BY
                   CASE
                     WHEN UPPER(symbol) = UPPER(?) THEN 0
@@ -192,7 +193,7 @@ def _search_symbols_without_aliases(market: str, keyword: str, limit: int) -> Li
                 LIMIT ?
                 """,
                 (
-                    market,
+                    *params,
                     pattern,
                     pattern,
                     keyword,

@@ -330,7 +330,7 @@ def load_recent_messages(cur, session_id: int, limit: int = 12) -> list[dict]:
                report_target_json, report_error, report_error_tone,
                referenced_report_id, intent, created_at
         FROM qd_ai_copilot_messages
-        WHERE session_id = ?
+        WHERE session_id = ? AND intent IS DISTINCT FROM 'interrupted'
         ORDER BY id DESC
         LIMIT ?
         """,
@@ -457,12 +457,27 @@ def insert_request_usage(cur, **values: Any) -> int:
     return int(row["id"] if isinstance(row, dict) else row[0])
 
 
+def prepare_request_usage(cur, request_id: int, usage: dict, meta: dict) -> None:
+    cur.execute(
+        """
+        UPDATE qd_ai_copilot_requests
+        SET input_chars=?, estimated_input_tokens=?, history_message_count=?, summary_version=?,
+            memory_count=?, report_message_id=?, context_truncated=?, updated_at=NOW()
+        WHERE id=? AND finish_reason='accepted'
+        """,
+        (int(usage.get("input_chars") or 0), int(usage.get("estimated_input_tokens") or 0),
+         int(usage.get("history_message_count") or 0), int(meta.get("summary_version") or 0),
+         int(meta.get("memory_count") or 0), meta.get("report_message_id"),
+         bool(usage.get("context_truncated")), request_id),
+    )
+
+
 def update_request_usage(cur, request_id: int, **values: Any) -> None:
     cur.execute(
         """
         UPDATE qd_ai_copilot_requests
         SET estimated_output_tokens = ?, finish_reason = ?, updated_at = NOW()
-        WHERE id = ?
+        WHERE id = ? AND finish_reason = 'accepted'
         """,
         (
             int(values.get("estimated_output_tokens") or 0),

@@ -5,6 +5,7 @@ import re
 
 from opencc import OpenCC
 
+from app.services.market.data_scope import US_SEARCH_VENUES
 from app.utils.db import get_db_connection
 from app.utils.language import detect_request_language
 
@@ -28,20 +29,32 @@ def normalize_catalog_keyword(market, keyword):
     return value
 
 
-def search_condition(market_column, symbol_column, name_columns, keyword):
+def listing_filter(market, symbol_column, exchange_column):
+    """Apply the same US listing rules before pagination in both catalogues."""
+    if market != 'USStock':
+        return '', ()
+    venues = tuple(sorted(US_SEARCH_VENUES))
+    placeholders = ', '.join('?' for _ in venues)
+    clause = f"""AND SUBSTR(TRIM({symbol_column}), 1, 1) NOT BETWEEN '0' AND '9'
+        AND ({symbol_column} NOT LIKE ? OR UPPER(TRIM({exchange_column})) IN ({placeholders}))"""
+    return clause, ('%.%', *venues)
+
+
+def search_condition(market, symbol_column, name_columns, keyword):
     """Column expressions are internal constants, never supplied by a client."""
-    terms, params = [], []
+    terms, params, patterns = [], [], []
     for value in keyword_variants(keyword):
         pattern = '%' + value.replace('!', '!!').replace('%', '!%').replace('_', '!_') + '%'
+        patterns.append(pattern)
         for column in [symbol_column, *name_columns]:
             terms.append(f"UPPER({column}) LIKE ? ESCAPE '!'")
             params.append(pattern)
-        terms.append(f"""EXISTS (
-            SELECT 1 FROM qd_market_symbol_aliases alias
-            WHERE alias.market = {market_column} AND UPPER(alias.symbol) = UPPER({symbol_column})
-              AND alias.is_active = 1 AND UPPER(alias.alias) LIKE ? ESCAPE '!'
-        )""")
-        params.append(pattern)
+    # Resolve matching aliases once per market, even when no symbols match.
+    matches = ' OR '.join("UPPER(alias) LIKE ? ESCAPE '!'" for _ in patterns)
+    terms.append(f"""UPPER({symbol_column}) IN (
+        SELECT UPPER(symbol) FROM qd_market_symbol_aliases
+        WHERE market = ? AND is_active = 1 AND ({matches}))""")
+    params.extend([market, *patterns])
     return '(' + ' OR '.join(terms) + ')', params
 
 

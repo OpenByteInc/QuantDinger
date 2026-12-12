@@ -1419,6 +1419,39 @@ def test_binance_reduce_only_conflict_does_not_auto_stop_grid(monkeypatch):
     assert engine._last_reduce_only_conflict_ts > 0
 
 
+def test_grid_margin_rejection_defers_only_new_entries_across_actor_restarts(monkeypatch):
+    from app.services.grid.engine import GridEngine
+    from types import SimpleNamespace
+
+    def create():
+        return GridEngine(
+            575, "ETH/USDT", {"initial_capital": 1000, "market_type": "swap"},
+            {"exchange_id": "binance"}, create_client_fn=object, enqueue_market=lambda *a: False,
+        )
+
+    clock = [1000.0]
+    monkeypatch.setattr("app.services.grid.engine.time", SimpleNamespace(time=lambda: clock[0]))
+    monkeypatch.setattr("app.services.grid.engine.append_strategy_log", lambda *args: None)
+    engine = create()
+    engine._record_order_error("long_entry", RuntimeError("Binance error -2019 Margin is insufficient."))
+    assert not engine.stop_requested
+    restored = create()
+    restored.restore_actor_snapshot(engine.actor_snapshot())
+    assert restored._entry_funds_retry_at == 1010.0
+
+    class Price:
+        def __float__(self):
+            raise LookupError("price evaluation")
+
+    for side in ("long", "short"):
+        assert not restored._place_limit(None, side + "_entry", "buy", Price(), reduce_only=False, pos_side=side)
+    with pytest.raises(LookupError, match="price evaluation"):
+        restored._place_limit(None, "long_exit", "sell", Price(), reduce_only=True, pos_side="long")
+    clock[0] += 10
+    with pytest.raises(LookupError, match="price evaluation"):
+        restored._place_limit(None, "long_entry", "buy", Price(), reduce_only=False, pos_side="long")
+
+
 def test_repeated_grid_order_errors_stop_locally_before_cleanup(monkeypatch):
     from app.services.grid.engine import GridEngine
 

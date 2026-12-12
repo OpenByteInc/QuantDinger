@@ -9,6 +9,7 @@ from app.data.market_symbols_seed import (
     get_hot_symbols as seed_get_hot_symbols,
     search_symbols as seed_search_symbols,
 )
+from app.services.market.data_scope import US_SEARCH_VENUES, us_listing_symbol
 from app.services.symbol_name import persist_seed_name
 from app.services.market.instrument_products import classify_instrument_product
 from app.services.market_context import (
@@ -39,6 +40,8 @@ def dedupe_symbol_results(items: Iterable[dict], limit: int) -> list:
         symbol = (item.get("symbol") or "").strip().upper()
         name = (item.get("name") or "").strip()
         if not market or not symbol:
+            continue
+        if market == "USStock" and not us_listing_symbol(symbol):
             continue
         exchange_id = normalize_exchange_id(item.get("exchange_id") or item.get("exchange"))
         market_type = normalize_market_type(item.get("market_type"), market=market)
@@ -134,7 +137,7 @@ def find_market_symbol(
     """Return an exact symbol match from local seed or supported external sources."""
     market = (market or "").strip()
     symbol = (symbol or "").strip().upper()
-    if not market or not symbol:
+    if not market or not symbol or (market == "USStock" and not us_listing_symbol(symbol)):
         return None
 
     if market == "Crypto":
@@ -533,7 +536,7 @@ def _search_us_yahoo(keyword: str, limit: int) -> list:
             exchange = str(quote.get("exchange") or "").upper()
             if not symbol or not name:
                 continue
-            if exchange in {"HKG", "SHH", "SHZ"} or symbol.endswith((".HK", ".SS", ".SZ")):
+            if exchange not in US_SEARCH_VENUES or not us_listing_symbol(symbol):
                 continue
             out.append({"market": "USStock", "symbol": symbol, "name": name})
             persist_seed_name("USStock", symbol, name)
@@ -546,7 +549,8 @@ def _search_us_yahoo(keyword: str, limit: int) -> list:
 
 
 def _search_external_symbols(market: str, keyword: str, limit: int, existing: set) -> list:
-    cache_key = f"symbol_search:{market}:{keyword.strip().upper()}:{limit}"
+    namespace = "symbol_search:us-listings-v2" if market == "USStock" else "symbol_search"
+    cache_key = f"{namespace}:{market}:{keyword.strip().upper()}:{limit}"
     cached = _market_cache.get(cache_key)
     if isinstance(cached, list):
         return [r for r in cached if r.get("symbol") not in existing][:limit]

@@ -83,6 +83,7 @@ class LLMAPIError(ValueError):
         error_type: str = "",
         finish_reason: str = "",
         retryable: Optional[bool] = None,
+        retry_after_seconds: float | None = None,
     ):
         super().__init__(message)
         self.status_code = status_code
@@ -98,6 +99,7 @@ class LLMAPIError(ValueError):
                 else status_code in RETRYABLE_LLM_STATUS_CODES
             )
         self.retryable = bool(retryable)
+        self.retry_after_seconds = retry_after_seconds
 
 
 def _redacted_llm_api_error(error: LLMAPIError) -> LLMAPIError:
@@ -110,6 +112,7 @@ def _redacted_llm_api_error(error: LLMAPIError) -> LLMAPIError:
         error_type=error.error_type,
         finish_reason=error.finish_reason,
         retryable=error.retryable,
+        retry_after_seconds=error.retry_after_seconds,
     )
 
 
@@ -1076,6 +1079,12 @@ class LLMService:
             error_type = self._provider_error_type_from_value(error_payload)
             request_id = self._provider_request_id(response)
             generation_id = self._provider_generation_id(response)
+            retry_after = None
+            if response.status_code == 429:
+                header = str((getattr(response, "headers", None) or {}).get("Retry-After") or "").strip()
+                if header:
+                    # A long or non-numeric wait belongs to an explicit later request.
+                    retry_after = int(header) if header.isascii() and header.isdigit() and len(header) < 8 else float("inf")
             session = getattr(response, "_quantdinger_llm_session", None)
             response.close()
             if session is not None:
@@ -1086,6 +1095,7 @@ class LLMService:
                 request_id=request_id,
                 generation_id=generation_id,
                 error_type=error_type,
+                retry_after_seconds=retry_after,
             )
 
         provider_name = (provider or self.provider).value

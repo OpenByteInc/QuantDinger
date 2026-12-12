@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from typing import Any, Dict
 
+from app.observability.trading import timed_submission
 from app.services.live_trading.base import LiveTradingError
 from app.services.live_trading.binance import BinanceFuturesClient
 from app.services.live_trading.binance_spot import BinanceSpotClient
@@ -38,6 +39,7 @@ def maker_limit_price(*, ref_price: float, side: str, maker_offset: float) -> fl
     return limit_price * (1.0 + float(maker_offset or 0.0))
 
 
+@timed_submission
 def place_live_limit_order(
     *,
     client: Any,
@@ -285,6 +287,7 @@ def apply_okx_tail_guard(
     return remaining
 
 
+@timed_submission
 def place_live_market_order(
     *,
     client: Any,

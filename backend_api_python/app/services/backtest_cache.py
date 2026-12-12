@@ -65,6 +65,10 @@ class KlineCache:
             self._redis = None
         return self._redis
 
+    @property
+    def redis_client(self):
+        return self._redis_client()
+
     @staticmethod
     def _persistent_key(key: str) -> str:
         digest = hashlib.sha256(key.encode("utf-8")).hexdigest()
@@ -105,6 +109,28 @@ class KlineCache:
         except Exception as exc:
             logger.warning("Persistent backtest cache read failed: %s", exc)
             return None
+
+    def read_window(self, key):
+        client = self.redis_client
+        if client is not None:
+            try:
+                payload = client.get(self._persistent_key(key))
+                if payload:
+                    return self._decode(payload)
+            except Exception as exc:
+                logger.debug("Shared candle window unavailable (%s)", type(exc).__name__)
+        return None
+
+    def publish_window(self, key, frame):
+        client = self.redis_client
+        if client is None or frame.empty:
+            return
+        try:
+            payload = self._encode(frame.iloc[-2048:])
+            if len(payload) <= 512 * 1024:
+                client.setex(self._persistent_key(key), 900, payload)
+        except Exception as exc:
+            logger.debug("Cannot share candle window (%s)", type(exc).__name__)
 
     def put(self, key: str, df: pd.DataFrame, timeframe: str) -> None:
         ttl = self._ttl_for_timeframe(timeframe)

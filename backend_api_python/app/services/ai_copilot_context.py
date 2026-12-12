@@ -23,6 +23,8 @@ SERVER_OWNED_CONTEXT_KEYS = {
     "_routing_history",
     "_routing_target",
     "_routing_reports",
+    "_snapshot_attempted",
+    "_prepared_targets",
     "agent_intent",
     "research_context",
     "intelligence_context",

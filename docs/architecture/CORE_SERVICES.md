@@ -28,6 +28,36 @@ licensed_v1 = "example_feed:build"
 | `get_ticker(symbol)` | A dict with positive numeric `last`, event `timestamp` in Unix milliseconds and optional `change`, `changePercent`, `stale`. |
 | `get_kline(symbol, timeframe, limit, before_time, after_time)` | Return a list of dicts sorted by opening `time` in Unix seconds with numeric `open`, `high`, `low`, `close`, `volume`. Respect both optional time bounds, session calendars and the requested limit. |
 | `get_tickers(symbols)` (optional) | Return a dict keyed by the requested symbols with ticker dicts as values. Without it the factory queries each symbol separately. |
+| `get_raw_equity_history(symbol, timeframe, start, end)` (optional) | Unadjusted equity backtest history as a pandas DataFrame with a unique ascending datetime index and columns `open`, `high`, `low`, `close`, `volume`, `split_ratio` and `cash_dividend`. Use 1 for no split and 0 for no dividend. |
+
+The inclusive bounds use timezone-naive UTC timestamps. The end is capped at the last closed bar. Label US daily bars at UTC midnight on the trading date. Use historical trade prices and report corporate actions on their effective sessions. Backtests use yfinance when this method is absent. Once implemented, a provider failure, missing action columns or invalid prices fail the read to avoid mixing datasets. Change the registered provider name when changing datasets or adjustment conventions to isolate caches.
+
+## Caching and freshness
+
+- Public market data and trading use separate HTTP pools. The built-in US equity batch loader limits follow-up reads to four symbols per batch. Missing prices take priority. Stale prices rotate through remaining slots during trading sessions. Execution freshness checks still apply.
+- Watchlist viewers share instrument demand. Both event time and receipt time count toward the 15-second stale flag. Live equity execution checks the quote's trading session and age separately. The prior session's closed daily bar remains valid indicator input.
+- Latest chart requests share a 300-bar window for built-in crypto requests of 100–300 bars and a 500-bar window for US equities of 100–500 bars. Historical pages, small refreshes and external providers retain the original limit. Responses served from a stale fallback include `meta.stale=true` and `meta.cache=stale`.
+- Short Redis leases coalesce public reads across processes. Local coordination remains available during Redis outages. Trading and account writes never acquire these leases. Strategies and backtests can reuse a validated continuous crypto candle window across processes for 15 minutes, capped at 2,048 rows and 512 KiB compressed. Readers recheck coverage and continuity.
+- Inspect `quantdinger_market_cache_reads_total` and `quantdinger_market_fetch_seconds` for cache outcomes, wait timeouts and provider latency by path.
+
+Strategies in the same process can reuse public subscriptions for the same venue and product type. The registry prefers one connection covering the entire request and can combine up to four existing connections. If coverage is incomplete, it opens a subscription for the full set. Each strategy reads only its symbols. Combined subscriptions have independent REST fallback state. Short window updates retain validated history and return only the requested candles.
+
+## US equity fundamentals
+
+Market-wide jobs use active spot listings on supported US venues. Yahoo search results must
+pass both symbol and venue checks before the service stores a name. A name alone cannot add an
+instrument to a market-wide job. Local US search and hot lists filter out digit-leading codes
+and dotted codes without a recognized venue before ranking duplicates and limiting results.
+For older queues the worker checks dotted symbols against the
+current listing directory, so a verified share class such as `BRK.B` remains eligible. A
+market mismatch is recorded once and excluded from retry. Private pools keep their own membership.
+Updating the code preserves existing catalogue rows and job history.
+
+## Diagnose market data and order latency
+
+- Group `quantdinger_market_source_reads_total` by provider, operation and outcome. Use `quantdinger_market_source_seconds` for latency by provider and operation. Outcomes distinguish local backoff (`cooldown`), provider throttling (`rate_limited`), `timeout`, `stale`, `empty` and `partial`. One request can touch several providers. Strategy quote checks count separately.
+- Inspect `quantdinger_order_stage_seconds`. Strategy queue time (`queue`) is separate from processing time (`total`). Processing includes preparation, submissions, gaps between submissions and subsequent work. Submission latency includes client checks and network waits. The `execution_event` path measures event queueing and projection separately.
+- The API metrics endpoint covers its own process or processes sharing the metrics directory. For standalone workers, search INFO logs for `Market source provider=` and `Order timing path=`. Each process logs a given provider, operation and issue at most once a minute. Order stage timings appear when queueing or processing takes at least one second.
 
 ## Enable and check
 

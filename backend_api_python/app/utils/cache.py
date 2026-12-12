@@ -127,6 +127,10 @@ class CacheManager:
         except Exception as e:
             logger.error(f"Cache write failed: {e}")
     
+    @property
+    def redis_client(self):
+        return self._client if self._use_redis else None
+
     def set_newer_tick(self, key: str, value: dict, ttl: int):
         """Compare provider event times atomically, including across worker processes."""
         try:

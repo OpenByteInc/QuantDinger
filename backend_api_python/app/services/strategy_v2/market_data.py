@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from contextlib import ExitStack
+from weakref import WeakValueDictionary
 import math
 import os
 import threading
@@ -21,6 +23,7 @@ from app.services.backtest_cache import KlineCache
 from app.services.market_data_service import market_data
 from app.services.market_schedule import equity_data_market
 from app.utils.logger import get_logger
+from app.utils.market_cache import CACHE_READS, shared_fill
 
 logger = get_logger(__name__)
 _cache = KlineCache()
@@ -33,10 +36,11 @@ class _SharedFrameEntry:
     coverage_end: pd.Timestamp
     size_bytes: int
     last_access: float
+    created_at: float
 
 
 _shared_frames: dict[str, _SharedFrameEntry] = {}
-_shared_frame_locks: dict[str, threading.RLock] = {}
+_shared_frame_locks = WeakValueDictionary()
 _shared_frames_lock = threading.RLock()
 _shared_frames_bytes = 0
 _SHARED_FRAME_CACHE_MAX_SIZE = max(1, int(os.getenv("STRATEGY_SHARED_FRAME_CACHE_MAX_SIZE", "4096")))
@@ -517,6 +521,7 @@ def _remember_shared_frame(
             coverage_end=coverage_end,
             size_bytes=size_bytes,
             last_access=time.monotonic(),
+            created_at=time.monotonic(),
         )
         _shared_frames_bytes += size_bytes
         _evict_shared_frame_if_needed()
@@ -622,6 +627,38 @@ def _resolve_catalog_product(
         return None
 
 
+def _restored_window(stack, key, window_key, start, end, seconds, live_request):
+    # Only continuous, closed candles can be safely reused across different ranges.
+    client = getattr(_cache, "redis_client", None)
+    if client is None or (end - start).total_seconds() >= 2048 * seconds:
+        return None
+    partial = None
+
+    def read():
+        nonlocal partial
+        df = _cache.read_window(window_key)
+        if df is None or df.empty or not {"open", "high", "low", "close", "volume"}.issubset(df):
+            return None
+        # Retain the validated prefix for the next, possibly wider, request.
+        df = df.loc[df.index <= end].tail(2048)
+        if not df.empty and df.index.max() < start - pd.Timedelta(seconds=seconds):
+            return None
+        if df.empty or not _covers_crypto_window(df, df.index.min(), df.index.max(), seconds):
+            return None
+        partial = _SharedFrameEntry(df, df.index.min(), df.index.max(), _frame_bytes(df),
+                                    time.monotonic(), time.monotonic())
+        if partial.coverage_start <= start and partial.coverage_end >= end:
+            return partial
+        return None
+
+    shared = stack.enter_context(shared_fill(
+        client, f"{window_key}:{start}:{end}", read, timeout=1 if live_request else 8, path="crypto_history",
+    ))
+    if partial is not None:
+        _remember_shared_frame(key, partial.frame, partial.coverage_start, partial.coverage_end)
+    return shared or partial
+
+
 def clear_shared_strategy_frame_cache() -> None:
     """Clear process-local candle state. Intended for tests and controlled reloads."""
     global _shared_frames_bytes
@@ -700,8 +737,17 @@ def load_strategy_frame(
     if required_warmup_bars:
         key += f":warmup:{required_warmup_bars}"
 
-    with _lock_for_shared_frame(key):
+    window_key = "closed-window:v1:" + key
+    with _lock_for_shared_frame(key), ExitStack() as stack:
         entry = _shared_frames.get(key)
+        if entry and time.monotonic() - entry.created_at >= KlineCache._ttl_for_timeframe(normalized_timeframe):
+            with _shared_frames_lock:
+                _remove_shared_frame(key)
+            entry = None
+        if entry is None and continuous_crypto_market:
+            entry = _restored_window(
+                stack, key, window_key, requested_start, coverage_end, timeframe_seconds, live_request,
+            )
         if (
             entry is not None
             and requested_start >= entry.coverage_start
@@ -733,6 +779,7 @@ def load_strategy_frame(
                         cached_result, readiness_member, normalized_timeframe, closed_cutoff,
                     )
             if cached_result_is_usable:
+                CACHE_READS.labels("strategy_frame", "hit").inc()
                 entry.last_access = time.monotonic()
                 return cached_result
             # Do not let an earlier rejected frame bypass validation on a cache hit.
@@ -740,6 +787,7 @@ def load_strategy_frame(
             with _shared_frames_lock:
                 _remove_shared_frame(key)
 
+        CACHE_READS.labels("strategy_frame", "extend" if entry else "miss").inc()
         fetch_windows: list[tuple[pd.Timestamp, pd.Timestamp]] = []
         if entry is None:
             fetch_windows.append((requested_start, requested_end))
@@ -776,10 +824,8 @@ def load_strategy_frame(
                         api_family=api_family,
                         **({"required_warmup_bars": required_warmup_bars} if required_warmup_bars else {}),
                     )
-                    last_failure = None
                     break
                 except MarketDataUnavailableError as exc:
-                    last_failure = exc
                     should_retry = bool(
                         exc.failure.code == "incomplete_market_data"
                         and attempt + 1 < attempts
@@ -793,6 +839,7 @@ def load_strategy_frame(
                             attempts,
                         )
                         continue
+                    last_failure = exc
                     break
             if incoming is not None and not incoming.empty:
                 merged = _merge_frames(merged, incoming)
@@ -802,10 +849,11 @@ def load_strategy_frame(
                 raise last_failure
             return pd.DataFrame()
 
-        # Keep the cache bounded around the active warmup window. If a future
-        # caller requests older history, the missing prefix is fetched again.
         overlap = pd.Timedelta(seconds=timeframe_seconds * 2)
-        merged = merged[merged.index >= requested_start - overlap]
+        retain_from = requested_start - overlap
+        if continuous_crypto_market:
+            retain_from = min(retain_from, coverage_end - pd.Timedelta(seconds=timeframe_seconds * 2047))
+        merged = merged[merged.index >= retain_from]
         actual_start = merged.index.min()
         actual_end = merged.index.max()
         incomplete_equity_window = (
@@ -897,6 +945,11 @@ def load_strategy_frame(
                 result.index.max(),
                 coverage_end,
             )
+        if continuous_crypto_market and last_failure is None and hasattr(_cache, "publish_window"):
+            window = merged.loc[merged.index <= coverage_end].tail(2048)
+            if not _covers_crypto_window(window, window.index.min(), window.index.max(), timeframe_seconds):
+                window = result
+            _cache.publish_window(window_key, window)
         return result
 
 

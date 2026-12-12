@@ -123,6 +123,7 @@ def record_runtime_heartbeat(
     price: float,
     pending_signal_count: int,
     loop_latency_ms: int = 0,
+    stage_latency_ms: dict[str, int] | None = None,
     status: str = "healthy",
     last_error: str = "",
     price_source: str = "",
@@ -169,6 +170,7 @@ def record_runtime_heartbeat(
         "pending_signal_count": max(0, int(pending_signal_count or 0)),
         "loop_latency_ms": max(0, int(loop_latency_ms or 0)),
         "latency_ms": max(0, int(loop_latency_ms or 0)),
+        "stage_latency_ms": stage_latency_ms or {},
         "status": str(status or "healthy"),
         "last_error": str(last_error or "")[:1000],
         "price_source": str(price_source or ""),
@@ -197,6 +199,7 @@ def _empty_snapshot() -> Dict[str, Any]:
         "last_heartbeat_at": 0,
         "heartbeat_age_sec": None,
         "loop_latency_ms": 0,
+        "stage_latency_ms": {},
         "latency_ms": 0,
         "last_price": 0.0,
         "last_error": "",
@@ -205,6 +208,7 @@ def _empty_snapshot() -> Dict[str, Any]:
         "trigger_mode": "",
         "fill_transport": "",
         "runtime_lease_active": False,
+        "runtime_ready": False,
         "stop_pending": False,
         "runtime_command_active": False,
         "runtime_owner_id": "",
@@ -286,11 +290,15 @@ def _load_latest_runs(snapshots, placeholders, ids):
 
 
 def _load_runtime_leases(snapshots, placeholders, ids):
+    from app.services.strategy_command_repository import READY_RUNTIME_EXISTS_SQL
+
     rows = _query(
         f"""
-        SELECT strategy_id, owner_id, lease_expires_at
-        FROM qd_strategy_runtime_leases
-        WHERE strategy_id IN ({placeholders}) AND lease_expires_at >= NOW()
+        SELECT active.strategy_id, active.owner_id, active.lease_expires_at,
+               {READY_RUNTIME_EXISTS_SQL} AS runtime_ready
+        FROM qd_strategy_runtime_leases active
+        JOIN qd_strategies_trading strategy ON strategy.id = active.strategy_id
+        WHERE active.strategy_id IN ({placeholders}) AND active.lease_expires_at >= NOW()
         """,
         tuple(ids),
     )
@@ -300,6 +308,7 @@ def _load_runtime_leases(snapshots, placeholders, ids):
             continue
         snapshots[strategy_id].update({
             "runtime_lease_active": True,
+            "runtime_ready": bool(row.get("runtime_ready")),
             "runtime_owner_id": str(row.get("owner_id") or ""),
             "runtime_lease_expires_at": row.get("lease_expires_at"),
         })
@@ -376,6 +385,7 @@ def _load_health_state(snapshots, placeholders, ids):
             "runtime_reported_status": str(state.get("status") or ""),
             "pending_signals": int(state.get("pending_signal_count") or 0),
             "loop_latency_ms": max(0, int(state.get("loop_latency_ms") or 0)),
+            "stage_latency_ms": state.get("stage_latency_ms") or {},
             "latency_ms": max(0, int(state.get("latency_ms") or state.get("loop_latency_ms") or 0)),
             "price_source": str(state.get("price_source") or ""),
             "price_age_ms": max(0, int(state.get("price_age_ms") or 0)),
@@ -647,6 +657,7 @@ def _health_state(snapshot: Dict[str, Any], *, strategy_status: str, now: int) -
         return "degraded"
     if (
         bool(snapshot.get("runtime_lease_active"))
+        and snapshot.get("runtime_ready")
         and str(snapshot.get("trigger_mode") or "") == "closed_bar_event"
     ):
         return "healthy"

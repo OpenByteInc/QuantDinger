@@ -19,7 +19,7 @@ def test_yahoo_chart_intraday_request_does_not_extend_end_date(monkeypatch):
         captured.update(kwargs["params"])
         return _EmptyChartResponse()
 
-    monkeypatch.setattr(us_stock.requests, "get", fake_get)
+    monkeypatch.setattr(us_stock, "public_get", fake_get)
     source = USStockDataSource.__new__(USStockDataSource)
     start = datetime(2026, 9, 8, 13, 30)
     end = datetime(2026, 9, 14, 15, 30)
@@ -37,7 +37,7 @@ def test_yahoo_chart_daily_request_keeps_inclusive_end_date(monkeypatch):
         captured.update(kwargs["params"])
         return _EmptyChartResponse()
 
-    monkeypatch.setattr(us_stock.requests, "get", fake_get)
+    monkeypatch.setattr(us_stock, "public_get", fake_get)
     source = USStockDataSource.__new__(USStockDataSource)
     start = datetime(2026, 9, 8)
     end = datetime(2026, 9, 14)
@@ -54,7 +54,7 @@ def test_yahoo_chart_splits_long_one_minute_windows(monkeypatch):
         requests.append(dict(kwargs["params"]))
         return _EmptyChartResponse()
 
-    monkeypatch.setattr(us_stock.requests, "get", fake_get)
+    monkeypatch.setattr(us_stock, "public_get", fake_get)
     source = USStockDataSource.__new__(USStockDataSource)
     start = datetime(2026, 9, 1, 13, 30)
     end = datetime(2026, 9, 14, 15, 30)
@@ -117,7 +117,7 @@ def test_three_minute_yahoo_bars_are_aligned_before_the_result_is_limited(monkey
         captured.update(kwargs["params"])
         return _MinuteChartResponse(timestamps)
 
-    monkeypatch.setattr(us_stock.requests, "get", fake_get)
+    monkeypatch.setattr(us_stock, "public_get", fake_get)
     source = USStockDataSource.__new__(USStockDataSource)
 
     bars = source.get_kline("NVDA", "3m", 2, before_time=session_open + 3600)
@@ -147,8 +147,8 @@ def test_three_minute_yahoo_bars_do_not_bridge_a_missing_minute(monkeypatch):
     ]
 
     monkeypatch.setattr(
-        us_stock.requests,
-        "get",
+        us_stock,
+        "public_get",
         lambda *_args, **_kwargs: _MinuteChartResponse(timestamps),
     )
     source = USStockDataSource.__new__(USStockDataSource)

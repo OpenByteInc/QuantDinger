@@ -1842,7 +1842,8 @@ def _public_marks(strategy: Mapping[str, Any], symbols: list[str]) -> dict[str, 
     ).strip().lower()
     marks: dict[str, float] = {}
     from app.services.strategy_v2.instruments import parse_instrument
-    from app.data_sources.quote_time import quote_timestamp
+    from app.data_sources.base import usable_ticker_price
+    from app.data_sources.quote_time import observation_time
 
     groups = {}
     for raw in symbols:
@@ -1861,13 +1862,12 @@ def _public_marks(strategy: Mapping[str, Any], symbols: list[str]) -> dict[str, 
             continue
         for symbol in group:
             ticker = quotes.get(symbol) or {}
-            price = float(ticker.get("last") or ticker.get("close") or 0.0)
-            if market == "Crypto":
-                stamp = quote_timestamp(ticker.get("quote_time") or ticker.get("timestamp"))
-                if not stamp or not -5 <= time.time() - stamp <= 120:
-                    continue
-            if math.isfinite(price) and price > 0:
-                marks[symbol] = price
+            price = usable_ticker_price(ticker)
+            if price is None:
+                continue
+            if market == "Crypto" and not -5 <= time.time() - observation_time(ticker) <= 120:
+                continue
+            marks[symbol] = price
     return marks
 
 

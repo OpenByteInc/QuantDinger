@@ -37,7 +37,7 @@ def test_twelvedata_daily_credit_limit_suppresses_later_requests(monkeypatch):
 
     monkeypatch.setattr(asia_stock_kline, "_TD_DAILY_LIMIT_UNTIL", 0.0)
     monkeypatch.setattr(asia_stock_kline, "_get_twelve_data_api_key", lambda: "test-key")
-    monkeypatch.setattr(asia_stock_kline.requests, "get", fake_get)
+    monkeypatch.setattr(asia_stock_kline, "public_get", fake_get)
 
     out1 = asia_stock_kline.fetch_twelvedata_klines(
         is_hk=False,

@@ -205,7 +205,7 @@ def test_twelvedata_hk_uses_local_timezone_and_half_hour_constituents(monkeypatc
             for label in ["09:30:00", "10:00:00"]
         ]})
 
-    monkeypatch.setattr(asia_stock_kline.requests, "get", get)
+    monkeypatch.setattr(asia_stock_kline, "public_get", get)
     result = asia_stock_kline.fetch_twelvedata_klines(
         is_hk=True, tencent_code="HK00700", timeframe="1H", limit=10,
         before_time=int(utc("2025-07-07T02:30:00").timestamp()),

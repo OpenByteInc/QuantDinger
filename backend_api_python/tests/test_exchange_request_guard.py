@@ -142,13 +142,16 @@ def test_last_quota_success_is_preserved_and_next_request_waits_until_reset(guar
     assert 2.9 < exc.value.retry_after <= 3.1 + 1e-6
 
 
-def test_successful_order_is_not_failed_when_shared_cooldown_publication_fails(guard, monkeypatch):
+@pytest.mark.parametrize("mode", ["auto", "5"])
+def test_successful_order_is_not_failed_when_shared_cooldown_publication_fails(guard, monkeypatch, mode):
+    monkeypatch.setenv("BYBIT_REST_READS_PER_SECOND", mode)
     budget = guard.budgets["bybit"]
+    original_eval = budget._eval
 
-    def evaluate(script, *_args):
+    def evaluate(script, *args):
         if script == _EXTEND:
             raise ExchangeRateLimitError(5)
-        return [0, 0]
+        return original_eval(script, *args)
 
     monkeypatch.setattr(budget, "_eval", evaluate)
     request = Mock(return_value=Mock(status_code=200, text='{"retCode":0,"result":{"orderId":"123"}}',
@@ -192,7 +195,7 @@ def test_base_and_native_clients_share_cooldown_and_do_not_repeat_http(guard):
         client._request("GET", "/api/v5/market/ticker")
     native = NativeCryptoPublicClient("okx", "spot")
     session = Mock()
-    native._session_local.value = session
+    native._http_session = Mock(return_value=session)
     with pytest.raises(ExchangeRateLimitError):
         native._get("https://www.okx.com/api/v5/market/ticker")
     session.get.assert_not_called()

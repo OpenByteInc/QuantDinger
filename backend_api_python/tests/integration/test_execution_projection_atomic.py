@@ -181,6 +181,36 @@ def test_concurrent_duplicate_event_is_applied_once(projection, cumulative):
     assert_ledger(query, 1)
 
 
+def test_burst_projects_each_order_once_across_strategies(projection, monkeypatch):
+    processor, event, binding, query = projection
+    monkeypatch.setattr(fill_records, "resolve_leg_context", lambda **kw: LegContext(
+        credential_id=1, pending_order_id=kw["pending_order_id"], fill_source="private_websocket",
+    ))
+    query("""INSERT INTO pending_orders
+        (id,user_id,strategy_id,symbol,signal_type,market_type,execution_mode,status,amount,price,idempotency_key)
+        SELECT i,1,i,'BTC/USDT','open_long','swap','live','sent',1,100,'burst-'||i
+        FROM generate_series(2,33) AS i""")
+    query("""INSERT INTO qd_live_order_bindings
+        (id,credential_id,exchange_id,market_type,owner_type,owner_id,strategy_id,pending_order_id)
+        SELECT i,1,'binance','swap','pending_order',i,i,i FROM generate_series(2,33) AS i""")
+
+    def replay(i):
+        fill = dict(event, id=i + 100, exchange_fill_id=f"fill-{i}",
+                    exchange_order_id=f"order-{i}", order_status="filled")
+        owner = dict(binding, id=i, pending_order_id=i, strategy_id=i, strategy_run_id=i)
+        processor._process_pending_order(fill, owner)
+
+    with ThreadPoolExecutor(max_workers=4) as executor:
+        list(executor.map(replay, [i for i in range(2, 34) for _ in range(4)] * 2))
+    assert query("SELECT count(*) AS n FROM pending_orders WHERE status='filled' AND filled=1")[0]["n"] == 32
+    assert query("SELECT count(*) AS n FROM qd_live_order_bindings WHERE observed_filled=1")[0]["n"] == 32
+    for table, field in (("qd_strategy_trades", "amount"), ("strategy_order_fills", "quantity")):
+        row = query(f"SELECT COUNT(*) AS n, SUM({field}) AS qty, SUM(commission_quote) AS fee FROM {table}")[0]
+        assert row["n"] == 32 and float(row["qty"]) == 32
+        assert float(row["fee"]) == pytest.approx(3.2)
+    assert query("SELECT count(*) AS n FROM qd_strategy_positions WHERE size=1")[0]["n"] == 32
+
+
 def test_subsequent_partial_fill_keeps_quantity_and_fees_consistent(projection):
     processor, event, binding, query = projection
     processor._process_pending_order(event, binding)

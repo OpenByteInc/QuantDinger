@@ -13,7 +13,7 @@ import math
 import ssl
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, Iterable, Mapping
 
 from app.services.live_trading.base import _get_requests_verify
@@ -28,6 +28,13 @@ class PriceFeedSnapshot:
     source: str
     age_ms: int
     connected: bool
+    observed_at: dict[str, float] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class RestPrices:
+    prices: dict[str, float]
+    observed_at: float
 
 
 def _normalized_symbol(value: object) -> str:
@@ -54,6 +61,7 @@ class PublicMarketPriceFeed:
     """Small per-runtime public ticker client for supported crypto venues."""
 
     SUPPORTED_EXCHANGES = {"binance", "okx", "bybit", "bitget", "gate", "htx"}
+    _binance_swap_stream = "markPrice@1s"
 
     def __init__(
         self,
@@ -67,6 +75,7 @@ class PublicMarketPriceFeed:
         self.market_type = str(market_type or "spot").strip().lower()
         self.instruments = [dict(item) for item in instruments]
         self.rest_fallback = rest_fallback
+        self._keys = frozenset(str(item.get("key") or "") for item in self.instruments)
         self._aliases: Dict[str, str] = {}
         for item in self.instruments:
             key = str(item.get("key") or "")
@@ -83,6 +92,7 @@ class PublicMarketPriceFeed:
                 if alias:
                     self._aliases[alias] = key
         self._prices: Dict[str, tuple[float, float]] = {}
+        self._event_ms: dict[str, int] = {}
         self._lock = threading.Lock()
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
@@ -123,37 +133,61 @@ class PublicMarketPriceFeed:
             self._thread.join(timeout=max(0.0, float(timeout or 0.0)))
         self._connected = False
 
+    def _current_prices(self, clock, max_age, keys):
+        with self._lock:
+            return {
+                key: pair for key in keys
+                if (pair := self._prices.get(key)) is not None and clock - pair[1] <= max_age
+            }
+
     def snapshot(
         self,
         *,
         max_age_seconds: float = 10.0,
-        rest_fallback: Callable[[], Dict[str, float]] | None = None,
+        rest_fallback: Callable[[], Dict[str, float] | RestPrices] | None = None,
+        requested_keys: frozenset[str] | None = None,
+        extra_streams: tuple[tuple[PublicMarketPriceFeed, frozenset[str]], ...] = (),
     ) -> PriceFeedSnapshot:
-        now = time.monotonic()
         max_age = max(0.5, float(max_age_seconds or 0.0))
-        with self._lock:
-            stream_prices = {
-                key: price
-                for key, (price, seen_at) in self._prices.items()
-                if price > 0 and now - seen_at <= max_age
-            }
-            ages = [now - seen_at for key, (_, seen_at) in self._prices.items() if key in stream_prices]
-        missing = {
-            str(item.get("key") or "")
-            for item in self.instruments
-            if str(item.get("key") or "") not in stream_prices
-        }
+        primary = requested_keys if requested_keys is not None else self._keys
+        keys = primary.union(*(subset for _, subset in extra_streams)) if extra_streams else primary
+
+        def current_stream(clock):
+            prices = self._current_prices(clock, max_age, primary)
+            for feed, subset in extra_streams:
+                prices.update(feed._current_prices(clock, max_age, subset))
+            return prices
+
+        now = time.monotonic()
+        current = current_stream(now)
+        missing = keys.difference(current)
         fallback: Dict[str, float] = {}
+        fetched_at = now
         if missing:
             try:
-                fallback_loader = rest_fallback or self.rest_fallback
-                fallback = {
-                    str(key): float(value or 0.0)
-                    for key, value in (fallback_loader() or {}).items()
-                    if str(key) in missing and float(value or 0.0) > 0
-                }
+                loaded = (rest_fallback or self.rest_fallback)()
+                if isinstance(loaded, RestPrices):
+                    fetched_at, loaded = loaded.observed_at, loaded.prices
+                for key in missing:
+                    try:
+                        price = float((loaded or {}).get(key) or 0)
+                    except (ValueError, TypeError, OverflowError):
+                        continue
+                    if price > 0 and math.isfinite(price):
+                        fallback[key] = price
             except Exception as exc:
                 logger.debug("Market price REST fallback failed exchange=%s: %s", self.exchange_id, exc)
+            # New ticks may have arrived while REST was in flight.
+            now = time.monotonic()
+            current = current_stream(now)
+            if now - fetched_at > max_age:
+                fallback.clear()
+            for key in current:
+                fallback.pop(key, None)
+
+        observed_at = dict.fromkeys(fallback, fetched_at)
+        observed_at.update({key: pair[1] for key, pair in current.items()})
+        stream_prices = {key: pair[0] for key, pair in current.items()}
         prices = {**fallback, **stream_prices}
         if stream_prices and fallback:
             source = "public_websocket+rest_fallback"
@@ -166,8 +200,9 @@ class PublicMarketPriceFeed:
         return PriceFeedSnapshot(
             prices=prices,
             source=source,
-            age_ms=int(max(ages, default=0.0) * 1000),
-            connected=bool(self._connected),
+            age_ms=int(max((now - ts for ts in observed_at.values()), default=0.0) * 1000),
+            observed_at=observed_at,
+            connected=bool(self._connected) and all(feed._connected for feed, _ in extra_streams),
         )
 
     def _run(self) -> None:
@@ -294,11 +329,30 @@ class PublicMarketPriceFeed:
         if payload.get("event") == "subscribe" or payload.get("op") == "subscribe" or payload.get("subbed"):
             self._subscribed = True
             return
-        try:
-            for symbol, price in self._parse(payload):
-                self._update(symbol, price)
-        except (TypeError, ValueError, OverflowError):
-            logger.debug("Invalid public price payload exchange=%s", self.exchange_id)
+        for message, stamp in self._timestamped_messages(payload):
+            try:
+                for symbol, price in self._parse(message):
+                    self._update(symbol, price, stamp)
+            except (TypeError, ValueError, OverflowError):
+                logger.debug("Invalid public price payload exchange=%s", self.exchange_id)
+
+    def _timestamped_messages(self, payload):
+        if self.exchange_id == "binance":
+            row = payload.get("data")
+            yield payload, (row if isinstance(row, dict) else payload).get("E")
+        elif self.exchange_id == "gate":
+            yield payload, payload.get("time_ms", payload.get("time"))
+        elif self.exchange_id == "htx":
+            tick = payload.get("tick")
+            yield payload, payload.get("ts", tick.get("ts") if isinstance(tick, dict) else None)
+        else:
+            data = payload.get("data")
+            if isinstance(data, list):
+                for item in data:
+                    if isinstance(item, dict):
+                        yield {**payload, "data": [item]}, item.get("ts", payload.get("ts"))
+            else:
+                yield payload, payload.get("ts")
 
     def _symbols(self) -> list[str]:
         return [
@@ -310,7 +364,7 @@ class PublicMarketPriceFeed:
         swap = self.market_type != "spot"
         if self.exchange_id == "binance":
             streams = "/".join(
-                f"{_normalized_symbol(symbol).lower()}@{'markPrice@1s' if swap else 'ticker'}"
+                f"{_normalized_symbol(symbol).lower()}@{self._binance_swap_stream if swap else 'ticker'}"
                 for symbol in self._symbols()
             )
             host = "wss://fstream.binance.com/market" if swap else "wss://stream.binance.com:9443"
@@ -432,7 +486,7 @@ class PublicMarketPriceFeed:
         symbol = channel.split(".")[1] if channel.count(".") >= 2 else ""
         return [(symbol, float(tick.get("close") or tick.get("price") or 0.0))] if isinstance(tick, dict) else []
 
-    def _update(self, symbol: str, price: float) -> None:
+    def _update(self, symbol: str, price: float, event_time=None) -> None:
         try:
             value = float(price or 0.0)
         except Exception:
@@ -440,7 +494,49 @@ class PublicMarketPriceFeed:
         key = self._aliases.get(_normalized_symbol(symbol))
         if not key or not math.isfinite(value) or value <= 0:
             return
+        received = time.monotonic()
+        event_ms = 0
+        if event_time is not None:
+            try:
+                stamp = float(event_time)
+                event_ms = int(stamp * 1000 if stamp < 1e11 else stamp)
+            except (TypeError, ValueError, OverflowError):
+                return
+            lag = time.time() - event_ms / 1000
+            if event_ms <= 0 or lag < -1.0:
+                return
+            received -= max(0.0, lag)
         with self._lock:
-            self._prices[key] = (value, time.monotonic())
+            previous = self._event_ms.get(key)
+            if previous is not None and event_ms < previous:
+                return
+            if event_ms:
+                self._event_ms[key] = event_ms
+            self._prices[key] = (value, received)
         self._subscribed = True
         self._connected = True
+
+
+class SignalTickerFeed(PublicMarketPriceFeed):
+    """Match the last-trade semantics of signal REST tickers, including swaps."""
+
+    SUPPORTED_EXCHANGES = {"binance", "okx"}
+    _binance_swap_stream = "ticker"
+
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        self._wire_symbols = frozenset(self._symbols())
+
+    def _parse(self, payload):
+        if self.exchange_id == "binance":
+            row = payload.get("data", payload)
+            if (isinstance(row, dict) and row.get("s") in self._wire_symbols
+                    and row.get("E") and row.get("st", 1) in (1, "1")):
+                return [(str(row.get("s") or ""), float(row.get("c") or 0))]
+        if self.exchange_id == "okx":
+            return [
+                (str(row.get("instId") or ""), float(row.get("last") or 0))
+                for row in payload.get("data") or [] if isinstance(row, dict) and row.get("ts")
+                and row.get("instId") in self._wire_symbols
+            ]
+        return []

@@ -2,7 +2,7 @@
 from flask import jsonify, request, g
 
 from app.routes.factors import factors_blp
-from app.services.fundamental_sync import start_job, set_schedule, market_status
+from app.services.fundamental_sync import start_job, set_schedule, market_status, market_progress
 from app.utils.auth import login_required, admin_required
 
 
@@ -21,6 +21,8 @@ def invoke(fn):
 @login_required
 @admin_required
 def market_fundamentals(market):
+    if request.args.get('progress_only') == 'true':
+        return invoke(lambda: dict(job=market_progress(market)))
     fields = request.args.get('fields')
     def load():
         from app.services.market.names import request_localized_names

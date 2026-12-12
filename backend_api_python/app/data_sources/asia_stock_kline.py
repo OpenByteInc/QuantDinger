@@ -23,7 +23,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Generator, List, Optional
 
 import pandas as pd
-import requests
+from app.utils.market_http import public_get
 
 from app.utils.logger import get_logger
 from app.utils.resource_guard import ResourceExhaustedError, assert_fd_available, record_exception
@@ -252,7 +252,7 @@ def fetch_twelvedata_klines(
 
     for attempt in range(_MAX_ATTEMPTS):
         try:
-            resp = requests.get(url, params=params, timeout=20)
+            resp = public_get(url, params=params, timeout=20)
             data = resp.json()
             break
         except Exception as e:

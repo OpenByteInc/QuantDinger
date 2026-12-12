@@ -3,11 +3,27 @@
 import threading
 import time
 from collections import OrderedDict
+from contextlib import contextmanager
+from contextvars import ContextVar
 
 from app.utils.security_fingerprint import opaque_fingerprint
 
 _clients = OrderedDict()
 _lock = threading.Lock()
+reconciling = ContextVar("alpaca_reconciling", default=False)
+
+
+class ReconciliationDeferred(Exception):
+    """A previous authentication rejection is still within its retry window."""
+
+
+@contextmanager
+def reconciliation_scope(enabled):
+    token = reconciling.set(enabled)
+    try:
+        yield
+    finally:
+        reconciling.reset(token)
 
 
 class PooledSession:
@@ -21,7 +37,7 @@ class PooledSession:
 def prepare_sdk_transport(sdk):
     # Authentication stays on each request; the shared adapter only owns sockets.
     session = getattr(sdk, "_session", None)
-    if session is not None:
+    if session is not None and not isinstance(session, PooledSession):
         session.close()
         sdk._session = PooledSession()
     if hasattr(sdk, "_retry"):

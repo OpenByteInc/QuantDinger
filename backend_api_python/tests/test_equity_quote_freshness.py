@@ -162,7 +162,7 @@ def test_yahoo_price_and_time_are_from_same_observation(monkeypatch, meta, close
 
     result = {"meta": meta, "timestamp": [NOW.timestamp() - 60, NOW.timestamp()], "indicators": {"quote": [{"close": closes}]}}
     response = SimpleNamespace(raise_for_status=lambda: None, json=lambda: {"chart": {"result": [result]}})
-    monkeypatch.setattr(us_stock.requests, "get", lambda *a, **kw: response)
+    monkeypatch.setattr(us_stock, "public_get", lambda *a, **kw: response)
     quote = USStockDataSource.__new__(USStockDataSource)._fetch_yahoo_chart_quote("WDAY")
     assert quote["quote_time"] == expected_time
 
@@ -172,7 +172,7 @@ def test_nasdaq_time_is_market_time_not_server_timezone(monkeypatch):
 
     primary = {"lastSalePrice": "$171.17", "lastTradeTimestamp": "Nov 25, 2026 10:00 AM ET"}
     response = SimpleNamespace(raise_for_status=lambda: None, json=lambda: {"data": {"primaryData": primary}})
-    monkeypatch.setattr(us_stock.requests, "get", lambda *a, **kw: response)
+    monkeypatch.setattr(us_stock, "public_get", lambda *a, **kw: response)
     quote = USStockDataSource.__new__(USStockDataSource)._fetch_nasdaq_quote("WDAY")
     assert quote["quote_time"] == NOW.timestamp() - 30
 

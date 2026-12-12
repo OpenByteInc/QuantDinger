@@ -119,6 +119,35 @@ def test_invalid_rest_quote_does_not_block_other_asset_publication(monkeypatch, 
     assert "bad" not in collector._quotes
 
 
+def test_delayed_rest_and_stream_cannot_reverse_newer_market_events(monkeypatch):
+    collector = WatchlistQuoteCollector(store=object())
+    monkeypatch.setattr(time, "time", lambda: 30)
+    latest = {"price": 102, "received_at_ms": 26000, "event_at_ms": 25000, "source": "public_websocket"}
+    collector._record("btc", latest)
+    collector._record("btc", {"price": 98, "received_at_ms": 26500})
+    assert collector._quotes["btc"] == latest
+    collector._record("btc", {"price": 100, "received_at_ms": 27000, "event_at_ms": 23000})
+    collector._record("btc", {"price": 99, "received_at_ms": 28000, "event_at_ms": 90000})
+    assert collector._quotes["btc"] == latest
+    collector._record("btc", {"price": 103, "received_at_ms": 29000, "event_at_ms": 28000})
+    collector._record("btc", latest)
+    assert collector._quotes["btc"]["price"] == 103
+
+
+def test_isolated_invalid_snapshot_does_not_drop_other_assets(monkeypatch):
+    class Client:
+        def mget(self, keys):
+            return ["{", "[]", '{"price":1,"received_at_ms":"bad"}', '{"price":NaN}',
+                    '{"price":1,"source":NaN}', '{"price":1,"changePercent":Infinity}',
+                    b'{"price":120,"received_at_ms":24000}']
+
+    monkeypatch.setattr(time, "time", lambda: 30)
+    rows = [{"asset_id": i, "market": "USStock", "symbol": str(i)} for i in range(7)]
+    assert QuoteSnapshotStore(Client()).read(rows) == [
+        {"price": 120, "received_at_ms": 24000, "age_ms": 6000, "stale": False}
+    ]
+
+
 def test_shared_snapshot_marks_old_quotes_stale_and_reads_only_requested_assets(monkeypatch):
     requested = []
     class Client:

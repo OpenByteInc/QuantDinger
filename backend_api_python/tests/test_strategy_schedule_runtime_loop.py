@@ -15,6 +15,7 @@ from app.services.strategy_runtime import candle_readiness
 
 @pytest.mark.parametrize("replay_first", [False, True])
 def test_daily_portfolio_schedules_execute_and_seal_separate_batches(monkeypatch, replay_first):
+    monkeypatch.setenv("SHARED_PUBLIC_MARKET_FEED_ENABLED", "0")
     clock = [pd.Timestamp("2026-09-14 15:00:05Z")]
     monotonic = [100.0]
 
@@ -87,6 +88,7 @@ def rebalance(context, data):
     monkeypatch.setattr(runtime, "OrderIntentService", lambda **kw: intents)
     monkeypatch.setattr(runtime, "persist_cancellations", Mock())
     monkeypatch.setattr(virtual_trading, "mark_virtual_positions", Mock())
+    monkeypatch.setattr(virtual_trading, "liquidate_virtual_positions", Mock(return_value=0))
     monkeypatch.setattr(virtual_trading, "match_virtual_limit_orders", Mock(return_value=[]))
     batches, sealed = [], []
 
@@ -122,3 +124,9 @@ def rebalance(context, data):
     assert sum("rebalanceReplaySkipped" in str(call) for call in logs.call_args_list) == int(replay_first)
     assert all(call.kwargs.get("trigger_mode") == "wall_clock_schedule" for call in heartbeat.call_args_list[1:])
     assert fetch.call_count == 1
+    for call in heartbeat.call_args_list:
+        if "stage_latency_ms" in call.kwargs:
+            parts = call.kwargs["stage_latency_ms"]
+            assert set(parts) == {"orders_positions", "quotes", "risk", "signals", "state"}
+            assert 0 <= call.kwargs["loop_latency_ms"] - sum(parts.values()) < len(parts)
+    assert any("stage_latency_ms" in call.kwargs for call in heartbeat.call_args_list)

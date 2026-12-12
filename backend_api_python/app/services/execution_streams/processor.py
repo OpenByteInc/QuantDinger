@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import json
 import os
+from time import perf_counter
 from datetime import datetime, timezone
 from typing import Any, Dict, Optional, Tuple
 
+from app.observability.trading import observe_projection
 from app.services.exchange_execution import load_strategy_configs, resolve_exchange_config
 from app.services.execution_streams.repository import ExecutionEventRepository
 from app.services.live_trading.factory import create_client
@@ -46,6 +48,9 @@ class ExecutionEventProcessor:
         processed = 0
         for event in self.repository.pending(limit=limit):
             event_id = int(event.get("id") or 0)
+            started = perf_counter()
+            waiting_for_binding = False
+            unbound = False
             try:
                 if self._already_projected(event_id):
                     self.repository.mark_processed(event_id)
@@ -65,7 +70,15 @@ class ExecutionEventProcessor:
                         age = 999.0
                     if age >= 120:
                         self.repository.mark_processed(event_id)
+                        unbound = True
                         processed += 1
+                    else:
+                        # Keep the fast path while submission is committing. Older
+                        # account events must not monopolize the oldest-first batch.
+                        if age >= 2:
+                            delay = 1.0 if age < 10 else 3.0
+                            self.repository.defer_binding_lookup(event_id, min(delay, 120 - age))
+                        waiting_for_binding = True
                     continue
                 owner_type = str(binding.get("owner_type") or "")
                 if owner_type == "pending_order":
@@ -87,6 +100,9 @@ class ExecutionEventProcessor:
             except Exception as exc:
                 self.repository.mark_failed(event_id, str(exc))
                 logger.warning("Execution event projection failed id=%s: %s", event_id, exc)
+            finally:
+                if not waiting_for_binding:
+                    observe_projection(event, started, unbound=unbound)
         return processed
 
     def _route_grid_event(self, event: Dict[str, Any], binding: Dict[str, Any]) -> bool:

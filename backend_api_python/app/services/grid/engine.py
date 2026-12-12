@@ -98,6 +98,7 @@ class GridEngine:
         self._initial_market_attempts = 0
         self._initial_market_max_attempts = 3
         self._last_entry_order_ts = 0.0
+        self._entry_funds_retry_at = 0.0
         self._entry_ownership_cache: Dict[str, Tuple[float, bool, Dict[str, Any]]] = {}
         self._ownership_check_errors: set[str] = set()
         self._exchange_open_orders_cache: Optional[Tuple[float, List[Dict[str, Any]]]] = None
@@ -125,8 +126,13 @@ class GridEngine:
             msg,
         )
         from app.services.strategy_lifecycle import counts_toward_order_failure_stop
+        from app.services.pending_orders.error_classification import classify_exchange_order_error
 
         side, _, action = purpose.partition("_")
+        if action == "entry" and classify_exchange_order_error(msg)["category"] == "insufficient_funds":
+            # One margin rejection applies to the remaining entry cells as well.
+            # Never delay exits, ownership checks or the existing failure circuit.
+            self._entry_funds_retry_at = time.time() + 10.0
         signal = f"{'close' if action == 'exit' else 'open'}_{side}"
         recoverable = not counts_toward_order_failure_stop(msg, signal)
         lower_msg = msg.lower()
@@ -206,12 +212,16 @@ class GridEngine:
             "last_market_price": float(self._last_market_price or 0.0),
             "consecutive_order_errors": int(self._consecutive_order_errors or 0),
             "order_errors_by_purpose": dict(self._order_errors_by_purpose),
+            "entry_funds_retry_at": self._entry_funds_retry_at,
         }
 
     def restore_actor_snapshot(self, state: Dict[str, Any]) -> None:
         if not isinstance(state, dict) or not state:
             return
         errors = state.get("order_errors_by_purpose") or {}
+        retry_at = state.get("entry_funds_retry_at")
+        if isinstance(retry_at, (float, int)) and math.isfinite(retry_at):
+            self._entry_funds_retry_at = min(retry_at, time.time() + 10.0)
         if isinstance(errors, dict):
             self._order_errors_by_purpose = {
                 str(key): max(0, int(value)) for key, value in errors.items()
@@ -1355,6 +1365,8 @@ class GridEngine:
         if entry_sides and not any(allowed_sides.values()):
             return 0
         now = time.time()
+        if now < self._entry_funds_retry_at:
+            return 0
         if self.cfg.order_frequency > 0 and self._last_entry_order_ts > 0:
             if now - self._last_entry_order_ts < float(self.cfg.order_frequency):
                 return 0
@@ -1948,6 +1960,8 @@ class GridEngine:
         coverage_target: Optional[float] = None,
     ) -> bool:
         if self._stop_requested:
+            return False
+        if not reduce_only and purpose.endswith("_entry") and time.time() < self._entry_funds_retry_at:
             return False
         px = float(price or 0)
         if px <= 0:

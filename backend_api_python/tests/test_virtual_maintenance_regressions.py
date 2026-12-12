@@ -112,6 +112,19 @@ def test_public_marks_reject_missing_old_and_future_quote_times(monkeypatch, age
     assert v._public_marks({'market_category': 'Crypto', 'market_type': 'swap'}, ['BTC/USDT']) == {}
 
 
+def test_virtual_marks_skip_broken_and_stale_quotes_without_discarding_valid_symbols(monkeypatch):
+    from app.data_sources import DataSourceFactory
+
+    stamp = str(int(v.time.time() * 1000))
+    ticks = {
+        "BTC/USDT": {"last": "bad", "timestamp": stamp},
+        "ETH/USDT": {"last": 100, "stale": True, "timestamp": stamp},
+        "SOL/USDT": {"last": 95, "timestamp": stamp},
+    }
+    monkeypatch.setattr(DataSourceFactory, "get_tickers", lambda *a, **kw: ticks)
+    assert v._public_marks({"market_category": "Crypto", "market_type": "swap"}, list(ticks)) == {"SOL/USDT": 95}
+
+
 def test_public_marks_use_stock_market_and_configured_crypto_venue(monkeypatch):
     from app.data_sources import DataSourceFactory
     calls = []
