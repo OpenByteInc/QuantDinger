@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from typing import Any, Callable, Dict, Tuple
 
+from app.observability.trading import timed_submission
 from app.services.live_trading.base import LiveTradingError
 from app.services.market_schedule import require_equity_order_session
 from app.services.pending_orders.order_retry import submit_with_safe_retry
@@ -25,6 +26,7 @@ def submit_broker_order(
     """Keep broker order routing and stable-id rejection retries in one place."""
     protection = dict(protection or {})
 
+    @timed_submission
     def submit():
         require_equity_order_session(session_market, queued_at=queued_at)
         if bracket:

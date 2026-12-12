@@ -330,6 +330,21 @@ def test_finnhub_429_blocks_followup_requests_across_symbols(monkeypatch):
     assert source.finnhub_client.calls == ["MSFT"]
 
 
+def test_live_price_batch_skips_only_invalid_members(monkeypatch):
+    from app.services import trading_executor
+
+    ticks = {
+        "HALTED": {"last": "N/A"}, "SHAPE": ["invalid"], "INF": {"last": float("inf")},
+        "STALE": {"last": 21, "stale": True}, "BOOL": {"last": True}, "MSFT": {"last": "101.25"},
+    }
+    monkeypatch.setattr(trading_executor.DataSourceFactory, "get_tickers", lambda *a, **kw: ticks)
+    quotes = {}
+    members = [{"key": f"USStock:{s}", "symbol": s, "market": "USStock"} for s in ticks]
+    assert TradingExecutor._live_prices(members, equity_quotes=quotes) == {"USStock:MSFT": 101.25}
+    assert quotes["USStock:SHAPE"] == {}
+    assert quotes["USStock:STALE"]["stale"]
+
+
 def test_live_prices_fetches_each_market_group_as_one_batch(monkeypatch):
     batches = []
 

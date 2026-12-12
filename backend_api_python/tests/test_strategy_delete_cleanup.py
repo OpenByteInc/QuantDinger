@@ -170,14 +170,17 @@ def deletion_database(monkeypatch):
                     credential_id integer, exchange_id text, exchange_order_id text, client_order_id text,
                     processed_at timestamptz, process_error text, next_attempt_at timestamptz);
                 CREATE TEMP TABLE pending_orders (strategy_id integer, payload_json text);
-                CREATE TEMP TABLE strategy_runs (id integer, strategy_id integer);
+                CREATE TEMP TABLE strategy_runs (
+                    id integer, strategy_id integer, runtime_epoch integer, runtime_status text);
+                CREATE TEMP TABLE strategy_runtime_state (
+                    strategy_id integer, strategy_run_id integer, state_key text, state_json jsonb);
                 CREATE TEMP TABLE strategy_runtime_locks (strategy_run_id integer);
                 CREATE TEMP TABLE qd_indicator_codes (source_strategy_id integer);
                 INSERT INTO qd_strategies_trading VALUES (42, 7, 'stopped', 2);
                 INSERT INTO qd_strategy_runtime_leases VALUES
                     (42, 'worker', 3, NOW() + INTERVAL '30 seconds', NOW(), NOW());
             """)
-            for table in ("strategy_order_fills", "strategy_order_intents", "strategy_runtime_state",
+            for table in ("strategy_order_fills", "strategy_order_intents",
                           "strategy_runtime_events", "qd_backtest_runs", "qd_backtest_trades"):
                 cur.execute(f"CREATE TEMP TABLE {table} (strategy_id integer)")
         conn.commit()
@@ -206,6 +209,28 @@ def _database_worker():
     worker.worker_id = "worker"
     worker._lease_heartbeat.watch_strategy(42)
     return worker
+
+
+def test_postgres_active_lease_requires_acknowledgement_by_current_owner(deletion_database):
+    from app.services.strategy_runtime import health
+
+    def ready():
+        snapshot = {42: health._empty_snapshot()}
+        health._load_runtime_leases(snapshot, "%s", [42])
+        assert snapshot[42]["runtime_lease_active"]
+        return snapshot[42]["runtime_ready"]
+
+    with deletion_database.cursor() as cur:
+        cur.execute("""
+            UPDATE qd_strategies_trading SET status='running' WHERE id=42;
+            INSERT INTO strategy_runs VALUES (80, 42, 2, 'running');
+            INSERT INTO strategy_runtime_state VALUES (42, 80, 'runtime_ready', '{"fencing_token":2}');
+        """)
+        assert not ready()
+        cur.execute("""UPDATE strategy_runtime_state SET state_json='{"fencing_token":3}'""")
+        assert ready()
+        cur.execute("UPDATE qd_strategies_trading SET desired_runtime_epoch=3 WHERE id=42")
+        assert not ready()
 
 
 def test_postgres_exited_runtime_unblocks_transactional_delete(deletion_database):

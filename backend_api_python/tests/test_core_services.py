@@ -10,6 +10,7 @@ from unittest.mock import Mock
 import pytest
 
 from app.data_sources import DataSourceFactory
+from app.data_sources.errors import MarketDataUnavailableError, classify_market_data_failure
 from app.services import market_data_service as feeds
 from app.services.account_service import account_service
 from app.services.kline import KlineService
@@ -22,6 +23,32 @@ from app.utils.cache import CacheManager, MemoryCache
 from app.utils.manual_exchange_request import is_manual_exchange_request
 from app.utils.request_guard import RequestGuardError, guarded_cached
 from app.utils.request_priority import Priority, current_priority
+
+
+@pytest.mark.parametrize("failure", [RuntimeError("HTTP 429"), TimeoutError(), ConnectionError()])
+def test_batch_failure_does_not_multiply_requests(monkeypatch, failure):
+    source = SimpleNamespace(get_tickers=Mock(side_effect=failure), get_ticker=Mock())
+    monkeypatch.setattr(DataSourceFactory, "_resolve_source", lambda *a, **kw: source)
+    symbols = [f"SYMBOL{i}" for i in range(700)]
+    assert DataSourceFactory.get_tickers("USStock", symbols) == {}
+    source.get_tickers.assert_called_once_with(symbols)
+    source.get_ticker.assert_not_called()
+
+
+@pytest.mark.parametrize("batch_supported", [True, False])
+def test_single_quote_fallback_preserves_partial_results_and_stops_on_quota(monkeypatch, batch_supported):
+    source = SimpleNamespace(get_ticker=Mock(side_effect=[
+        {"last": 1}, ValueError("invalid symbol"), {"last": 2},
+        MarketDataUnavailableError(classify_market_data_failure("HTTP 429")),
+    ]))
+    if batch_supported:
+        source.get_tickers = Mock(side_effect=NotImplementedError())
+    resolve = Mock(return_value=source)
+    monkeypatch.setattr(DataSourceFactory, "_resolve_source", resolve)
+    quotes = DataSourceFactory.get_tickers("USStock", ["A", "A", "BAD", "B", "C", "D"])
+    assert quotes == {"A": {"last": 1}, "BAD": {"last": 0, "symbol": "BAD"}, "B": {"last": 2}}
+    assert source.get_ticker.call_count == 4
+    resolve.assert_called_once()
 
 
 @pytest.mark.parametrize("symbol, expected", [

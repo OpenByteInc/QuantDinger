@@ -94,6 +94,35 @@ def test_distributed_start_failure_is_logged_once_with_exact_detail(monkeypatch)
     assert repository.released == [(55, "evaluator-a"), (55, "evaluator-a")]
 
 
+@pytest.mark.parametrize("reason", ["strategyV2.credentialRequired", "strategyV2.instrumentVenueRequired"])
+def test_missing_binding_backs_off_repeats_and_reports_persistent_failures(monkeypatch, reason):
+    logs = []
+    repository = FakeRepository()
+    executor = RejectingExecutor()
+    executor._last_start_failure = reason
+    monkeypatch.setattr(host_module, "LeaseHeartbeat", FakeHeartbeat)
+    monkeypatch.setattr(host_module, "append_strategy_log", lambda *args: logs.append(args))
+    clock = 500
+    monkeypatch.setattr(host_module.time, "monotonic", lambda: clock)
+    host = DistributedRuntimeHost(owner_id="evaluator", executor=executor, repository=repository)
+    for _ in range(10):
+        assert not host.prepare(55)
+    assert len(repository.released) == 2
+    assert logs == [(55, "error", reason)]
+    clock += 30
+    assert not host.prepare(55)
+    assert len(repository.released) == 3
+    clock += 870
+    assert not host.prepare(55)
+    assert len(logs) == 2
+    repository.request["desired_runtime_epoch"] += 1
+    assert not host.prepare(55)
+    assert len(logs) == 3
+    assert len(repository.released) == 5
+    host.reconcile(set())
+    assert not host._start_failures
+
+
 @pytest.mark.parametrize("outer_timeout,expected", [(60, 150), (90, 150), (240, 240)])
 def test_distributed_waits_allow_the_full_sandbox_budget(monkeypatch, outer_timeout, expected):
     class ReadyExecutor(RejectingExecutor):

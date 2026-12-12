@@ -146,16 +146,31 @@ class StrategyV2OrderGateway:
             if lane == "long"
             else ("open_short", "add_short", "reduce_short", "close_short")
         )
+        # The virtual matcher only consumes orders belonging to its own run.
+        # Keep ambiguous submissions and all real orders serialized across restarts.
+        run_id = int(request.strategy_run_id or 0)
+        exclude_old_limits = request.execution_mode == "signal" and run_id > 0
+        virtual_filter = """
+                  AND NOT EXISTS (
+                      SELECT 1 FROM qd_strategy_virtual_orders vo
+                      WHERE po.execution_mode = 'signal' AND po.status = 'sent'
+                        AND po.strategy_run_id > 0 AND po.strategy_run_id < %s
+                        AND vo.pending_order_id = po.id AND vo.strategy_id = po.strategy_id
+                        AND vo.strategy_run_id = po.strategy_run_id
+                        AND vo.status = 'open' AND vo.order_type = 'limit'
+                  )
+        """ if exclude_old_limits else ""
         with get_db_connection() as db:
             cur = db.cursor()
             cur.execute(
-                """
-                SELECT id
-                FROM pending_orders
+                f"""
+                SELECT po.id
+                FROM pending_orders po
                 WHERE strategy_id = %s
                   AND symbol = %s
                   AND signal_type IN (%s, %s, %s, %s)
                   AND status IN (%s, %s, %s, %s, %s)
+                  {virtual_filter}
                 ORDER BY id DESC
                 LIMIT 1
                 """,
@@ -164,6 +179,7 @@ class StrategyV2OrderGateway:
                     str(request.symbol or ""),
                     *lane_actions,
                     *self._ACTIVE_PENDING_STATUSES,
+                    *((run_id,) if exclude_old_limits else ()),
                 ),
             )
             row = cur.fetchone() or {}

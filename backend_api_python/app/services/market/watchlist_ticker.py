@@ -49,7 +49,7 @@ class WatchlistTickerFeed(PublicMarketPriceFeed):
                      "source": "public_websocket", "stale": not event_ms or not -5000 <= received_ms - event_ms <= 15000}
             with self._lock:
                 previous = self._quotes.get(key)
-                if previous and event_ms and event_ms < previous["event_at_ms"]:
+                if previous and event_ms < previous["event_at_ms"]:
                     continue
                 self._quotes[key] = quote
             prices.append((symbol, price))

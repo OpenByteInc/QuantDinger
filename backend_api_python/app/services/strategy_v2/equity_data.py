@@ -2,12 +2,17 @@
 
 from __future__ import annotations
 
+from contextlib import nullcontext
 import math
 import pandas as pd
+from app.services.market_data_service import market_data
+from app.utils.market_cache import CACHE_READS, FETCH_SECONDS, shared_fill
 from app.services.backtest_cache import KlineCache
 
 from .equity import EQUITY_MARKETS, prepare_frame
-from .market_data import load_strategy_frame, _market_bar_cutoff, _covers_equity_window, TIMEFRAME_SECONDS
+from .market_data import (
+    load_strategy_frame, _market_bar_cutoff, _covers_equity_window, _lock_for_shared_frame, TIMEFRAME_SECONDS,
+)
 
 _equity_cache = KlineCache(max_size=256)
 
@@ -79,9 +84,7 @@ def restore_raw_history(prices, actions, market):
     return result
 
 
-def _fetch_raw_frame(market, symbol, timeframe, start_date, end_date, **kwargs):
-    if market not in EQUITY_MARKETS:
-        return load_strategy_frame(market, symbol, timeframe, start_date, end_date, **kwargs)
+def _raw_interval(market, symbol, timeframe):
     # Weekly/monthly bars can contain an action mid-bar, which cannot be safely
     # applied at their opening price. Refuse rather than invent a fill sequence.
     intervals = {"1m": "1m", "5m": "5m", "15m": "15m", "30m": "30m", "1h": "60m", "1d": "1d"}
@@ -89,6 +92,13 @@ def _fetch_raw_frame(market, symbol, timeframe, start_date, end_date, **kwargs):
         raise ValueError(f"strategyV2.equityFrequencyUnsupported:{timeframe}")
     if market in {"CNStock", "AStock"} and str(symbol).startswith(("1", "5")):
         raise ValueError(f"strategyV2.equityInstrumentUnsupported:{symbol}")
+    return intervals[timeframe]
+
+
+def _fetch_raw_frame(market, symbol, timeframe, start_date, end_date, **kwargs):
+    if market not in EQUITY_MARKETS:
+        return load_strategy_frame(market, symbol, timeframe, start_date, end_date, **kwargs)
+    interval = _raw_interval(market, symbol, timeframe)
     import yfinance as yf
 
     start = pd.Timestamp(start_date)
@@ -106,7 +116,7 @@ def _fetch_raw_frame(market, symbol, timeframe, start_date, end_date, **kwargs):
                                auto_adjust=False, back_adjust=False, actions=True, raise_errors=True, timeout=15)
         prices = daily if timeframe == "1d" else ticker.history(
             start=start.to_pydatetime(), end=min(end + pd.Timedelta(days=1), through).to_pydatetime(),
-            interval=intervals[timeframe], auto_adjust=False, back_adjust=False,
+            interval=interval, auto_adjust=False, back_adjust=False,
             actions=True, prepost=False, raise_errors=True, timeout=15,
         )
     except Exception as exc:
@@ -194,15 +204,43 @@ def validate_frame(frame):
 
 
 def load_raw_frame(market, symbol, timeframe, start_date, end_date, *, refresh=False, **kwargs):
+    if market not in EQUITY_MARKETS:
+        return load_strategy_frame(market, symbol, timeframe, start_date, end_date, **kwargs)
+    _raw_interval(market, symbol, timeframe)
     start = utc_label(start_date)
     end = min(utc_label(end_date), _market_bar_cutoff(market, timeframe))
-    cache_key = f"raw-equity-v1:{market}:{symbol}:{timeframe}:{start}:{end}:{pd.Timestamp.now(tz='UTC').date()}"
-    memory = None if refresh else _equity_cache.get(cache_key)
-    if memory is not None:
-        return memory
-    result = validate_frame(_fetch_raw_frame(market, symbol, timeframe, start_date, end_date, **kwargs))
-    _equity_cache.put(cache_key, result, timeframe)
-    return result
+    adapter = market_data.resolve(market, "", "", lambda route: None)
+    raw_loader = getattr(adapter, "get_raw_equity_history", None)
+    source = market_data.prefix(market) if callable(raw_loader) else "yfinance"
+    today = pd.Timestamp.now(tz="UTC").date()
+    cache_key = f"raw-equity-v2:{source}:{market}:{symbol}:{timeframe}:{start}:{end}:{today}"
+    with _lock_for_shared_frame(cache_key):
+        if not refresh:
+            memory = _equity_cache.get(cache_key)
+            if memory is not None:
+                CACHE_READS.labels("raw_equity", "hit").inc()
+                return memory
+        fill = nullcontext() if refresh else shared_fill(
+            getattr(_equity_cache, "redis_client", None), cache_key,
+            lambda: _equity_cache.get(cache_key), timeout=15, path="raw_equity",
+        )
+        with fill as ready:
+            if ready is not None:
+                return ready
+            CACHE_READS.labels("raw_equity", "miss").inc()
+            with FETCH_SECONDS.labels("raw_equity").time():
+                if callable(raw_loader):
+                    raw = raw_loader(symbol, timeframe, start, end)
+                    if not isinstance(raw, pd.DataFrame) or not {"split_ratio", "cash_dividend"}.issubset(raw):
+                        raise ValueError("strategyV2.equityActionsUnavailable")
+                    result = validate_frame(raw)
+                    if (result.index.min() < start or result.index.max() > end
+                            or not _covers_equity_window(result, result.index.min(), end, TIMEFRAME_SECONDS[timeframe])):
+                        raise ValueError(f"strategyV2.equityRawDataUnavailable:{symbol}")
+                else:
+                    result = validate_frame(_fetch_raw_frame(market, symbol, timeframe, start_date, end_date, **kwargs))
+            _equity_cache.put(cache_key, result, timeframe)
+            return result
 
 
 def load_backtest_frame(market, symbol, timeframe, start_date, end_date, **kwargs):

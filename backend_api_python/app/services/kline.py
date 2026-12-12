@@ -71,9 +71,9 @@ class KlineService:
             )
             cache_key = prefix + cache_key
             latest_key = prefix + latest_key
+            ttl = self.cache_ttl.get(timeframe, 10)
             cached = self.cache.get(cache_key)
             if cached:
-                ttl = self.cache_ttl.get(timeframe, 300)
                 self.cache.set(latest_key, cached[-120:], ttl)
                 return cached
         
@@ -148,7 +148,6 @@ class KlineService:
             )
         
         if klines and not before_time:
-            ttl = self.cache_ttl.get(timeframe, 300)
             self.cache.set(cache_key, klines, ttl)
             self.cache.set(latest_key, klines[-120:], ttl)
         
@@ -241,8 +240,8 @@ class KlineService:
                     'low': ticker.get('low', 0),
                     'open': ticker.get('open', 0),
                     'previousClose': ticker.get('previousClose', 0),
-                    'source': ticker.get('source') or 'ticker',
-                    'timestamp': ticker.get('timestamp'),
+                    'source': ticker.get('quote_source') or ticker.get('source') or 'ticker',
+                    'timestamp': ticker.get('quote_time') if ticker.get('quote_time') is not None else ticker.get('timestamp'),
                     'received_at_ms': ticker.get('received_at_ms') or int(time.time() * 1000),
                     'stale': bool(ticker.get('stale')),
                 }

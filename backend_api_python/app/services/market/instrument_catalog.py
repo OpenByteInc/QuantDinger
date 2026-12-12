@@ -9,7 +9,7 @@ def list_instrument_catalog(market, keyword="", page=1, page_size=30):
     page, page_size = max(1, int(page)), min(100, max(1, int(page_size)))
     keyword = normalize_catalog_keyword(market, keyword)
     name_clause, name_params = search_condition(
-        'qd_market_symbols.market', 'qd_market_symbols.symbol',
+        market, 'qd_market_symbols.symbol',
         ['qd_market_symbols.name', "product_meta->>'root'"], keyword,
     )
     clause = f"market = ? AND {name_clause}"

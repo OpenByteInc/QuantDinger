@@ -9,6 +9,7 @@ from types import SimpleNamespace
 import pandas as pd
 import pytest
 
+from app.data.market_symbols_seed import search_symbols
 from app.services import fundamental_sync as sync
 from app.services.fundamental_coverage import coverage_for
 from app.services.fundamental_data import FundamentalDataService
@@ -36,6 +37,62 @@ def write_snapshot(market, symbol, available=None, net_income=10, source='integr
     FundamentalDataService.upsert(dict(market=market, symbol=symbol, period_end=date.today()-timedelta(days=60),
         available_at=available or date.today()-timedelta(days=10), source=source,
         market_cap=1000, shares_outstanding=10, net_income=net_income))
+
+
+def test_us_market_catalogue_excludes_unverified_and_foreign_issues_before_queueing(pool):
+    uid, _, symbols = pool
+    foreign = (
+        '000040.KS 000070.KS 000087.KS 000320.KS 000325.KS 000390.KS 000660.KS 000725.KS '
+        '002210.KS 002450.KS 002720.KS 002870.KS 0029.KL 004060.KS 00406A.TW 0044K0.KQ '
+        '0071M0.KQ 0096B0.KQ 0105P0.KQ 010780.KS 0127T0.KS 0127V0.KS 0174R0.KS 0197X0.KS'
+    ).split()
+    listed, unverified = symbols
+    share_class = listed + '.B'
+    legacy = unverified + '.V'
+    issues = [listed, share_class, unverified, legacy, *foreign]
+    inserted = sync.query("""INSERT INTO qd_market_symbols
+            (market,symbol,name,exchange,market_type,asset_class,is_active)
+        SELECT 'USStock',ticker,ticker,venue,'spot','equity',1
+        FROM unnest(%s::text[], %s::text[]) AS sample(ticker,venue)
+        ON CONFLICT DO NOTHING RETURNING id,asset_id""",
+        (issues, ['NASDAQ', 'NYSE'] + [''] * (len(issues) - 2)), True)
+    job = None
+    try:
+        job = sync.start_job(uid, market='USStock', incremental=False)
+        items = sync.query('SELECT symbol FROM qd_fundamental_sync_items WHERE job_id=%s',
+                           (job['job_id'],), True)
+        assert {row['symbol'] for row in items}.intersection(issues) == {listed, share_class}
+        assert sync.eligible_sync_item('USStock', share_class, 'USStock')
+        assert search_symbols('USStock', share_class)[0]['symbol'] == share_class
+        assert search_symbols('USStock', legacy) == []
+        assert not sync.eligible_sync_item('USStock', legacy, 'USStock')
+    finally:
+        if job and job['started']:
+            sync.query('DELETE FROM qd_fundamental_sync_jobs WHERE id=%s', (job['job_id'],))
+        sync.query('DELETE FROM qd_market_symbols WHERE id=ANY(%s)', ([r['id'] for r in inserted],))
+        sync.query("""DELETE FROM qd_market_assets a WHERE id=ANY(%s)
+            AND NOT EXISTS (SELECT 1 FROM qd_market_symbols s WHERE s.asset_id=a.id)""",
+            ([r['asset_id'] for r in inserted],))
+
+
+@pytest.mark.parametrize('foreign_symbol', ['000040.KS', 'GTC.L', 'HKBN.F', 'GVR.V'])
+def test_legacy_market_job_does_not_query_or_retry_foreign_listings(pool, monkeypatch, foreign_symbol):
+    uid, _, symbols = pool
+    members = [dict(market='USStock', symbol=foreign_symbol)]
+    monkeypatch.setattr(sync, 'scope_members', lambda *a, **kw: members)
+    monkeypatch.setattr(sync, 'get_fundamental_data_service', lambda: pytest.fail('unexpected provider request'))
+    job = sync.start_job(uid, market='USStock', incremental=False)
+    try:
+        assert sync.run_one()
+        members[0] = dict(market='USStock', symbol=symbols[0])
+        status = sync.market_status(uid, 'USStock')['job']
+        assert status['retryable_failed'] == 0
+        assert status['items'][0]['attempts'] == 1
+        assert status['items'][0]['out_of_scope']
+        with pytest.raises(ValueError, match='invalidRetry'):
+            sync.start_job(uid, market='USStock', retry_job=job['job_id'])
+    finally:
+        sync.query('DELETE FROM qd_fundamental_sync_jobs WHERE id=%s', (job['job_id'],))
 
 
 def test_batch_job_persists_then_supplies_live_panel(pool, monkeypatch):

@@ -5,6 +5,7 @@ from flask import jsonify, request
 from app.openapi.blueprint import HumanBlueprint as Blueprint
 import traceback
 
+from app.config import CacheConfig
 from app.services.kline import KlineService
 from app.services.indicator_market_data import (
     IndicatorMarketDataService,
@@ -25,22 +26,7 @@ indicator_market_data_service = IndicatorMarketDataService(kline_service)
 
 
 def _latest_kline_ttl(timeframe: str) -> int:
-    tf = (timeframe or '').strip()
-    return {
-        '1m': 3,
-        '3m': 4,
-        '5m': 5,
-        '15m': 8,
-        '30m': 10,
-        '1H': 10,
-        '4H': 15,
-        '1D': 30,
-        '1W': 60,
-        '1h': 10,
-        '4h': 15,
-        '1d': 30,
-        '1w': 60,
-    }.get(tf, 10)
+    return CacheConfig.KLINE_CACHE_TTL.get((timeframe or "").strip(), 10)
 
 
 def _guard_policy(timeframe: str, limit: int, before_time):
@@ -121,17 +107,23 @@ def get_kline():
         logger.info(f"Requesting K-lines: {market}:{symbol}, timeframe={timeframe}, limit={limit}")
         
         policy = _guard_policy(timeframe, limit, before_time)
+        prefix = market_data.prefix(market, exchange_id, market_type)
+        # Keep history, small refreshes and adapters exact. Crypto uses a 300-row single-page cap.
+        tail_limit = {"Crypto": 300, "USStock": 500}.get(market, 0)
+        share_tail = not before_time and not prefix and 100 <= limit <= tail_limit
+        window = tail_limit if share_tail else limit
+        cache_status = {}
         klines = guarded_cached(
             cache_key(
-                market_data.prefix(market, exchange_id, market_type) + "indicator_kline_history_v2",
-                market, symbol, timeframe, limit, before_time or "",
+                prefix + "indicator_kline_history_v3",
+                market, symbol, timeframe, window, before_time or "",
                 exchange_id or "", market_type or "", instrument_id,
             ),
             lambda: kline_service.get_kline(
                 market=market,
                 symbol=symbol,
                 timeframe=timeframe,
-                limit=limit,
+                limit=window,
                 before_time=before_time,
                 exchange_id=exchange_id,
                 market_type=market_type,
@@ -141,6 +133,8 @@ def get_kline():
             stale_ttl_sec=policy['stale_ttl_sec'],
             timeout_sec=policy['timeout_sec'],
             namespace="indicator_kline",
+            cache_if=bool,
+            cache_status=cache_status,
             max_concurrent=policy['max_concurrent'],
         )
         
@@ -159,6 +153,8 @@ def get_kline():
                 'hint': 'tiingo_subscription' if (market == 'Forex' and timeframe == '1m') else None
             })
         
+        if share_tail:
+            klines = klines[-limit:]
         return jsonify({
             'code': 1,
             'msg': 'success',
@@ -166,7 +162,9 @@ def get_kline():
             'meta': {
                 'market_context': context.as_dict(),
                 'bar_count': len(klines),
-                'server_feed': bool(market_data.prefix(market, exchange_id, market_type)),
+                'server_feed': bool(prefix),
+                'stale': cache_status.get("stale", False),
+                'cache': cache_status.get("cache", "miss"),
             },
         })
         

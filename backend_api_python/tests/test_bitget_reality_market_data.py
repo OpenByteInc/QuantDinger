@@ -42,7 +42,7 @@ def test_bitget_reality_public_candles_use_native_symbol_and_v3(monkeypatch, day
     end_time = 1789000100
     clock = SimpleNamespace(time=lambda: end_time + days_ago * 86400)
     monkeypatch.setattr(bitget_reality_market, "time", clock)
-    monkeypatch.setattr(bitget_reality_market.requests, "get", get)
+    monkeypatch.setattr(bitget_reality_market, "public_get", get)
     rows = bitget_reality_market.get_bitget_reality_klines(
         "RAAPL/USDT", "1m", 20, before_time=end_time, after_time=1788999900,
     )

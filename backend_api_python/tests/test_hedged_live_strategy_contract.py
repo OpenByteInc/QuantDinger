@@ -133,6 +133,21 @@ def test_live_lock_allows_opposite_leg_and_rejects_same_leg(monkeypatch):
     assert conflict["position_side"] == "long"
 
 
+@pytest.mark.parametrize("products", [[], [{"market": "Crypto", "exchange_id": "binance"}]])
+def test_unavailable_credential_cannot_inherit_product_or_strategy_venue(monkeypatch, products):
+    from app.services import exchange_execution
+
+    executor = TradingExecutor()
+    monkeypatch.setattr(executor, "_load_strategy", lambda _sid: {
+        "execution_mode": "live", "user_id": 7, "market_type": "spot",
+        "exchange_config": {"credential_id": 8, "exchange_id": "okx"},
+        "trading_config": {"instrument_products": products},
+    })
+    monkeypatch.setattr(exchange_execution, "_load_credential_config", lambda *_args, **_kwargs: {})
+    with pytest.raises(RuntimeError, match="strategyV2.credentialRequired"):
+        executor._preflight_live_strategy(20)
+
+
 def test_swap_preflight_fails_closed_when_position_mode_is_unknown(monkeypatch):
     from app.services.grid import exchange_requirements
     from app.services.live_trading import factory

@@ -399,7 +399,7 @@ def stream_watchlist_prices():
 
     def generate():
         try:
-            yield from stream_watchlist_quotes(rows, store, lifetime=25 if slot else 0)
+            yield from stream_watchlist_quotes(rows, store, lifetime=25 if slot else 0, registered=True)
         except Exception:
             logger.debug("Watchlist stream disconnected", exc_info=True)
         finally:
@@ -441,7 +441,14 @@ def get_watchlist_prices():
             max_concurrent=8,
             cache_if=lambda rows: not rows or all(float(row.get('price') or 0) > 0 for row in rows),
         )
-        return jsonify({'code': 1, 'msg': 'success', 'data': results})
+        from app.services.market.quote_stream import update_snapshot_age
+        import time
+        now = time.time() * 1000
+        snapshots = [dict(quote) for quote in results]
+        for quote in snapshots:
+            if "received_at_ms" in quote:
+                update_snapshot_age(quote, now)
+        return jsonify({'code': 1, 'msg': 'success', 'data': snapshots})
     except RequestGuardError as e:
         return jsonify({'code': 0, 'msg': str(e), 'data': []}), e.status_code
     except Exception as e:

@@ -7,6 +7,9 @@ import math
 import os
 import threading
 import time
+import uuid
+from collections import deque
+from dataclasses import dataclass
 
 from app.utils.request_priority import Priority, current_priority
 
@@ -23,7 +26,105 @@ _SLOT_HOLDS_MS = {
 class ExchangeRateLimitError(RuntimeError):
     def __init__(self, retry_after: float, reason: str = "cooldown", *, exchange="exchange"):
         self.retry_after = max(0.0, retry_after)
+        self.reason = reason
+        self.origin = "local" if reason.startswith(("local ", "shared coordinator")) else "exchange"
         super().__init__(f"{exchange} rate limit: {reason}; retry after {math.ceil(self.retry_after)}s")
+
+
+@dataclass(frozen=True)
+class RequestQuota:
+    key: str
+    limit: int
+    window: float = 1.0
+    cost: int = 1
+    reserve: int = 0
+
+    def __post_init__(self):
+        if self.limit < 1 or not math.isfinite(self.window) or self.window <= 0 or not 0 < self.cost <= self.limit:
+            raise ValueError("Invalid REST quota")
+        if not 0 <= self.reserve < self.limit:
+            raise ValueError("Invalid REST reserve")
+
+    def limit_for(self, priority):
+        if priority == Priority.CRITICAL:
+            return self.limit
+        return max(self.cost, self.limit - self.reserve)
+
+
+# Admission across overlapping endpoint/IP quotas is all-or-nothing. Redis time
+# and rolling windows prevent clock skew and bursts at fixed-window boundaries.
+_RESERVE_QUOTAS = """
+local ban = redis.call('PTTL', KEYS[1])
+if ban > 0 then return {ban, 1, 0} end
+if ARGV[1] ~= 'write' then
+  local pressure = redis.call('PTTL', KEYS[2])
+  if pressure > 0 then return {pressure, 1, 0} end
+end
+local clock = redis.call('TIME')
+local now = tonumber(clock[1]) * 1000 + math.floor(tonumber(clock[2]) / 1000)
+local wait, blocked = 0, 0
+local counts = {}
+for i = 3, #KEYS, 3 do
+  local n = (i - 3) / 3
+  local limit, window, cost = tonumber(ARGV[5+n*3]), tonumber(ARGV[6+n*3]), tonumber(ARGV[7+n*3])
+  local expired = redis.call('ZRANGEBYSCORE', KEYS[i], '-inf', now-window)
+  local cached = redis.call('GET', KEYS[i+1])
+  local used = tonumber(cached or '0')
+  if not cached then
+    for _, member in ipairs(redis.call('ZRANGE', KEYS[i], 0, -1)) do
+      used = used + tonumber(string.match(member, ':(%d+)$'))
+    end
+  end
+  for _, member in ipairs(expired) do used = used - tonumber(string.match(member, ':(%d+)$')) end
+  redis.call('ZREMRANGEBYSCORE', KEYS[i], '-inf', now-window)
+  used = math.max(0, used)
+  counts[n+1] = used
+  if redis.call('EXISTS', KEYS[i+1]) == 1 then redis.call('SET', KEYS[i+1], used, 'KEEPTTL') end
+  local delay = 0
+  if used + cost > limit then
+    delay = math.max(1, redis.call('PTTL', KEYS[i+1]))
+    -- Each event frees at least one unit, so only inspect the required prefix.
+    local rows = redis.call('ZRANGE', KEYS[i], 0, used+cost-limit-1, 'WITHSCORES')
+    local freed = 0
+    for j = 1, #rows, 2 do
+      freed = freed + tonumber(string.match(rows[j], ':(%d+)$'))
+      if used-freed+cost <= limit then
+        delay = math.max(1, tonumber(rows[j+1])+window-now)
+        break
+      end
+    end
+  elseif used > 0 and limit-used <= cost*2 then
+    local rows = redis.call('ZRANGE', KEYS[i], 0, 0, 'WITHSCORES')
+    local hold = tonumber(ARGV[limit-used < cost*2 and 2 or 3])
+    if #rows > 0 then delay = math.max(0, tonumber(rows[2])+math.min(window,hold)-now) end
+  end
+  local remaining = redis.call('GET', KEYS[i+2])
+  if remaining and tonumber(remaining) < cost then
+    delay = math.max(delay, redis.call('PTTL', KEYS[i+2]))
+  end
+  if delay > wait then wait, blocked = delay, n+1 end
+end
+if wait > 0 then return {wait, 0, blocked} end
+for i = 3, #KEYS, 3 do
+  local n = (i - 3) / 3
+  local window, cost = tonumber(ARGV[6+n*3]), tonumber(ARGV[7+n*3])
+  redis.call('ZADD', KEYS[i], now, ARGV[4] .. ':' .. cost)
+  redis.call('PEXPIRE', KEYS[i], window+1000)
+  redis.call('SET', KEYS[i+1], counts[n+1]+cost, 'PX', window+1000)
+  if redis.call('EXISTS', KEYS[i+2]) == 1 then redis.call('DECRBY', KEYS[i+2], cost) end
+end
+return {0, 0, 0}
+"""
+_QUOTA_FEEDBACK = """
+local available = tonumber(ARGV[1])
+local previous = redis.call('GET', KEYS[1])
+if not previous or ARGV[3] == 'reset' then
+  redis.call('SET', KEYS[1], available, 'PX', ARGV[2])
+elseif available < tonumber(previous) then
+  redis.call('SET', KEYS[1], available, 'KEEPTTL')
+end
+return 1
+"""
 
 
 _RESERVE = """
@@ -66,6 +167,9 @@ class SharedRequestBudget:
         self._lock = threading.Lock()
         self._deadlines = {}
         self._windows = {}
+        self._rolling = {}
+        self._feedback = {}
+        self._next_prune = 0.0
         self._redis = None
         self._redis_url = None
         self._unavailable_until = 0.0
@@ -183,6 +287,127 @@ class SharedRequestBudget:
     def _window(self, scope, lane, now):
         start, count = self._windows.get((scope, lane), (now, 0))
         return (now, 0) if now >= start + 1 else (start, count)
+
+    def admit_quotas(self, scope, lane, quotas, *, cooldown_scopes=()):
+        priority = Priority.CRITICAL if lane == "write" else current_priority()
+        started = time.monotonic()
+        deadline = started + (6.0 if priority == Priority.LIVE_DATA else 2.0)
+        while True:
+            for endpoint in cooldown_scopes:
+                if endpoint:
+                    delay, _ = self._reserve(endpoint, "write", 1)
+                    if delay:
+                        raise self._limit(delay, "active endpoint cooldown")
+            delay, cooldown, binding = self._reserve_quotas(scope, lane, quotas, priority=priority)
+            waited = round((time.monotonic() - started) * 1000)
+            if delay <= 0:
+                if waited >= 100:
+                    logger.info("Local REST admitted: venue=%s lane=%s priority=%s waited_ms=%s",
+                                self.exchange, lane, priority.name, waited)
+                return
+            if cooldown:
+                raise self._limit(delay, "active venue cooldown")
+            if time.monotonic() + delay > deadline:
+                quota = quotas[binding - 1]
+                logger.warning(
+                    "Local REST queue full: venue=%s lane=%s priority=%s quota=%s limit=%s window_sec=%s waited_ms=%s",
+                    self.exchange, lane, priority.name, quota.key, quota.limit_for(priority), quota.window, waited,
+                )
+                raise self._limit(delay, "local IP budget" if lane == "write" else "local read budget")
+            time.sleep(max(0.001, delay))
+
+    def _quota_key(self, scope, quota, suffix):
+        return self._key(scope, f"quota:v2:{quota.key}:{suffix}")
+
+    def _reserve_quotas(self, scope, lane, quotas, *, priority=Priority.CRITICAL):
+        now = time.monotonic()
+        with self._lock:
+            delay = self._deadlines.get((scope, "ban"), 0) - now
+            if lane != "write":
+                delay = max(delay, self._deadlines.get((scope, "pressure"), 0) - now)
+            if delay > 0:
+                return delay, True, 0
+        last, second = _SLOT_HOLDS_MS[priority]
+        keys = [self._key(scope, kind) for kind in ("ban", "pressure")]
+        args = [lane, last, second, uuid.uuid4().hex]
+        for quota in quotas:
+            keys.extend(self._quota_key(scope, quota, kind) for kind in ("events", "used", "feedback"))
+            args.extend((quota.limit_for(priority), math.ceil(quota.window * 1000), quota.cost))
+        result = self._eval(_RESERVE_QUOTAS, keys, args)
+        if result is not None:
+            return max(0, int(result[0])) / 1000.0, bool(result[1]), int(result[2])
+        return self._reserve_local_quotas(scope, quotas, priority)
+
+    def _rolling_state(self, scope, quota, now):
+        key = (scope, quota.key)
+        _, events, used = self._rolling.get(key, (0, deque(), 0))
+        while events and events[0][0] <= now - quota.window:
+            used -= events.popleft()[1]
+        self._rolling[key] = (now + quota.window, events, used)
+        return key, events, used
+
+    @staticmethod
+    def _rolling_delay(quota, events, used, priority, now):
+        limit = quota.limit_for(priority)
+        if used + quota.cost > limit:
+            freed = 0
+            for stamp, cost in events:
+                freed += cost
+                if used - freed + quota.cost <= limit:
+                    return stamp + quota.window - now
+        if events and limit - used <= quota.cost * 2:
+            last, second = _SLOT_HOLDS_MS[priority]
+            hold = last if limit - used < quota.cost * 2 else second
+            return max(0, events[0][0] + min(quota.window, hold / 1000) - now)
+        return 0.0
+
+    def _consume_local_quota(self, quota, state, now):
+        key, events, used = state
+        events.append((now, quota.cost))
+        self._rolling[key] = (now + quota.window, events, used + quota.cost)
+        until, available = self._feedback.get(key, (0, 0))
+        if until > now:
+            self._feedback[key] = (until, available - quota.cost)
+
+    def _reserve_local_quotas(self, scope, quotas, priority):
+        with self._lock:
+            now = time.monotonic()
+            if now >= self._next_prune:
+                self._rolling = {key: state for key, state in self._rolling.items() if state[0] > now}
+                self._feedback = {key: state for key, state in self._feedback.items() if state[0] > now}
+                self._next_prune = now + 60
+            wait, binding = 0.0, 0
+            states = [self._rolling_state(scope, quota, now) for quota in quotas]
+            for index, (quota, (key, events, used)) in enumerate(zip(quotas, states), 1):
+                delay = self._rolling_delay(quota, events, used, priority, now)
+                until, available = self._feedback.get(key, (0, 0))
+                if until > now and available < quota.cost:
+                    delay = max(delay, until - now)
+                if delay > wait:
+                    wait, binding = delay, index
+            if wait > 0:
+                return wait, False, binding
+            for quota, state in zip(quotas, states):
+                self._consume_local_quota(quota, state, now)
+            return 0.0, False, 0
+
+    def observe_remaining(self, scope, quota, remaining, *, reset_after=None):
+        """Conservative feedback: late responses cannot replenish a live window."""
+        remaining = max(0, min(quota.limit, int(remaining)))
+        # A confirmed reset replaces the estimate only for an exhausted quota.
+        reset = remaining == 0 and reset_after is not None and reset_after > 0
+        ttl = reset_after if reset else quota.window
+        result = self._eval(_QUOTA_FEEDBACK, [self._quota_key(scope, quota, "feedback")],
+                            [remaining, math.ceil(ttl * 1000), "reset" if reset else "estimate"])
+        if result is None:
+            with self._lock:
+                now = time.monotonic()
+                key = (scope, quota.key)
+                until, previous = self._feedback.get(key, (0, 0))
+                if until > now and not reset:
+                    self._feedback[key] = (until, min(previous, remaining))
+                else:
+                    self._feedback[key] = (now + ttl, remaining)
 
     def _extend(self, scope, kind, seconds):
         seconds = max(0.001, seconds)

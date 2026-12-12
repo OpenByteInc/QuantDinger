@@ -86,6 +86,7 @@ from app.services.quick_trade.spot_positions import (
 )
 from app.utils.request_guard import RequestGuardError
 from app.services.market_data_service import market_data
+from app.observability.trading import order_path, timed_submission
 from app.services.trade_service import trade_service
 from app.services.account_service import account_service
 from app.services.account_changes import publish_account_change
@@ -241,6 +242,7 @@ def _record_quick_trade(
 @trading_required
 @quick_trade_blp.arguments(QuickTradeOrderRequestSchema, location="json")
 @manual_order_idempotency
+@order_path("quick_order")
 @serialized_quick_trade_order
 @trade_service.command(manual_crypto=True)
 def place_order(body):
@@ -507,7 +509,7 @@ def place_order(body):
             )
         else:
             # Limit orders: use direct client call (execution.py doesn't handle limit orders)
-            result = client.place_limit_order(
+            result = timed_submission(client.place_limit_order)(
                 symbol=symbol,
                 side=side.upper() if "binance" in exchange_id else side,
                 **limit_order_kwargs(client, symbol, base_qty, price, side, market_type, client_order_id),
@@ -1176,6 +1178,7 @@ def _quick_trade_net_base_qty(
 @login_required
 @trading_required
 @quick_trade_blp.arguments(QuickTradeCloseRequestSchema, location="json")
+@order_path("quick_close")
 @serialized_quick_trade_close
 @trade_service.command(manual_crypto=True)
 def close_position(body):

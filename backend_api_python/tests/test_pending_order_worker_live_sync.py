@@ -18,6 +18,14 @@ from app.services.pending_orders.sent_order_recovery import (
 )
 
 
+@pytest.mark.parametrize("payload", ['{"strategy_id":9}', {"strategy_id": 9}, "[]", "null", "bad"])
+def test_reconciliation_payload_handles_decoded_and_invalid_data(payload):
+    from app.utils.json_helpers import json_object
+
+    expected = {"strategy_id": 9} if isinstance(payload, dict) or "strategy_id" in payload else {}
+    assert json_object(payload) == expected
+
+
 def test_live_order_adapter_call_uses_only_supported_constructor_keywords():
     """Keep the worker and adapter constructor contract in sync."""
     source = textwrap.dedent(inspect.getsource(worker_module.PendingOrderWorker._execute_live_order))

@@ -2,10 +2,14 @@
 
 ## Request priority under contention
 
-Binance, OKX, Bybit, Bitget, Gate and HTX share one admission policy. Each venue
-keeps its own counters for each environment and read lane. Order preparation,
-position and risk checks, protection, and fill processing can use any remaining
-slot. Live strategy candles and ordinary reads share the same ceilings.
+Binance, OKX, Bybit, Bitget, Gate and HTX share one admission engine. With
+`*_REST_READS_PER_SECOND=auto` (also the unset/blank default), quotas follow
+endpoint/account or shared IP/family scopes rather than one five-read lane.
+Order preparation, position and risk checks, protection, and fill processing
+can use any remaining slot. Live strategy candles and ordinary reads share the
+same ceilings. Native public data clients using automatic admission skip the
+additional 40 ms pacing interval. Legacy settings and custom OKX hosts outside
+the guard retain it.
 
 | Read priority | Penultimate slot available | Last slot available | Maximum local wait per read |
 | --- | --- | --- | --- |
@@ -13,18 +17,27 @@ slot. Live strategy candles and ordinary reads share the same ceilings.
 | Live strategy data | Immediately | 600 ms | 6 s |
 | Ordinary data and backtests | 350 ms | 800 ms | 2 s |
 
-Times are relative to the first accepted read in the one-second window. The
-first slot is always available, even at a limit of one. Unused capacity returns
-to ordinary reads within the same window. This is a reservation policy, not
-preemption of in-flight calls or a guarantee of execution latency. OKX account
-configuration requests consume both the account budget and a separate two-read
-limit. Balance and position reads consume only the account budget.
+Times are relative to the oldest active read in the rolling window. The first
+slot is always available in an empty window. For weighted requests the brief
+holds apply to the last two request costs within each priority's allowance.
+The scheduler cannot preempt in-flight calls or guarantee execution latency.
+OKX configuration,
+balance and positions have separate quotas for each credential. An explicit
+positive integer preserves the previous one-second lane policy for rollback.
 
-On a local timeout look for `Local REST queue full` and `local read budget`.
+For shared IP quotas, automatic mode also keeps capacity for critical requests
+throughout the rolling window. Bybit and Bitget reserve two requests each,
+usable by writes (including cancellations) and critical reads. Binance reserves
+up to 20 read-weight units (at most 10% of the configured ceiling, rounded down).
+A single large read can use the entire allowance if it would otherwise never fit.
+These are local scheduling choices. Exchange cooldowns and the total limits
+still apply, and one critical operation can consume capacity needed by another.
+
+On a local timeout look for `Local REST queue full` and `local read budget` or `local IP budget`.
 For an exchange response look for `Exchange REST cooldown` or `Binance REST cooldown`.
 The guard checks cooldowns again after waiting. No extra HTTP submissions are
 made by admission. Explicit authenticated manual commands keep their existing
-policy. Priority alone never grants that policy. Roll out to all processes using
+policy (including their local-admission bypass). Priority alone never grants that policy. Roll out to all processes using
 the same Redis namespace together.
 
 IBKR keeps a single socket owner and reserves two queue entries for non-quote
@@ -53,11 +66,11 @@ Deploy the same backend revision to trading and evaluator workers. Previously
 stopped strategies are not automatically reactivated: an operator must explicitly
 start those strategies again after deployment.
 
-Reviewed against official documentation on 2026-11-28. The implementation supplements existing transports; it never resends an HTTP request automatically.
+Reviewed against official documentation on 2026-12-12. The implementation supplements existing transports; it never resends an HTTP request automatically.
 
 | Venue | Official behavior used by the guard |
 | --- | --- |
-| [OKX](https://www.okx.com/docs-v5/en/#overview-rate-limits) | `50011` defers the affected endpoint; `50061` shares cooldown across new/amend order endpoints for the credential, excluding cancellation. Account configuration reads use a conservative two requests/second ceiling. |
+| [OKX](https://www.okx.com/docs-v5/en/#overview-rate-limits) | `50011` defers the affected endpoint; `50061` shares cooldown across new/amend order endpoints for the credential, excluding cancellation. Account configuration uses 5 requests/2 seconds per credential. |
 | [Bybit](https://bybit-exchange.github.io/docs/v5/rate-limit) | `10006` limits an account endpoint. HTTP 429 defers venue REST traffic. HTTP 403 containing `access too frequent` establishes at least ten minutes of IP cooldown. Other 403 responses are not classified as bans. Read remaining/reset headers. |
 | [Bitget](https://www.bitget.com/docs/classic/rest-api) | Recognize HTTP/body 429. Ordinary business errors and ambiguous order timeout code `40010` are not treated as quota exhaustion. |
 | [Gate](https://www.gate.com/docs/developers/apiv4/en/) | Recognize HTTP 429, `TOO_MANY_REQUESTS`, and `CONCURRENCY_LIMIT_EXCEEDED`. Read remaining/reset headers. |
@@ -67,29 +80,77 @@ Reviewed against official documentation on 2026-11-28. The implementation supple
 
 Upgrade all coordinating workers together: older plain-hash account identifiers do not share endpoint cooldowns with the new identifiers. IP cooldowns and shared read budgets keep their existing keys. No durable trading records or credentials are rewritten.
 
-Each venue has two shared read budgets for public market data and authenticated reads, defaulting to five requests/second **per lane across processes**. Configure `OKX_REST_READS_PER_SECOND`, `BYBIT_REST_READS_PER_SECOND`, `BITGET_REST_READS_PER_SECOND`, `GATE_REST_READS_PER_SECOND`, and `HTX_REST_READS_PER_SECOND`. Local waiting follows the priority table above. Writes do not consume the read budget. Endpoint cooldowns include the method and credential, so an unrelated query/account/cancel is not blocked. IP cooldowns include writes. Live and demo are separated.
+Automatic policy metadata lives in `app/utils/exchange_request_policy.py`; the shared
+engine handles rolling windows, request weights, priorities and feedback. Adding
+a venue does not require another scheduler. Current hot-path coverage:
 
-All processes sharing an outbound IP should use the same `EXCHANGE_REST_REDIS_URL` and `EXCHANGE_REST_NAMESPACE`. An empty URL defaults to jobs Redis when configured; standalone deployments without Redis only coordinate locally. A configured coordinator outage defers requests. These conservative request-count budgets do not fully model every UID, endpoint weight, VIP tier, multiple API keys belonging to one UID, WS quotas, or traffic outside QuantDinger.
+| Venue | Automatic admission |
+| --- | --- |
+| OKX | Candles/books 40/2s, history-candles/ticker/tickers/instruments 20/2s per endpoint/IP; balance and positions 10/2s each, configuration 5/2s per credential. |
+| Bybit | Aggregate 600/5s IP budget, including writes. Known order, fill, position, balance and transaction-log reads additionally use a conservative 10/1s endpoint/credential tier; fee-rate and unknown reads retain 5/1s. Remaining headers can reduce available capacity. Higher account tiers are not automatically inferred. |
+| Bitget | Aggregate 8000/60s IP budget, including writes. Known V2/V3 public market endpoints 20/1s each; V3 account settings 20/1s per credential. Other reads retain a per-endpoint fallback. |
+| Gate | Crypto public endpoints and supported spot/futures/delivery/options reads 200/10s per endpoint/IP or credential. Stock endpoints retain 5/1s; they do not inherit crypto limits. |
+| HTX | Legacy linear derivatives reads share 72/3s per credential/family; inverse/delivery use 36/3s. Derivatives public reads share a conservative 240/3s IP cap. Legacy spot reads share 10/1s per IP or credential; V5 private endpoints retain a separate fallback. |
+| Binance | Known spot/USD-M candles, quotes, account, position, order and fill reads consume documented weights against a shared rolling 1800/60s soft budget. Page size and all-symbol queries affect weight. Unmapped endpoints/API families retain the previous 5/1s lane fallback and server weight-pressure handling. |
+
+Additional references: [Bitget V3 market data](https://www.bitget.com/docs/catalog/market/market-data),
+[Bitget account settings](https://www.bitget.com/docs/catalog/account/account-settings),
+[Binance USD-M weights](https://developers.binance.com/en/docs/catalog/core-trading-derivatives-trading-usd-s-m-futures/api/rest-api/market-data),
+[Binance spot weights](https://developers.binance.com/en/docs/catalog/core-trading-spot-trading/api/rest-api/market).
+
+All overlapping quotas are reserved atomically in Redis, using Redis time. Local
+fallback uses the same rolling-window rules. Rejected admissions consume no
+capacity in another quota. Positive remaining-quota headers reduce subsequent
+admissions; late responses cannot replenish an active feedback window. Unknown
+reset times use the configured window conservatively. An explicit cooldown on
+an exhausted endpoint replaces its estimated remaining-quota deadline. It does
+not clear the rolling count or shorten an existing exchange ban. A successful response is
+not failed because feedback publication failed. This does not implement blind
+upward probing of exchange limits. Public endpoints share quota and cooldown
+across credentials even when a client includes authentication headers. Demo headers
+on the same host do not multiply the shared IP allowance; private account quotas
+still distinguish the trading environment.
+
+Local waiting follows the priority table above. Writes do not consume read quotas,
+but Bybit/Bitget writes consume their shared IP totals. Ordinary endpoint cooldowns
+leave unrelated accounts, endpoints and cancellation paths available. Actual IP
+cooldowns include writes. Existing explicit manual-command bypass remains unchanged.
+
+All processes sharing an outbound IP should use the same `EXCHANGE_REST_REDIS_URL` and `EXCHANGE_REST_NAMESPACE`. An empty URL defaults to jobs Redis when configured; standalone deployments without Redis only coordinate locally. A configured coordinator outage defers requests. Credential hashes are not exchange UIDs: multiple keys for the same UID, VIP tiers, WebSocket traffic, explicit manual bypasses and traffic outside QuantDinger are not fully accounted for. Unknown non-Binance endpoints retain a conservative 5/1s endpoint fallback unless a documented shared family rule applies. This is not complete coverage of every exchange API.
 
 Coverage includes native public candles/quotes, BaseRestClient account/trading REST, public order books and contract metadata, derivative-report enrichment, Gate native candles and Bitget Reality candles. Non-crypto broker hosts are unaffected. Rate-limited K-line requests are not immediately retried or marked as invalid symbols. When a fill is known but its fee query is limited, return the known fill with missing fee evidence for subsequent reconciliation. Successful orders remain successful even if publishing quota feedback fails; mixed batch responses retain their per-order results.
 
-Deploy the backend and restart API/market-data/trading workers to apply the code and environment settings. No database migration is needed. Already active exchange bans must expire; this does not bypass restrictions or guarantee uninterrupted execution during a ban.
+Deploy all backend/API/market-data/trading/evaluator workers together. Set
+`BINANCE_REST_READS_PER_SECOND`, `OKX_REST_READS_PER_SECOND`,
+`BYBIT_REST_READS_PER_SECOND`, `BITGET_REST_READS_PER_SECOND`,
+`GATE_REST_READS_PER_SECOND`, and `HTX_REST_READS_PER_SECOND` to `auto` and recreate
+containers to reload their environment. Existing explicit `5` values deliberately
+retain the old behavior. Do not mix auto and legacy workers sharing one outbound
+IP: their admission counters differ. Set all six back to the previous positive
+integers to roll back together. Cooldown keys stay compatible; no Redis flush or
+database migration is needed. Existing exchange bans must expire.
 
 ## 中文说明
 
-币安、OKX、Bybit、Bitget、Gate、HTX 分别按环境和读取类型计数。按默认每组每秒 5 次计算，普通行情可以立即使用前 3 次，剩余两次在窗口开始后 350 和 800 毫秒开放。策略运行所需行情可以立即使用前 4 次，600 毫秒后可使用最后一次。交易准备、仓位核验、风控、保护单和成交记账可以立即使用任意剩余额度。每个窗口的首次请求始终可用。总额度用尽仍须等待，已发出的请求不会被抢占。
+默认 `auto` 模式按接口、凭据、IP 或产品族计数，不再让全部接口和账户共用每秒 5 次。OKX 最新 K 线和盘口各 40 次/2秒，历史 K 线和 ticker 各 20 次/2秒；余额和持仓各 10 次/2秒，账户配置 5 次/2秒。Bybit、Bitget 同时检查 IP 总额度；Gate 股票接口保留自身 5 次/秒规则；HTX 保留产品族共享额度。币安已映射的常用读取按请求权重计数，K 线页大小、单标的和全市场查询区别计算。完整范围和未覆盖部分见上表。
 
-普通请求和关键请求每次最多等待本地额度 2 秒，策略运行所需行情最多等待 6 秒。OKX 账户配置查询同时受账户总额度和每秒 2 次的独立限制，查余额和持仓只占账户总额度。日志中的 `Local REST queue full` 表示平台本地额度耗尽，`Exchange REST cooldown` 或 `Binance REST cooldown` 表示收到交易所限流响应。排队结束会重新检查冷却状态。手动交易原有规则保持不变。
+自动模式下，已接入调度器的原生行情请求不再额外等待 40 毫秒。旧模式和未被调度器识别的自定义 OKX 主机保留原间隔。各优先级可用额度中的最后两次请求仍短暂优先留给策略和交易。普通请求在 350/800 毫秒后可以使用，策略行情最后一次等待 600 毫秒。交易准备、风控和成交记账可立即使用剩余额度。
+
+为避免持续的行情读取占满共享 IP 额度，自动模式给高优先级请求留出余量。Bybit、Bitget 各保留 2 次，写入和撤单也可以使用。币安最多保留 20 个读取权重单位，且不超过配置上限的 10%（向下取整）。若保留后单次大请求永远无法执行，则允许它在额度充足时使用这部分余量。这是平台内部调度策略，所有关键请求仍受总额度和交易所冷却约束。
+
+Redis 使用滚动窗口，多进程共同计数并原子检查全部相关额度。乱序响应不能增加当前窗口的剩余额度。收到明确的接口冷却期限后，按该期限替换剩余额度耗尽时的本地估算，同时保留滚动计数和已有的更长封禁。
+
+普通请求和关键请求每次最多等待本地额度 2 秒，策略行情最多等待 6 秒。日志 `Local REST queue full` 表示本地额度耗尽，并包含额度键、窗口、优先级和等待毫秒；`Local REST admitted` 记录超过 100 毫秒的成功等待。`Exchange REST cooldown` 或 `Binance REST cooldown` 表示收到交易所限流响应。等待后重新检查冷却。异常增加 `origin` 区分本地和上游，现有 API 错误契约不变。手动交易原有直达交易所规则保持不变。
 
 IBKR 继续使用单线程处理同一连接，保留两个队列位置给普通报价以外的操作。方德继续按应用和网关在进程内保持 1.05 秒间隔。为防止普通请求长期等待，IBKR 报价等待 2 秒、方德普通读取等待 4 个间隔后，新来的交易请求不再插到它们前面。
 
-已按上表官方文档接入 OKX、Bybit、Bitget、Gate、HTX。各交易所独立计算；公共行情与账户读取分别共享预算，默认每组每秒 5 次，支持上述环境变量调整。它是保守的请求次数控制，不是交易所全部权重、UID、VIP 或 WebSocket 限额的完整模型。
+新增交易所只需补充额度范围、窗口、权重及响应字段，复用同一调度器。没有确认额度的接口保留保守兜底，不通过持续撞限流来探测上限。Bybit 常用私有交易读取采用 10 次/秒，费率和未知接口保留 5 次/秒，并未自动识别更高 VIP 档位。凭据哈希不能合并同一 UID 下的多个 API Key，也未完整计入 WebSocket、手动直达请求及平台外流量；上游限流退避仍然必要。同一主机的模拟盘请求头不会额外获得一份 IP 额度，私有账户额度仍区分交易环境。
 
 限流后遵循 `Retry-After`、剩余额度和恢复时间；没有有效恢复时间时使用表述的短暂冷却。普通接口限流按账户、方法和接口隔离，避免影响其他账户或无关撤单接口。明确的 IP 限制会暂停该范围内的写请求；Bybit 的普通 403 不等于 IP 封禁。
 
 行情请求受限后不连续重试、不误报无效币种。已经确认的成交仍然保留；手续费暂时取不到时交给后续对账补齐，不当作已确认零手续费。成功下单不会因为记录限流反馈失败而变成失败，也没有新增下单自动重试。
 
-多进程、多部署若共用出口 IP，必须使用相同的 Redis 协调地址和命名空间；没有 Redis 配置时只能进程内协调。已配置的协调服务不可用时暂缓请求。部署后重启相关后端、行情和交易进程，无需数据库迁移；已有封禁仍需等待交易所解除。
+多进程、多部署共用出口 IP 时，必须共享 Redis 协调地址和命名空间；已配置的协调服务不可用时暂缓请求。上线需要把上述六个 `*_REST_READS_PER_SECOND` 都设为 `auto`，统一更新并重建 API、行情、交易和策略评估容器。旧配置明确写着 `5` 会保留旧行为；不要混用两种模式的进程。回退时所有进程统一改回原正整数。无需清空 Redis 或迁移数据库，已有封禁仍需等交易所解除。
 
 ## USD-M WebSocket routing
 

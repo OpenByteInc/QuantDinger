@@ -65,7 +65,7 @@ def test_batch_response_identity_missing_and_unrequested_symbols(monkeypatch):
         calls.append((url, kwargs))
         return Response()
 
-    monkeypatch.setattr(tencent.requests, "get", get)
+    monkeypatch.setattr(tencent, "public_get", get)
     monkeypatch.setattr(tencent, "assert_fd_available", lambda *_: None)
     monkeypatch.setattr(tencent, "get_tencent_limiter", lambda: SimpleNamespace(wait=lambda: waits.append(1)))
     result = tencent.fetch_quotes(["HK00700", "HK00005", "HK00001", "HK00003", "hk00700"])

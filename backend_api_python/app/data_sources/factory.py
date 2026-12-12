@@ -8,8 +8,10 @@ import time
 from typing import Dict, List, Any, Optional
 
 from app.data_sources.base import BaseDataSource, filter_closed_klines
+from app.observability.market import market_read
 from app.data_sources.errors import (
     MarketDataFailure,
+    MarketDataUnavailableError,
     UnsupportedMarketError,
     classify_market_data_failure,
 )
@@ -270,7 +272,10 @@ class DataSourceFactory:
             source = cls._resolve_source(m, exchange_id=exchange_id, market_type=market_type)
             from app.data_sources.crypto import CryptoDataSource
             candle_options = {"closed_only": True} if closed_only and isinstance(source, CryptoDataSource) else {}
-            klines = source.get_kline(symbol, timeframe, limit, before_time, after_time, **candle_options)
+            klines = market_read(
+                exchange_id or m, "kline",
+                lambda: source.get_kline(symbol, timeframe, limit, before_time, after_time, **candle_options),
+            )
 
             if closed_only:
                 if m in {"USStock", "HKStock"}:
@@ -379,7 +384,7 @@ class DataSourceFactory:
         try:
             assert_fd_available(f"market-data ticker {m}:{symbol}")
             source = cls._resolve_source(m, exchange_id=exchange_id, market_type=market_type)
-            return source.get_ticker(symbol)
+            return market_read(exchange_id or m, "ticker", lambda: source.get_ticker(symbol))
         except ResourceExhaustedError as e:
             cls._log_limited(
                 "error",
@@ -430,28 +435,45 @@ class DataSourceFactory:
             return {}
         m = cls.normalize_market(market or "")
         try:
-            source = cls._resolve_source(
-                m,
-                exchange_id=exchange_id,
-                market_type=market_type,
-            )
+            assert_fd_available(f"market-data batch {m}")
+            source = cls._resolve_source(m, exchange_id=exchange_id, market_type=market_type)
             batch_fetch = getattr(source, "get_tickers", None)
             if callable(batch_fetch):
-                return dict(batch_fetch(normalized_symbols) or {})
+                try:
+                    return market_read(
+                        exchange_id or m, "batch", lambda: dict(batch_fetch(normalized_symbols) or {}),
+                        expected=len(normalized_symbols),
+                    )
+                except NotImplementedError:
+                    pass
         except Exception as exc:
-            cls._log_limited(
-                "warning",
-                f"ticker-batch:{m}:{type(exc).__name__}:{str(exc)[:160]}",
-                "Batch ticker fetch failed for %s: %s",
-                m,
-                exc,
-            )
-        return {
-            symbol: cls.get_ticker(
-                m,
-                symbol,
-                exchange_id=exchange_id,
-                market_type=market_type,
-            )
-            for symbol in normalized_symbols
-        }
+            # A failed batch must not become one retry per symbol.
+            cls._report_batch_error(m, exc)
+            return {}
+
+        quotes = {}
+        for symbol in normalized_symbols:
+            try:
+                assert_fd_available(f"market-data ticker {m}:{symbol}")
+                quotes[symbol] = market_read(exchange_id or m, "ticker", lambda s=symbol: source.get_ticker(s))
+            except Exception as exc:
+                if cls._report_batch_error(m, exc):
+                    break
+                quotes[symbol] = {"last": 0, "symbol": symbol}
+        return quotes
+
+    @classmethod
+    def _report_batch_error(cls, market: str, exc: Exception) -> bool:
+        """Return whether the source is unavailable for the remaining symbols."""
+        failure = exc.failure if isinstance(exc, MarketDataUnavailableError) else classify_market_data_failure(exc)
+        exhausted = is_fd_exhaustion(exc)
+        if exhausted:
+            mark_fd_exhausted(exc)
+        cls._log_limited(
+            "warning", f"ticker-batch:{market}:{failure.code}:{type(exc).__name__}",
+            "Quote fetch failed for %s: %s (%s)", market, failure.code, type(exc).__name__,
+        )
+        return (
+            exhausted or isinstance(exc, (ResourceExhaustedError, TimeoutError, ConnectionError, NotImplementedError))
+            or failure.code in {"exchange_unavailable", "proxy_failure", "rate_limited", "region_restricted"}
+        )

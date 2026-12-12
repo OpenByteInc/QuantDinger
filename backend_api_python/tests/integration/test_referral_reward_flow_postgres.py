@@ -1,6 +1,8 @@
 import os
 import re
 import uuid
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
 
 import pytest
 
@@ -83,6 +85,15 @@ def isolated_postgres_schema():
                 )
                 """
             )
+            cursor.execute(f"""
+                CREATE TABLE "{schema}".qd_billing_plans (
+                  code VARCHAR(64) PRIMARY KEY, name TEXT, description TEXT, price_usd DECIMAL(12,2),
+                  duration_days INTEGER, product_type TEXT DEFAULT 'membership',
+                  credits_once INTEGER, credits_monthly INTEGER, strategy_limit INTEGER,
+                  referral_eligible BOOLEAN, is_lifetime BOOLEAN, is_active BOOLEAN,
+                  is_popular BOOLEAN, sort_order INTEGER, stripe_price_id TEXT, updated_at TIMESTAMP
+                )
+            """)
         yield lambda: _ConnectionAdapter(dsn, schema)
     finally:
         with admin.cursor() as cursor:
@@ -167,6 +178,27 @@ def test_referral_reward_withdrawal_lifecycle(isolated_postgres_schema, monkeypa
     assert admin_view["summary"]["rejected_requests"] == 1
     assert admin_view["summary"]["paid_amount"] == 4.0
     assert admin_view["summary"]["pending_amount"] == 0.0
+
+
+@pytest.mark.integration
+def test_concurrent_plan_deletions_keep_one_active_plan(isolated_postgres_schema, monkeypatch):
+    monkeypatch.setattr(billing_service_module, "get_db_connection", isolated_postgres_schema)
+    service = BillingService()
+    codes = ("starter", "pro")
+    assert service.save_membership_plans([
+        {"code": code, "price_usd": "1.005", "duration_days": 30} for code in codes
+    ])[0]
+    barrier = Barrier(2)
+
+    def delete(code):
+        barrier.wait(timeout=5)
+        return service.delete_membership_plan(code)[1]
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        assert sorted(pool.map(delete, codes)) == ["cannot_delete_last_active_plan", "success"]
+    plans = service.get_membership_plans()
+    assert len(plans) == 1
+    assert next(iter(plans.values()))["price_usd"] == 1.01
 
 
 @pytest.mark.integration

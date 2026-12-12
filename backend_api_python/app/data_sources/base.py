@@ -6,11 +6,26 @@ All market data adapters should normalize K-line rows to the shape defined here.
 from abc import ABC, abstractmethod
 from typing import Dict, List, Any, Optional
 from datetime import datetime, timezone
+from math import isfinite
 import time
 
 from app.utils.logger import get_logger
 
 logger = get_logger(__name__)
+
+
+def usable_ticker_price(ticker: Any) -> float | None:
+    """A malformed or explicitly stale batch member must not affect sibling symbols."""
+    if not isinstance(ticker, dict) or ticker.get("stale"):
+        return None
+    value = ticker.get("last") or ticker.get("close")
+    if isinstance(value, bool):
+        return None
+    try:
+        price = float(value)
+    except (ValueError, TypeError, OverflowError):
+        return None
+    return price if isfinite(price) and price > 0 else None
 
 
 TIMEFRAME_SECONDS = {

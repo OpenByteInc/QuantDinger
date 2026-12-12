@@ -245,6 +245,35 @@ def executor_case(monkeypatch, market_data, request):
         executor.close()
 
 
+def test_repeated_exit_failure_keeps_retrying_while_logging_once_per_minute(executor_case, monkeypatch):
+    state = executor_case
+    executor = state.executor
+    state.strategy["execution_mode"] = "signal"
+    monkeypatch.setenv("SHARED_PUBLIC_MARKET_FEED_ENABLED", "0")
+    monkeypatch.setattr("app.services.virtual_trading.reconcile_virtual_tick", Mock(return_value=False))
+    executor._positions_by_symbol.return_value = {ETH: {"amount": 1., "avg_cost": 100., "last_price": 100.}}
+    executor._execute_strategy_v2_intent.return_value = False
+    intent = SimpleNamespace(symbol=ETH, position_side="long", signal_time=None, kind="target_quantity",
+                             value=0., client_order_id="")
+    evaluate = Mock(return_value=([intent], [], "strategy_stop_loss"))
+    monkeypatch.setattr(runtime.StrategyV2LiveSession, "evaluate_equity_risk", evaluate)
+    loop = executor._run_strategy_loop(1387)
+    try:
+        assert next(loop) == 0
+        for tick in (100., 101., 159., 160.):
+            state.tick = tick
+            next(loop)
+            assert executor._heartbeat.call_args.kwargs["last_error"] == "equity_risk_exit_pending"
+        assert executor._execute_strategy_v2_intent.call_count == 4
+        assert str(state.logs.call_args_list).count("Equity risk exit submission failed") == 2
+        executor._mark_stopped.assert_not_called()
+        evaluate.return_value = ([], [], "")
+        next(loop)
+        assert executor._heartbeat.call_args.kwargs["status"] == "healthy"
+    finally:
+        loop.close()
+
+
 def test_startup_partial_throttle_defers_without_stopping_or_processing(executor_case):
     state = executor_case
     state.failures[(state.members[0]["symbol"], "1d")] = "OKX rate limit: retry after 37s"

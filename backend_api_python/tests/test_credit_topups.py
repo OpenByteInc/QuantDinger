@@ -79,6 +79,8 @@ def ledger(monkeypatch):
             self.cur = connection.cursor()
 
         def execute(self, sql, params=()):
+            if sql.startswith("LOCK TABLE qd_billing_plans "):
+                return
             self.cur.execute(sql.replace(" FOR UPDATE", ""), tuple(str(p) if isinstance(p, Decimal) else p for p in params))
 
         def fetchone(self):
@@ -299,6 +301,23 @@ def catalogue(ledger):
       CREATE TABLE qd_usdt_orders (id INTEGER PRIMARY KEY, plan TEXT, purchase_snapshot TEXT, status TEXT);
     """)
     return ledger
+
+
+@pytest.mark.parametrize("value", ["0.001", "Infinity", "NaN", "9999999999.995", "1e99999999"])
+def test_invalid_active_catalogue_price_never_reaches_storage(catalogue, value):
+    plan = {"code": "basic", "price_usd": value, "duration_days": 30}
+    ok, reason, _ = BillingService().save_membership_plans([plan])
+    assert not ok
+    assert reason == ("active_plan_price_must_be_positive" if value == "0.001" else "invalid_plan_values")
+    assert catalogue.execute("SELECT COUNT(*) FROM qd_billing_plans").fetchone()[0] == 0
+
+
+def test_catalogue_rounds_consistently_and_rejects_numeric_overflow(catalogue):
+    plan = {"code": "basic", "price_usd": "1.005", "duration_days": 30}
+    service = BillingService()
+    assert service.save_membership_plans([plan])[2]["basic"]["price_usd"] == 1.01
+    for value in (float("inf"), 2**31):
+        assert service.save_membership_plans([{**plan, "credits_once": value}])[:2] == (False, "invalid_plan_values")
 
 
 def test_catalogue_persists_distinct_credit_and_vip_products(catalogue):

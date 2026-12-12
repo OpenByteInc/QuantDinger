@@ -126,6 +126,7 @@ def test_runtime_heartbeat_persists_loop_latency(monkeypatch):
         price=64655.9,
         pending_signal_count=2,
         loop_latency_ms=41,
+        stage_latency_ms={"quotes": 17, "signals": 24},
     )
 
     assert saved["identity"] == {
@@ -136,6 +137,7 @@ def test_runtime_heartbeat_persists_loop_latency(monkeypatch):
     assert saved["values"]["last_heartbeat_at"] == 1784434455
     assert saved["values"]["loop_latency_ms"] == 41
     assert saved["values"]["latency_ms"] == 41
+    assert saved["values"]["stage_latency_ms"] == {"quotes": 17, "signals": 24}
 
 
 def test_runtime_heartbeat_coalesces_repeated_writes_but_persists_status_changes(monkeypatch):
@@ -164,7 +166,7 @@ def test_runtime_heartbeat_coalesces_repeated_writes_but_persists_status_changes
         "pending_signal_count": 0,
     }
     health.record_runtime_heartbeat(**common, price=100.0)
-    health.record_runtime_heartbeat(**common, price=101.0)
+    health.record_runtime_heartbeat(**common, price=101.0, stage_latency_ms={"quotes": 350})
     health.record_runtime_heartbeat(
         **common,
         price=101.0,
@@ -337,9 +339,12 @@ def test_active_lease_keeps_event_driven_idle_runtime_healthy():
         "last_heartbeat_at": 1_000,
         "trigger_mode": "closed_bar_event",
         "runtime_lease_active": True,
+        "runtime_ready": True,
     }
 
     assert health._health_state(snapshot, strategy_status="running", now=2_000) == "healthy"
+    snapshot["runtime_ready"] = False
+    assert health._health_state(snapshot, strategy_status="running", now=2_000) == "offline"
 
 
 def test_active_lease_does_not_hide_event_runtime_error():

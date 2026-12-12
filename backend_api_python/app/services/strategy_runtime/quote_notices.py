@@ -1,6 +1,6 @@
 """Coalesce equity quote notices without changing executable prices."""
 
-from app.data_sources.quote_time import quote_timestamp
+from app.data_sources.quote_time import observation_time
 from app.services.strategy_runtime.live_portfolio import pricing_members
 from app.services.strategy_runtime.price_freshness import equity_quote_max_age_seconds
 
@@ -33,9 +33,9 @@ class EquityQuoteNotices:
                 details = []
                 for key in missing[:5]:
                     quote = quotes.get(key) or {}
-                    observed = quote_timestamp(quote.get("quote_time"))
+                    observed = observation_time(quote)
                     age = str(int(now.timestamp() - observed)) + "s" if observed else "unknown"
-                    details.append(f"{key}[source={quote.get('quote_source') or 'unknown'},age={age}]")
+                    details.append(f"{key}[source={quote.get('quote_source') or quote.get('source') or 'unknown'},age={age}]")
                 impact = []
                 if held:
                     impact.append("portfolio_risk=waiting_for_quotes")

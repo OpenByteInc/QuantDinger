@@ -337,3 +337,32 @@ accounts, or `PENDING_ORDER_EVENTS_ENABLED=false` to retain polling-only wakeups
 then restart the owning workers. Set `WATCHLIST_SSE_CONNECTIONS_PER_WORKER=0` to
 use only immediate shared snapshots. A full rollback uses the previous API,
 worker and frontend images; do not delete or replay pending orders or fill ledgers.
+
+## Strategy execution diagnostics
+
+- Normal Strategy V2 cycles store `stage_latency_ms` alongside `loop_latency_ms` in the existing
+  health snapshot. The stages cover order and position reads, quote acquisition, risk processing,
+  signal evaluation including bar loads, and state saving. Values are sampled per run and rounded
+  down to milliseconds. They exclude the heartbeat write and the wait for the next cycle.
+- An idle event-driven runtime can rely on an active lease only after the current generation has
+  acknowledged that lease's fencing token. An unresolved live account venue fails preflight.
+  After two identical binding failures the evaluator pauses those startup attempts for 30 seconds.
+  A new epoch bypasses the pause. Persistent identical startup errors are logged every 15 minutes.
+- Static crypto signal strategies that price every member can share process-local last-trade
+  tickers for homogeneous Binance or OKX USDT spot or swap pairs. Custom routes, changing pools
+  and large portfolios retain their existing loaders. Live feeds remain separate. Missing or
+  stale ticks fall back to REST. Disable sharing with `SHARED_PUBLIC_MARKET_FEED_ENABLED=0`.
+- Dynamic live portfolios fetch prices through the account client for the current set of
+  instruments. Mixed products and special API families also use the account client. A removed
+  instrument loses its cached mark. For a stream with a REST fallback, the runtime checks the
+  age again after the request and prefers fresh ticks that arrived during the wait.
+- During candle finalization, the runtime rechecks readiness without advancing the bar watermark.
+  Repeated missing bars use a bounded retry delay while risk ticks continue. A repeated equity
+  exit failure degrades health and logs at most once a minute per unchanged reason.
+- A confirmed open virtual limit order from an earlier run no longer locks the current signal
+  order lane. Live and uncertain submissions retain their guards. Insufficient grid margin
+  pauses fresh entries for ten seconds without delaying exits.
+- Account events without a binding retain the 120-second attribution window. After two seconds,
+  binding checks are spaced by one second, then by three seconds after ten seconds. A late binding
+  can wait up to one extra interval plus worker scheduling time. Terminal unbound events use
+  `execution_unbound` timing and do not create strategy trades.

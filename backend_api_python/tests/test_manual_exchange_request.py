@@ -24,9 +24,11 @@ def guard():
 
 
 @pytest.mark.parametrize("cooldown", ["pressure", "ban", "coordinator"])
-def test_manual_reads_and_commands_ignore_local_gate_only(guard, cooldown, monkeypatch):
+@pytest.mark.parametrize("mode", ["auto", "5"])
+def test_manual_reads_and_commands_ignore_local_gate_only(guard, cooldown, monkeypatch, mode):
+    monkeypatch.setenv("BINANCE_REST_READS_PER_SECOND", mode)
     if cooldown == "coordinator":
-        monkeypatch.setattr(guard, "_reserve", Mock(side_effect=BinanceRateLimitError(5)))
+        monkeypatch.setattr(guard, "_connection", Mock(side_effect=ConnectionError("offline")))
     else:
         guard._extend("live", cooldown, 60)
     with pytest.raises(BinanceRateLimitError):

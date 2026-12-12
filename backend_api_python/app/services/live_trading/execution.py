@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from typing import Any, Dict, Optional
 
+from app.observability.trading import timed_submission
 from app.services.trade_service import trade_service
 
 from app.services.live_trading.base import BaseRestClient, LiveOrderResult, LiveTradingError
@@ -76,6 +77,7 @@ def _quote_amount_from_base_qty(client: BaseRestClient, *, symbol: str, base_qty
     return trade_service.spot_quote_amount(client, symbol=symbol, base_qty=base_qty)
 
 
+@timed_submission
 @trade_service.command()
 def place_order_from_signal(
     client: BaseRestClient,

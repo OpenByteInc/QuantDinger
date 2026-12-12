@@ -157,7 +157,6 @@ class NativeCryptoPublicClient:
         self._markets_lock = threading.Lock()
         self._request_lock = threading.Lock()
         self._last_request_at = 0.0
-        self._session_local = threading.local()
         self._proxies = {"http": proxy, "https": proxy} if proxy else None
         self._okx_host = str(okx_host or "www.okx.com").strip()
 
@@ -169,17 +168,18 @@ class NativeCryptoPublicClient:
             self._last_request_at = time.monotonic()
 
     def _http_session(self) -> requests.Session:
-        session = getattr(self._session_local, "value", None)
-        if session is None:
-            session = requests.Session()
-            self._session_local.value = session
-        return session
+        from app.utils.market_http import public_session
+
+        return public_session()
 
     def _get(self, url: str, params: Optional[Dict[str, Any]] = None) -> Any:
-        from app.utils.exchange_request_guard import exchange_request_guard
+        from app.utils.exchange_request_guard import exchange_request_guard, venue_for_url
+        from app.utils.exchange_request_policy import legacy_read_limit
 
-        self._throttle()
-        binance_request_guard.before_request(url, public=True)
+        # Keep pacing for legacy settings and custom OKX hosts outside the guard.
+        if legacy_read_limit(self.id) is not None or (self.id == "okx" and not venue_for_url(url)):
+            self._throttle()
+        binance_request_guard.before_request(url, public=True, params=params)
         scope = exchange_request_guard.before_request(url, params=params)
         response = traced_binance_request(lambda: self._http_session().get(
             url,

@@ -224,6 +224,8 @@ class AlpacaClient:
         self._crypto_data_client = None
         self._account_id: Optional[str] = None
         self._connect_lock = threading.RLock()
+        self._auth_retry_at = 0.0
+        self._auth_failures = 0
         self._asset_lock = threading.Lock()
         self._assets = OrderedDict()
 
@@ -240,10 +242,18 @@ class AlpacaClient:
         return base_url or f"https://{expected_host}"
 
     def connect(self) -> bool:
+        from app.services.alpaca_trading.prepared import reconciling, ReconciliationDeferred
+
         with self._connect_lock:
             if self.connected:
                 return True
-            return self._connect()
+            if reconciling.get() and time.monotonic() < self._auth_retry_at:
+                raise ReconciliationDeferred()
+            connected = self._connect()
+            if connected:
+                self._auth_failures = 0
+                self._auth_retry_at = 0.0
+            return connected
 
     def _connect(self) -> bool:
         """Initialize Alpaca client and verify credentials by fetching account."""
@@ -290,7 +300,19 @@ class AlpacaClient:
             )
             return True
         except Exception as e:
-            logger.error("Alpaca connect failed: %s", _format_alpaca_error(e, context="REST account"))
+            from app.services.alpaca_trading.prepared import reconciling
+
+            message = str(e).lower()
+            if reconciling.get() and (
+                getattr(e, "status_code", None) == 401 or _alpaca_error_status(message) == 401
+                or "unauthorized" in message or "auth failed" in message or "not authenticated" in message
+            ):
+                delay = min(300, 30 * (2 ** min(4, self._auth_failures)))
+                self._auth_retry_at = time.monotonic() + delay
+                self._auth_failures += 1
+                logger.warning("Alpaca reconciliation authentication rejected, retry in %ss", delay)
+            else:
+                logger.error("Alpaca connect failed: %s", _format_alpaca_error(e, context="REST account"))
             self._trading_client = None
             self._account_id = None
             return False

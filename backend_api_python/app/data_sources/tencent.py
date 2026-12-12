@@ -14,7 +14,7 @@ from datetime import datetime
 import re
 from typing import Any, Dict, List, Optional
 
-import requests
+from app.utils.market_http import public_get
 
 from app.data_sources.rate_limiter import get_request_headers, retry_with_backoff, get_tencent_limiter
 from app.data_sources.quote_time import quote_timestamp
@@ -86,7 +86,7 @@ def fetch_quotes(codes: List[str], timeout: int = 5) -> Dict[str, List[str]]:
         raise ValueError("Expected at most 100 canonical HK quote codes")
     assert_fd_available("Tencent quote batch")
     get_tencent_limiter().wait()
-    with requests.get(
+    with public_get(
         "https://qt.gtimg.cn/q=" + ",".join(requested),
         headers=get_request_headers(referer="https://qt.gtimg.cn/"),
         timeout=timeout,
@@ -116,7 +116,7 @@ def fetch_quote(code: str, timeout: int = 8) -> Optional[List[str]]:
     limiter = get_tencent_limiter()
     limiter.wait()
     url = f"https://qt.gtimg.cn/q={c}"
-    with requests.get(url, headers=get_request_headers(referer="https://qt.gtimg.cn/"), timeout=timeout) as resp:
+    with public_get(url, headers=get_request_headers(referer="https://qt.gtimg.cn/"), timeout=timeout) as resp:
         resp.raise_for_status()
         # Tencent quote is often GBK encoded
         try:
@@ -253,7 +253,7 @@ def fetch_kline(code: str, period: str, count: int = 300, adj: str = "qfq", time
 
     url = "https://web.ifzq.gtimg.cn/appstock/app/fqkline/get"
     params = {"param": f"{c},{period},,,{int(count)},{adj}"}
-    with requests.get(url, headers=get_request_headers(referer="https://gu.qq.com/"), params=params, timeout=timeout) as resp:
+    with public_get(url, headers=get_request_headers(referer="https://gu.qq.com/"), params=params, timeout=timeout) as resp:
         resp.raise_for_status()
         data = resp.json() if resp.text else {}
     if not isinstance(data, dict) or int(data.get("code", 0)) != 0:

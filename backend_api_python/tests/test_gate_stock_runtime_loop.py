@@ -35,6 +35,7 @@ def handle_data(context, data):
 def test_gate_stock_complete_live_loop_uses_exchange_quotes(
     monkeypatch, account_options, data_mode, sandbox_failure=False, external_prepare=False,
 ):
+    from app.services import market_price_stream, shared_market_price_feed
     from app.services.strategy_runtime import candle_readiness
 
     class Clock(datetime):
@@ -96,7 +97,9 @@ def test_gate_stock_complete_live_loop_uses_exchange_quotes(
     monkeypatch.setattr(runtime, "RuntimeStateStore", lambda **kw: store)
     monkeypatch.setattr(runtime, "persist_cancellations", lambda *a: None)
     monotonic = [time.monotonic()]
-    monkeypatch.setattr(runtime, "time", SimpleNamespace(monotonic=lambda: monotonic[0], sleep=lambda _: None, time=time.time))
+    clock = SimpleNamespace(monotonic=lambda: monotonic[0], sleep=lambda _: None, time=time.time)
+    for module in (runtime, market_price_stream, shared_market_price_feed):
+        monkeypatch.setattr(module, "time", clock)
     frame = pd.DataFrame(
         {"open": 200., "high": 201., "low": 199., "close": 200., "volume": 1.},
         index=pd.date_range("2026-09-14 14:00", periods=60, freq="min", tz="UTC"),
@@ -157,7 +160,8 @@ def test_gate_stock_complete_live_loop_uses_exchange_quotes(
         assert heartbeats[1][1]["status"] == "degraded"
         assert heartbeats[-1][1]["status"] == "healthy"
         assert sessions[0].process.call_count == 1
-    assert request.call_count == 1
+    # Each ten-second step outlives the shared REST cache.
+    assert request.call_count == 3
 
 
 def test_terminal_sandbox_failure_stops_without_retrying_dead_session(monkeypatch):

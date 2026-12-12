@@ -94,6 +94,7 @@ from app.services.pending_orders.broker_support import (
 from app.services.pending_orders.submission_recovery import SubmissionRecoveryMixin
 from app.services.pending_orders.broker_order_status import FINAL_BROKER_STATUSES, broker_queue_status, broker_terminal_notice
 from app.services.pending_orders.claims import claim_pending_order, PENDING_ACCOUNT_HEADS_SQL
+from app.utils.json_helpers import json_object
 from app.services.pending_orders.execution_contract import (
     ExecutionContractError,
     decode_queued_execution_payload,
@@ -106,6 +107,7 @@ from app.utils.db import get_db_connection
 from app.services.pending_order_loops import PendingOrderLoops
 from app.utils.logger import get_logger
 from app.utils.request_priority import request_priority
+from app.observability.trading import order_path
 from app.services.trade_service import trade_service
 from app.utils.strategy_runtime_logs import append_strategy_log
 from app.services.strategy_lifecycle import auto_stop_live_strategy, is_fatal_exchange_error, record_pending_order_outcome
@@ -454,13 +456,7 @@ class PendingOrderWorker(
         if not exchange_order_id and not client_order_id:
             return
 
-        payload = {}
-        payload_json = row.get("payload_json") or ""
-        if isinstance(payload_json, str) and payload_json.strip():
-            try:
-                payload = json.loads(payload_json) or {}
-            except Exception:
-                payload = {}
+        payload = json_object(row.get("payload_json"))
 
         strategy_id = int(payload.get("strategy_id") or row.get("strategy_id") or 0)
         if strategy_id <= 0:
@@ -472,8 +468,13 @@ class PendingOrderWorker(
         if exchange_id not in {"alpaca", "tiger", "webull", "forthright"}:
             return
 
+        from app.services.alpaca_trading.prepared import ReconciliationDeferred, reconciliation_scope
+
         try:
-            client = create_client(exchange_config)
+            with reconciliation_scope(exchange_id == "alpaca" and not payload.get("strategy_cancel_requested")):
+                client = create_client(exchange_config)
+        except ReconciliationDeferred:
+            return
         except Exception as e:
             logger.warning("Broker fill sync create_client failed: exchange=%s pending_id=%s err=%s", exchange_id, order_id, e)
             return
@@ -810,11 +811,7 @@ class PendingOrderWorker(
         if not claimed:
             return
         row = claimed
-        payload: Dict[str, Any] = {}
-        try:
-            payload = json.loads(str(row.get("payload_json") or "{}")) or {}
-        except Exception:
-            payload = {}
+        payload = json_object(row.get("payload_json"))
 
         strategy_id = int(payload.get("strategy_id") or row.get("strategy_id") or 0)
         symbol = str(payload.get("symbol") or row.get("symbol") or "").strip()
@@ -1316,6 +1313,7 @@ class PendingOrderWorker(
     def _mark_processing(self, order_id: int) -> bool:
         return claim_pending_order(order_id)
 
+    @order_path("strategy")
     @_serialized_live_dispatch
     @trade_service.command()
     def _dispatch_one(self, order_row: Dict[str, Any]) -> None:

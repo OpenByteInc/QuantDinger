@@ -8,7 +8,7 @@ flows, not in this global usage-metering layer.
 import time
 import re
 from datetime import datetime, timezone, timedelta
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from typing import Dict, Any, Optional, Tuple
 
 from app.utils.db import get_db_connection
@@ -146,6 +146,13 @@ class BillingService:
             logger.warning("Falling back to legacy membership plans: %s", exc)
             return load_membership_plans()
 
+    @staticmethod
+    def _lock_plan_catalogue(cur):
+        # Serialize catalogue changes, including the first insert, without blocking readers.
+        cur.execute("LOCK TABLE qd_billing_plans IN SHARE ROW EXCLUSIVE MODE")
+        cur.execute("SELECT code, product_type, is_active FROM qd_billing_plans")
+        return {row["code"]: row for row in cur.fetchall()}
+
     def save_membership_plans(self, items) -> Tuple[bool, str, Dict[str, Any]]:
         """Upsert plans and deactivate omitted records. Intended for the admin UI."""
         if not isinstance(items, list) or not items:
@@ -162,12 +169,18 @@ class BillingService:
             if product_type not in ("membership", "credits") or code == "credits_custom":
                 return False, "invalid_product_type", {}
             try:
+                price = Decimal(str(raw.get("price_usd") or 0))
+                if not price.is_finite() or price < 0 or price >= 10_000_000_000:
+                    return False, "invalid_plan_values", {}
+                price = price.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+                if price >= 10_000_000_000:
+                    return False, "invalid_plan_values", {}
                 row = {
                     "code": code,
                     "product_type": product_type,
                     "name": str(raw.get("name") or code).strip()[:120],
                     "description": str(raw.get("description") or "").strip()[:500],
-                    "price_usd": max(0.0, float(raw.get("price_usd") or 0)),
+                    "price_usd": price,
                     "duration_days": max(0, int(raw.get("duration_days") or 0)),
                     "credits_once": max(0, int(raw.get("credits_once") or 0)),
                     "credits_monthly": max(0, int(raw.get("credits_monthly") or 0)),
@@ -179,7 +192,9 @@ class BillingService:
                     "sort_order": int(raw.get("sort_order") or 0),
                     "stripe_price_id": str(raw.get("stripe_price_id") or "").strip()[:255],
                 }
-            except (TypeError, ValueError):
+            except (TypeError, ValueError, InvalidOperation, OverflowError):
+                return False, "invalid_plan_values", {}
+            if any(isinstance(v, int) and not -(2**31) <= v < 2**31 for v in row.values()):
                 return False, "invalid_plan_values", {}
             if row["is_active"] and row["price_usd"] <= 0:
                 return False, "active_plan_price_must_be_positive", {}
@@ -196,9 +211,9 @@ class BillingService:
         try:
             with get_db_connection() as db:
                 cur = db.cursor()
+                catalogue = self._lock_plan_catalogue(cur)
                 for row in normalized:
-                    cur.execute("SELECT product_type FROM qd_billing_plans WHERE code=? FOR UPDATE", (row["code"],))
-                    existing = cur.fetchone()
+                    existing = catalogue.get(row["code"])
                     if existing and (existing.get("product_type") or "membership") != row["product_type"]:
                         cur.execute(
                             """SELECT COUNT(*) AS count FROM (
@@ -253,18 +268,16 @@ class BillingService:
         try:
             with get_db_connection() as db:
                 cur = db.cursor()
-                cur.execute("SELECT code, is_active FROM qd_billing_plans WHERE code=? FOR UPDATE", (code,))
-                plan = cur.fetchone() or {}
+                catalogue = self._lock_plan_catalogue(cur)
+                plan = catalogue.get(code)
                 if not plan:
                     db.rollback()
                     cur.close()
                     return False, "plan_not_found", {}
-                if bool(plan.get("is_active")):
-                    cur.execute("SELECT COUNT(*) AS count FROM qd_billing_plans WHERE is_active=TRUE AND code<>?", (code,))
-                    if int((cur.fetchone() or {}).get("count") or 0) < 1:
-                        db.rollback()
-                        cur.close()
-                        return False, "cannot_delete_last_active_plan", {}
+                if plan["is_active"] and not any(p["is_active"] for k, p in catalogue.items() if k != code):
+                    db.rollback()
+                    cur.close()
+                    return False, "cannot_delete_last_active_plan", {}
                 cur.execute("DELETE FROM qd_billing_plans WHERE code=?", (code,))
                 db.commit()
                 cur.close()
@@ -297,6 +310,8 @@ class BillingService:
     def _seed_default_plans(self, cur) -> None:
         cur.execute("SELECT COUNT(*) AS count FROM qd_billing_plans")
         if int((cur.fetchone() or {}).get("count") or 0) > 0:
+            return
+        if self._lock_plan_catalogue(cur):
             return
         for code, plan in load_membership_plans().items():
             cur.execute(

@@ -5,6 +5,16 @@ from math import isfinite
 import pandas as pd
 
 
+def observation_time(quote: dict) -> float:
+    """Read native equity seconds or the external provider's Unix milliseconds."""
+    value = quote.get("quote_time")
+    if value is None:
+        value = quote.get("timestamp")
+        if isinstance(value, str) and value.isdecimal():
+            value = float(value)
+    return quote_timestamp(value)
+
+
 def quote_timestamp(value, *, timezone: str | None = None) -> float:
     if value is None or isinstance(value, bool):
         return 0.0

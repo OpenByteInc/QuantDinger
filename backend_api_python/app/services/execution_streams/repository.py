@@ -600,6 +600,21 @@ class ExecutionEventRepository:
         data.update(credential_id=credential_id, exchange_id=exchange_id, market_type=market_type)
         return data
 
+    def defer_binding_lookup(self, event_id: int, delay_seconds: float) -> None:
+        """Yield a pending slot without marking a projection failure or a fill."""
+        with get_db_connection() as db:
+            cur = db.cursor()
+            cur.execute(
+                """
+                UPDATE qd_execution_events
+                SET next_attempt_at = NOW() + %s * INTERVAL '1 second'
+                WHERE id = %s AND processed_at IS NULL AND next_attempt_at <= NOW()
+                """,
+                (float(delay_seconds), int(event_id)),
+            )
+            db.commit()
+            cur.close()
+
     def mark_processed(self, event_id: int) -> None:
         with get_db_connection() as db:
             cur = db.cursor()

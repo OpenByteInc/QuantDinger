@@ -71,6 +71,20 @@ class WatchlistQuoteCollector:
             for pool in self._pools.values():
                 pool.shutdown(wait=False, cancel_futures=True)
 
+    def _record(self, key, quote):
+        previous = self._quotes.get(key) or {}
+        event = int(quote.get("event_at_ms") or 0)
+        prior_event = int(previous.get("event_at_ms") or 0)
+        now = time.time() * 1000
+        if event > now + 5000 or (event and prior_event and event < prior_event):
+            return
+        if previous.get("source") == "public_websocket" and quote.get("source") != "public_websocket":
+            received = int(previous.get("received_at_ms") or 0)
+            fresh = not previous.get("stale") and now - min(received, prior_event or received) < 15000
+            if fresh and (not event or event == prior_event):
+                return
+        self._quotes[key] = quote
+
     def tick(self):
         active = self.store.active()
         now = time.monotonic()
@@ -84,7 +98,7 @@ class WatchlistQuoteCollector:
                     self._products[key] = product
                     if float(quote.get("price") or 0) > 0:
                         json.dumps(quote, allow_nan=False)
-                        self._quotes[key] = quote
+                        self._record(key, quote)
             except Exception:
                 logger.debug("Watchlist quote fetch failed", exc_info=True)
             self._next_fetch[key] = now + 10
@@ -104,7 +118,7 @@ class WatchlistQuoteCollector:
                 quote = {"asset_id": row["asset_id"], "market": row["market"], "symbol": row["symbol"],
                          "exchange_id": "", "market_type": "", "source_exchange_id": product.get("exchange_id"),
                          "source_market_type": product.get("market_type"), **streamed}
-                self._quotes[key] = quote
+                self._record(key, quote)
             else:
                 pool_key = "Crypto" if row["market"] == "Crypto" else "other"
                 if key not in self._pending and now >= self._next_fetch.get(key, 0) and pending_counts[pool_key] < 4:

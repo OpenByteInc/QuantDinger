@@ -17,6 +17,8 @@ def stream_harness(monkeypatch):
     }
 
     class Cursor:
+        rowcount = 1
+
         def execute(self, *args):
             pass
 
@@ -56,6 +58,7 @@ def stream_harness(monkeypatch):
 
     def insert(cur, **kwargs):
         state["events"].append(kwargs["role"])
+        state.setdefault("saved", []).append(kwargs)
         return len(state["events"])
 
     monkeypatch.setattr(ai_chat, "get_db_connection", connection)
@@ -115,6 +118,51 @@ def test_stream_accepts_before_slow_work_and_releases_database_during_io(stream_
     assert state["events"].count("user") == 1
     assert state["events"].count("assistant") == 1
     assert state["connections"] == 0
+
+
+@pytest.mark.parametrize("stop_after", ["accepted", "meta", "delta", "done"])
+def test_browser_disconnect_finalizes_once_and_keeps_only_generated_deltas(stream_harness, monkeypatch, stop_after):
+    state, stream = stream_harness
+    updates = []
+    monkeypatch.setattr(ai_chat, "store_update_request_usage", lambda *args, **kw: updates.append(kw["finish_reason"]))
+    with stream() as events:
+        for event in events:
+            if event.startswith(f"event: {stop_after}\n"):
+                break
+        else:
+            pytest.fail("Expected stream stage never arrived")
+    assert updates == ["stop" if stop_after == "done" else "disconnected"]
+    replies = [row for row in state["saved"] if row["role"] == "assistant"]
+    if stop_after in {"delta", "done"}:
+        assert len(replies) == 1
+        assert replies[0]["content"] == "answer"
+        assert (replies[0]["intent"] == "interrupted") == (stop_after == "delta")
+    else:
+        assert not replies
+    assert state["connections"] == 0
+
+
+@pytest.mark.parametrize("kind", ["insufficient_credits", "timeout", "rate_limit_exceeded"])
+def test_preparation_failure_records_safe_reason_after_acceptance(stream_harness, monkeypatch, kind):
+    state, stream = stream_harness
+    updates = []
+
+    def fail(*args, **kwargs):
+        if kind == "insufficient_credits":
+            raise ai_chat.MeteringError(kind)
+        if kind == "timeout":
+            raise TimeoutError("secret-data")
+        raise ai_chat.LLMAPIError("secret-data", status_code=429, error_type=kind)
+
+    monkeypatch.setattr(ai_chat, "_enrich_context", fail)
+    monkeypatch.setattr(ai_chat, "store_update_request_usage", lambda *args, **kw: updates.append(kw["finish_reason"]))
+    with stream() as events:
+        frames = list(events)
+    assert frames[0].startswith("event: accepted")
+    assert updates == [kind]
+    assert json.loads(frames[-1].splitlines()[1][6:])["error_code"] == kind
+    assert "secret-data" not in "".join(frames)
+    assert "provider" not in state["events"]
 
 
 def test_empty_stream_does_not_persist_a_successful_answer(stream_harness, monkeypatch):

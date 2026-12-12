@@ -647,7 +647,9 @@ def _statement_observation(frame, period):
 
 
 def _yfinance_history_symbol(market: str, symbol: str) -> str:
-    from app.services.market.data_scope import canonical_equity_symbol
+    from app.services.market.data_scope import canonical_equity_symbol, us_listing_symbol
+    if market == 'USStock' and not us_listing_symbol(symbol):
+        raise ValueError('fundamentalSync.marketMismatch')
     normalized = canonical_equity_symbol(market, symbol)
     if market != "HKStock":
         return normalized.replace('.', '-') if market == 'USStock' else normalized

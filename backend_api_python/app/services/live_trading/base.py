@@ -196,6 +196,7 @@ class BaseRestClient:
             binance_request_guard.before_request(
                 url, method_name,
                 public=not any(str(key).lower() == "x-mbx-apikey" for key in request_headers),
+                params=params,
             )
             session = getattr(self, "_request_session", None) or get_exchange_http_session()
             request_headers.setdefault("Connection", "keep-alive")

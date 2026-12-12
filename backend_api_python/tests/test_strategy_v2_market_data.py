@@ -1,4 +1,6 @@
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
+from types import SimpleNamespace
 from datetime import datetime, timedelta, timezone
 import time
 
@@ -259,6 +261,55 @@ def test_shared_market_data_collapses_concurrent_identical_fetches(monkeypatch):
 
     assert len(calls) == 1
     assert all(len(frame) == 11 for frame in frames)
+
+
+def test_short_tail_refresh_preserves_wide_closed_window_across_processes(monkeypatch):
+    start = datetime(2025, 8, 1, tzinfo=timezone.utc)
+    index = pd.date_range("2025-08-01", periods=101, freq="1min")
+    frame = pd.DataFrame(dict.fromkeys(("open", "high", "low", "close", "volume"), 42), index=index)
+    windows = [frame.iloc[:100]]
+    fetched, reads = [], []
+
+    def load(_market, _symbol, _timeframe, start_date, end_date, **_kwargs):
+        fetched.append((start_date, end_date))
+        return frame.loc[pd.Timestamp(start_date).tz_localize(None):pd.Timestamp(end_date).tz_localize(None)]
+
+    monkeypatch.setattr(market_data, "_cache", SimpleNamespace(
+        redis_client=object(),
+        read_window=lambda key: reads.append(key) or windows[-1],
+        publish_window=lambda key, value: windows.append(value),
+    ))
+    monkeypatch.setattr(market_data, "shared_fill", lambda _client, _lock, read, **kw: nullcontext(read()))
+    monkeypatch.setattr(market_data, "_load_strategy_frame_uncached", load)
+    params = ("Crypto", "BTC/USDT", "1m")
+    end = start + timedelta(minutes=100)
+    short = market_data.load_strategy_frame(*params, end - timedelta(minutes=2), end)
+    assert list(short.index) == list(index[-3:])
+    assert len(windows[-1]) == 101
+    assert fetched == [(end - timedelta(minutes=2), end)]
+    market_data.clear_shared_strategy_frame_cache()
+    assert len(market_data.load_strategy_frame(*params, start, end)) == 101
+    assert len(market_data.load_strategy_frame(*params, start, end - timedelta(minutes=1))) == 100
+    assert len(reads) == 2
+    assert len(fetched) == 1
+
+
+def test_partial_window_waits_for_peer_and_reuses_completed_frame(monkeypatch):
+    start = datetime(2025, 8, 1, tzinfo=timezone.utc)
+    index = pd.date_range("2025-08-01", periods=5, freq="1min")
+    frame = pd.DataFrame(dict.fromkeys(("open", "high", "low", "close", "volume"), 42), index=index)
+    windows = iter([frame.iloc[:-1], frame])
+    reads = []
+    monkeypatch.setattr(market_data, "_cache", SimpleNamespace(
+        redis_client=SimpleNamespace(set=lambda *args, **kwargs: False),
+        read_window=lambda key: reads.append(key) or next(windows),
+    ))
+    monkeypatch.setattr(market_data, "_load_strategy_frame_uncached",
+                        lambda *args, **kwargs: pytest.fail("Unexpected upstream fetch"))
+    params = ("Crypto", "BTC/USDT", "1m", start, start + timedelta(minutes=4))
+    for _ in range(2):
+        pd.testing.assert_frame_equal(market_data.load_strategy_frame(*params), frame)
+    assert len(reads) == 2
 
 
 def test_shared_market_data_extends_only_uncovered_tail(monkeypatch):

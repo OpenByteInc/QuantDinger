@@ -1,6 +1,7 @@
 """Read venue-reported P&L without substituting strategy cost calculations."""
 from decimal import Decimal, InvalidOperation
-import json
+
+from app.utils.json_helpers import json_object
 
 
 def number(value):
@@ -9,15 +10,6 @@ def number(value):
         return result if result.is_finite() and abs(result) < Decimal("1e100") else None
     except (InvalidOperation, ValueError, TypeError):
         return None
-
-
-def json_object(value):
-    if isinstance(value, str):
-        try:
-            value = json.loads(value)
-        except (ValueError, TypeError):
-            return {}
-    return value if isinstance(value, dict) else {}
 
 
 def same_quantity(actual, expected):

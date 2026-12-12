@@ -220,7 +220,7 @@ def build_market_query_plan(
         timeframes = [item for item in hinted_timeframes if item]
     if not timeframes:
         selected = normalize_timeframe(context.get("timeframe") or context.get("selected_timeframe"))
-        timeframes = [selected] if selected else ([] if task == "quote" else ["1D"])
+        timeframes = [] if task == "quote" else [selected or "1D"]
 
     temporal_live_hint = bool(re.search(r"现在|当前|此刻|实时|最新|目前|now|current|live|latest", message or "", re.I))
     needs_live_price = (
@@ -260,6 +260,9 @@ def build_market_query_plan(
         "freshness": "live" if task == "quote" else "recent_cached",
         "exchange_id": str(context.get("exchange_id") or context.get("exchangeId") or ""),
         "market_type": str(context.get("market_type") or context.get("marketType") or ""),
+        "instrument_id": str(context.get("instrument_id") or context.get("instrumentId") or "")
+        if len(instruments) == 1 and str(context.get("symbol") or "").upper() == instruments[0]["symbol"].upper()
+        and context.get("market") == instruments[0]["market"] else "",
         "confidence": confidence,
         "ambiguities": ambiguities,
         "semantic_hints_used": bool(hinted_metrics or hinted_task in ALLOWED_TASKS),
@@ -274,6 +277,7 @@ def snapshot_options_from_plan(plan: dict) -> dict:
         "force_price_refresh": bool(plan.get("force_price_refresh")),
         "exchange_id": plan.get("exchange_id") or "",
         "market_type": plan.get("market_type") or "",
+        "instrument_id": plan.get("instrument_id") or "",
         "market_query_plan": plan,
         "skip_klines": not bool(plan.get("timeframes")),
     }
@@ -496,6 +500,14 @@ def compute_technical_evidence(
         "metric_metadata": {},
         "missing_metrics": [],
     }
+    if market == "Crypto" and rows and closed_candle_only:
+        start = _bar_time(rows[-1].get("time"))
+        duration = TIMEFRAME_SECONDS.get(result["timeframe"])
+        if start and duration and 0 < start < 253402300799 - duration:
+            result["closed_interval_utc"] = {
+                "open": datetime.fromtimestamp(start, timezone.utc).isoformat(),
+                "close_exclusive": datetime.fromtimestamp(start + duration, timezone.utc).isoformat(),
+            }
     if len(rows) < 2:
         result["missing_metrics"] = requested
         return result
@@ -616,8 +628,57 @@ def compute_technical_evidence(
     return result
 
 
+def quote_evidence(quote: dict, market: str, now: datetime | None = None) -> dict:
+    """Keep the provider clock and the fetch clock separate, including on cache hits."""
+    from app.data_sources.quote_time import observation_time
+    from app.services.market_schedule import CALENDAR_BY_MARKET, is_equity_market_open
+
+    now = now or datetime.now(timezone.utc)
+    stamp = observation_time(quote)
+    if not stamp and quote.get("event_at_ms"):
+        stamp = observation_time({"timestamp": quote["event_at_ms"]})
+    if stamp > 253402300799:
+        stamp = 0
+    age = now.timestamp() - stamp if stamp else None
+    session = "continuous" if market == "Crypto" else "unknown"
+    if market in CALENDAR_BY_MARKET:
+        try:
+            session = "regular" if is_equity_market_open(market, now) else "outside_regular"
+        except (ValueError, RuntimeError, KeyError, ImportError):
+            pass
+    if quote.get("stale"):
+        state = "stale"
+    elif age is None or age < -5:
+        state = "unverified"
+    elif str(quote.get("source") or "").startswith("kline_"):
+        state = "candle"
+    elif session == "outside_regular":
+        state = "outside_regular"
+    elif age > 120:
+        state = "delayed"
+    elif market in CALENDAR_BY_MARKET and session == "unknown":
+        state = "unverified"
+    else:
+        state = "recent"
+    return {
+        "timestamp": stamp or None,
+        "observed_at_utc": datetime.fromtimestamp(stamp, timezone.utc).isoformat() if stamp else None,
+        "received_at_ms": quote.get("received_at_ms"),
+        "stale": bool(quote.get("stale")),
+        "session": session,
+        "freshness": state,
+    }
+
+
+def is_live_quote(price: dict) -> bool:
+    return bool((_to_float(price.get("last")) or 0) > 0 and not price.get("stale")
+                and price.get("freshness") == "recent" and price.get("timestamp"))
+
+
 def evaluate_plan_completeness(plan: dict, snapshots: list[dict]) -> dict:
     missing: list[dict] = []
+    if not plan.get("instruments"):
+        missing.append({"reason": "instrument_required", "metrics": []})
     for instrument in plan.get("instruments") or []:
         key = f"{instrument.get('market')}:{str(instrument.get('symbol') or '').upper()}"
         snapshot = next(
@@ -631,8 +692,11 @@ def evaluate_plan_completeness(plan: dict, snapshots: list[dict]) -> dict:
             missing.append({"instrument": instrument, "reason": "snapshot_missing", "metrics": plan.get("metrics") or []})
             continue
         if plan.get("task") == "quote":
-            if not (snapshot.get("price") or {}).get("last"):
+            price = snapshot.get("price") or {}
+            if not price.get("last"):
                 missing.append({"instrument": instrument, "reason": "live_price_missing", "metrics": ["price"]})
+            elif not is_live_quote(price):
+                missing.append({"instrument": instrument, "reason": "reference_price_only", "metrics": ["price"]})
             continue
         for timeframe in plan.get("timeframes") or []:
             frame = (snapshot.get("timeframes") or {}).get(timeframe) or {}

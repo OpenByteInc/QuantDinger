@@ -1,11 +1,13 @@
 """Persistent market fundamental jobs; external IO never holds a DB connection."""
 import json
 import uuid
+from collections import Counter
 from app.services.fundamental_data import FUNDAMENTAL_FIELDS, get_fundamental_data_service
 from app.services.universe import get_universe_service
 from app.utils.db import get_db_connection
 from app.utils.logger import get_logger
-from app.services.market.data_scope import scope_members
+from app.services.market.data_scope import MARKETS, eligible_sync_item, scope_members
+from app.observability.market import market_read, failure_reason
 
 logger = get_logger(__name__)
 DEFAULT_FIELDS = list(FUNDAMENTAL_FIELDS)
@@ -44,6 +46,8 @@ def start_job(user_id, universe_id=None, mode='history', fields=None, retry_job=
         raise ValueError('fundamentalSync.invalidPolicy')
     fields = fields_for(fields)
     members = scope_members(user_id, universe_id, market)
+    if market and not members:
+        raise ValueError('fundamentalSync.emptyCatalogue')
     if stored_only and market:
         from app.services.market.data_scope import canonical_equity_symbol
         stored = query('SELECT DISTINCT symbol FROM qd_fundamental_snapshots WHERE market=%s', (market,), True)
@@ -149,15 +153,23 @@ def run_one():
         return False
     error = ''
     error_detail = ''
+    if not eligible_sync_item(row['market'], row['symbol'], job.get('scope_market')):
+        # Jobs created before the catalogue filter may still be queued.
+        query("""UPDATE qd_fundamental_sync_items SET status='failed',error='fundamentalSync.marketMismatch',
+            error_detail='',token=NULL,lease_until=NULL,updated_at=NOW() WHERE id=%s AND token=%s""",
+            (row['id'], token))
+        finish_jobs()
+        return True
     try:
         service = get_fundamental_data_service()
         method = service.sync_history if job['mode'] == 'history' else service.sync_current
-        method(market=row['market'], symbol=row['symbol'])
+        market_read('yfinance' if job['mode'] == 'history' else row['market'], 'fundamental_sync',
+                    lambda: method(market=row['market'], symbol=row['symbol']))
     except Exception as exc:
         logger.exception('Fundamental sync failed job=%s market=%s symbol=%s', row['job_id'], row['market'], row['symbol'])
         error = 'fundamentalSync.providerFailed'
         error_detail = f'{type(exc).__name__}: {exc}'[:500]
-        if 'RateLimit' in error_detail or '429' in error_detail:
+        if failure_reason(exc) == 'rate_limited':
             from app.services.market.provider_gate import defer
             defer()
     status = ('failed' if row['attempts'] >= 3 else 'pending') if error else 'success'
@@ -194,24 +206,39 @@ def market_status(user_id, market, fields=None, as_of=None, mode=None, page=1, p
     day = date.fromisoformat(str(as_of)) if as_of else date.today()
     rows = member_coverage(members, fields, day, source='yfinance_quarterly' if mode == 'history' else None)
     counts = {state: sum(r['state'] == state for r in rows) for state in ('ready', 'partial', 'stale', 'no_data')}
+    missing_fields = Counter(field for row in rows if row['state'] == 'partial' for field in row['missing'])
     selected = [r for r in rows if not only_missing or not r['ready']]
     page, page_size = max(1, int(page)), min(100, max(1, int(page_size)))
     coverage = dict(as_of=str(day), total=len(rows), ready=counts['ready'], counts=counts,
+                    partial_missing_fields=dict(missing_fields),
                     filtered_total=len(selected), page=page, page_size=page_size,
                     items=selected[(page-1)*page_size:page*page_size], collected_fields=DEFAULT_FIELDS,
                     stale_after_days=STALE_REPORT_AGE_DAYS)
+    job = market_progress(market)
+    if job and job['counts'].get('failed'):
+        eligible = {item['symbol'] for item in members}
+        failed = query("""SELECT symbol FROM qd_fundamental_sync_items
+            WHERE job_id=%s AND status='failed'""", (job['id'],), True)
+        job['retryable_failed'] = sum(row['symbol'] in eligible for row in failed)
+        for item in job['items']:
+            item['out_of_scope'] = item['symbol'] not in eligible
+    schedule = query('SELECT enabled,mode,fields_json,next_at,include_new FROM qd_fundamental_sync_schedules WHERE scope_market=%s', (market,))
+    return dict(job=job, schedule=schedule, coverage=coverage)
+
+
+def market_progress(market):
+    if market not in MARKETS:
+        raise ValueError('marketData.unsupportedScope')
     job = query('SELECT * FROM qd_fundamental_sync_jobs WHERE scope_market=%s ORDER BY id DESC LIMIT 1', (market,))
     if job:
         totals = query('SELECT status,COUNT(*) AS count FROM qd_fundamental_sync_items WHERE job_id=%s GROUP BY status', (job['id'],), True)
         job['counts'] = {r['status']: r['count'] for r in totals}
         job['total'] = sum(job['counts'].values())
         job['items'] = query("SELECT market,symbol,status,attempts,error,error_detail FROM qd_fundamental_sync_items WHERE job_id=%s AND status='failed' ORDER BY id LIMIT 100", (job['id'],), True)
-    schedule = query('SELECT enabled,mode,fields_json,next_at,include_new FROM qd_fundamental_sync_schedules WHERE scope_market=%s', (market,))
-    return dict(job=job, schedule=schedule, coverage=coverage)
+    return job
 
 
 def cancel_market(market):
-    from app.services.market.data_scope import MARKETS
     if market not in MARKETS:
         raise ValueError('marketData.unsupportedScope')
     with get_db_connection() as db:
