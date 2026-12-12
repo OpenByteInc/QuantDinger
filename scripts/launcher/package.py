@@ -3,6 +3,7 @@
 import hashlib
 import sys
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -27,9 +28,7 @@ FILES = (
 )
 
 
-def build(output):
-    output.mkdir(parents=True, exist_ok=True)
-    zip_path = output / "QuantDinger-Launcher.zip"
+def write_archive(zip_path):
     with ZipFile(zip_path, "w") as archive:
         for name in FILES:
             source = ROOT / name
@@ -43,12 +42,30 @@ def build(output):
             executable = name.endswith((".command", ".sh", "/MacOS/QuantDinger"))
             info.external_attr = (0o100755 if executable else 0o100644) << 16
             archive.writestr(info, data, compress_type=ZIP_DEFLATED)
-    checksum = hashlib.sha256(zip_path.read_bytes()).hexdigest()
-    zip_path.with_suffix(".zip.sha256").write_text(
-        f"{checksum}  {zip_path.name}\n", encoding="ascii"
-    )
-    return zip_path
+
+
+def build(*, website=False):
+    output = Path.cwd().resolve()
+    if website:
+        for part in ("assets", "launcher"):
+            output = output / part
+            if output.is_symlink() or output.resolve() != output:
+                raise ValueError("Launcher output directory must not be redirected")
+            output.mkdir(exist_ok=True)
+
+    # Replace directory entries instead of writing through existing file links.
+    with TemporaryDirectory(dir=output) as staging:
+        archive = Path(staging) / "QuantDinger-Launcher.zip"
+        write_archive(archive)
+        checksum = hashlib.sha256(archive.read_bytes()).hexdigest()
+        manifest = archive.with_suffix(".zip.sha256")
+        manifest.write_text(f"{checksum}  {archive.name}\n", encoding="ascii", newline="\n")
+        destination = archive.replace(output / archive.name)
+        manifest.replace(output / manifest.name)
+        return destination
 
 
 if __name__ == "__main__":
-    print(build(Path(sys.argv[1])))
+    if sys.argv[1:] not in ([], ["assets/launcher"]):
+        sys.exit("Usage: python package.py [assets/launcher]")
+    print(build(website=len(sys.argv) == 2))

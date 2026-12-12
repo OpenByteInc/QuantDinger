@@ -127,7 +127,8 @@ jobs:
         with:
           persist-credentials: false
       - name: Package desktop launcher
-        run: python3 scripts/launcher/package.py "$RUNNER_TEMP"
+        working-directory: ${{ runner.temp }}
+        run: python3 "$GITHUB_WORKSPACE/scripts/launcher/package.py"
       - name: Create or update GitHub Release
         uses: softprops/action-gh-release@efb35369e0ad2afab669f228072c1b0d510eae64 # v3
         with:

@@ -1,7 +1,9 @@
 """Offline desktop launcher tests. No Docker daemon, accounts or network required."""
 
+import hashlib
 import os
 import plistlib
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -9,7 +11,7 @@ from pathlib import Path
 from unittest.mock import patch
 from zipfile import ZipFile
 
-from package import ROOT, build
+from package import ROOT
 
 sys.path.insert(0, str(ROOT / "scripts"))
 import state
@@ -105,8 +107,54 @@ class DesktopTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 state.main(*call)
 
+    def run_packager(self, *args, check=True):
+        return subprocess.run(
+            [sys.executable, str(ROOT / "scripts/launcher/package.py"), *args],
+            cwd=self.base,
+            capture_output=True,
+            text=True,
+            check=check,
+        )
+
+    def test_reject_arbitrary_output_before_writing(self):
+        with tempfile.TemporaryDirectory(dir=self.base.parent) as other:
+            target = Path(other) / "out"
+            for args in (
+                (os.path.relpath(target, self.base),),
+                (str(target),),
+                ("assets/launcher", str(target)),
+                ("assets/../out",),
+            ):
+                with self.subTest(args=args):
+                    result = self.run_packager(*args, check=False)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn("Usage:", result.stderr)
+                    self.assertFalse(target.exists())
+            self.assertFalse((self.base / "assets").exists())
+            self.assertFalse((self.base / "QuantDinger-Launcher.zip").exists())
+
+    def test_website_output_rejects_redirected_parent(self):
+        try:
+            (self.base / "assets").symlink_to(self.mounts, target_is_directory=True)
+        except OSError as exc:
+            self.skipTest(f"Directory symlinks unavailable: {exc}")
+        result = self.run_packager("assets/launcher", check=False)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse((self.mounts / "launcher").exists())
+
     def test_release_zip(self):
-        with ZipFile(build(self.base)) as archive:
+        self.run_packager()
+        path = self.base / "QuantDinger-Launcher.zip"
+        digest = hashlib.sha256(path.read_bytes()).hexdigest()
+        self.run_packager("assets/launcher")
+        site = self.base / "assets/launcher"
+        self.assertEqual((site / path.name).read_bytes(), path.read_bytes())
+        for directory in (self.base, site):
+            self.assertEqual(
+                (directory / (path.name + ".sha256")).read_text(encoding="ascii"),
+                f"{digest}  {path.name}\n",
+            )
+        with ZipFile(path) as archive:
             names = archive.namelist()
             self.assertNotIn("QuantDinger/.env", names)
             self.assertIn("QuantDinger/.env.example", names)
