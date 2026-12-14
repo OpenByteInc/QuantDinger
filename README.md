@@ -1,15 +1,5 @@
 <div align="center">
-  <a href="https://github.com/OpenByteInc/QuantDinger">
-    <picture>
-      <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/logo-dark.png">
-      <img src="docs/screenshots/logo.png" alt="QuantDinger" width="420">
-    </picture>
-  </a>
-  <p><strong>QuantDinger — Open-Source AI Quant Research Platform</strong></p>
-  <p>Turn a market idea into a strategy you can test and run.</p>
-  <p><em>Research with AI → Build in Python → Backtest → Paper trade → Go live</em></p>
-  <p><sub>Open Byte Inc.</sub></p>
-
+  <a id="top"></a>
   <p>
   <strong><a href="README.md">English</a></strong> ·
   <a href="README_CN.md">简体中文</a> ·
@@ -23,32 +13,19 @@
   <a href="README_TH.md">ไทย</a> ·
   <a href="README_VI.md">Tiếng Việt</a>
   </p>
-
-  <p><strong><a href="https://ai.quantdinger.com">Try QuantDinger</a> · <a href="https://youtu.be/y9EiCZSaIt0">Watch the demo</a> · <a href="#quick-start">Quick install</a></strong></p>
+  <a href="https://github.com/OpenByteInc/QuantDinger">
+    <img src="docs/screenshots/platform.svg" alt="QuantDinger — Open-Source AI Quant Research Platform" width="100%">
+  </a>
+  <p><strong>Open-Source AI Quant Research Platform</strong> · Open Byte Inc.</p>
+  <p>Research with AI → Build in Python → Backtest → Paper trade → Go live</p>
+  <p><strong><a href="https://ai.quantdinger.com">Try QuantDinger</a> &nbsp;·&nbsp; <a href="https://youtu.be/y9EiCZSaIt0">Watch the demo</a> &nbsp;·&nbsp; <a href="#quick-start">Quick install</a></strong></p>
   <p>
-    <strong>Browse the source code on GitHub</strong><br>
-    <a href="https://github.com/OpenByteInc/QuantDinger-Vue"><img src="https://img.shields.io/badge/Desktop%20Frontend-2563eb?style=for-the-badge&amp;logo=github&amp;logoColor=white" alt="Desktop frontend"></a>
-    <a href="https://github.com/OpenByteInc/QuantDinger-Mobile"><img src="https://img.shields.io/badge/Mobile%20Frontend-087f5b?style=for-the-badge&amp;logo=github&amp;logoColor=white" alt="Mobile frontend"></a>
-    <a href="https://github.com/OpenByteInc/QuantDinger_Codex_Plugin"><img src="https://img.shields.io/badge/Codex%20Plugin-6941c6?style=for-the-badge&amp;logo=github&amp;logoColor=white" alt="Codex plugin"></a>
-  </p>
-  <p>
-    <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache%202.0-blue.svg?style=flat-square" alt="Apache 2.0"></a>
     <a href="https://github.com/OpenByteInc/QuantDinger/releases/latest"><img src="docs/badges/latest-release.svg" alt="Latest release"></a>
-  </p>
-  <p>
-    <a href="https://codecov.io/gh/OpenByteInc/QuantDinger"><img src="https://codecov.io/gh/OpenByteInc/QuantDinger/branch/main/graph/badge.svg" alt="Codecov"></a>
-    <a href="https://scorecard.dev/viewer/?uri=github.com/OpenByteInc/QuantDinger"><img src="https://api.scorecard.dev/projects/github.com/OpenByteInc/QuantDinger/badge" alt="OpenSSF Scorecard"></a>
-    <a href="https://www.bestpractices.dev/projects/15860"><img src="https://www.bestpractices.dev/projects/15860/baseline" alt="OpenSSF Baseline"></a>
-    <a href="https://www.bestpractices.dev/projects/15860"><img src="https://www.bestpractices.dev/projects/15860/badge" alt="OpenSSF Best Practices"></a>
+    <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache%202.0-blue.svg?style=flat-square" alt="Apache 2.0"></a>
     <a href="https://sonarcloud.io/summary/new_code?id=OpenByteInc_QuantDinger"><img src="https://sonarcloud.io/api/project_badges/measure?project=OpenByteInc_QuantDinger&metric=alert_status" alt="SonarQube Cloud Quality Gate"></a>
-    <a href="https://api.reuse.software/info/github.com/OpenByteInc/QuantDinger"><img src="https://api.reuse.software/badge/github.com/OpenByteInc/QuantDinger" alt="REUSE status"></a>
-    <a href="docs/compliance/OPENCHAIN_ISO_5230_SELF_ASSESSMENT.md" title="Open Byte Inc. OpenChain ISO/IEC 5230 conformant program"><img src="https://img.shields.io/badge/OpenChain_ISO%2FIEC_5230-conformant-0B6B53?style=flat-square" alt="OpenChain ISO/IEC 5230 conformant"></a>
-    <a href="docs/compliance/OPENCHAIN_ISO_18974_SELF_ASSESSMENT.md" title="Open Byte Inc. OpenChain ISO/IEC 18974 conformant program"><img src="https://img.shields.io/badge/OpenChain_ISO%2FIEC_18974-conformant-0B6B53?style=flat-square" alt="OpenChain ISO/IEC 18974 conformant"></a>
-    <img src="docs/badges/python-3.12.svg" alt="Python 3.12">
-    <img src="https://img.shields.io/badge/PostgreSQL-18-4169E1?style=flat-square&logo=postgresql&logoColor=white" alt="PostgreSQL 18">
-    <img src="https://img.shields.io/badge/Redis-8-DC382D?style=flat-square&logo=redis&logoColor=white" alt="Redis 8">
-    <img src="docs/badges/docker-compose.svg" alt="Docker Compose">
+    <a href="https://codecov.io/gh/OpenByteInc/QuantDinger"><img src="https://codecov.io/gh/OpenByteInc/QuantDinger/branch/main/graph/badge.svg" alt="Codecov"></a>
   </p>
+  <p><a href="https://github.com/OpenByteInc/QuantDinger-Vue">Desktop frontend</a> &nbsp;·&nbsp; <a href="https://github.com/OpenByteInc/QuantDinger-Mobile">Mobile frontend</a> &nbsp;·&nbsp; <a href="https://github.com/OpenByteInc/QuantDinger_Codex_Plugin">Codex plugin</a></p>
 </div>
 
 <a id="sponsors"></a>
@@ -63,7 +40,7 @@
       <a href="https://www.atlascloud.ai/?utm_source=github&utm_medium=link&utm_campaign=quantdinger">
         <picture>
           <source media="(prefers-color-scheme: dark)" srcset="https://www.atlascloud.ai/logo-white.svg">
-          <img src="https://www.atlascloud.ai/logo.svg" alt="Atlas Cloud" width="176" align="middle">
+          <img src="https://www.atlascloud.ai/logo.svg" alt="Atlas Cloud" width="132" align="middle">
         </picture>
       </a>
       <br><br>
@@ -75,7 +52,7 @@
       <a href="https://aws.amazon.com/marketplace/pp/prodview-ywy4zb5wnsari">
         <picture>
           <source media="(prefers-color-scheme: dark)" srcset="https://a0.awsstatic.com/libra-css/images/logos/aws_smile-header-desktop-en-white_59x35.png">
-          <img src="https://upload.wikimedia.org/wikipedia/commons/9/93/Amazon_Web_Services_Logo.svg" alt="Amazon Web Services" width="72" align="middle">
+          <img src="https://upload.wikimedia.org/wikipedia/commons/9/93/Amazon_Web_Services_Logo.svg" alt="Amazon Web Services" width="52" align="middle">
         </picture>
       </a>
       <br><br>
@@ -87,7 +64,7 @@
       <a href="https://openai.com/">
         <picture>
           <source media="(prefers-color-scheme: dark)" srcset="docs/badges/openai-wordmark-white.svg">
-          <img src="docs/badges/openai-wordmark-black.svg" alt="OpenAI" width="220" align="middle">
+          <img src="docs/badges/openai-wordmark-black.svg" alt="OpenAI" width="145" align="middle">
         </picture>
       </a>
       <br><br>
@@ -102,7 +79,7 @@
   <a href="https://www.nvidia.com/en-us/startups/" title="Open Byte Inc. has joined NVIDIA Inception">
     <picture>
       <source media="(prefers-color-scheme: dark)" srcset="docs/badges/nvidia-inception-member-dark.png">
-      <img src="docs/badges/nvidia-inception-member.png" alt="NVIDIA Inception Program" width="64" align="middle">
+      <img src="docs/badges/nvidia-inception-member.png" alt="NVIDIA Inception Program" width="44" align="middle">
     </picture>
   </a>
   &nbsp;&nbsp;
@@ -111,7 +88,11 @@
 
 </div>
 
+<div align="center">
+
 [Quick start](#quick-start) · [Overview](#overview) · [Product tour](#watch-quantdinger-in-action) · [AI agents, MCP and CLI](#ai-agents-and-mcp) · [Documentation](#documentation) · [Community and support](#community-and-support) · [Architecture](#architecture)
+
+</div>
 
 <a id="quick-start"></a>
 
@@ -234,6 +215,8 @@ and [upgrade and rollback guide](docs/deployment/UPGRADE_ROLLBACK.md).
 
 The Marketplace deployment uses CloudFormation to provision a single-node stack. See the [deployment and upgrade guide](docs/deployment/AWS_MARKETPLACE_DEPLOYMENT.md) for setup, first login, backups, rollback, and costs.
 
+<p align="right"><a href="#top">↑ Back to top</a></p>
+
 <a id="watch-quantdinger-in-action"></a>
 
 ## Product tour
@@ -298,6 +281,13 @@ the main [contribution guide](CONTRIBUTING.md).
 <a id="architecture"></a>
 
 ## Architecture
+
+<p>
+    <img src="docs/badges/python-3.12.svg" alt="Python 3.12">
+    <img src="https://img.shields.io/badge/PostgreSQL-18-4169E1?style=flat-square&logo=postgresql&logoColor=white" alt="PostgreSQL 18">
+    <img src="https://img.shields.io/badge/Redis-8-DC382D?style=flat-square&logo=redis&logoColor=white" alt="Redis 8">
+    <img src="docs/badges/docker-compose.svg" alt="Docker Compose">
+</p>
 
 The default Compose stack separates HTTP requests, trading, strategy evaluation, and finite jobs. PostgreSQL owns durable state, Kafka carries versioned events, and the two Redis instances serve separate cache and job workloads. Sandbox children return data to their trusted owners for validation, while the trading worker owns broker sessions and automated order submission.
 
@@ -501,6 +491,8 @@ See [MCP setup](docs/agent/MCP_SETUP.md),
 
 For the packaged Windows and macOS integration, see the [QuantDinger Codex plugin](https://github.com/OpenByteInc/QuantDinger_Codex_Plugin) and its installation guide.
 
+<p align="right"><a href="#top">↑ Back to top</a></p>
+
 <a id="development"></a>
 
 ## Development
@@ -535,6 +527,9 @@ This repository contains the backend, worker processes, deployment definitions,
 operations configuration, documentation, community indicator and strategy
 library, and MCP server. The desktop and mobile client source code live in
 [QuantDinger-Vue](https://github.com/OpenByteInc/QuantDinger-Vue) and [QuantDinger-Mobile](https://github.com/OpenByteInc/QuantDinger-Mobile). The Compose stacks consume their published images.
+
+<details>
+<summary><strong>Explore the directory tree</strong></summary>
 
 ```text
 QuantDinger/
@@ -608,6 +603,8 @@ QuantDinger/
 |-- install.sh / install.ps1           Linux/macOS and Windows installers
 `-- VERSION                            Canonical source version
 ```
+
+</details>
 
 ### Main execution paths
 
@@ -693,6 +690,15 @@ The maintained documentation index is available at [`docs/README.md`](docs/READM
 
 ## Contributing
 
+<p>
+    <a href="https://scorecard.dev/viewer/?uri=github.com/OpenByteInc/QuantDinger"><img src="https://api.scorecard.dev/projects/github.com/OpenByteInc/QuantDinger/badge" alt="OpenSSF Scorecard"></a>
+    <a href="https://www.bestpractices.dev/projects/15860"><img src="https://www.bestpractices.dev/projects/15860/baseline" alt="OpenSSF Baseline"></a>
+    <a href="https://www.bestpractices.dev/projects/15860"><img src="https://www.bestpractices.dev/projects/15860/badge" alt="OpenSSF Best Practices"></a>
+    <a href="https://api.reuse.software/info/github.com/OpenByteInc/QuantDinger"><img src="https://api.reuse.software/badge/github.com/OpenByteInc/QuantDinger" alt="REUSE status"></a>
+    <a href="docs/compliance/OPENCHAIN_ISO_5230_SELF_ASSESSMENT.md" title="Open Byte Inc. OpenChain ISO/IEC 5230 conformant program"><img src="https://img.shields.io/badge/OpenChain_ISO%2FIEC_5230-conformant-0B6B53?style=flat-square" alt="OpenChain ISO/IEC 5230 conformant"></a>
+    <a href="docs/compliance/OPENCHAIN_ISO_18974_SELF_ASSESSMENT.md" title="Open Byte Inc. OpenChain ISO/IEC 18974 conformant program"><img src="https://img.shields.io/badge/OpenChain_ISO%2FIEC_18974-conformant-0B6B53?style=flat-square" alt="OpenChain ISO/IEC 18974 conformant"></a>
+</p>
+
 | [Develop locally](docs/getting-started/FIRST_PR.md) | [Use a coding assistant](docs/llm-guides/README.md) |
 | --- | --- |
 | Fork the repository, make a change in your editor and run the relevant tests. | Choose a task for Codex, Claude Code or another assistant. Review the patch and run the tests. |
@@ -711,6 +717,8 @@ backtest evidence with the pull request.
 
 The [public roadmap](ROADMAP.md) lists active product themes, planning stages,
 and the process for claiming scoped contributor work.
+
+<p align="right"><a href="#top">↑ Back to top</a></p>
 
 <a id="license-and-responsible-use"></a>
 
@@ -817,3 +825,16 @@ simultaneously winning and losing until the order actually fills. Backtests open
 the box. Live trading collapses the wavefunction. Trade carefully.
 
 <p align="center"><sub>If QuantDinger is useful to you, a GitHub star helps the project a lot.</sub></p>
+
+---
+
+<p align="center">
+  <a href="#top">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/logo-dark.png">
+      <img src="docs/screenshots/logo.png" alt="QuantDinger" width="158">
+    </picture>
+  </a>
+  <br>
+  <a href="#top">↑ Back to top</a>
+</p>
