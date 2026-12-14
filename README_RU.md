@@ -1,4 +1,4 @@
-<!-- README source: sha256:fcce0b9bdb8713a6c91b7bac6684723b5fd3cc194f51e33a3e9c3ac61867efd5 -->
+<!-- README source: sha256:778934e8fe052f50ac567a26bba6267f7873e33840bede591872ea72031487f9 -->
 
 <div align="center">
   <a href="https://github.com/OpenByteInc/QuantDinger">
@@ -113,7 +113,7 @@
 
 </div>
 
-[Быстрый старт](#quick-start) · [Обзор](#overview) · [Демонстрация](#watch-quantdinger-in-action) · [ИИ-агенты и MCP](#ai-agents-and-mcp) · [Документация](#documentation) · [Сообщество и поддержка](#community-and-support) · [Архитектура](#architecture)
+[Быстрый старт](#quick-start) · [Обзор](#overview) · [Демонстрация](#watch-quantdinger-in-action) · [ИИ-агенты, MCP и CLI](#ai-agents-and-mcp) · [Документация](#documentation) · [Сообщество и поддержка](#community-and-support) · [Архитектура](#architecture)
 
 <a id="quick-start"></a>
 
@@ -232,7 +232,7 @@ PostgreSQL хранит состояние, Kafka передаёт версио�
 ```mermaid
 flowchart TB
     Web["Desktop web / Mobile H5"] --> Nginx["Nginx"] --> API["Flask API"]
-    Clients["API clients / MCP"] --> API
+    Clients["API clients / MCP / CLI"] --> API
     API -->|Commands and queries| PG[("PostgreSQL · durable state")]
     API --> Cache[("Redis · cache")]
     API -->|Finite jobs| Jobs[("Redis · jobs")] --> Celery["Celery workers"]
@@ -327,9 +327,22 @@ docker compose \
 
 <a id="ai-agents-and-mcp"></a>
 
-## ИИ-агенты и MCP
+## ИИ-агенты, MCP и CLI
 
-Cursor, Claude Code и Codex вызывают разрешённые инструменты через `/api/agent/v1`. Реальная торговля требует торгового разрешения токена, `paper_only=false`, серверного `AGENT_LIVE_TRADING_ENABLED=true`, лимитов и списков разрешений. См. [настройку MCP](docs/agent/MCP_SETUP.md), [быстрый старт агента](docs/agent/AGENT_QUICKSTART.md), [Agent OpenAPI](docs/agent/agent-openapi.json) и [пакет MCP](mcp_server/README.md).
+### QuantDinger CLI
+
+[QuantDinger CLI](cli/README.md) позволяет смотреть котировки, запускать бэктесты и управлять стратегиями. Установите пакет из [PyPI](https://pypi.org/project/quantdinger-cli/) в виртуальном окружении Python 3.10+.
+
+```sh
+python -m pip install -U quantdinger-cli
+qd --help
+```
+
+В разделе «Мой агент / MCP / CLI» создайте токен для чтения, скопируйте команды Bash или PowerShell и проверьте доступ через `qd whoami`.
+
+### MCP
+
+Cursor, Claude Code и Codex вызывают разрешённые инструменты через `/api/agent/v1`. Реальная торговля требует торгового разрешения токена, `paper_only=false`, серверного `AGENT_LIVE_TRADING_ENABLED=true` и `LIVE_TRADING_ENABLED=true` (оба включены по умолчанию), лимитов и списков разрешений. См. [настройку MCP](docs/agent/MCP_SETUP.md), [быстрый старт агента](docs/agent/AGENT_QUICKSTART.md), [Agent OpenAPI](docs/agent/agent-openapi.json) и [пакет MCP](mcp_server/README.md).
 
 Инструкции по установке на Windows и macOS доступны в репозитории [плагина QuantDinger для Codex](https://github.com/OpenByteInc/QuantDinger_Codex_Plugin).
 
@@ -498,7 +511,7 @@ HTTP-маршруты проверяют ввод и делегируют сер
 
 ## Лицензия и коммерческие условия
 
-Бэкенд использует [Apache 2.0](LICENSE). [Материалы OpenChain](docs/compliance/README.md) описывают соответствие в рамках программы управления. У [веб-клиента](https://github.com/OpenByteInc/QuantDinger-Vue) и [мобильного клиента](https://github.com/OpenByteInc/QuantDinger-Mobile) свои лицензии на доступный исходный код. Использование товарных знаков описано в [TRADEMARKS.md](TRADEMARKS.md). Коммерческие запросы — через [сайт](https://www.quantdinger.com), [Telegram](https://t.me/worldinbroker) или [почту](mailto:support@quantdinger.com).
+Бэкенд использует [Apache 2.0](LICENSE). [Материалы OpenChain](docs/compliance/README.md) описывают соответствие в рамках программы управления. У [веб-клиента](https://github.com/OpenByteInc/QuantDinger-Vue) и [мобильного клиента](https://github.com/OpenByteInc/QuantDinger-Mobile) также лицензия Apache 2.0. Коммерческое использование бесплатно, [регистрация развёртывания](https://quantdinger.com/#license) добровольна. Официальное облако и [профессиональные услуги](https://quantdinger.com/#services) оплачиваются отдельно. Использование товарных знаков описано в [TRADEMARKS.md](TRADEMARKS.md). Коммерческие запросы — через [сайт](https://www.quantdinger.com), [Telegram](https://t.me/worldinbroker) или [почту](mailto:support@quantdinger.com).
 
 ## Правовые условия
 

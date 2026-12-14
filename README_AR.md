@@ -1,4 +1,4 @@
-<!-- README source: sha256:fcce0b9bdb8713a6c91b7bac6684723b5fd3cc194f51e33a3e9c3ac61867efd5 -->
+<!-- README source: sha256:778934e8fe052f50ac567a26bba6267f7873e33840bede591872ea72031487f9 -->
 
 <div align="center">
   <a href="https://github.com/OpenByteInc/QuantDinger">
@@ -113,7 +113,7 @@
 
 </div>
 
-[البدء السريع](#quick-start) · [نظرة عامة](#overview) · [عرض المنتج](#watch-quantdinger-in-action) · [وكلاء الذكاء الاصطناعي وMCP](#ai-agents-and-mcp) · [التوثيق](#documentation) · [المجتمع والدعم](#community-and-support) · [البنية](#architecture)
+[البدء السريع](#quick-start) · [نظرة عامة](#overview) · [عرض المنتج](#watch-quantdinger-in-action) · [وكلاء الذكاء الاصطناعي وMCP وCLI](#ai-agents-and-mcp) · [التوثيق](#documentation) · [المجتمع والدعم](#community-and-support) · [البنية](#architecture)
 
 <a id="quick-start"></a>
 
@@ -232,7 +232,7 @@ docker compose ps
 ```mermaid
 flowchart TB
     Web["Desktop web / Mobile H5"] --> Nginx["Nginx"] --> API["Flask API"]
-    Clients["API clients / MCP"] --> API
+    Clients["API clients / MCP / CLI"] --> API
     API -->|Commands and queries| PG[("PostgreSQL · durable state")]
     API --> Cache[("Redis · cache")]
     API -->|Finite jobs| Jobs[("Redis · jobs")] --> Celery["Celery workers"]
@@ -327,9 +327,22 @@ docker compose \
 
 <a id="ai-agents-and-mcp"></a>
 
-## وكلاء الذكاء الاصطناعي وMCP
+## وكلاء الذكاء الاصطناعي وMCP وCLI
 
-يستخدم Cursor وClaude Code وCodex الأدوات المعتمدة عبر `/api/agent/v1`. يتطلب التنفيذ الفعلي رمزًا بنطاق تداول و`paper_only=false` وتفعيل `AGENT_LIVE_TRADING_ENABLED=true` على الخادم وحدودًا وقوائم سماح. راجع [إعداد MCP](docs/agent/MCP_SETUP.md) و[بدء الوكيل](docs/agent/AGENT_QUICKSTART.md) و[Agent OpenAPI](docs/agent/agent-openapi.json) و[حزمة MCP](mcp_server/README.md).
+### QuantDinger CLI
+
+استخدم [QuantDinger CLI](cli/README.md) لمتابعة الأسعار وإجراء الاختبارات التاريخية وإدارة الاستراتيجيات. ثبّت الحزمة من [PyPI](https://pypi.org/project/quantdinger-cli/) في بيئة افتراضية بإصدار Python 3.10 أو أحدث.
+
+```sh
+python -m pip install -U quantdinger-cli
+qd --help
+```
+
+في «وكيلي / MCP / CLI» أنشئ رمزًا للقراءة فقط، وانسخ أوامر Bash أو PowerShell وتحقق باستخدام `qd whoami`.
+
+### MCP
+
+يستخدم Cursor وClaude Code وCodex الأدوات المعتمدة عبر `/api/agent/v1`. يتطلب التنفيذ الفعلي رمزًا بنطاق تداول و`paper_only=false` وتفعيل `AGENT_LIVE_TRADING_ENABLED=true` و`LIVE_TRADING_ENABLED=true` (كلاهما مفعّل افتراضيًا) على الخادم وحدودًا وقوائم سماح. راجع [إعداد MCP](docs/agent/MCP_SETUP.md) و[بدء الوكيل](docs/agent/AGENT_QUICKSTART.md) و[Agent OpenAPI](docs/agent/agent-openapi.json) و[حزمة MCP](mcp_server/README.md).
 
 يحتوي مستودع [إضافة QuantDinger لـ Codex](https://github.com/OpenByteInc/QuantDinger_Codex_Plugin) على تعليمات التثبيت على Windows وmacOS.
 
@@ -498,7 +511,7 @@ QuantDinger/
 
 ## الترخيص والاستخدام التجاري
 
-ترخيص الخادم [Apache 2.0](LICENSE). توضح [وثائق OpenChain](docs/compliance/README.md) نطاق امتثال برنامج الإدارة. لواجهتي [الويب](https://github.com/OpenByteInc/QuantDinger-Vue) و[الهاتف](https://github.com/OpenByteInc/QuantDinger-Mobile) تراخيص إتاحة مصدر منفصلة. العلامات التجارية تخضع لـ [TRADEMARKS.md](TRADEMARKS.md). للاستفسارات التجارية استخدم [الموقع](https://www.quantdinger.com) أو [Telegram](https://t.me/worldinbroker) أو [البريد](mailto:support@quantdinger.com).
+ترخيص الخادم [Apache 2.0](LICENSE). توضح [وثائق OpenChain](docs/compliance/README.md) نطاق امتثال برنامج الإدارة. لواجهتي [الويب](https://github.com/OpenByteInc/QuantDinger-Vue) و[الهاتف](https://github.com/OpenByteInc/QuantDinger-Mobile) ترخيص Apache 2.0 مع استخدام تجاري مجاني و[تسجيل اختياري للنشر](https://quantdinger.com/#license). تُحتسب رسوم السحابة الرسمية و[الخدمات المهنية](https://quantdinger.com/#services) بشكل منفصل. العلامات التجارية تخضع لـ [TRADEMARKS.md](TRADEMARKS.md). للاستفسارات التجارية استخدم [الموقع](https://www.quantdinger.com) أو [Telegram](https://t.me/worldinbroker) أو [البريد](mailto:support@quantdinger.com).
 
 ## إشعار قانوني
 

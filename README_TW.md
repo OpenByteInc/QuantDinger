@@ -1,4 +1,4 @@
-<!-- README source: sha256:fcce0b9bdb8713a6c91b7bac6684723b5fd3cc194f51e33a3e9c3ac61867efd5 -->
+<!-- README source: sha256:778934e8fe052f50ac567a26bba6267f7873e33840bede591872ea72031487f9 -->
 
 <div align="center">
   <a href="https://github.com/OpenByteInc/QuantDinger">
@@ -113,7 +113,7 @@
 
 </div>
 
-[快速開始](#quick-start) · [產品概覽](#overview) · [產品演示](#watch-quantdinger-in-action) · [AI Agent 與 MCP](#ai-agents-and-mcp) · [文件](#documentation) · [社區與支持](#community-and-support) · [系統架構](#architecture)
+[快速開始](#quick-start) · [產品概覽](#overview) · [產品演示](#watch-quantdinger-in-action) · [AI Agent、MCP 與 CLI](#ai-agents-and-mcp) · [文件](#documentation) · [社區與支持](#community-and-support) · [系統架構](#architecture)
 
 <a id="quick-start"></a>
 
@@ -284,7 +284,7 @@ QuantDinger 提供基于文件的[社區代碼庫](library/)，用戶不需要�
 ```mermaid
 flowchart TB
     Web["Desktop web / Mobile H5"] --> Nginx["Nginx"] --> API["Flask API"]
-    Clients["API clients / MCP"] --> API
+    Clients["API clients / MCP / CLI"] --> API
     API -->|Commands and queries| PG[("PostgreSQL · durable state")]
     API --> Cache[("Redis · cache")]
     API -->|Finite jobs| Jobs[("Redis · jobs")] --> Celery["Celery workers"]
@@ -432,7 +432,20 @@ LLM，并保留決策結果供審計。確定性風控仍是最終權威；平�
 
 <a id="ai-agents-and-mcp"></a>
 
-## AI Agent 與 MCP
+## AI Agent、MCP 與 CLI
+
+### QuantDinger CLI
+
+使用 [QuantDinger CLI](cli/README.md) 在終端機查詢行情、執行回測及管理策略。請在 Python 3.10+ 虛擬環境中從 [PyPI](https://pypi.org/project/quantdinger-cli/) 安裝。
+
+```sh
+python -m pip install -U quantdinger-cli
+qd --help
+```
+
+在「AI 投研 → 我的 Agent / MCP / CLI → CLI」建立唯讀權杖，複製 Bash 或 PowerShell 指令，再用 `qd whoami` 驗證。
+
+### MCP
 
 安裝方法和工具列表見 [MCP 軟件包](mcp_server/README.md)。
 
@@ -443,7 +456,7 @@ Codex 等客戶端調用經過批準的工具，而無需獲取券商憑據或�
 
 1. Token 具有交易權限范圍；
 2. 該 Token 設置為 `paper_only=false`；
-3. 伺服器端設置 `AGENT_LIVE_TRADING_ENABLED=true`；
+3. 伺服器端的 `AGENT_LIVE_TRADING_ENABLED` 和 `LIVE_TRADING_ENABLED` 均須開啟，預設值為 `true`。
 4. 運營者已設定限制和允許列表。
 
 請參閱 [MCP 設置](docs/agent/MCP_SETUP.md)、
@@ -666,14 +679,14 @@ Web 與移動端倉庫分別發布自己的 GHCR 鏡像。只有從源碼構建�
 - 本倉庫通過 REUSE 自動檢查；Open Byte Inc. 已完成
   [OpenChain ISO/IEC 5230 與 ISO/IEC 18974 在線自我認證，并維護符合性證據](docs/compliance/README.md)。
   認證對象是限定范圍內的管理流程，不是對 QuantDinger 軟件的第三方產品認證。
-- QuantDinger 是 **Open Byte Inc** 旗下產品。名稱、Logo、產品標識和商業許可與代碼許可證分開管理。
+- QuantDinger 是 **Open Byte Inc** 旗下產品。名稱、Logo、產品標識與代碼許可證分開管理。
 - Web 前端源碼發布在
-  [QuantDinger Frontend](https://github.com/OpenByteInc/QuantDinger-Vue)，采用其獨立的源碼可用許可證。
+  [QuantDinger Frontend](https://github.com/OpenByteInc/QuantDinger-Vue)，採用 Apache 2.0。
 - 移動 H5 和原生客戶端源碼發布在
-  [QuantDinger Mobile](https://github.com/OpenByteInc/QuantDinger-Mobile)，采用其獨立的源碼可用許可證。
+  [QuantDinger Mobile](https://github.com/OpenByteInc/QuantDinger-Mobile)，採用 Apache 2.0。
 - 商標、品牌、署名和水印使用受 [TRADEMARKS.md](TRADEMARKS.md) 約束。Apache 2.0 不授予商標權。
 
-如需商業許可、前端源碼訪問、品牌授權或部署支持：
+程式碼可免費商用，[部署登記](https://quantdinger.com/#license)完全自願。官方雲端與[專業技術服務](https://quantdinger.com/#services)另行收費。
 
 - 網站：[quantdinger.com](https://www.quantdinger.com)
 - Telegram: [t.me/worldinbroker](https://t.me/worldinbroker)

@@ -1,4 +1,4 @@
-<!-- README source: sha256:fcce0b9bdb8713a6c91b7bac6684723b5fd3cc194f51e33a3e9c3ac61867efd5 -->
+<!-- README source: sha256:778934e8fe052f50ac567a26bba6267f7873e33840bede591872ea72031487f9 -->
 
 <div align="center">
   <a href="https://github.com/OpenByteInc/QuantDinger">
@@ -113,7 +113,7 @@
 
 </div>
 
-[Démarrage rapide](#quick-start) · [Présentation](#overview) · [Démonstration](#watch-quantdinger-in-action) · [Agents IA et MCP](#ai-agents-and-mcp) · [Documentation](#documentation) · [Communauté et assistance](#community-and-support) · [Architecture](#architecture)
+[Démarrage rapide](#quick-start) · [Présentation](#overview) · [Démonstration](#watch-quantdinger-in-action) · [Agents IA, MCP et CLI](#ai-agents-and-mcp) · [Documentation](#documentation) · [Communauté et assistance](#community-and-support) · [Architecture](#architecture)
 
 <a id="quick-start"></a>
 
@@ -232,7 +232,7 @@ PostgreSQL conserve l’état durable, Kafka transporte les événements version
 ```mermaid
 flowchart TB
     Web["Desktop web / Mobile H5"] --> Nginx["Nginx"] --> API["Flask API"]
-    Clients["API clients / MCP"] --> API
+    Clients["API clients / MCP / CLI"] --> API
     API -->|Commands and queries| PG[("PostgreSQL · durable state")]
     API --> Cache[("Redis · cache")]
     API -->|Finite jobs| Jobs[("Redis · jobs")] --> Celery["Celery workers"]
@@ -327,9 +327,22 @@ Les stratégies réelles peuvent évaluer les nouvelles entrées avec JEV ou le 
 
 <a id="ai-agents-and-mcp"></a>
 
-## Agents IA et MCP
+## Agents IA, MCP et CLI
 
-Les clients Cursor, Claude Code et Codex accèdent aux outils approuvés via `/api/agent/v1`. Le trading réel exige un jeton autorisé à trader avec `paper_only=false`, `AGENT_LIVE_TRADING_ENABLED=true` sur le serveur et des limites et listes d’autorisation. Voir [configuration MCP](docs/agent/MCP_SETUP.md), [démarrage agent](docs/agent/AGENT_QUICKSTART.md), [OpenAPI Agent](docs/agent/agent-openapi.json) et [paquet MCP](mcp_server/README.md).
+### QuantDinger CLI
+
+Utilisez [QuantDinger CLI](cli/README.md) pour consulter les cours, effectuer des backtests et gérer vos stratégies. Installez le paquet depuis [PyPI](https://pypi.org/project/quantdinger-cli/) dans un environnement virtuel Python 3.10+.
+
+```sh
+python -m pip install -U quantdinger-cli
+qd --help
+```
+
+Dans « Mon agent / MCP / CLI », créez un jeton en lecture seule, copiez les commandes Bash ou PowerShell et vérifiez le jeton avec `qd whoami`.
+
+### MCP
+
+Les clients Cursor, Claude Code et Codex accèdent aux outils approuvés via `/api/agent/v1`. Le trading réel exige un jeton autorisé à trader avec `paper_only=false`, `AGENT_LIVE_TRADING_ENABLED=true` et `LIVE_TRADING_ENABLED=true` (activés par défaut) sur le serveur et des limites et listes d’autorisation. Voir [configuration MCP](docs/agent/MCP_SETUP.md), [démarrage agent](docs/agent/AGENT_QUICKSTART.md), [OpenAPI Agent](docs/agent/agent-openapi.json) et [paquet MCP](mcp_server/README.md).
 
 Le dépôt du [plugin QuantDinger pour Codex](https://github.com/OpenByteInc/QuantDinger_Codex_Plugin) contient les instructions d’installation pour Windows et macOS.
 
@@ -498,7 +511,7 @@ Consultez [CONTRIBUTING.md](CONTRIBUTING.md) et [DEVELOPMENT.md](DEVELOPMENT.md)
 
 ## Licence et conditions commerciales
 
-Le backend est sous [Apache 2.0](LICENSE). Le dossier [OpenChain](docs/compliance/README.md) décrit la conformité du programme de gestion. Les clients [Web](https://github.com/OpenByteInc/QuantDinger-Vue) et [mobile](https://github.com/OpenByteInc/QuantDinger-Mobile) ont leurs propres licences de source. Pour les marques, reportez-vous à [TRADEMARKS.md](TRADEMARKS.md). Contact commercial par le [site](https://www.quantdinger.com), [Telegram](https://t.me/worldinbroker) ou [e-mail](mailto:support@quantdinger.com).
+Le backend est sous [Apache 2.0](LICENSE). Le dossier [OpenChain](docs/compliance/README.md) décrit la conformité du programme de gestion. Les clients [Web](https://github.com/OpenByteInc/QuantDinger-Vue) et [mobile](https://github.com/OpenByteInc/QuantDinger-Mobile) sont également sous Apache 2.0, avec usage commercial gratuit et [inscription facultative](https://quantdinger.com/#license). Le cloud officiel et les [services professionnels](https://quantdinger.com/#services) sont facturés séparément. Pour les marques, reportez-vous à [TRADEMARKS.md](TRADEMARKS.md). Contact commercial par le [site](https://www.quantdinger.com), [Telegram](https://t.me/worldinbroker) ou [e-mail](mailto:support@quantdinger.com).
 
 ## Mentions légales
 

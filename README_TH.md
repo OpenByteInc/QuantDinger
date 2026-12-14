@@ -1,4 +1,4 @@
-<!-- README source: sha256:fcce0b9bdb8713a6c91b7bac6684723b5fd3cc194f51e33a3e9c3ac61867efd5 -->
+<!-- README source: sha256:778934e8fe052f50ac567a26bba6267f7873e33840bede591872ea72031487f9 -->
 
 <div align="center">
   <a href="https://github.com/OpenByteInc/QuantDinger">
@@ -232,7 +232,7 @@ PostgreSQL เก็บสถานะถาวร Kafka ส่งเหตุ�
 ```mermaid
 flowchart TB
     Web["Desktop web / Mobile H5"] --> Nginx["Nginx"] --> API["Flask API"]
-    Clients["API clients / MCP"] --> API
+    Clients["API clients / MCP / CLI"] --> API
     API -->|Commands and queries| PG[("PostgreSQL · durable state")]
     API --> Cache[("Redis · cache")]
     API -->|Finite jobs| Jobs[("Redis · jobs")] --> Celery["Celery workers"]
@@ -327,9 +327,22 @@ docker compose \
 
 <a id="ai-agents-and-mcp"></a>
 
-## เอเจนต์ AI และ MCP
+## เอเจนต์ AI, MCP และ CLI
 
-Cursor, Claude Code และ Codex เรียกเครื่องมือที่อนุมัติผ่าน `/api/agent/v1` การเทรดจริงต้องใช้โทเค็นที่มีสิทธิ์เทรด `paper_only=false` เปิด `AGENT_LIVE_TRADING_ENABLED=true` บนเซิร์ฟเวอร์ และกำหนดวงเงินกับรายการอนุญาต ดู[ตั้งค่า MCP](docs/agent/MCP_SETUP.md) [เริ่มต้นใช้เอเจนต์](docs/agent/AGENT_QUICKSTART.md) [Agent OpenAPI](docs/agent/agent-openapi.json) และ[แพ็กเกจ MCP](mcp_server/README.md)
+### QuantDinger CLI
+
+ใช้ [QuantDinger CLI](cli/README.md) ดูราคา ทดสอบย้อนหลัง และจัดการกลยุทธ์ ติดตั้งจาก [PyPI](https://pypi.org/project/quantdinger-cli/) ในสภาพแวดล้อมเสมือน Python 3.10 ขึ้นไป
+
+```sh
+python -m pip install -U quantdinger-cli
+qd --help
+```
+
+ไปที่ Agent ของฉัน / MCP / CLI สร้างโทเคนแบบอ่านอย่างเดียว คัดลอกคำสั่ง Bash หรือ PowerShell แล้วตรวจสอบด้วย `qd whoami`
+
+### MCP
+
+Cursor, Claude Code และ Codex เรียกเครื่องมือที่อนุมัติผ่าน `/api/agent/v1` การเทรดจริงต้องใช้โทเค็นที่มีสิทธิ์เทรด `paper_only=false` เปิด `AGENT_LIVE_TRADING_ENABLED=true` และ `LIVE_TRADING_ENABLED=true` (เปิดทั้งสองค่าโดยค่าเริ่มต้น) บนเซิร์ฟเวอร์ และกำหนดวงเงินกับรายการอนุญาต ดู[ตั้งค่า MCP](docs/agent/MCP_SETUP.md) [เริ่มต้นใช้เอเจนต์](docs/agent/AGENT_QUICKSTART.md) [Agent OpenAPI](docs/agent/agent-openapi.json) และ[แพ็กเกจ MCP](mcp_server/README.md)
 
 ดูวิธีติดตั้งบน Windows และ macOS ได้จากคลัง [ปลั๊กอิน QuantDinger สำหรับ Codex](https://github.com/OpenByteInc/QuantDinger_Codex_Plugin)
 
@@ -498,7 +511,7 @@ QuantDinger/
 
 ## ใบอนุญาตและเงื่อนไขเชิงพาณิชย์
 
-Backend ใช้ [Apache 2.0](LICENSE) [หลักฐาน OpenChain](docs/compliance/README.md) ครอบคลุมขอบเขตโปรแกรมการจัดการที่ระบุ ไคลเอนต์[เว็บ](https://github.com/OpenByteInc/QuantDinger-Vue)และ[มือถือ](https://github.com/OpenByteInc/QuantDinger-Mobile)มีใบอนุญาตเปิดซอร์สให้อ่านแยกกัน ใช้เครื่องหมายการค้าตาม [TRADEMARKS.md](TRADEMARKS.md) ติดต่อด้านพาณิชย์ทาง[เว็บไซต์](https://www.quantdinger.com) [Telegram](https://t.me/worldinbroker) หรือ[อีเมล](mailto:support@quantdinger.com)
+Backend ใช้ [Apache 2.0](LICENSE) [หลักฐาน OpenChain](docs/compliance/README.md) ครอบคลุมขอบเขตโปรแกรมการจัดการที่ระบุ ไคลเอนต์[เว็บ](https://github.com/OpenByteInc/QuantDinger-Vue)และ[มือถือ](https://github.com/OpenByteInc/QuantDinger-Mobile)ใช้ Apache 2.0 เช่นกัน ใช้เชิงพาณิชย์ได้ฟรี [ลงทะเบียนการติดตั้ง](https://quantdinger.com/#license)ได้ตามสมัครใจ บริการคลาวด์อย่างเป็นทางการและ[บริการระดับมืออาชีพ](https://quantdinger.com/#services) คิดค่าบริการแยกต่างหาก ใช้เครื่องหมายการค้าตาม [TRADEMARKS.md](TRADEMARKS.md) ติดต่อด้านพาณิชย์ทาง[เว็บไซต์](https://www.quantdinger.com) [Telegram](https://t.me/worldinbroker) หรือ[อีเมล](mailto:support@quantdinger.com)
 
 ## ประกาศทางกฎหมาย
 

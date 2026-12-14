@@ -1,4 +1,4 @@
-<!-- README source: sha256:fcce0b9bdb8713a6c91b7bac6684723b5fd3cc194f51e33a3e9c3ac61867efd5 -->
+<!-- README source: sha256:778934e8fe052f50ac567a26bba6267f7873e33840bede591872ea72031487f9 -->
 
 <div align="center">
   <a href="https://github.com/OpenByteInc/QuantDinger">
@@ -232,7 +232,7 @@ PostgreSQL giữ trạng thái bền vững, Kafka vận chuyển sự kiện c�
 ```mermaid
 flowchart TB
     Web["Desktop web / Mobile H5"] --> Nginx["Nginx"] --> API["Flask API"]
-    Clients["API clients / MCP"] --> API
+    Clients["API clients / MCP / CLI"] --> API
     API -->|Commands and queries| PG[("PostgreSQL · durable state")]
     API --> Cache[("Redis · cache")]
     API -->|Finite jobs| Jobs[("Redis · jobs")] --> Celery["Celery workers"]
@@ -327,9 +327,22 @@ Chiến lược live có thể dùng JEV hoặc LLM để đánh giá lệnh m�
 
 <a id="ai-agents-and-mcp"></a>
 
-## AI agent và MCP
+## AI agent, MCP và CLI
 
-Cursor, Claude Code và Codex gọi công cụ đã duyệt qua `/api/agent/v1`. Giao dịch thật cần token có quyền giao dịch, `paper_only=false`, máy chủ bật `AGENT_LIVE_TRADING_ENABLED=true`, hạn mức và danh sách cho phép. Xem [thiết lập MCP](docs/agent/MCP_SETUP.md), [bắt đầu với agent](docs/agent/AGENT_QUICKSTART.md), [Agent OpenAPI](docs/agent/agent-openapi.json) và [gói MCP](mcp_server/README.md).
+### QuantDinger CLI
+
+Dùng [QuantDinger CLI](cli/README.md) để xem giá, chạy kiểm thử quá khứ và quản lý chiến lược. Cài đặt từ [PyPI](https://pypi.org/project/quantdinger-cli/) trong môi trường ảo Python 3.10 trở lên.
+
+```sh
+python -m pip install -U quantdinger-cli
+qd --help
+```
+
+Trong Agent của tôi / MCP / CLI, tạo mã truy cập chỉ đọc, sao chép lệnh Bash hoặc PowerShell rồi xác minh bằng `qd whoami`.
+
+### MCP
+
+Cursor, Claude Code và Codex gọi công cụ đã duyệt qua `/api/agent/v1`. Giao dịch thật cần token có quyền giao dịch, `paper_only=false`, máy chủ bật `AGENT_LIVE_TRADING_ENABLED=true` và `LIVE_TRADING_ENABLED=true` (cả hai mặc định đều bật), hạn mức và danh sách cho phép. Xem [thiết lập MCP](docs/agent/MCP_SETUP.md), [bắt đầu với agent](docs/agent/AGENT_QUICKSTART.md), [Agent OpenAPI](docs/agent/agent-openapi.json) và [gói MCP](mcp_server/README.md).
 
 Kho mã [plugin QuantDinger cho Codex](https://github.com/OpenByteInc/QuantDinger_Codex_Plugin) có hướng dẫn cài đặt trên Windows và macOS.
 
@@ -498,7 +511,7 @@ Cả hai cách đều áp dụng cùng yêu cầu về kiểm thử, ký xác nh
 
 ## Giấy phép và điều khoản thương mại
 
-Backend sử dụng [Apache 2.0](LICENSE). Hồ sơ [OpenChain](docs/compliance/README.md) mô tả phạm vi tuân thủ của chương trình quản lý. Ứng dụng [web](https://github.com/OpenByteInc/QuantDinger-Vue) và [di động](https://github.com/OpenByteInc/QuantDinger-Mobile) dùng giấy phép công bố mã nguồn riêng. Nhãn hiệu theo [TRADEMARKS.md](TRADEMARKS.md). Liên lạc thương mại qua [website](https://www.quantdinger.com), [Telegram](https://t.me/worldinbroker) hoặc [email](mailto:support@quantdinger.com).
+Backend sử dụng [Apache 2.0](LICENSE). Hồ sơ [OpenChain](docs/compliance/README.md) mô tả phạm vi tuân thủ của chương trình quản lý. Ứng dụng [web](https://github.com/OpenByteInc/QuantDinger-Vue) và [di động](https://github.com/OpenByteInc/QuantDinger-Mobile) cũng dùng Apache 2.0, miễn phí cho mục đích thương mại và không bắt buộc [đăng ký triển khai](https://quantdinger.com/#license). Dịch vụ đám mây chính thức và [dịch vụ chuyên môn](https://quantdinger.com/#services) được tính phí riêng. Nhãn hiệu theo [TRADEMARKS.md](TRADEMARKS.md). Liên lạc thương mại qua [website](https://www.quantdinger.com), [Telegram](https://t.me/worldinbroker) hoặc [email](mailto:support@quantdinger.com).
 
 ## Lưu ý pháp lý
 

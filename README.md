@@ -111,7 +111,7 @@
 
 </div>
 
-[Quick start](#quick-start) · [Overview](#overview) · [Product tour](#watch-quantdinger-in-action) · [AI agents and MCP](#ai-agents-and-mcp) · [Documentation](#documentation) · [Community and support](#community-and-support) · [Architecture](#architecture)
+[Quick start](#quick-start) · [Overview](#overview) · [Product tour](#watch-quantdinger-in-action) · [AI agents, MCP and CLI](#ai-agents-and-mcp) · [Documentation](#documentation) · [Community and support](#community-and-support) · [Architecture](#architecture)
 
 <a id="quick-start"></a>
 
@@ -304,7 +304,7 @@ The default Compose stack separates HTTP requests, trading, strategy evaluation,
 ```mermaid
 flowchart TB
     Web["Desktop web / Mobile H5"] --> Nginx["Nginx"] --> API["Flask API"]
-    Clients["API clients / MCP"] --> API
+    Clients["API clients / MCP / CLI"] --> API
     API -->|Commands and queries| PG[("PostgreSQL · durable state")]
     API --> Cache[("Redis · cache")]
     API -->|Finite jobs| Jobs[("Redis · jobs")] --> Celery["Celery workers"]
@@ -469,7 +469,20 @@ scope.
 
 <a id="ai-agents-and-mcp"></a>
 
-## AI agents and MCP
+## AI agents, MCP and CLI
+
+### QuantDinger CLI
+
+Use [QuantDinger CLI](cli/README.md) from a terminal or a script to query markets, run backtests and manage strategies. Install from [PyPI](https://pypi.org/project/quantdinger-cli/) with Python 3.10+ in a virtual environment.
+
+```sh
+python -m pip install -U quantdinger-cli
+qd --help
+```
+
+In **AI Research → My Agent / MCP / CLI → CLI**, create a read token and copy the Bash or PowerShell setup for your instance. Run `qd health` to check the server and `qd whoami` to verify the token.
+
+### AI clients via MCP
 
 The Agent Gateway is exposed under `/api/agent/v1`. The included MCP server lets
 clients such as Cursor, Claude Code, and Codex call approved tools without
@@ -479,7 +492,7 @@ Live trading through an agent requires all of the following:
 
 1. a token with trading scope;
 2. `paper_only=false` on that token;
-3. `AGENT_LIVE_TRADING_ENABLED=true` on the server;
+3. `AGENT_LIVE_TRADING_ENABLED=true` and `LIVE_TRADING_ENABLED=true` on the server (both default to enabled),
 4. operator-configured limits and allowlists.
 
 See [MCP setup](docs/agent/MCP_SETUP.md),
@@ -708,25 +721,18 @@ and the process for claiming scoped contributor work.
   [OpenChain ISO/IEC 5230 and ISO/IEC 18974 online self-certification and maintains conformance evidence](docs/compliance/README.md).
   Conformance applies to the defined management-program scope; it is not an
   independent third-party certification of the QuantDinger software.
-- QuantDinger is a product of **Open Byte Inc**. The name, logo, product
-  identity, and commercial licensing are managed separately from the code license.
-- Web frontend source is published in
-  [QuantDinger Frontend](https://github.com/OpenByteInc/QuantDinger-Vue) under
-  its own source-available license.
-- Mobile H5 and native client source is published in
-  [QuantDinger Mobile](https://github.com/OpenByteInc/QuantDinger-Mobile) under
-  its own source-available license.
-- Trademark, branding, attribution, and watermark use is governed by
-  [TRADEMARKS.md](TRADEMARKS.md). Apache 2.0 does not grant trademark rights.
+- The [desktop](https://github.com/OpenByteInc/QuantDinger-Vue) and [mobile](https://github.com/OpenByteInc/QuantDinger-Mobile) clients also use Apache 2.0. Commercial use is free under the license. [Deployment registration](https://quantdinger.com/#license) is voluntary.
+- Open Byte Inc. retains its [trademarks](TRADEMARKS.md). Registration does not grant branding rights.
 
-For commercial licensing, frontend source access, branding authorization, or
-deployment support:
+For [professional services](https://quantdinger.com/#services), hosted plans or branding questions:
 
 - Website: [quantdinger.com](https://www.quantdinger.com)
 - Telegram: [t.me/worldinbroker](https://t.me/worldinbroker)
 - Email: [support@quantdinger.com](mailto:support@quantdinger.com)
 
 ## Legal notice and compliance
+
+Use your own branding for third-party services. You may accurately identify QuantDinger as the source. Without written permission, do not use the QuantDinger name, trademarks, logo or visual identity to impersonate the project or imply official operation, authorization, partnership or endorsement. Voluntary registration is for internal records only. It grants no trademark rights or regulatory approval.
 
 QuantDinger is intended for **lawful research, education, and compliant trading
 only**. It must not be used for fraud, market manipulation, sanctions evasion,

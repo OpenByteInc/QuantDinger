@@ -1,4 +1,4 @@
-<!-- README source: sha256:fcce0b9bdb8713a6c91b7bac6684723b5fd3cc194f51e33a3e9c3ac61867efd5 -->
+<!-- README source: sha256:778934e8fe052f50ac567a26bba6267f7873e33840bede591872ea72031487f9 -->
 
 <div align="center">
   <a href="https://github.com/OpenByteInc/QuantDinger">
@@ -113,7 +113,7 @@
 
 </div>
 
-[빠른 시작](#quick-start) · [개요](#overview) · [제품 데모](#watch-quantdinger-in-action) · [AI 에이전트와 MCP](#ai-agents-and-mcp) · [문서](#documentation) · [커뮤니티와 지원](#community-and-support) · [아키텍처](#architecture)
+[빠른 시작](#quick-start) · [개요](#overview) · [제품 데모](#watch-quantdinger-in-action) · [AI 에이전트, MCP 및 CLI](#ai-agents-and-mcp) · [문서](#documentation) · [커뮤니티와 지원](#community-and-support) · [아키텍처](#architecture)
 
 <a id="quick-start"></a>
 
@@ -232,7 +232,7 @@ PostgreSQL은 영속 상태를, Kafka는 버전이 지정된 이벤트를 담당
 ```mermaid
 flowchart TB
     Web["Desktop web / Mobile H5"] --> Nginx["Nginx"] --> API["Flask API"]
-    Clients["API clients / MCP"] --> API
+    Clients["API clients / MCP / CLI"] --> API
     API -->|Commands and queries| PG[("PostgreSQL · durable state")]
     API --> Cache[("Redis · cache")]
     API -->|Finite jobs| Jobs[("Redis · jobs")] --> Celery["Celery workers"]
@@ -327,9 +327,22 @@ Python 지표와 Strategy API V2는 차트, 신호, 주문 의도, 규모, 위�
 
 <a id="ai-agents-and-mcp"></a>
 
-## AI 에이전트와 MCP
+## AI 에이전트, MCP 및 CLI
 
-Cursor, Claude Code, Codex는 `/api/agent/v1`에서 승인된 도구를 호출합니다. 실거래에는 거래 범위가 있는 토큰, `paper_only=false`, 서버의 `AGENT_LIVE_TRADING_ENABLED=true`, 운영자 한도 및 허용 목록이 필요합니다. [MCP 설정](docs/agent/MCP_SETUP.md), [에이전트 시작](docs/agent/AGENT_QUICKSTART.md), [Agent OpenAPI](docs/agent/agent-openapi.json), [MCP 패키지](mcp_server/README.md)를 확인하세요.
+### QuantDinger CLI
+
+[QuantDinger CLI](cli/README.md)로 시세를 조회하고 백테스트와 전략을 관리할 수 있습니다. Python 3.10 이상 가상 환경에서 [PyPI](https://pypi.org/project/quantdinger-cli/) 패키지를 설치하세요.
+
+```sh
+python -m pip install -U quantdinger-cli
+qd --help
+```
+
+내 에이전트 / MCP / CLI에서 읽기 전용 토큰을 만들고 Bash 또는 PowerShell 명령을 복사한 뒤 `qd whoami`로 확인하세요.
+
+### MCP
+
+Cursor, Claude Code, Codex는 `/api/agent/v1`에서 승인된 도구를 호출합니다. 실거래에는 거래 범위가 있는 토큰, `paper_only=false`, 서버의 `AGENT_LIVE_TRADING_ENABLED=true` 및 `LIVE_TRADING_ENABLED=true`(둘 다 기본적으로 활성화됨), 운영자 한도 및 허용 목록이 필요합니다. [MCP 설정](docs/agent/MCP_SETUP.md), [에이전트 시작](docs/agent/AGENT_QUICKSTART.md), [Agent OpenAPI](docs/agent/agent-openapi.json), [MCP 패키지](mcp_server/README.md)를 확인하세요.
 
 Windows 및 macOS 설치 방법은 [QuantDinger Codex 플러그인](https://github.com/OpenByteInc/QuantDinger_Codex_Plugin) 저장소에서 확인할 수 있습니다.
 
@@ -498,7 +511,7 @@ HTTP 라우트는 입력을 검증하고 서비스에 위임합니다. 명령은
 
 ## 라이선스와 상업적 이용
 
-백엔드는 [Apache 2.0](LICENSE)을 사용합니다. [OpenChain 자료](docs/compliance/README.md)가 적용되는 관리 프로그램 범위를 설명합니다. [웹](https://github.com/OpenByteInc/QuantDinger-Vue)과 [모바일](https://github.com/OpenByteInc/QuantDinger-Mobile)은 별도 소스 공개 라이선스를 사용합니다. 상표는 [TRADEMARKS.md](TRADEMARKS.md)를 보세요. 상업적 문의는 [웹사이트](https://www.quantdinger.com), [Telegram](https://t.me/worldinbroker), [이메일](mailto:support@quantdinger.com)로 받습니다.
+백엔드는 [Apache 2.0](LICENSE)을 사용합니다. [OpenChain 자료](docs/compliance/README.md)가 적용되는 관리 프로그램 범위를 설명합니다. [웹](https://github.com/OpenByteInc/QuantDinger-Vue)과 [모바일](https://github.com/OpenByteInc/QuantDinger-Mobile)도 Apache 2.0으로 상업적 이용이 무료이며 [배포 등록](https://quantdinger.com/#license)은 선택 사항입니다. 공식 클라우드와 [전문 서비스](https://quantdinger.com/#services)는 별도 요금이 적용됩니다. 상표는 [TRADEMARKS.md](TRADEMARKS.md)를 보세요. 상업적 문의는 [웹사이트](https://www.quantdinger.com), [Telegram](https://t.me/worldinbroker), [이메일](mailto:support@quantdinger.com)로 받습니다.
 
 ## 법적 고지
 

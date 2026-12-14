@@ -1,4 +1,4 @@
-<!-- README source: sha256:fcce0b9bdb8713a6c91b7bac6684723b5fd3cc194f51e33a3e9c3ac61867efd5 -->
+<!-- README source: sha256:778934e8fe052f50ac567a26bba6267f7873e33840bede591872ea72031487f9 -->
 
 <div align="center">
   <a href="https://github.com/OpenByteInc/QuantDinger">
@@ -113,7 +113,7 @@
 
 </div>
 
-[クイックスタート](#quick-start) · [概要](#overview) · [製品デモ](#watch-quantdinger-in-action) · [AI エージェントと MCP](#ai-agents-and-mcp) · [ドキュメント](#documentation) · [コミュニティとサポート](#community-and-support) · [アーキテクチャ](#architecture)
+[クイックスタート](#quick-start) · [概要](#overview) · [製品デモ](#watch-quantdinger-in-action) · [AI エージェント、MCP、CLI](#ai-agents-and-mcp) · [ドキュメント](#documentation) · [コミュニティとサポート](#community-and-support) · [アーキテクチャ](#architecture)
 
 <a id="quick-start"></a>
 
@@ -232,7 +232,7 @@ HTTP、取引、戦略評価、有限のジョブを別プロセスが担当し�
 ```mermaid
 flowchart TB
     Web["Desktop web / Mobile H5"] --> Nginx["Nginx"] --> API["Flask API"]
-    Clients["API clients / MCP"] --> API
+    Clients["API clients / MCP / CLI"] --> API
     API -->|Commands and queries| PG[("PostgreSQL · durable state")]
     API --> Cache[("Redis · cache")]
     API -->|Finite jobs| Jobs[("Redis · jobs")] --> Celery["Celery workers"]
@@ -327,9 +327,22 @@ Python 指標はチャートとシグナル、Strategy API V2 は発注意図、
 
 <a id="ai-agents-and-mcp"></a>
 
-## AI エージェントと MCP
+## AI エージェント、MCP、CLI
 
-Cursor、Claude Code、Codex から `/api/agent/v1` 経由で承認済みツールを使用できます。実取引には取引スコープ付きトークン、`paper_only=false`、サーバーの `AGENT_LIVE_TRADING_ENABLED=true`、運用者の上限と許可リストが必要です。[MCP の設定](docs/agent/MCP_SETUP.md)、[Agent クイックスタート](docs/agent/AGENT_QUICKSTART.md)、[Agent OpenAPI](docs/agent/agent-openapi.json)、[MCP パッケージ](mcp_server/README.md)を参照してください。
+### QuantDinger CLI
+
+[QuantDinger CLI](cli/README.md) で相場の確認、バックテスト、戦略の管理ができます。Python 3.10 以上の仮想環境で [PyPI](https://pypi.org/project/quantdinger-cli/) からインストールします。
+
+```sh
+python -m pip install -U quantdinger-cli
+qd --help
+```
+
+「マイエージェント / MCP / CLI」で読み取り専用トークンを作成し、Bash または PowerShell のコマンドをコピーして `qd whoami` で認証を確認します。
+
+### MCP
+
+Cursor、Claude Code、Codex から `/api/agent/v1` 経由で承認済みツールを使用できます。実取引には取引スコープ付きトークン、`paper_only=false`、サーバーの `AGENT_LIVE_TRADING_ENABLED=true`、`LIVE_TRADING_ENABLED=true`（いずれも既定で有効）、運用者の上限と許可リストが必要です。[MCP の設定](docs/agent/MCP_SETUP.md)、[Agent クイックスタート](docs/agent/AGENT_QUICKSTART.md)、[Agent OpenAPI](docs/agent/agent-openapi.json)、[MCP パッケージ](mcp_server/README.md)を参照してください。
 
 Windows と macOS のインストール方法は [QuantDinger Codex プラグイン](https://github.com/OpenByteInc/QuantDinger_Codex_Plugin) のリポジトリにあります。
 
@@ -498,7 +511,7 @@ HTTP ルートは検証後にサービスへ処理を委譲します。永続コ
 
 ## ライセンスと商用利用
 
-バックエンドは [Apache 2.0](LICENSE) です。[OpenChain の適合資料](docs/compliance/README.md)は定義された管理プログラムの範囲を対象とします。[Web](https://github.com/OpenByteInc/QuantDinger-Vue) と[モバイル](https://github.com/OpenByteInc/QuantDinger-Mobile)には別のソース公開ライセンスが適用されます。商標は [TRADEMARKS.md](TRADEMARKS.md) を参照してください。商用の問い合わせは[公式サイト](https://www.quantdinger.com)、[Telegram](https://t.me/worldinbroker)、[メール](mailto:support@quantdinger.com)へお願いします。
+バックエンドは [Apache 2.0](LICENSE) です。[OpenChain の適合資料](docs/compliance/README.md)は定義された管理プログラムの範囲を対象とします。[Web](https://github.com/OpenByteInc/QuantDinger-Vue) と[モバイル](https://github.com/OpenByteInc/QuantDinger-Mobile)も Apache 2.0 です。商用利用は無料で、[導入登録](https://quantdinger.com/#license)は任意です。公式クラウドと[専門サービス](https://quantdinger.com/#services)は別料金です。商標は [TRADEMARKS.md](TRADEMARKS.md) を参照してください。商用の問い合わせは[公式サイト](https://www.quantdinger.com)、[Telegram](https://t.me/worldinbroker)、[メール](mailto:support@quantdinger.com)へお願いします。
 
 ## 法的事項
 
