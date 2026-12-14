@@ -864,7 +864,7 @@ class SearchService:
         else:
             query = f"{stock_name} {stock_code} latest news"
         
-        logger.info("Searching news for %s (%s), market=%s, days=%s", stock_name, stock_code, market, search_days)
+        logger.info("Searching stock news, days=%d", search_days)
         
         return self.search_with_fallback(query, max_results, search_days)
     

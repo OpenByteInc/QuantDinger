@@ -1,4 +1,5 @@
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 from app.services import search as search_module
 from app.services.search_models import SearchResponse, SearchResult
@@ -21,6 +22,20 @@ def _set_search_env(monkeypatch, **overrides):
     for key, value in values.items():
         monkeypatch.setenv(key, value)
     clear_config_cache()
+
+
+def test_stock_news_keeps_request_fields_out_of_logs(monkeypatch):
+    logger = Mock()
+    monkeypatch.setattr(search_module, "logger", logger)
+    service = SimpleNamespace(search_with_fallback=Mock())
+    name, code, market = "Company\nName", "AB\rCD", "Other\r\nMarket"
+
+    search_module.SearchService.search_stock_news(service, code, name, market)
+
+    query, limit, days = service.search_with_fallback.call_args.args
+    assert query == f"{name} {code} latest news"
+    assert limit == 5 and days in (1, 2, 3)
+    logger.info.assert_called_once_with("Searching stock news, days=%d", days)
 
 
 def test_settings_schema_exposes_only_supported_search_providers():
