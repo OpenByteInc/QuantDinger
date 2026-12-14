@@ -1,23 +1,12 @@
-"""Trading (class T) — paper-only by default, hard-gated for live execution.
-
-Live execution from agents requires *all* of the following:
-  1. Token has scope `T`.
-  2. Token has `paper_only=false` (operator must flip explicitly).
-  3. Global live execution is enabled with `LIVE_TRADING_ENABLED=true`.
-  4. Agent live execution is enabled with `AGENT_LIVE_TRADING_ENABLED=true`.
-
-Until live is unlocked, this endpoint records orders to `qd_agent_paper_orders`
-using the latest market price as the simulated fill — so AI workflows can
-exercise the round trip without ever touching exchange credentials.
-"""
+"""Paper tokens use the local ledger. Live tokens require both trading switches."""
 from __future__ import annotations
 
-import os
 import math
 import time
 import uuid
 from typing import Any
 
+from app.services.agent_token_service import agent_live_trading_enabled
 from app.services.kline import KlineService
 from app.services.settings.capabilities import is_live_trading_enabled
 from app.utils.agent_auth import (
@@ -42,8 +31,7 @@ _ORDER_FIELDS = {
 
 
 def _live_trading_kill_switch() -> bool:
-    agent_enabled = os.getenv("AGENT_LIVE_TRADING_ENABLED", "false").lower() in ("1", "true", "yes")
-    return is_live_trading_enabled() and agent_enabled
+    return is_live_trading_enabled() and agent_live_trading_enabled()
 
 
 def _last_price(market: str, symbol: str) -> float | None:

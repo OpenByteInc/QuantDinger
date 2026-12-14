@@ -10,13 +10,15 @@ QuantDinger MCP Server 将 Agent Gateway 封装为 Agent 可调用的工具；RE
 
 ## 安装与环境变量
 
-**MCP 0.8.0，共 80 个工具**，已[发布到 PyPI](https://pypi.org/project/quantdinger-mcp/0.8.0/)。安装或升级：
+**MCP 0.9.0，共 80 个工具**，已[发布到 PyPI](https://pypi.org/project/quantdinger-mcp/0.9.0/)。安装或升级：
 
 ```bash
-python -m pip install --upgrade "quantdinger-mcp==0.8.0"
+python -m pip install --upgrade "quantdinger-mcp==0.9.0"
 ```
 
-也可使用 `pipx install 'quantdinger-mcp==0.8.0'` 创建独立安装环境，或用 `uvx quantdinger-mcp==0.8.0` 直接运行。安装当前源码时，从仓库根目录运行 `python -m pip install ./mcp_server`；开发时使用 `python -m pip install -e './mcp_server[dev]'`。新增工具还需要后端和任务进程部署对应更新。
+也可使用 `pipx install 'quantdinger-mcp==0.9.0'` 创建独立安装环境，或用 `uvx quantdinger-mcp==0.9.0` 直接运行。安装当前源码时，从仓库根目录运行 `python -m pip install ./mcp_server`；开发时使用 `python -m pip install -e './mcp_server[dev]'`。新增工具还需要后端和任务进程部署对应更新。
+
+使用新版只读视图前，请先更新 Agent Gateway。可用 `runtime_overview(view="assets", scope="paper", symbol="00700.HK", market="HKStock")` 查询单个模拟持仓。旧后端忽略参数时，MCP 会提示 501 兼容性错误。原有无参数调用保持兼容。
 
 ```text
 QUANTDINGER_BASE_URL=http://localhost:8888

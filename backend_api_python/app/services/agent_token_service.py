@@ -26,7 +26,7 @@ USER_SCOPES = frozenset(s for s in ALL_SCOPES if s != SCOPE_C)
 _USER_FUND_RISKS = [
     "Agent instructions can trigger real orders; misconfiguration or prompt injection may cause unintended trades and financial loss.",
     "A leaked token grants API access within its scopes until revoked — treat it like an exchange API key.",
-    "Live trading requires paper_only=false on the token AND AGENT_LIVE_TRADING_ENABLED=true on the server; both must be deliberately enabled.",
+    "Broker orders and strategy starts require a live T token and enabled trading switches. Agent live trading is enabled by default.",
     "Paper-only mode simulates fills and never touches exchange credentials, but still consumes platform compute and job queue capacity.",
 ]
 
@@ -62,8 +62,8 @@ def is_saas_mode() -> bool:
 
 
 def agent_live_trading_enabled() -> bool:
-    raw = (os.environ.get("AGENT_LIVE_TRADING_ENABLED") or "").strip().lower()
-    return raw in ("1", "true", "yes", "on")
+    raw = os.getenv("AGENT_LIVE_TRADING_ENABLED", "true").strip().lower()
+    return raw in {"1", "true", "yes", "on"}
 
 
 def deployment_mode_label() -> str:

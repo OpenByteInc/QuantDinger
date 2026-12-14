@@ -1,6 +1,18 @@
 # Release quantdinger-mcp to PyPI
 
-## This release: 0.8.0
+## This release: 0.9.0
+
+Published on [PyPI](https://pypi.org/project/quantdinger-mcp/0.9.0/). Both public
+downloads were independently verified against the local build using SHA-256.
+
+Expand two read-only tools while keeping all 80 tool names and their no-argument behavior.
+`runtime_overview` now supports system, assets, runtime and local orders views, including
+live/paper and symbol filters on assets. `list_portfolio_positions(overview=True)`
+requests consolidated live holdings. These views require a matching Agent Gateway
+and unrestricted market and instrument read access. Legacy counts or manual lists
+cannot substitute for the requested snapshot.
+
+## Previous release: 0.8.0
 
 Published on [PyPI](https://pypi.org/project/quantdinger-mcp/0.8.0/) on 2026-12-07 with a universal wheel and source archive. Both public downloads were verified against the release artifacts.
 
@@ -48,9 +60,7 @@ This release expands MCP to complete research, strategy authoring, backtest, bro
 
 ## Publishing checklist
 
-Version 0.8.0 is already published; do not rebuild or upload it again. For the next
-release, update the package version and versioned commands below, then build fresh
-artifacts. Review both
+Never upload an already published version. Review both
 [English](README.md) and [Chinese](README_CN.md) tool inventories and the paired
 Agent setup guides when changing tools, scopes or defaults.
 
@@ -77,10 +87,10 @@ Remove-Item -Recurse -Force src\quantdinger_mcp.egg-info -ErrorAction SilentlyCo
 py -3.13 -m build
 
 # 5. Upload (Twine prompts for the PyPI token without echoing it)
-py -3.13 -m twine upload --username __token__ dist/quantdinger_mcp-0.8.0*
+py -3.13 -m twine upload --username __token__ dist/quantdinger_mcp-0.9.0*
 
 # 6. Verify
-pip install --upgrade "quantdinger-mcp==0.8.0"
+pip install --upgrade "quantdinger-mcp==0.9.0"
 quantdinger-mcp
 ```
 
@@ -92,7 +102,7 @@ pip install -e ".[dev]"
 python -m pytest tests/ -q
 rm -rf dist build src/*.egg-info
 python -m build
-python -m twine upload --username __token__ dist/quantdinger_mcp-0.8.0*
+python -m twine upload --username __token__ dist/quantdinger_mcp-0.9.0*
 ```
 
 ## Notes

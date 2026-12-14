@@ -1,7 +1,10 @@
 """Runtime feature and usage discovery without provider credentials."""
 from flask import request
 
-from app.utils.agent_auth import SCOPE_R, agent_required, current_token, current_user_id
+from app.services.agent_token_service import agent_live_trading_enabled
+from app.services.settings.capabilities import is_live_trading_enabled
+from app.services.system_snapshot import VIEWS
+from app.utils.agent_auth import SCOPE_R, agent_required, current_token, current_user_id, market_allowed, instrument_allowed
 from . import agent_v1_bp
 from ._helpers import envelope
 
@@ -20,7 +23,9 @@ def capabilities():
                      "evaluation_modes": ["full", "segmented"], "default_evaluation_mode": "full",
                      "max_search_parameters": MAX_SEARCH_PARAMETERS,
                      "strategy_generation_from_factors": False},
-        "runtime": {"stop_command_polling": True, "start_via_agent": False},
+        "runtime": {"stop_command_polling": True, "start_via_agent": True,
+                    "live_trading_enabled": is_live_trading_enabled() and agent_live_trading_enabled(),
+                    "snapshot_views": list(VIEWS) if market_allowed("*") and instrument_allowed("*") else []},
         "backtest": {"explicit_parameter_batch": True, "max_batch_candidates": 20,
                      "frozen_evidence": True, "history_filters": True, "saved_run_comparison": True},
         "billing": {"enabled": billing.is_billing_enabled(),

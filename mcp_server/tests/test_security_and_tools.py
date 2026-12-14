@@ -36,6 +36,38 @@ def test_mcp_tool_registry_complete(fresh_module):
         assert hasattr(fresh_module, name), f"missing tool function: {name}"
 
 
+def test_snapshot_transport_preserves_legacy_call_and_passes_filters(fresh_module, monkeypatch):
+    calls = []
+    monkeypatch.setattr(fresh_module, "_get", lambda path, **kw: calls.append((path, kw)))
+    fresh_module.runtime_overview()
+    assert calls[-1] == ("/api/agent/v1/runtime/overview", {})
+    for args in (dict(view="assets", scope="paper"), dict(view="runtime", strategy_id=3),
+                 dict(view="assets", scope="live", market="Crypto", symbol="BTC/USDT"),
+                 dict(view="orders", source="strategy", window="recent", strategy_id=3, page=2)):
+        fresh_module.runtime_overview(**args)
+        assert calls[-1] == ("/api/agent/v1/runtime/overview", {"params": args})
+
+
+def test_snapshot_rejects_unfiltered_legacy_results(fresh_module, monkeypatch):
+    reply = {}
+    monkeypatch.setattr(fresh_module, "_get", lambda *a, **kw: reply)
+    assert fresh_module.runtime_overview() == {}
+    assert fresh_module.runtime_overview(view="assets")["status"] == 501
+    args = dict(view="assets", scope="paper", market="HKStock", symbol="00700.HK")
+    reply = {"view": "assets", "assets": {"status": "ok", "items": [{"symbol": "OTHER"}]}}
+    assert fresh_module.runtime_overview(**args)["status"] == 501
+    reply = {"view": "assets", "assets": {"status": "pending"}}
+    assert fresh_module.runtime_overview(**args) == reply
+    reply = {"view": "assets", "assets": {"filter": {"market": "HKStock", "symbol": "00700.HK"}, "items": []}}
+    assert fresh_module.runtime_overview(**args) == reply
+    reply = []
+    assert fresh_module.list_portfolio_positions() == []
+    assert fresh_module.list_portfolio_positions(overview=True)["status"] == 501
+    reply = {"error": True, "status": 403}
+    assert fresh_module.runtime_overview(**args) == reply
+    assert fresh_module.list_portfolio_positions(overview=True) == reply
+
+
 def test_explicit_batch_filters_and_evidence_transport(fresh_module, monkeypatch):
     calls = []
     monkeypatch.setattr(fresh_module, '_post', lambda path, **kw: calls.append((path, kw)))

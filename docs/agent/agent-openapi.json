@@ -1004,6 +1004,122 @@
         }
       }
     },
+    "/api/agent/v1/strategies/{strategy_id}/start": {
+      "post": {
+        "summary": "Start a tenant-owned Strategy V2 deployment",
+        "description": "Starts the saved revision in its configured mode. Live requires confirm_live_trading=true, a non-paper T token and both live switches. The trading worker owns execution and strategy risk limits. Quick Trade notional limits apply only to Quick Trade.",
+        "x-scope-class": "T",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "strategy_id",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "maxLength": 120
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "mode"
+                ],
+                "properties": {
+                  "mode": {
+                    "type": "string",
+                    "enum": [
+                      "signal",
+                      "live"
+                    ]
+                  },
+                  "confirm_live_trading": {
+                    "type": "boolean",
+                    "description": "Required and true for live execution."
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Running"
+          },
+          "202": {
+            "description": "Starting, awaiting worker acknowledgement. Poll command_id when returned."
+          },
+          "400": {
+            "description": "Invalid mode or unsupported market"
+          },
+          "403": {
+            "description": "Trading authorization or scope denied"
+          },
+          "404": {
+            "description": "Strategy not found"
+          },
+          "409": {
+            "description": "Start rejected or deployment changed"
+          }
+        }
+      }
+    },
+    "/api/agent/v1/strategies/{strategy_id}/logs": {
+      "get": {
+        "summary": "Read recent strategy logs with credential filtering",
+        "x-scope-class": "R",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "strategy_id",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 500,
+              "default": 50
+            }
+          },
+          {
+            "in": "query",
+            "name": "after_id",
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Newest entries first, up to 2048 characters per message"
+          },
+          "404": {
+            "description": "Strategy not found"
+          }
+        }
+      }
+    },
     "/api/agent/v1/strategies/{strategy_id}/stop": {
       "post": {
         "summary": "Stop a tenant-owned strategy",
@@ -1329,7 +1445,17 @@
     "/api/agent/v1/runtime/overview": {
       "get": {
         "summary": "Runtime overview",
-        "description": "Compact tenant runtime overview: strategy counts, running strategy summaries, positions, pending orders, paper orders, and unrealized PnL.",
+        "description": "Omit arguments for legacy counts. Snapshot views require unrestricted market and instrument coverage. See capabilities.runtime.snapshot_views. system returns live and paper valuations separately, deployment counts and local order counts. assets includes timestamped balances, incomplete/stale flags and paged holdings. runtime includes deployment health. orders lists locally recorded orders, not venue confirmation. Detail pages hold up to 20 rows. Follow next_page until null. Snapshot reads never trigger synchronization or trades.",
+        "parameters": [
+          {"name": "view", "in": "query", "schema": {"type": "string", "enum": ["system", "assets", "runtime", "orders"]}},
+          {"name": "scope", "in": "query", "description": "assets only", "schema": {"type": "string", "enum": ["live", "paper", "both"], "default": "both"}},
+          {"name": "symbol", "in": "query", "description": "assets only. Match a holding before paging, ignoring case and normalizing HK stock padding. Omits portfolio totals, balances and unrelated accounts. Coverage flags still describe the selected scope.", "schema": {"type": "string", "minLength": 1, "maxLength": 64}},
+          {"name": "market", "in": "query", "description": "assets only, requires symbol. Case-insensitive market code such as USStock, HKStock or Crypto.", "schema": {"type": "string", "minLength": 1, "maxLength": 32}},
+          {"name": "source", "in": "query", "description": "orders only", "schema": {"type": "string", "enum": ["strategy", "quick", "agent_paper"], "default": "strategy"}},
+          {"name": "window", "in": "query", "description": "orders only. recent includes terminal records.", "schema": {"type": "string", "enum": ["active", "recent"], "default": "active"}},
+          {"name": "strategy_id", "in": "query", "description": "Deployed strategy for runtime or strategy orders only", "schema": {"type": "integer", "minimum": 1, "maximum": 2147483647}},
+          {"name": "page", "in": "query", "description": "Detail views only", "schema": {"type": "integer", "minimum": 1, "maximum": 10000}}
+        ],
         "x-scope-class": "R",
         "responses": {
           "200": {
@@ -2488,7 +2614,10 @@
     },
     "/api/agent/v1/portfolio/positions": {
       "get": {
-        "summary": "Manual portfolio positions",
+        "summary": "Manual positions or read-only consolidated portfolio snapshot",
+        "parameters": [
+          {"name":"view", "in":"query", "required":false, "schema":{"type":"string","enum":["manual","overview"],"default":"manual"}}
+        ],
         "x-scope-class": "R",
         "responses": {
           "200": {
@@ -2511,7 +2640,7 @@
     "/api/agent/v1/quick-trade/orders": {
       "post": {
         "summary": "Place a quick order (paper by default; live only when fully unlocked)",
-        "description": "Requires T scope. Paper-only tokens record qd_agent_paper_orders. Live execution requires token paper_only=false, AGENT_LIVE_TRADING_ENABLED=true, and credential_id. Live orders reuse the same execution path as human Quick Trade.",
+        "description": "Requires T scope. Paper-only tokens record qd_agent_paper_orders. Live execution requires token paper_only=false, credential_id and both LIVE_TRADING_ENABLED and AGENT_LIVE_TRADING_ENABLED (enabled by default). Live orders reuse the same execution path as human Quick Trade.",
         "x-scope-class": "T",
         "parameters": [
           {
@@ -3039,7 +3168,7 @@
     },
     "/api/agent/v1/strategies/{strategy_id}/commands/{command_id}": {
       "get": {
-        "summary": "get strategy command",
+        "summary": "Check a strategy start or stop command",
         "x-scope-class": "R",
         "parameters": [
           {

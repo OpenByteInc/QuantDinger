@@ -193,7 +193,7 @@ def test_discovery_reports_safe_billing_and_actual_scopes(client, monkeypatch):
     data = response.get_json()["data"]
     assert data["billing"]["non_ai_evolution_credits"] == 0
     assert data["billing"]["backtest_credits"] == 4
-    assert data["runtime"]["start_via_agent"] is False
+    assert data["runtime"]["start_via_agent"] is True
     assert data["research"]["default_evaluation_mode"] == "full"
     monkeypatch.setattr(ai_model_selection, "available_models", lambda: (
         {"revision": 2}, {"default_model": "approved", "api_key": "fixture-secret",
@@ -228,6 +228,32 @@ def test_fundamentals_and_asset_capabilities_enforce_scope(client, monkeypatch, 
     authorized["markets"] = "Crypto"
     assert client.get("/api/agent/v1/assets/10/capabilities", headers=HEADERS).status_code == 403
     assert client.get("/api/agent/v1/fundamentals?market=HKStock&symbol=0700.HK", headers=HEADERS).status_code == 403
+
+
+def test_snapshot_route_checks_scope_and_uses_token_owner(client, authorized, monkeypatch):
+    service = Mock(return_value={"view": "orders"})
+    monkeypatch.setattr(runtime, "read_snapshot", service)
+    path = "/api/agent/v1/runtime/overview"
+    query = "?view=orders&source=strategy&strategy_id=3&page=2"
+    authorized["scopes"] = "R"
+    assert client.get(path + query, headers=HEADERS).status_code == 200
+    service.assert_called_once_with(7, dict(view="orders", source="strategy", strategy_id=3, page=2))
+    single = "?view=assets&scope=paper&market=Crypto&symbol=BTC%2FUSDT"
+    assert client.get(path + single, headers=HEADERS).status_code == 200
+    service.assert_called_with(7, dict(view="assets", scope="paper", market="Crypto", symbol="BTC/USDT"))
+    service.reset_mock()
+    for invalid in ("?view=assets&user_id=8", "?view=orders&view=system", "?view=runtime&page=bad",
+                    "?view=assets&market=Crypto", "?view=orders&symbol=ABC", "?view=assets&symbol=*"):
+        assert client.get(path + invalid, headers=HEADERS).status_code == 400
+    authorized["markets"] = "Crypto"
+    assert client.get(path + single, headers=HEADERS).status_code == 403
+    assert client.get("/api/agent/v1/portfolio/positions?view=overview", headers=HEADERS).status_code == 403
+    assert client.get(path + query, headers=HEADERS).status_code == 403
+    authorized.update(markets="*", instruments="ABC")
+    assert client.get(path + query, headers=HEADERS).status_code == 403
+    authorized.update(instruments="*", scopes="W")
+    assert client.get(path + query, headers=HEADERS).status_code == 403
+    service.assert_not_called()
 
 
 def test_stop_command_polling_checks_strategy_ownership(client, monkeypatch):

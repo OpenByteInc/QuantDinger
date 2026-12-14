@@ -4,14 +4,14 @@
 
 Connect an MCP client to your QuantDinger account to research factors, compare strategy parameters, run backtests, manage source versions and inspect trading activity. The server wraps `/api/agent/v1` and uses the same services and saved records as the web application.
 
-This README describes **MCP 0.8.0, with 80 tools**. New tools require the corresponding backend update. Installing an MCP package does not update the backend. The Codex plugin adds two local connection tools; those are not part of this standalone package.
+This README describes **MCP 0.9.0, with 80 tools**. New tools require the corresponding backend update. Installing an MCP package does not update the backend. The Codex plugin adds two local connection tools; those are not part of this standalone package.
 
 ## Install and run
 
-Requires Python 3.10+ and a scoped Agent Token from QuantDinger. Version [0.8.0 is available on PyPI](https://pypi.org/project/quantdinger-mcp/0.8.0/). Install or upgrade, then configure your backend connection:
+Requires Python 3.10+ and a scoped Agent Token from QuantDinger. Version [0.9.0 is available on PyPI](https://pypi.org/project/quantdinger-mcp/0.9.0/). Install or upgrade, then configure your backend connection:
 
 ```bash
-python -m pip install --upgrade "quantdinger-mcp==0.8.0"
+python -m pip install --upgrade "quantdinger-mcp==0.9.0"
 export QUANTDINGER_BASE_URL=http://localhost:8888
 export QUANTDINGER_AGENT_TOKEN=qd_agent_xxx
 quantdinger-mcp
@@ -19,7 +19,7 @@ quantdinger-mcp
 
 On Windows PowerShell, set environment variables with `$env:QUANTDINGER_BASE_URL = 'http://localhost:8888'` and `$env:QUANTDINGER_AGENT_TOKEN = 'qd_agent_xxx'`. Use your actual backend origin; the client adds `/api/agent/v1`. Do not append that path to the base URL.
 
-For an isolated installation, use `pipx install 'quantdinger-mcp==0.8.0'`; to run without a persistent installation, use `uvx quantdinger-mcp==0.8.0`. Restart your MCP client after upgrading. To install this checkout instead, run `python -m pip install ./mcp_server` from the repository root; use `python -m pip install -e './mcp_server[dev]'` for development. See the [client configuration](../docs/agent/MCP_SETUP.md) and [release procedure](RELEASE.md).
+For an isolated installation, use `pipx install 'quantdinger-mcp==0.9.0'`; to run without a persistent installation, use `uvx quantdinger-mcp==0.9.0`. Restart your MCP client after upgrading. To install this checkout instead, run `python -m pip install ./mcp_server` from the repository root; use `python -m pip install -e './mcp_server[dev]'` for development. See the [client configuration](../docs/agent/MCP_SETUP.md) and [release procedure](RELEASE.md).
 
 The default transport is `stdio`. Set `QUANTDINGER_MCP_TRANSPORT` to `sse` or `streamable-http` for a network transport. Optional limits include `QUANTDINGER_TIMEOUT_S`, `QUANTDINGER_MCP_JOB_STREAM_MAX_EVENTS`, `QUANTDINGER_MCP_JOB_STREAM_MAX_SECONDS`, and `QUANTDINGER_MCP_JOB_POLL_MAX_SECONDS`.
 
@@ -72,14 +72,18 @@ The following inventory lists all 80 tool names. The connected client's `tools/l
 | Job status, bounded waiting, streaming and result sections | R | `list_jobs`, `get_job`, `wait_for_job`, `stream_job_until_done`, `get_job_result` |
 | Cancel research/backtest jobs | B | `cancel_job` |
 | Runtime and stop-command acknowledgement | R | `runtime_overview`, `get_strategy_command` |
+| Account summary, holdings, worker health and local orders. Check `capabilities.runtime.snapshot_views` for unrestricted coverage | R | `runtime_overview(view="system")`, `runtime_overview(view="assets", scope="paper")`, `runtime_overview(view="runtime")`, `runtime_overview(view="orders", source="quick", window="recent")` |
 | Stop a running strategy | T | `stop_strategy` |
 | Broker account metadata, snapshots and positions | R | `list_trading_accounts`, `get_account_snapshot`, `list_account_positions` |
+| Manual holdings or consolidated real assets in USD. Check pending, stale and incomplete flags | R | `list_portfolio_positions()`, `list_portfolio_positions(overview=True)` |
 | Strategy positions, fills, pending orders and agent quick trades | R | `list_strategy_positions`, `list_strategy_trades`, `list_strategy_pending_orders`, `list_agent_quick_trades` |
 | Manual portfolio and agent paper orders | R | `list_portfolio_positions`, `list_paper_orders` |
 | Indicator notification tasks and immediate evaluation | N | `list_signal_alerts`, `create_signal_alert`, `update_signal_alert`, `set_signal_alert_status`, `delete_signal_alert`, `run_signal_alert` |
 | Confirmed quick orders with identity verification | R+T | `place_quick_order` |
 | Emergency cancellation and T-token revocation | T | `emergency_stop_trading` |
 | Enabled AI model rates and owned usage statements | R | `list_ai_models`, `list_ai_usage` |
+
+With a matching Agent Gateway, use `runtime_overview(view="assets", scope="paper", market="HKStock", symbol="00700.HK")` for one holding. Filtering runs before pagination. Results omit portfolio totals and unrelated accounts. Check incomplete and stale flags before interpreting an empty result.
 
 ## Permissions and billing
 
@@ -100,7 +104,7 @@ Every mutating W/B/N/T tool requires a caller-generated `idempotency_key`; retri
 
 ## Research workflows
 
-Use `get_capabilities` first. Version 0.8.0 exposes 80 tools and requires the matching Agent Gateway update for the new routes. The removed `cancel_open_paper_orders` alias previously invoked the tenant-wide emergency stop; use `emergency_stop_trading` only when that full action is intended.
+Use `get_capabilities` first. Version 0.9.0 exposes 80 tools and requires the matching Agent Gateway update for the new routes. The removed `cancel_open_paper_orders` alias previously invoked the tenant-wide emergency stop; use `emergency_stop_trading` only when that full action is intended.
 
 ### Factor laboratory
 
@@ -192,7 +196,7 @@ submit_backtest(
 
 Market, symbol, and timeframe are not backtest parameters. They come from the compiled strategy manifest. Use `wait_for_job` or `stream_job_until_done` to obtain the result.
 
-Alternatively, supply `source_id` and an optional owned `version_id` instead of code. The submitted job freezes that source version. Creating a deployment leaves it stopped; MCP does not expose strategy startup. Start it from the QuantDinger strategy UI. A stop response with `status=stopping` is an accepted command, not a completed stop; poll `get_strategy_command` with its `command_id` for worker acknowledgement.
+Alternatively, supply `source_id` and an optional owned `version_id` instead of code. The submitted job freezes that source version. Creating a deployment leaves it stopped; MCP does not expose strategy startup. Start it from the strategy UI or the [QuantDinger CLI](../cli/README.md). A stop response with `status=stopping` is an accepted command, not a completed stop; poll `get_strategy_command` with its `command_id` for worker acknowledgement.
 
 Indicators are chart-only. Validate and save them through the indicator tools, then convert the idea into Strategy API V2 code before using `submit_backtest` or `create_strategy`.
 
