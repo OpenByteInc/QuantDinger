@@ -15,6 +15,7 @@ def _set_search_env(monkeypatch, **overrides):
         "ALPHA_VANTAGE_API_KEY": "",
         "SEARCH_GOOGLE_API_KEY": "",
         "SEARCH_GOOGLE_CX": "",
+        "SEARCH_GOOGLE_BASE_URL": "",
         "SEARCH_SEARXNG_BASE_URL": "",
         "GDELT_MAX_RESULTS": "10",
     }
@@ -117,3 +118,34 @@ def test_gdelt_result_limit_is_effective(monkeypatch):
         assert len(response.results) == 2
     finally:
         clear_config_cache()
+
+
+def test_google_search_base_url_defaults_and_overrides(monkeypatch):
+    from app.services.settings.schema import CONFIG_SCHEMA
+
+    fields = {item['key']: item for group in CONFIG_SCHEMA.values() for item in group['items']}
+    assert fields['SEARCH_GOOGLE_BASE_URL']['default'] == search_module.DEFAULT_GOOGLE_SEARCH_BASE_URL
+
+    captured = []
+
+    class _DummyResponse:
+        status_code = 200
+        def raise_for_status(self):
+            return None
+        def json(self):
+            return {"items": []}
+
+    def _fake_get(url, params=None, timeout=None):
+        captured.append((url, params))
+        return _DummyResponse()
+
+    monkeypatch.setattr(search_module.requests, "get", _fake_get)
+
+    default_provider = search_module.GoogleSearchProvider("dummy", "cx-id")
+    default_provider._do_search("nvda", "dummy", 5)
+    assert captured[-1][0] == search_module.DEFAULT_GOOGLE_SEARCH_BASE_URL
+
+    override = "http://localhost:8080/customsearch/v1"
+    custom_provider = search_module.GoogleSearchProvider("dummy", "cx-id", base_url=override)
+    custom_provider._do_search("nvda", "dummy", 5)
+    assert captured[-1][0] == override
