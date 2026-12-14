@@ -34,21 +34,10 @@ AlpacaClient = None
 
 
 def _normalize_symbol_for_order(symbol: str, market_type: str = "swap") -> str:
-    """
-    规范化符号格式，确保符号符合交易所要求。
-    
-    处理各种输入格式：
-    - BTC/USDT -> BTC/USDT
-    - BTCUSDT -> BTC/USDT
-    - BTC/USDT:USDT -> BTC/USDT
-    - PI, TRX -> PI/USDT, TRX/USDT (默认添加 /USDT)
-    
-    Args:
-        symbol: 原始符号
-        market_type: 市场类型 (spot/swap)
-        
-    Returns:
-        规范化后的符号
+    """Normalize a spot or swap symbol for order submission.
+
+    Convert BTCUSDT and BTC/USDT:USDT to BTC/USDT. Default to USDT for
+    bare assets such as PI or TRX.
     """
     if not symbol:
         return symbol

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import os
 import json
 import re
 from typing import Any
@@ -47,7 +46,8 @@ from app.services.strategy_ai_workspace import (
     normalize_asset_type,
     set_strategy_ai_change_status,
 )
-from app.services.strategy import StrategyLimitExceeded, redact_strategy_row
+from app.services.strategy import redact_strategy_row
+from app.services.strategy_start import dispatch_strategy_start
 from app.services.strategy_daily_pnl import load_strategy_daily_metrics
 from app.services.settings.capabilities import is_live_trading_enabled
 from app.services.strategy_runtime.bot_type import resolve_bot_type
@@ -258,29 +258,12 @@ def start_strategy(strategy_id: int):
         return _error("strategyV2.liveTradingDisabled", 403)
     if row.get("execution_mode") == "live" and row.get("market_category") == "Futures":
         return _error("strategyV2.liveMarketUnsupported", 400)
-    service = get_strategy_service()
-    try:
-        if not service.update_strategy_status(strategy_id, "running", user_id=int(g.user_id)):
-            return _error("strategyV2.strategyNotFound", 404)
-    except StrategyLimitExceeded as exc:
-        return _error(
-            "strategyV2.strategyLimitExceeded",
-            409,
-            {"limit": exc.limit, "running": exc.running},
-        )
-    executor = get_trading_executor()
-    if executor.start_strategy(strategy_id):
-        timeout = max(0.0, float(os.getenv("STRATEGY_COMMAND_START_WAIT_SEC", "8")))
-        running, detail = executor.wait_strategy_running(strategy_id, timeout=timeout)
-        if running and detail == "strategyV2.startQueued":
-            return _ok({"id": strategy_id, "status": "starting"}, detail), 202
-        if running:
-            return _ok({"id": strategy_id, "status": "running"}, "strategyV2.started")
-        service.update_strategy_status(strategy_id, "stopped", user_id=int(g.user_id))
-        return _error(public_strategy_error(detail, "strategyV2.startFailed"), 409)
-    service.update_strategy_status(strategy_id, "stopped", user_id=int(g.user_id))
-    detail = str(getattr(executor, "_last_start_failure", "") or "")
-    return _error(public_strategy_error(detail, "strategyV2.startFailed"), 409)
+    result = dispatch_strategy_start(
+        strategy_id, int(g.user_id), service=get_strategy_service(), executor_factory=get_trading_executor,
+    )
+    if result.status_code >= 400:
+        return _error(result.message, result.status_code, result.details)
+    return _ok({"id": strategy_id, "status": result.status}, result.message), result.status_code
 
 
 @strategy_blp.route("/strategies/<int:strategy_id>/stop", methods=["POST"])

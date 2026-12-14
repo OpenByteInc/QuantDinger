@@ -8,7 +8,7 @@ from flask import Flask, g
 from app.services.copilot_agent import routing_ticket
 from app.services.copilot_agent.context import backtest_context
 from app.services.copilot_agent.failures import mark_failure
-from app.services.ai_token_meter import combine_receipts, output_budget, output_limit, current_receipt
+from app.services.ai_token_meter import combine_receipts, output_limit, current_receipt
 
 
 def receipt(ids, credits='1.25', tokens=100):
@@ -90,13 +90,23 @@ def test_compact_evidence_keeps_risk_costs_and_honest_sample_coverage():
     assert len(compact['closedTrades']['rows']) <= 8
 
 
-def test_output_cap_is_scoped_and_shared_by_provider_and_meter():
-    with output_budget(2048):
-        assert output_limit(4096) == 2048
-        with output_budget(1024):
-            assert output_limit(4096) == 1024
-        assert output_limit(4096) == 2048
-    assert output_limit(4096) == 4096
+@pytest.mark.parametrize('configured', [1024, 4096, 16384])
+def test_research_uses_the_selected_model_limit(monkeypatch, configured):
+    from app.services.copilot_agent import conversation_graph
+    from app.services import llm
+    monkeypatch.setattr(llm, 'selected_channel', lambda: {
+        'default_model': 'm', 'models': [{'id': 'm', 'max_output': configured}]})
+    monkeypatch.setattr(llm, 'requested_model', lambda: 'm')
+    def call(service, *args, **kwargs):
+        assert service.get_max_tokens() == configured
+        return '{"answer":"done"}' if kwargs['use_json_mode'] else 'done'
+    monkeypatch.setattr(llm.LLMService, 'call_llm_api', call)
+    state = {'request': {'language': 'en-US', 'goal': 'Review my portfolio'}}
+    assert conversation_graph.decide(state)['answer'] == 'done'
+    state['request']['portfolio_review_scope'] = 'paper'
+    state['observations'] = [{'call': conversation_graph.decide(state)['call'], 'result': {
+        'assets': {'status': 'ok', 'paper': {'total': 10, 'account_count': 1}}}}]
+    assert conversation_graph.decide(state)['answer'] == 'done'
 
 
 def test_configuration_comparison_omits_unrequested_trades_but_keeps_provenance():
@@ -146,10 +156,10 @@ def test_planner_accepts_markdown_newlines_without_paid_repair():
     ('backtestChat.insufficientCredits', 'insufficient_credits'),
     ('private upstream URL', 'analysis_unavailable'),
 ])
-def test_specialist_preserves_failure_cause_and_caps_output(monkeypatch, error, expected):
+def test_specialist_preserves_failure_cause_and_configured_output(monkeypatch, error, expected):
     from app.services.copilot_agent.conversation_tools import ConversationTools, BacktestReviewService
     def review(*args, **kwargs):
-        assert output_limit(16000) == 2048
+        assert output_limit(16000) == 16000
         return {'history_saved': True, 'conversation': [{'status': 'unavailable', 'error_code': error}]}
     monkeypatch.setattr(BacktestReviewService, 'review', review)
     with pytest.raises(RuntimeError, match=expected):

@@ -498,6 +498,10 @@ def _apply_init_sql(logger, *, strict: bool = False):
                 conn, logger, name="copilot-agent-20261206",
                 path=Path(__file__).resolve().parent.parent.parent / "migrations" / "20261206_copilot_agent.sql",
             )
+            _apply_migration_component(
+                conn, logger, name="asset-overview-20261213",
+                path=Path(__file__).resolve().parent.parent.parent / "migrations" / "20261213_asset_overview.sql",
+            )
         logger.info("Database bootstrap components are current")
         _migration_progress("all components complete")
     except Exception as exc:

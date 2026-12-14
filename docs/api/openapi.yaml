@@ -1601,6 +1601,36 @@ paths:
         page_size: int (default 20)'
       tags:
       - Users
+      parameters:
+      - in: query
+        name: user_id
+        required: true
+        schema:
+          type: integer
+          minimum: 1
+      - in: query
+        name: view
+        schema:
+          type: string
+          enum:
+          - raw
+          - spending
+          default: raw
+        description: Spending lists paid usage and purchases, consolidating AI reservations
+          before pagination.
+      - in: query
+        name: page
+        schema:
+          type: integer
+          minimum: 1
+          default: 1
+      - in: query
+        name: page_size
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 100
+          default: 20
       operationId: getApiUsersCreditsLog
       x-visibility: internal
   /api/users/login-logs:
@@ -7590,6 +7620,133 @@ paths:
       tags:
       - Portfolio
       operationId: postApiPortfolioGroupsRename
+      x-visibility: internal
+  /api/portfolio/overview:
+    get:
+      responses:
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HumanErrorEnvelope'
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HumanSuccessEnvelope'
+      tags:
+      - Portfolio
+      parameters:
+      - in: query
+        name: journalPaging
+        schema:
+          type: string
+          enum:
+          - '1'
+        description: Omit embedded activity and fetch it from /overview/journal.
+      operationId: getApiPortfolioOverview
+      summary: Get Api Portfolio Overview
+      x-visibility: internal
+    post:
+      responses:
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HumanErrorEnvelope'
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HumanSuccessEnvelope'
+      tags:
+      - Portfolio
+      parameters:
+      - in: query
+        name: journalPaging
+        schema:
+          type: string
+          enum:
+          - '1'
+        description: Omit embedded activity and fetch it from /overview/journal.
+      operationId: postApiPortfolioOverview
+      summary: Post Api Portfolio Overview
+      x-visibility: internal
+  /api/portfolio/overview/journal:
+    get:
+      responses:
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HumanErrorEnvelope'
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HumanSuccessEnvelope'
+      summary: Read the current user's asset activity in descending event order.
+      tags:
+      - Portfolio
+      parameters:
+      - in: query
+        name: scope
+        required: true
+        schema:
+          type: string
+          enum:
+          - live
+          - paper
+      - in: query
+        name: before
+        schema:
+          type: string
+          pattern: ^[1-9][0-9]{0,18}$
+        description: Exclusive nextCursor from the previous page. Omit for the newest
+          20 entries.
+      operationId: getApiPortfolioOverviewJournal
+      x-visibility: internal
+  /api/portfolio/overview/fills:
+    get:
+      responses:
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HumanErrorEnvelope'
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HumanSuccessEnvelope'
+      summary: Read recent executions without posting a cash flow or updating positions.
+      tags:
+      - Portfolio
+      parameters:
+      - in: query
+        name: scope
+        required: true
+        schema:
+          type: string
+          enum:
+          - live
+          - paper
+      - in: query
+        name: account
+        required: true
+        schema:
+          type: string
+        description: Enabled portfolio account. Recent venue executions only, up to
+          100 per product.
+      operationId: getApiPortfolioOverviewFills
       x-visibility: internal
   /api/ibkr/status:
     get:

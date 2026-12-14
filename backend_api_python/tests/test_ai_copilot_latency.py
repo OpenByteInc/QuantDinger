@@ -188,24 +188,56 @@ def test_platform_agent_runs_in_the_original_chat_without_generic_generation(str
     monkeypatch.setattr(ai_chat, '_get_or_classify_agent_intent', lambda *args: {'workflow': 'platform_agent'})
     calls = []
 
-    def start(uid, sid, message_id, goal, language, model, reasoning):
+    selection = {'market': 'Crypto', 'symbol': 'BTC/USDT', 'holding_scope': 'paper', 'market_type': 'swap',
+                 'quantity': 99, 'user_id': 8, 'account': 'private'}
+
+    def start(uid, sid, message_id, goal, language, model, reasoning, *, holding, review_scope):
         assert state['connections'] == 0
+        assert review_scope is None
+        assert holding == dict(market='Crypto', symbol='BTC/USDT', scope='paper', market_type='swap')
         calls.append((uid, sid, message_id))
         return {'session_id': sid, 'message_id': 99, 'intent': 'platform_agent',
                 'reply': 'Checking records', 'actions': [chat_bridge.action('fixture-task')]}
 
     monkeypatch.setattr(chat_bridge, 'start', start)
     if transport == 'stream':
-        with stream() as events:
+        with stream(selection) as events:
             output = list(events)
         assert 'event: accepted' in output[0]
         assert 'event: done' in output[-1] and 'fixture-task' in output[-1]
     else:
-        output = state['sync']().get_json()
+        output = state['sync']({'context': selection}).get_json()
         assert output['data']['actions'][0]['payload']['task_id'] == 'fixture-task'
     assert len(calls) == 1 and calls[0][:2] == (7, 3)
     assert 'enrich' not in state['events'] and 'provider' not in state['events']
     assert state['events'].count('user') == 1
+
+
+@pytest.mark.parametrize("transport", ["stream", "json"])
+def test_portfolio_review_routes_without_paid_classification(stream_harness, monkeypatch, transport):
+    from app.services.copilot_agent import chat_bridge, routing_ticket
+    state, stream = stream_harness
+    calls = []
+
+    def start(uid, sid, message_id, goal, language, model, reasoning, *, holding, review_scope):
+        calls.append((uid, review_scope, holding))
+        return dict(session_id=sid, message_id=99, intent="platform_agent", reply="Reading", actions=[])
+
+    monkeypatch.setattr(chat_bridge, "start", start)
+    data = {"message": "Review my paper portfolio", "context": {"portfolio_review_scope": "paper"}}
+    plan = ai_chat._resolve_agent_intent(data["message"], [], data["context"], "en-US")
+    assert plan["workflow"] == "platform_agent" and not plan["should_execute"]
+    ticket = routing_ticket.issue(7, data, plan, None)
+    assert routing_ticket.read(7, dict(data, routing_ticket=ticket, context={"portfolio_review_scope": "live"})) is None
+    if transport == "stream":
+        with stream(extra=data) as events:
+            assert "event: done" in list(events)[-1]
+    else:
+        assert state["sync"](data).get_json()["data"]["intent"] == "platform_agent"
+    assert calls == [(7, "paper", None)]
+    assert state["classifications"] == 0
+    for context, images in [({"portfolio_review_scope": "both"}, []), (data["context"], [{}])]:
+        assert "portfolio_review_scope" not in ai_chat._resolve_agent_intent("Review", images, context, "en-US")
 
 
 def test_frontend_routing_result_cannot_override_server_conversation_routing(stream_harness):

@@ -203,6 +203,15 @@ def test_provider_failure_preserves_completed_tools_without_stale_progress():
     assert 'private' not in str(current['failure'])
 
 
+def test_output_limit_has_its_own_recovery_message():
+    from app.services.copilot_agent.failures import mark_failure
+    from app.services.llm import LLMAPIError
+    current = state()
+    mark_failure(current, LLMAPIError('length', status_code=400, error_type='max_tokens_exceeded'))
+    assert current['error'] == 'researchTask.outputLimit'
+    assert current['failure']['code'] == 'max_tokens_exceeded'
+
+
 def test_failed_conversation_publishes_no_running_placeholder():
     from app.services.copilot_agent.chat_bridge import publish
     current = state()
@@ -229,7 +238,7 @@ def test_opaque_rejection_retries_exact_planner_request_once(monkeypatch):
     original = copy.deepcopy(current)
     assert module.decide(current)['answer'] == 'Which SuperTrend backtest?'
     assert len(seen) == 2 and seen[0] == seen[1]
-    assert seen[0][2] == 2048
+    assert seen[0][2] == 16000
     assert not seen[0][1]['use_fallback'] and not seen[0][1]['try_alternative_providers']
     assert current == original
 

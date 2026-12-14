@@ -494,6 +494,10 @@ class _EntryGuardCursor:
             self.kind = "strategy"
         elif "FROM qd_strategy_virtual_orders" in q:
             self.kind = "existing"
+        elif "FROM pending_orders" in q:
+            self.kind = "pending"
+        elif "FROM strategy_runs" in q:
+            self.kind = "run"
         elif "SELECT * FROM qd_strategy_virtual_accounts" in q:
             self.kind = "account"
         elif "COALESCE(SUM(unrealized_pnl)" in q:
@@ -505,6 +509,8 @@ class _EntryGuardCursor:
                 "id": 3,
                 "user_id": 7,
                 "execution_mode": "signal",
+                "status": "running",
+                "desired_runtime_epoch": 1,
                 "initial_capital": 100.0,
                 "exchange_config": {},
                 "trading_config": {},
@@ -514,6 +520,10 @@ class _EntryGuardCursor:
             }
         if self.kind == "existing":
             return {}
+        if self.kind == "pending":
+            return {"status": "processing"}
+        if self.kind == "run":
+            return {"id": 4}
         if self.kind == "account":
             # Liquidated account: realized PnL already consumed the capital.
             return {

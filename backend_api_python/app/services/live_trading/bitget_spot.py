@@ -724,7 +724,10 @@ class BitgetSpotClient(BaseRestClient):
                 ).strip().lower()
                 if account_mode in ("hybrid", "switching", "upgrading"):
                     raise LiveTradingError("BITGET_UTA_HYBRID_BALANCE_UNAVAILABLE")
-            return {**raw, "data": data["assets"]}
+            result = {**raw, "data": data["assets"]}
+            if "accountEquity" in data:
+                result["accountEquity"] = data["accountEquity"]
+            return result
         return raw
 
     def get_ticker(self, *, symbol: str) -> Dict[str, Any]:

@@ -1,5 +1,6 @@
 """Owner-bound capabilities shared by the conversation agent and product services."""
 import json
+import logging
 
 from app.services.backtest_review import BacktestReviewService, evidence
 from app.services import backtest_research
@@ -7,10 +8,11 @@ from app.services.script_source import get_script_source_service
 from app.services.strategy_review_evidence import source_context
 from app.utils import agent_jobs
 from app.utils.db import get_db_connection
-from app.services.ai_token_meter import output_budget
+from app.services import system_snapshot
 
 
 TOOLS = {
+    'system.snapshot': {'description': 'Read my QuantDinger system, portfolio, deployed strategies and local orders. No trades or exchange requests.', 'arguments': system_snapshot.ARGUMENTS},
     'task.status': {'description': 'Read progress or results of an earlier task in this conversation. Does not restart or approve it.', 'arguments': {'task_id': 'returned task ID'}},
     'strategy.list': {'description': 'Find my saved strategies by name. Returns IDs, not source code.', 'arguments': {'query': 'optional name', 'before_id': 'optional pagination cursor'}},
     'strategy.read': {'description': 'Read an owned strategy source and declared parameters. Current source is not historical backtest source.', 'arguments': {'source_id': 'integer'}},
@@ -35,6 +37,15 @@ def normalize(call):
         raise ValueError('invalid_tool_call')
     if set(args) - set(TOOLS[name]['arguments']):
         raise ValueError('invalid_arguments')
+    if name == 'system.snapshot':
+        # Some planners send explicit no-op defaults even for the unpaged combined view.
+        if args.get('view') == 'system':
+            args = dict(args)
+            if args.get('scope') == 'both':
+                args.pop('scope')
+            if type(args.get('page')) is int and args['page'] == 1:
+                args.pop('page')
+        return {'tool': name, 'arguments': system_snapshot.validate(args)}
     result = {}
     for key, value in args.items():
         if key == 'view':
@@ -61,6 +72,12 @@ def json_native(value):
 class ConversationTools:
     def execute(self, state, call):
         name, args, uid = call['tool'], call['arguments'], state['user_id']
+        if name == 'system.snapshot':
+            try:
+                return system_snapshot.read_snapshot(uid, args)
+            except Exception as exc:
+                logging.getLogger(__name__).warning("Snapshot unavailable: %s (%s)", args.get('view'), type(exc).__name__)
+                return {'error': 'system_snapshot_unavailable', 'view': args.get('view')}
         if name == 'task.status':
             from app.services.copilot_agent import store
             task = store.get(args['task_id'], uid)
@@ -102,9 +119,8 @@ class ConversationTools:
             run = service.owned_run(uid, args['run_id'])
             return backtest_context(evidence(run, service.source(run, uid)), view=args.get('view', 'summary'))
         if name == 'backtest.analyze':
-            with output_budget(2048):
-                report = service.review(user_id=uid, run_id=args['run_id'], message=args['question'],
-                                        language=state['request']['language'])
+            report = service.review(user_id=uid, run_id=args['run_id'], message=args['question'],
+                                    language=state['request']['language'])
             answer = (report.get('conversation') or [{}])[-1]
             if not report.get('history_saved') or answer.get('status') != 'ok':
                 errors = {'backtestChat.budgetExceeded': 'meter_budget_exceeded',

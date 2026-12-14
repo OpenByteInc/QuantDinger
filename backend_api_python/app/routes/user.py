@@ -419,6 +419,13 @@ def set_user_vip():
 
 
 @user_blp.route('/credits-log', methods=['GET'])
+@user_blp.doc(parameters=[
+    {'in': 'query', 'name': 'user_id', 'required': True, 'schema': {'type': 'integer', 'minimum': 1}},
+    {'in': 'query', 'name': 'view', 'schema': {'type': 'string', 'enum': ['raw', 'spending'], 'default': 'raw'},
+     'description': 'Spending lists paid usage and purchases, consolidating AI reservations before pagination.'},
+    {'in': 'query', 'name': 'page', 'schema': {'type': 'integer', 'minimum': 1, 'default': 1}},
+    {'in': 'query', 'name': 'page_size', 'schema': {'type': 'integer', 'minimum': 1, 'maximum': 100, 'default': 20}},
+])
 @login_required
 @admin_required
 def get_user_credits_log():
@@ -434,19 +441,24 @@ def get_user_credits_log():
         from app.services.billing_service import get_billing_service
         
         user_id = request.args.get('user_id', type=int)
-        if not user_id:
-            return jsonify({'code': 0, 'msg': 'Missing user_id', 'data': None}), 400
-        
-        page = request.args.get('page', 1, type=int)
-        page_size = request.args.get('page_size', 20, type=int)
-        page_size = min(100, max(1, page_size))
-        
-        result = get_billing_service().get_credits_log(user_id, page, page_size)
-        
+        if not user_id or user_id < 1:
+            return jsonify({'code': 0, 'msg': 'invalid_user_id', 'data': None}), 400
+        view = request.args.get('view', 'raw')
+        if view not in ('raw', 'spending'):
+            return jsonify({'code': 0, 'msg': 'invalid_credits_view', 'data': None}), 400
+        page = max(1, request.args.get('page', 1, type=int))
+        page_size = min(100, max(1, request.args.get('page_size', 20, type=int)))
+        if view == 'spending':
+            from app.services.ai_credit_statement import credit_statement
+            result = credit_statement(user_id, page, page_size, spending_only=True)
+            result['view'] = view
+        else:
+            result = get_billing_service().get_credits_log(user_id, page, page_size)
+
         return jsonify({'code': 1, 'msg': 'success', 'data': result})
-    except Exception as e:
-        logger.error(f"get_user_credits_log failed: {e}")
-        return jsonify({'code': 0, 'msg': str(e), 'data': None}), 500
+    except Exception:
+        logger.exception('get_user_credits_log failed')
+        return jsonify({'code': 0, 'msg': 'credits_log_unavailable', 'data': None}), 500
 
 
 # Self-service endpoints (accessible by any logged-in user)

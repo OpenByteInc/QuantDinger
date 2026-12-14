@@ -22,6 +22,23 @@ from app.services.market_data_collector import MarketDataCollector
 from app.services.fundamental_data import FundamentalDataService
 
 
+def test_crypto_summary_distinguishes_zero_from_missing_values():
+    collector = MarketDataCollector.__new__(MarketDataCollector)
+    summary = collector._build_crypto_factor_summary(
+        volume_change_24h=None,
+        funding_rate=0,
+        open_interest_change_24h=0,
+        exchange_netflow=0,
+        stablecoin_netflow=0,
+        signals={"derivatives_bias": "neutral", "squeeze_risk": "medium"},
+    )
+    assert summary.isascii()
+    assert "Funding rate zero" in summary
+    assert "inflow" not in summary and "outflow" not in summary
+    assert "Volume" not in summary
+    assert "neutral" in summary and "moderate" in summary
+
+
 def _payload(market="CNStock"):
     return {
         "market": market, "symbol": "600498" if market == "CNStock" else "TEST",

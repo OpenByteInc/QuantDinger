@@ -16,7 +16,7 @@ logger = get_logger(__name__)
 
 
 class MemoryCache:
-    """内存缓存（Redis 不可用时的备选方案）"""
+    """In-memory fallback for deployments without Redis."""
     
     def __init__(self):
         self._cache = {}
@@ -64,7 +64,7 @@ class MemoryCache:
 
 
 class CacheManager:
-    """缓存管理器"""
+    """Manage the shared cache and its in-memory fallback."""
     
     _instance = None
     _lock = threading.Lock()
@@ -110,7 +110,7 @@ class CacheManager:
             self._use_redis = False
     
     def get(self, key: str) -> Optional[Any]:
-        """获取缓存"""
+        """Look up a cached value."""
         try:
             data = self._client.get(cache_key(key))
             if data:
@@ -121,7 +121,7 @@ class CacheManager:
             return None
     
     def set(self, key: str, value: Any, ttl: int = 300):
-        """设置缓存"""
+        """Store a value in the cache."""
         try:
             self._client.setex(cache_key(key), ttl, json.dumps(value))
         except Exception as e:
@@ -148,7 +148,7 @@ class CacheManager:
             logger.debug("Public tick cache write failed", exc_info=True)
 
     def delete(self, key: str):
-        """删除缓存"""
+        """Remove a cached value."""
         try:
             self._client.delete(cache_key(key))
         except Exception as e:

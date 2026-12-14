@@ -1,3 +1,4 @@
+from datetime import datetime
 from unittest.mock import MagicMock
 
 import pytest
@@ -115,7 +116,9 @@ def test_grid_route_returns_virtual_resting_orders_without_exchange_audit(monkey
             "requested_qty": 2,
             "fill_qty": 0,
             "fill_price": 0,
-            "client_order_id": "grid-4-long-entry-1",
+            "client_order_id": "",
+            "payload_json": '{"client_order_id":"grid-4-long-entry-1"}',
+            "created_at": datetime(2026, 12, 13, 19, 12, 53),
         }],
     )
     audit = MagicMock(side_effect=AssertionError("signal mode must not audit an exchange"))
@@ -128,6 +131,7 @@ def test_grid_route_returns_virtual_resting_orders_without_exchange_audit(monkey
     assert result["summary"]["virtual_mode"] is True
     assert result["summary"]["unverified_orders"] == 0
     assert result["orders"][0]["cell_index"] == 4
+    assert result["orders"][0]["updated_at"] == "2026-12-13T19:12:53Z"
     assert result["orders"][0]["exchange_status"] == "open"
     assert result["orders"][0]["exchange_price"] == pytest.approx(95)
     assert result["orders"][0]["exchange_order_id"] == "virtual:8"

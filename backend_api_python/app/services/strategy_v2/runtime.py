@@ -158,6 +158,14 @@ def _grid_order_identity(client_order_id: object) -> tuple[int, str, str, int] |
     return cell_index, position_side, phase, cycle
 
 
+def _snapshot_timestamp(value: Any) -> pd.Timestamp | None:
+    try:
+        timestamp = pd.Timestamp(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return None if pd.isna(timestamp) else timestamp
+
+
 def _snapshot_state_value(value: Any) -> Any:
     if isinstance(value, pd.Timestamp):
         return {
@@ -3193,20 +3201,16 @@ class StrategyV2LiveSession:
         }
         if self.context._cancelled_order_ids:
             snapshot["cancelRequests"] = sorted(self.context._cancelled_order_ids)
+        # The processed bar belongs to the run, even when user state is transient.
+        if self.last_processed is not None:
+            snapshot["lastProcessed"] = pd.Timestamp(self.last_processed).isoformat()
         if (self.persist_strategy_state or self.program.manifest.schedules
                 or self.program.manifest.strategy_type == "portfolio"):
-            snapshot.update({
-                "lastProcessed": (
-                    pd.Timestamp(self.last_processed).isoformat()
-                    if self.last_processed is not None
-                    else None
-                ),
-                "lastScheduleCheck": (
-                    pd.Timestamp(self.last_schedule_check).isoformat()
-                    if self.last_schedule_check is not None
-                    else None
-                ),
-            })
+            snapshot.setdefault("lastProcessed", None)
+            snapshot["lastScheduleCheck"] = (
+                pd.Timestamp(self.last_schedule_check).isoformat()
+                if self.last_schedule_check is not None else None
+            )
         if self.program.manifest.schedules:
             snapshot["orderSequence"] = int(self.context._order_sequence)
         if self.persist_strategy_state:
@@ -3230,16 +3234,13 @@ class StrategyV2LiveSession:
         elif "states" in raw or "specs" in raw:
             # Backward compatibility with the old protection-only snapshot.
             self.restore_protection_snapshot(raw)
-        if (self.persist_strategy_state or self.program.manifest.schedules
-                or self.program.manifest.strategy_type == "portfolio"):
-            try:
-                if raw.get("lastProcessed"):
-                    self.last_processed = pd.Timestamp(raw["lastProcessed"])
-                if raw.get("lastScheduleCheck"):
-                    self.last_schedule_check = pd.Timestamp(raw["lastScheduleCheck"])
-            except (TypeError, ValueError):
-                self.last_processed = None
-                self.last_schedule_check = None
+        if raw.get("lastProcessed"):
+            self.last_processed = _snapshot_timestamp(raw["lastProcessed"])
+        if raw.get("lastScheduleCheck") and (
+            self.persist_strategy_state or self.program.manifest.schedules
+            or self.program.manifest.strategy_type == "portfolio"
+        ):
+            self.last_schedule_check = _snapshot_timestamp(raw["lastScheduleCheck"])
         if self.program.manifest.schedules:
             try:
                 self.context._order_sequence = max(

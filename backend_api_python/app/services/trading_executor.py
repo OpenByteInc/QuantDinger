@@ -507,18 +507,6 @@ class TradingExecutor:
         strategy_id = int(strategy_id)
         try:
             if not preserve_run and cancel_orders:
-                try:
-                    strategy = self._load_strategy(strategy_id) or {}
-                    if str(strategy.get("execution_mode") or "signal").strip().lower() == "signal":
-                        from app.services.virtual_trading import cancel_virtual_limit_orders
-
-                        cancel_virtual_limit_orders(strategy_id)
-                except Exception as exc:
-                    logger.warning(
-                        "Virtual limit-order cancellation failed during strategy stop: strategy_id=%s error=%s",
-                        strategy_id,
-                        exc,
-                    )
                 # A resting grid owns exchange-side limit orders independently of the
                 # strategy thread.  Cancelling only the local runtime would leave
                 # those orders live after the UI reports the strategy as stopped.
@@ -565,6 +553,11 @@ class TradingExecutor:
                     strategy_id,
                     reason="Strategy stop requested",
                 )
+                if cancel_orders:
+                    # Drain signals only after the producer has exited and its run is closed.
+                    from app.services.virtual_trading import cancel_virtual_limit_orders
+
+                    cancel_virtual_limit_orders(strategy_id)
             append_strategy_log(
                 strategy_id,
                 "info",

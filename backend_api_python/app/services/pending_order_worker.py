@@ -1353,9 +1353,7 @@ class PendingOrderWorker(
             strategy_name = f"Strategy_{strategy_id}"
 
         if mode == "signal":
-            from app.services.pending_orders.signal_execution import (
-                dispatch_virtual_signal_order,
-            )
+            from app.services.pending_orders.signal_execution import dispatch_virtual_signal_order
 
             dispatch_virtual_signal_order(
                 worker=self,
@@ -2860,7 +2858,10 @@ class PendingOrderWorker(
             cur = db.cursor()
             cur.execute("SELECT * FROM pending_orders WHERE id = %s FOR UPDATE", (int(order_id),))
             previous = cur.fetchone() or {}
-            # Use NOW() for timestamp fields; executed_at is set to NOW() if provided, else NULL
+            # A stop can cancel a resting signal while its notification is in flight.
+            if previous.get("execution_mode") == "signal" and previous.get("status") == "cancelled":
+                cur.close()
+                return
             cur.execute(
                 """
                 UPDATE pending_orders

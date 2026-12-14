@@ -447,7 +447,7 @@ By default, <code>g</code> survives callbacks in the current process but is rebu
 PERSIST_RUNTIME_STATE = True
 ~~~
 
-The equivalent deployment parameter is <code>persist_runtime_state=true</code>. When enabled, the runtime snapshots supported <code>g</code> values, the last processed bar, schedule clock, client-order statuses, and last exit reasons. Protection-engine state is restored independently. Keep persisted values JSON-like and still reconcile them with real account positions after restart; a snapshot is not an exchange ledger.
+The equivalent deployment parameter is <code>persist_runtime_state=true</code>. It saves supported <code>g</code> values, the schedule clock, client order statuses and last exit reasons. Snapshots independently retain protection state and the last processed bar even when user state is transient. Restoring the same run skips a bar already recorded in the snapshot. Older snapshots may lack this timestamp and an interruption may precede the next checkpoint. Keep persisted values JSON-like, reconcile orders and positions after restart, and use idempotent submissions.
 
 ---
 

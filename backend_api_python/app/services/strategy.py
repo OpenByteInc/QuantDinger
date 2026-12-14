@@ -109,7 +109,9 @@ class StrategyService:
         row = self.get_strategy(strategy_id)
         return str((row or {}).get("strategy_type") or "")
 
-    def update_strategy_status(self, strategy_id: int, status: str, user_id: int | None = None) -> bool:
+    def update_strategy_status(
+        self, strategy_id: int, status: str, user_id: int | None = None, *, expected_deployment: dict | None = None,
+    ) -> bool:
         if status not in {"running", "stopped"}:
             raise ValueError("strategyV2.invalidStatus")
         with get_db_connection() as db:
@@ -119,6 +121,12 @@ class StrategyService:
             if user_id is not None:
                 where += " AND user_id = ?"
                 lookup_values.append(int(user_id))
+            if expected_deployment is not None:
+                # Recheck the exact revision authorized by the Agent before taking the row lock.
+                where += " AND execution_mode = ? AND updated_at = ? AND status = ?"
+                lookup_values.extend((
+                    expected_deployment["execution_mode"], expected_deployment["updated_at"], "stopped",
+                ))
             if status == "stopped":
                 cur.execute(
                     f"UPDATE qd_strategies_trading SET status=?, updated_at=NOW() WHERE {where}",

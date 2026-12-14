@@ -258,6 +258,23 @@ def is_equity_market_open(market: str, now: Optional[datetime] = None) -> bool:
     return True
 
 
+def valid_us_portfolio_mark(observed: float, now: Optional[datetime] = None) -> bool:
+    """Accept delayed intraday data or the last session close, including early closes."""
+    current = _utc(now)
+    if not observed or observed > current.timestamp() + 5:
+        return False
+    calendar = _calendar("USStock")
+    session = calendar.date_to_session(current.astimezone(calendar.tz).date(), direction="previous")
+    if current < _python_utc(calendar.session_open(session)):
+        session = calendar.previous_session(session)
+    start = _python_utc(calendar.session_open(session))
+    end = _python_utc(calendar.session_close(session))
+    stamp = datetime.fromtimestamp(observed, timezone.utc)
+    # Some providers stamp the closing auction a few seconds after the bell.
+    delay = timedelta(minutes=20) if current < end else timedelta(minutes=1)
+    return max(start, min(current, end) - delay) <= stamp <= end + timedelta(seconds=30)
+
+
 def is_equity_bar_close(market: str, closed_at: datetime) -> bool:
     """Return whether a UTC boundary closes a bar inside an equity session."""
     normalized_market = str(market or "").strip()

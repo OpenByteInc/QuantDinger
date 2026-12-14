@@ -1898,6 +1898,8 @@ def start_monitor_service():
     _stop_event.clear()
     _monitor_thread = threading.Thread(target=_monitor_loop, daemon=True, name="PortfolioMonitor")
     _monitor_thread.start()
+    from app.services.asset_overview.scheduler import start
+    start(_stop_event)
     logger.info("Portfolio monitor service started")
 
 

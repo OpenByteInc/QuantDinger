@@ -275,7 +275,9 @@ def test_signal_close_consumes_the_legacy_allocation_and_preserves_pnl(monkeypat
         def fetchone(self):
             if "FROM qd_strategies_trading" in self.query:
                 return {"id": 10, "user_id": 5, "execution_mode": "signal", "initial_capital": 100000,
-                        "market_category": "HKStock"}
+                        "market_category": "HKStock", "status": "running"}
+            if "FROM pending_orders" in self.query:
+                return {"status": "processing"}
             if "FROM qd_strategy_virtual_accounts" in self.query:
                 return {"initial_cash": 100000, "cash_balance": 100000}
             if "RETURNING id" in self.query:

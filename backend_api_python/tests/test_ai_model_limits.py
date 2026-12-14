@@ -41,19 +41,25 @@ def test_discovery_corrects_only_affected_provider_models(provider, model, adver
     assert model_metadata(row, provider, {})['max_output'] == expected
 
 
-def test_existing_catalog_and_meter_snapshot_share_the_corrected_limit(monkeypatch, channel):
+@pytest.mark.parametrize('configured', [1024, 4096, 17123, 131072])
+def test_saved_model_limit_controls_meter_and_provider(monkeypatch, channel, configured):
+    channel['models'][0]['max_output'] = configured
     service = LLMService()
     config = {'channels': [channel], 'max_attempts': 8, 'run_budget': '50', 'revision': 1}
     monkeypatch.setattr(meter, 'runtime_catalog', lambda: config)
     monkeypatch.setattr(meter, 'actor', lambda _: {'ordinal': 0})
     monkeypatch.setattr(meter, 'start_attempt', lambda who, budget, cid, model, snapshot: {'snapshot': snapshot})
     arguments = {'base_url': channel['base_url'], 'model': channel['default_model'], 'messages': []}
-    assert service.get_max_tokens() == 128000
-    assert meter.begin(service, arguments, 'openai')['snapshot']['max_output'] == 128000
-    with meter.output_budget(2048):
-        assert service.get_max_tokens() == 2048
-        assert meter.begin(service, arguments, 'openai')['snapshot']['max_output'] == 2048
-    assert channel['models'][0]['max_output'] == 131072
+    assert service.get_max_tokens() == configured
+    current = meter.begin(service, arguments, 'openai')
+    assert current['snapshot']['max_output'] == configured
+    channel['models'][0]['max_output'] = configured + 1
+    token = meter._attempt.set(current)
+    try:
+        assert service._compatible_payload([], channel['default_model'], 'api.atlascloud.ai')['max_tokens'] == configured
+    finally:
+        meter._attempt.reset(token)
+    assert service.get_max_tokens() == configured + 1
 
 
 @pytest.mark.parametrize('catalog', [True, False])
@@ -81,7 +87,7 @@ def test_chat_and_stream_apply_limit_before_first_request(monkeypatch, channel, 
     assert list(service._stream_openai_compatible(*arguments)) == []
     assert len(payloads) == 2
     for payload in payloads:
-        assert payload['max_tokens'] == 128000
+        assert payload['max_tokens'] == (channel['models'][0]['max_output'] if catalog else 131072)
         assert payload['model'] == channel['default_model']
         assert 'temperature' not in payload
         assert 'response_format' not in payload

@@ -300,14 +300,11 @@ class CommunityService:
         direction_mode: str = None,
         leverage: str = None,
     ) -> Dict[str, Any]:
-        """获取市场上已发布的指标列表
+        """List published indicators and strategy templates.
 
-        About ``sort_by='score'`` (the default for strategy templates):
-            Marketplace KPIs are snapshotted onto qd_indicator_codes when a
-            strategy is published or republished. Listing requests read that
-            immutable snapshot instead of recalculating every backtest. Rows
-            created before the snapshot column existed are rebuilt in one
-            batch and persisted on their first listing request.
+        The default score sort for templates uses the KPI snapshot saved at
+        publication. For older rows, the first listing request rebuilds missing
+        snapshots in one batch and persists them for subsequent reads.
         """
         offset = (page - 1) * page_size
 
@@ -958,10 +955,7 @@ class CommunityService:
         is_admin: bool = False,
         increment_view: bool = True,
     ) -> Optional[Dict[str, Any]]:
-        """获取指标详情。
-
-        ``accept_language`` 用于挑选 i18n 字段。未提供时退回 en-US。
-        """
+        """Return indicator details localized for accept_language, defaulting to en-US."""
         try:
             with get_db_connection() as db:
                 cur = db.cursor()
@@ -1286,12 +1280,7 @@ class CommunityService:
     # ==========================================
     
     def purchase_indicator(self, buyer_id: int, indicator_id: int) -> Tuple[bool, str, Dict[str, Any]]:
-        """
-        购买指标
-        
-        Returns:
-            (success, message, data)
-        """
+        """Purchase an indicator and return (success, message, data)."""
         try:
             with get_db_transaction() as db:
                 cur = db.cursor()
@@ -1981,10 +1970,9 @@ class CommunityService:
     #
 
     def get_author_summary(self, user_id: int) -> Dict[str, Any]:
-        """获取作者的总览统计：发布数 / 已通过数 / 待审核数 / 总销量 / 总收入 / 平均评分。
+        """Return publication counts, review status counts, sales, earnings and mean rating.
 
-        Returns dict with int/float scalars (永远返回结构完整的 dict，
-        即使数据库出错也回退到全 0，保证前端不需要做空判断)。
+        On database failure return the same fields with zero values.
         """
         empty = {
             'published_total': 0,
@@ -2070,10 +2058,8 @@ class CommunityService:
         sort_by: str = 'updated_at',
         sort_order: str = 'desc',
     ) -> Dict[str, Any]:
-        """获取作者「我发布的指标」列表。
-
-        每条记录附带：销量、评分、评分数、累计收入(基于 purchases.price 求和)、
-        当前价格、定价类型、审核状态。
+        """List an author's indicators with sales, ratings, total purchase revenue,
+        current price, pricing model and review status.
         """
         offset = (max(page, 1) - 1) * page_size
         try:
@@ -2200,10 +2186,7 @@ class CommunityService:
         page_size: int = 20,
         indicator_id: Optional[int] = None,
     ) -> Dict[str, Any]:
-        """获取作者「销售明细」(按购买记录 by 用户为 seller_id)。
-
-        可选 indicator_id 过滤：只看某一个指标的销售记录。
-        """
+        """List sales by seller, optionally restricted to one indicator."""
         offset = (max(page, 1) - 1) * page_size
         try:
             with get_db_connection() as db:
@@ -2285,7 +2268,7 @@ class CommunityService:
     # ==========================================
     
     def get_comments(self, indicator_id: int, page: int = 1, page_size: int = 20) -> Dict[str, Any]:
-        """获取指标评论列表"""
+        """List comments for an indicator."""
         offset = (page - 1) * page_size
         
         try:
@@ -2344,9 +2327,7 @@ class CommunityService:
         rating: int, 
         content: str
     ) -> Tuple[bool, str, Dict[str, Any]]:
-        """
-        添加评论（只有购买过的用户可以评论，且只能评论一次）
-        """
+        """Allow one comment per purchaser for this indicator."""
         try:
             rating = max(1, min(5, int(rating)))
             content = (content or '').strip()[:500]  # Limit review content length.
@@ -2424,9 +2405,7 @@ class CommunityService:
         rating: int,
         content: str
     ) -> Tuple[bool, str, Dict[str, Any]]:
-        """
-        更新评论（只能修改自己的评论）
-        """
+        """Update a comment owned by the current user."""
         try:
             rating = max(1, min(5, int(rating)))
             content = (content or '').strip()[:500]
@@ -2473,7 +2452,7 @@ class CommunityService:
             return False, f'error: {str(e)}', {}
     
     def get_user_comment(self, user_id: int, indicator_id: int) -> Optional[Dict[str, Any]]:
-        """获取用户对某个指标的评论"""
+        """Return the user's comment on an indicator."""
         try:
             with get_db_connection() as db:
                 cur = db.cursor()
@@ -2513,7 +2492,7 @@ class CommunityService:
         pricing_type: str = None,
         sort_by: str = 'newest',
     ) -> Dict[str, Any]:
-        """获取待审核的指标列表（管理员用）"""
+        """List indicators awaiting administrator review."""
         offset = (page - 1) * page_size
         
         try:
@@ -2632,7 +2611,7 @@ class CommunityService:
         action: str,  # 'approve' / 'reject'
         note: str = ''
     ) -> Tuple[bool, str]:
-        """审核指标"""
+        """Record a review decision for an indicator."""
         try:
             new_status = 'approved' if action == 'approve' else 'rejected'
             note = (note or '').strip()[:500]
@@ -2667,7 +2646,7 @@ class CommunityService:
             return False, f'error: {str(e)}'
     
     def unpublish_indicator(self, admin_id: int, indicator_id: int, note: str = '') -> Tuple[bool, str]:
-        """下架指标（取消发布）"""
+        """Remove an indicator from the marketplace."""
         try:
             note = (note or '').strip()[:500]
             
@@ -2688,7 +2667,7 @@ class CommunityService:
                     SET publish_to_community = 0, review_status = 'rejected', 
                         review_note = ?, reviewed_at = NOW(), reviewed_by = ?
                     WHERE id = ?
-                """, (f"下架: {note}" if note else "管理员下架", admin_id, indicator_id))
+                """, (f"Unpublished: {note}" if note else "Unpublished by an administrator", admin_id, indicator_id))
                 
                 db.commit()
                 cur.close()
@@ -2740,7 +2719,7 @@ class CommunityService:
             return False, f'error: {str(e)}'
     
     def admin_delete_indicator(self, admin_id: int, indicator_id: int) -> Tuple[bool, str]:
-        """管理员删除指标"""
+        """Delete an indicator as an administrator."""
         try:
             with get_db_connection() as db:
                 cur = db.cursor()
@@ -2785,7 +2764,7 @@ class CommunityService:
         asset_type: str = None,
         pricing_type: str = None,
     ) -> Dict[str, int]:
-        """获取审核统计"""
+        """Return review statistics."""
         try:
             with get_db_connection() as db:
                 cur = db.cursor()

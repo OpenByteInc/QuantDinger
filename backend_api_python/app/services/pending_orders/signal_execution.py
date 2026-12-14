@@ -48,6 +48,9 @@ def dispatch_virtual_signal_order(
         )
         return
 
+    if virtual_fill.get("status") == "cancelled":
+        return
+
     resolved_notification_config = notification_config
     if not resolved_notification_config and strategy_id:
         resolved_notification_config = worker._load_notification_config(int(strategy_id))

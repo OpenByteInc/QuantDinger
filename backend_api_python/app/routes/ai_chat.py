@@ -518,6 +518,9 @@ def _classify_agent_intent(message: str, attachments: list[dict], context: dict,
         "Use platform_agent for finding, inspecting, explaining, improving or testing the user's existing saved strategies and backtests, "
         "including questions about why a strategy lost money and follow-ups to those tasks. This agent can look up IDs and symbols itself; "
         "do not require the user to select an asset or navigate to a page. Generic market/company research remains research. "
+        "Use workflow=platform_agent, should_execute=false for reading the user's own QuantDinger portfolio, "
+        "cash, holdings, account sync, orders, deployments, runtime health or assistant capabilities, including follow-ups. "
+        "These are private lookups, not market research, execution requests or questions about a hypothetical portfolio. "
         "For a new strategy from scratch use script_strategy as before. "
         "For creation, use indicator_ide only for chart-only indicators and visual overlays. "
         "Use script_strategy for executable Strategy API V2 sources, backtestable strategies, live strategies, robots, or template-style requests. "
@@ -695,6 +698,13 @@ def _parse_simple_read(message: str, context: dict) -> _SimpleRead:
 
 
 def _resolve_agent_intent(message: str, attachments: list[dict], context: dict, language: str) -> dict:
+    scope = context.get("portfolio_review_scope")
+    if scope in ("live", "paper") and message and not attachments:
+        plan = _normalize_agent_intent({
+            "source": "portfolio_review", "intent": "portfolio", "workflow": "platform_agent",
+            "confidence": 100, "should_execute": False,
+        }, message, False, {}, language)
+        return {**plan, "portfolio_review_scope": scope}
     kind = "" if attachments else _parse_simple_read(message, context).kind
     if kind:
         quote = kind == "direct_quote"
@@ -4191,8 +4201,10 @@ def chat_message():
 
         agent_plan = _get_or_classify_agent_intent(message, attachments, context, language)
         if agent_plan.get('workflow') == 'platform_agent' and not attachments:
-            from app.services.copilot_agent.chat_bridge import start
-            result = start(user_id, sid, user_message_id, message, language, data.get('model'), data.get('reasoning_choice'))
+            from app.services.copilot_agent.chat_bridge import selected_holding, start
+            result = start(user_id, sid, user_message_id, message, language, data.get('model'),
+                           data.get('reasoning_choice'), holding=selected_holding(context),
+                           review_scope=agent_plan.get('portfolio_review_scope'))
             _finish_turn(request_usage_id, "delegated")
             return jsonify(code=1, msg='success', data=result)
         read_only_fallback = agent_plan.get('source') == 'routing_fallback'
@@ -4473,8 +4485,10 @@ def chat_message_stream():
             context["_routing_history"] = _compact_routing_history(routing_history[:-1])
             agent_plan = _get_or_classify_agent_intent(message, attachments, context, language)
             if agent_plan.get('workflow') == 'platform_agent' and not attachments:
-                from app.services.copilot_agent.chat_bridge import start
-                result = start(user_id, sid, user_message_id, message, language, data.get('model'), data.get('reasoning_choice'))
+                from app.services.copilot_agent.chat_bridge import selected_holding, start
+                result = start(user_id, sid, user_message_id, message, language, data.get('model'),
+                               data.get('reasoning_choice'), holding=selected_holding(context),
+                               review_scope=agent_plan.get('portfolio_review_scope'))
                 _finish_turn(request_usage_id, "delegated")
                 request_usage_id = None
                 yield _sse('delta', {'text': result['reply']})

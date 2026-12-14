@@ -799,6 +799,11 @@ def test_stop_strategy_cancels_resting_grid_orders_even_without_live_thread(monk
     import app.services.trading_executor as trading_executor_module
 
     cancelled = []
+    cleanup = []
+    monkeypatch.setattr(trading_executor_module, "finish_active_strategy_runs",
+                        lambda sid, **kwargs: cleanup.append(("finish", sid)))
+    monkeypatch.setattr("app.services.virtual_trading.cancel_virtual_limit_orders",
+                        lambda sid: cleanup.append(("cancel", sid)))
     monkeypatch.setattr(
         grid_runner_module,
         "shutdown_grid_for_strategy",
@@ -814,6 +819,7 @@ def test_stop_strategy_cancels_resting_grid_orders_even_without_live_thread(monk
 
     assert executor.stop_strategy(77, persist_status=False) is True
     assert cancelled == [77]
+    assert cleanup == [("finish", 77), ("cancel", 77)]
 
 
 @dataclass

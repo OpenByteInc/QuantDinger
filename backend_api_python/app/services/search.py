@@ -17,22 +17,13 @@ _google_quota_exhausted = False
 _google_quota_reset_time = 0
 
 class TavilySearchProvider(BaseSearchProvider):
-    """
-    Tavily 搜索引擎
-    
-    特点：
-    - 专为 AI/LLM 优化的搜索 API
-    - 免费版每月 1000 次请求
-    - 返回结构化的搜索结果
-    
-    文档：https://docs.tavily.com/
-    """
+    """Search with Tavily (https://docs.tavily.com/)."""
     
     def __init__(self, api_keys: List[str]):
         super().__init__(api_keys, "Tavily")
     
     def _do_search(self, query: str, api_key: str, max_results: int, days: int = 7) -> SearchResponse:
-        """执行 Tavily 搜索"""
+        """Query Tavily."""
         try:
             from tavily import TavilyClient
         except ImportError:
@@ -70,7 +61,7 @@ class TavilySearchProvider(BaseSearchProvider):
         except Exception as e:
             error_msg = str(e)
             if 'rate limit' in error_msg.lower() or 'quota' in error_msg.lower():
-                error_msg = f"API 配额已用尽: {error_msg}"
+                error_msg = "Search API rate limit or quota reached."
             
             return SearchResponse(
                 query=query,
@@ -81,7 +72,7 @@ class TavilySearchProvider(BaseSearchProvider):
             )
     
     def _do_search_rest(self, query: str, api_key: str, max_results: int, days: int = 7) -> SearchResponse:
-        """使用 REST API 执行 Tavily 搜索（备选方案）"""
+        """Query Tavily through its REST API as a fallback."""
         try:
             url = "https://api.tavily.com/search"
             headers = {
@@ -136,21 +127,13 @@ class TavilySearchProvider(BaseSearchProvider):
 
 
 class SerpAPISearchProvider(BaseSearchProvider):
-    """
-    SerpAPI 搜索引擎
-    
-    特点：
-    - 支持 Google、Bing、百度等多种搜索引擎
-    - 免费版每月 100 次请求
-    
-    文档：https://serpapi.com/
-    """
+    """Search with SerpApi (https://serpapi.com/)."""
     
     def __init__(self, api_keys: List[str]):
         super().__init__(api_keys, "SerpAPI")
     
     def _do_search(self, query: str, api_key: str, max_results: int, days: int = 7) -> SearchResponse:
-        """执行 SerpAPI 搜索"""
+        """Query SerpApi."""
         try:
             from serpapi import GoogleSearch
         except ImportError:
@@ -210,7 +193,7 @@ class SerpAPISearchProvider(BaseSearchProvider):
             )
     
     def _do_search_rest(self, query: str, api_key: str, max_results: int, days: int = 7) -> SearchResponse:
-        """使用 REST API 执行 SerpAPI 搜索"""
+        """Query the SerpApi REST endpoint."""
         try:
             tbs = "qdr:w"
             if days <= 1:
@@ -272,14 +255,14 @@ class SerpAPISearchProvider(BaseSearchProvider):
 
 
 class GoogleSearchProvider(BaseSearchProvider):
-    """Google Custom Search (CSE) 搜索引擎"""
+    """Search with Google Custom Search."""
     
     def __init__(self, api_key: str, cx: str):
         super().__init__([api_key] if api_key else [], "Google")
         self._cx = cx
     
     def _do_search(self, query: str, api_key: str, max_results: int, days: int = 7) -> SearchResponse:
-        """执行 Google 搜索"""
+        """Run a Google search."""
         global _google_quota_exhausted, _google_quota_reset_time
         
         if not self._cx:
@@ -288,7 +271,7 @@ class GoogleSearchProvider(BaseSearchProvider):
                 results=[],
                 provider=self.name,
                 success=False,
-                error_message="Google Search 未配置 CX"
+                error_message="Google Custom Search engine ID (CX) is not configured."
             )
         
         try:
@@ -319,7 +302,7 @@ class GoogleSearchProvider(BaseSearchProvider):
                     results=[],
                     provider=self.name,
                     success=False,
-                    error_message="Google API 配额已用尽"
+                    error_message="Google Search API quota exhausted."
                 )
             
             response.raise_for_status()
@@ -415,7 +398,7 @@ class SearXNGSearchProvider(BaseSearchProvider):
                 results=[],
                 provider=self.name,
                 success=False,
-                error_message="SearXNG 未配置 Base URL",
+                error_message="SearXNG base URL is not configured.",
             )
 
         try:
@@ -478,7 +461,7 @@ class SearXNGSearchProvider(BaseSearchProvider):
                 results=results,
                 provider=self.name,
                 success=bool(results),
-                error_message=None if results else "SearXNG 未返回结果",
+                error_message=None if results else "SearXNG returned no results.",
             )
 
         except Exception as e:
@@ -553,13 +536,13 @@ class AlphaVantageNewsProvider(BaseSearchProvider):
 
 
 class DuckDuckGoSearchProvider(BaseSearchProvider):
-    """DuckDuckGo 搜索引擎（免费，无需 API Key）"""
+    """Search DuckDuckGo without an API key."""
     
     def __init__(self):
         super().__init__(['free'], "DuckDuckGo")
     
     def _do_search(self, query: str, api_key: str, max_results: int, days: int = 7) -> SearchResponse:
-        """执行 DuckDuckGo 搜索"""
+        """Run a DuckDuckGo search."""
         try:
             url = "https://api.duckduckgo.com/"
             params = {
@@ -648,14 +631,7 @@ class DuckDuckGoSearchProvider(BaseSearchProvider):
 
 
 class SearchService:
-    """
-    搜索服务
-    
-    功能：
-    1. 管理多个搜索引擎
-    2. 自动故障转移
-    3. 结果聚合和格式化
-    """
+    """Coordinate search providers, handle failover and format the results."""
     
     def __init__(self):
         self._providers: List[BaseSearchProvider] = []
@@ -664,7 +640,7 @@ class SearchService:
         self._init_providers()
     
     def _load_config(self):
-        """加载配置"""
+        """Load search provider configuration."""
         config = load_addon_config()
         self._config = config.get('search', {})
         self.provider = str(self._config.get('provider') or os.getenv('SEARCH_PROVIDER') or 'tavily').strip().lower()
@@ -728,7 +704,7 @@ class SearchService:
 
     @property
     def is_available(self) -> bool:
-        """检查是否有可用的搜索引擎"""
+        """Return whether any search provider is available."""
         return any(p.is_available for p in self._providers)
 
     def provider_status(self) -> List[Dict[str, Any]]:
@@ -766,17 +742,10 @@ class SearchService:
         return min(max(1, int(requested)), configured)
     
     def search(self, query: str, num_results: int = None, date_restrict: str = None, days: int = 7) -> List[Dict[str, Any]]:
-        """
-        执行搜索（兼容旧接口）
-        
-        Args:
-            query: 搜索关键词
-            num_results: 最大返回结果数
-            date_restrict: 时间限制（Google 格式，如 'd7'）
-            days: 搜索最近几天（优先级高于 date_restrict）
-            
-        Returns:
-            搜索结果列表
+        """Return up to num_results items for callers of the legacy search API.
+
+        The days argument takes precedence over a Google-style date_restrict
+        value such as 'd7'.
         """
         limit = self._effective_result_limit(num_results)
         
@@ -807,16 +776,9 @@ class SearchService:
         return []
 
     def search_with_fallback(self, query: str, max_results: int = 5, days: int = 7) -> SearchResponse:
-        """
-        执行搜索（带自动故障转移）
-        
-        Args:
-            query: 搜索关键词
-            max_results: 最大返回结果数
-            days: 搜索最近几天
-            
-        Returns:
-            SearchResponse 对象
+        """Search recent results with automatic provider failover.
+
+        Return a SearchResponse with at most max_results items for the requested days.
         """
         limit = self._effective_result_limit(max_results)
         for provider in self._providers:
@@ -828,14 +790,14 @@ class SearchService:
             if response.success and response.results:
                 return response
             else:
-                logger.warning(f"{provider.name} 搜索失败: {response.error_message}，尝试下一个引擎")
+                logger.warning("Search failed with %s, trying the next provider", provider.name)
         
         return SearchResponse(
             query=query,
             results=[],
             provider="None",
             success=False,
-            error_message="所有搜索引擎都不可用或搜索失败"
+            error_message="No search provider was available or the search failed."
         )
 
     def search_free_first(
@@ -884,22 +846,11 @@ class SearchService:
         market: str = "USStock",
         max_results: int = 5
     ) -> SearchResponse:
-        """
-        搜索股票相关新闻
-        
-        Args:
-            stock_code: 股票代码
-            stock_name: 股票名称
-            market: 市场类型
-            max_results: 最大返回结果数
-            
-        Returns:
-            SearchResponse 对象
-        """
+        """Search for news by stock code, company name and market."""
         today_weekday = datetime.now().weekday()
-        if today_weekday == 0:  # 周一
+        if today_weekday == 0:  # Monday
             search_days = 3
-        elif today_weekday >= 5:  # 周末
+        elif today_weekday >= 5:  # Weekend
             search_days = 2
         else:
             search_days = 1
@@ -913,7 +864,7 @@ class SearchService:
         else:
             query = f"{stock_name} {stock_code} latest news"
         
-        logger.info(f"搜索股票新闻: {stock_name}({stock_code}), market={market}, days={search_days}")
+        logger.info("Searching news for %s (%s), market=%s, days=%s", stock_name, stock_code, market, search_days)
         
         return self.search_with_fallback(query, max_results, search_days)
     
@@ -923,9 +874,7 @@ class SearchService:
         stock_name: str,
         event_types: Optional[List[str]] = None
     ) -> SearchResponse:
-        """
-        搜索股票特定事件（年报预告、减持等）
-        """
+        """Find company events such as earnings forecasts or shareholder sales."""
         if event_types is None:
             event_types = ["年报预告", "减持公告", "业绩快报"]
         
@@ -939,7 +888,7 @@ _search_service: Optional[SearchService] = None
 
 
 def get_search_service() -> SearchService:
-    """获取搜索服务单例"""
+    """Return the shared search service."""
     global _search_service
     if _search_service is None:
         _search_service = SearchService()
@@ -966,7 +915,7 @@ def _search_provider_note(name: str, configured: bool, registered: bool) -> str:
 
 
 def reset_search_service() -> None:
-    """重置搜索服务（用于测试或配置更新后）"""
+    """Reset the search service for tests or configuration changes."""
     global _search_service
     _search_service = None
 

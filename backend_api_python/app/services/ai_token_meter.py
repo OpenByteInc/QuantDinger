@@ -17,18 +17,18 @@ from app.services.ai_token_pricing import MeteringError, money, decimal_value, p
 
 _attempt = ContextVar('ai_meter_attempt', default=None)
 _actor = ContextVar('ai_meter_actor', default=None)
-_output_cap = ContextVar('ai_output_cap', default=None)
+_output_validator = ContextVar('ai_output_validator', default=None)
 _agent_wrap_up = ContextVar('ai_agent_wrap_up', default=False)
 
 
 @contextmanager
-def output_budget(tokens):
-    """Apply a request-local output cap to provider calls."""
-    token = _output_cap.set(min(tokens, _output_cap.get() or tokens))
+def validate_output(validate):
+    """Validate non-streaming results before recording a successful charge."""
+    validator = _output_validator.set(validate)
     try:
         yield
     finally:
-        _output_cap.reset(token)
+        _output_validator.reset(validator)
 
 
 @contextmanager
@@ -127,8 +127,7 @@ def begin(service, arguments, protocol):
         raise MeteringError('meter_model_not_priced')
     rates = item.get('rates', {k: '0' for k in RATE_KEYS})
     max_input = item.get('max_input', 65536)
-    output_cap = service.get_max_tokens()
-    max_output = min(output_cap, item.get('max_output', output_cap))
+    max_output = item.get('max_output') or service.get_max_tokens()
     messages = arguments.get('messages', [])
     # Text bytes plus framing enforce a conservative input limit.
     # Image token counts are provider-specific; use the configured window.
@@ -204,7 +203,6 @@ def start_attempt(who, budget, channel, model, snapshot):
                     or not _claim_agent_wrap_up(cur, who, run['id'])):
                 raise MeteringError('insufficient_credits')
             snapshot['agent_wrap_up'] = True
-            snapshot['max_output'] = min(snapshot.get('max_output', 2048), 2048)
         cur.execute('''INSERT INTO qd_ai_meter_attempts(id,run_id,ordinal,channel,model,price_snapshot)
                        VALUES (?,?,?,?,?,?::jsonb)''',
                     (aid, run['id'], who['ordinal'], channel, model, json.dumps(snapshot)))
@@ -243,8 +241,7 @@ def capture_usage(payload, protocol='openai'):
 
 def output_limit(default):
     current = _attempt.get()
-    return min(default, _output_cap.get() or default,
-               current['snapshot']['max_output'] if current else default)
+    return current['snapshot'].get('max_output', default) if current else default
 
 
 def settle(current, success, *, release_unknown=False):
@@ -358,7 +355,11 @@ def metered(protocol='openai'):
         @wraps(fn)
         def call(*args, **kwargs):
             with invocation(args, kwargs):
-                return fn(*args, **kwargs)
+                result = fn(*args, **kwargs)
+                validate = _output_validator.get()
+                if validate is not None:
+                    validate(result)
+                return result
         return call
     return decorate
 

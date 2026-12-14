@@ -25,6 +25,17 @@ Browse the human spec locally: open [`docs/api/index.html`](../api/index.html) (
 - Documented separately; do **not** mix agent routes into the human spec without an `x-agent-only` tag.
 - See [`docs/agent/AGENT_QUICKSTART.md`](../agent/AGENT_QUICKSTART.md).
 
+### Language and localization
+
+- Use English for routes, field names, error identifiers, OpenAPI descriptions,
+  examples, source comments and operational logs across both API surfaces.
+- Keep existing fields, status codes and translation keys stable. Write fallback
+  messages in English. Clients should use error codes or translation keys for
+  control flow and localize the display text.
+- Preserve explicitly localized responses, user content, instrument names and
+  provider input aliases. Do not expose credentials or raw provider exceptions
+  in API errors.
+
 ---
 
 ## 2. Response envelopes

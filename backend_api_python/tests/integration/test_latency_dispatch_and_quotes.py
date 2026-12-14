@@ -27,7 +27,10 @@ def queue_db(monkeypatch):
     try:
         with admin.cursor() as cur:
             cur.execute(sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(schema)))
-            for table in ("pending_orders", "strategy_runtime_state", "qd_strategy_runtime_leases", "strategy_order_intents"):
+            for table in (
+                "pending_orders", "strategy_runtime_state", "qd_strategy_runtime_leases", "strategy_order_intents",
+                "qd_strategies_trading", "strategy_runs", "qd_strategy_virtual_orders",
+            ):
                 cur.execute(sql.SQL("CREATE TABLE {}.{} (LIKE public.{} INCLUDING DEFAULTS INCLUDING INDEXES)").format(
                     sql.Identifier(schema), sql.Identifier(table), sql.Identifier(table)))
         pool = ThreadedConnectionPool(1, 16, dsn, options=f"-c search_path={schema}")
@@ -84,6 +87,56 @@ def test_account_backlog_does_not_hide_other_accounts_and_stale_fence_is_rejecte
     assert [row["id"] for row in rows] == [1, 15, 16]
     assert not claim_pending_order(16)
     assert queue_db("SELECT last_error FROM pending_orders WHERE id=16")[0]["last_error"] == 'strategyRuntime.staleFencingToken'
+
+
+def _signal_order(query, *, strategy_status="running", epoch=3, resting=False):
+    query("""INSERT INTO qd_strategies_trading
+        (id,user_id,strategy_name,execution_mode,status,desired_runtime_epoch,market_type)
+        VALUES (1,1,'queue-test','signal',%s,%s,'spot')""", (strategy_status, epoch))
+    query("""INSERT INTO strategy_runs (id,strategy_id,user_id,runtime_epoch,runtime_status)
+             VALUES (19,1,1,3,'running')""")
+    query("""INSERT INTO strategy_order_intents
+        (id,strategy_id,strategy_run_id,idempotency_key,symbol,side,status)
+        VALUES (31,1,19,'queued','BTC/USDT','buy','submitted')""")
+    query("""INSERT INTO pending_orders
+        (id,user_id,strategy_id,strategy_run_id,order_intent_id,execution_mode,symbol,signal_type,
+         market_type,amount,price,status,idempotency_key,payload_json)
+        VALUES (81,1,1,19,31,'signal','BTC/USDT','open_long','spot',1,100,'processing','queued','{}')""")
+    if resting:
+        query("""INSERT INTO qd_strategy_virtual_orders
+            (id,user_id,strategy_id,strategy_run_id,pending_order_id,order_intent_id,symbol,action,status)
+            VALUES (91,1,1,19,81,31,'BTC/USDT','open_long','open')""")
+    return dict(query("SELECT * FROM pending_orders WHERE id=81")[0])
+
+
+@pytest.mark.parametrize("status,epoch,resting", [
+    ("stopped", 3, False), ("running", 4, False), ("stopped", 3, True), ("running", 4, True),
+])
+def test_stale_signal_cannot_open_or_match_after_stop_or_restart(queue_db, status, epoch, resting):
+    from app.services.virtual_trading import execute_virtual_signal_order
+
+    row = _signal_order(queue_db, strategy_status=status, epoch=epoch, resting=resting)
+    result = execute_virtual_signal_order(row, {"_virtual_fill_price": 95, "reason": "user_stop_and_close"})
+    assert result["status"] == "cancelled"
+    assert queue_db("SELECT status FROM pending_orders WHERE id=81")[0]["status"] == "cancelled"
+    assert queue_db("SELECT status FROM strategy_order_intents WHERE id=31")[0]["status"] == "cancelled"
+    assert not queue_db("SELECT id FROM qd_strategy_virtual_orders WHERE status <> 'cancelled'")
+
+
+@pytest.mark.parametrize("resting", [False, True])
+def test_stop_drains_only_signal_orders_and_late_delivery_cannot_revive_them(queue_db, resting):
+    from app.services.pending_order_worker import PendingOrderWorker
+    from app.services.virtual_trading import cancel_virtual_limit_orders, execute_virtual_signal_order
+
+    row = _signal_order(queue_db, strategy_status="stopped", resting=resting)
+    insert_order(queue_db, 82, 2)
+    assert cancel_virtual_limit_orders(1) == int(resting)
+    assert cancel_virtual_limit_orders(1) == 0
+    assert execute_virtual_signal_order(row, {})["status"] == "cancelled"
+    PendingOrderWorker._mark_sent(SimpleNamespace(), order_id=81, preserve_intent_terminal=True)
+    assert queue_db("SELECT status FROM pending_orders WHERE id=81")[0]["status"] == "cancelled"
+    assert queue_db("SELECT status FROM strategy_order_intents WHERE id=31")[0]["status"] == "cancelled"
+    assert queue_db("SELECT status FROM pending_orders WHERE id=82")[0]["status"] == "pending"
 
 
 def test_quote_snapshots_share_demand_and_stream_limits_are_atomic():

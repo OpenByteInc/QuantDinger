@@ -1,12 +1,7 @@
-"""
-中国A股数据源 — 多层 fallback
+"""A-share data with provider fallback by interval.
 
-有 TWELVE_DATA_API_KEY:
-  所有周期 → Twelve Data（主） → 腾讯日/周线 → yfinance → AkShare
-
-无 API Key:
-  分钟/小时 → yfinance → AkShare
-  日/周线 → 腾讯 fqkline → yfinance → AkShare
+Prefer Twelve Data when configured. Daily and weekly requests can use
+Tencent fqkline before falling back to yfinance and AkShare.
 """
 
 from __future__ import annotations
@@ -28,7 +23,7 @@ logger = get_logger(__name__)
 
 
 class CNStockDataSource(BaseDataSource):
-    """A股数据源（TwelveData + Tencent + yfinance + AkShare）"""
+    """Fetch quotes and bars for mainland Chinese equities."""
 
     name = "CNStock/multi-source"
 

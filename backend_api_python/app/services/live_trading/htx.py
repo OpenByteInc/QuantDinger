@@ -207,9 +207,9 @@ class HtxClient(BaseRestClient):
         err = htx_v5.v5_err_message(raw)
         if htx_v5.is_single_asset_mode_unavailable(err):
             raise LiveTradingError(
-                "HTX V5 已暂停「单币种保证金」私有接口。请在 HTX App/Web → 合约 → 设置 中切换为「联合保证金」"
-                "（Multi-Assets Collateral），或确保无持仓/挂单后由系统调用 asset_mode=1 升级。"
-                f" 原始错误: {err}"
+                "HTX V5 private endpoints are unavailable in single-asset mode. "
+                "Select Multi-Assets Collateral in HTX futures settings. Switching to asset_mode=1 "
+                "requires no open positions or pending orders."
             )
         raise LiveTradingError(f"HTX V5 {path}: {err}")
 
@@ -324,7 +324,7 @@ class HtxClient(BaseRestClient):
         return None
 
     def switch_asset_mode(self, asset_mode: int) -> bool:
-        """POST /v5/account/asset_mode — 0=单币种(已逐步停用), 1=联合保证金 (HTX V5 推荐)."""
+        """Set the HTX V5 collateral mode (0 for legacy single-asset, 1 for multi-asset)."""
         raw = self._swap_private_request_raw(
             "POST", "/v5/account/asset_mode", json_body={"asset_mode": int(asset_mode)}
         )

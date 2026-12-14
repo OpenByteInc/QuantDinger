@@ -2,6 +2,7 @@ import copy
 from unittest.mock import Mock
 
 import pytest
+import requests
 from flask import Flask
 
 from app.routes import settings
@@ -83,6 +84,44 @@ def admin_settings_client(monkeypatch):
     client = application.test_client()
     client.environ_base['HTTP_AUTHORIZATION'] = 'Bearer test'
     return client
+
+
+@pytest.mark.parametrize('failure,expected', [
+    ('missing', 'OpenRouter API key is not configured.'),
+    (401, 'The OpenRouter API key is invalid or expired.'),
+    (429, 'OpenRouter balance request failed (HTTP 429).'),
+    ('timeout', 'OpenRouter balance request timed out. Check the connection and retry.'),
+    ('unexpected', 'Unable to retrieve the OpenRouter balance.'),
+])
+def test_openrouter_balance_failures(admin_settings_client, monkeypatch, caplog, failure, expected):
+    monkeypatch.setenv('OPENROUTER_API_KEY', '' if failure == 'missing' else 'test-key')
+    monkeypatch.setattr('app.utils.config_loader.load_addon_config', lambda: {})
+    get = Mock(return_value=Mock(status_code=failure))
+    if failure == 'timeout':
+        get.side_effect = requests.exceptions.Timeout('private-provider-detail')
+    elif failure == 'unexpected':
+        get.side_effect = ValueError('private-provider-detail')
+    monkeypatch.setattr(requests, 'get', get)
+
+    response = admin_settings_client.get('/api/settings/openrouter-balance')
+    assert response.status_code == 200
+    assert response.get_json() == {'code': 0, 'msg': expected, 'data': None}
+    assert 'private-provider-detail' not in caplog.text
+    assert get.call_count == (0 if failure == 'missing' else 1)
+
+
+def test_openrouter_balance_preserves_unlimited_credit(admin_settings_client, monkeypatch):
+    monkeypatch.setenv('OPENROUTER_API_KEY', 'test-key')
+    provider = Mock(status_code=200)
+    provider.json.return_value = {'data': {'usage': 1.23456, 'limit': None}}
+    monkeypatch.setattr(requests, 'get', Mock(return_value=provider))
+    response = admin_settings_client.get('/api/settings/openrouter-balance')
+    assert response.status_code == 200
+    body = response.get_json()
+    assert body['code'] == 1
+    assert body['data']['usage'] == 1.2346
+    assert body['data']['limit'] is None
+    assert body['data']['limit_remaining'] is None
 
 
 @pytest.mark.parametrize('billing_enabled', [False, True])

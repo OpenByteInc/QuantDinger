@@ -949,7 +949,7 @@ class BillingService:
                     SELECT id, action, amount, balance_after, feature, reference_id, remark, created_at
                     FROM qd_credits_log
                     WHERE user_id = ?
-                    ORDER BY created_at DESC
+                    ORDER BY created_at DESC, id DESC
                     LIMIT ? OFFSET ?
                     """,
                     (user_id, page_size, offset)
@@ -977,9 +977,9 @@ class BillingService:
                     'page_size': page_size,
                     'total_pages': (total + page_size - 1) // page_size
                 }
-        except Exception as e:
-            logger.error(f"get_credits_log failed: {e}")
-            return {'items': [], 'total': 0, 'page': 1, 'page_size': page_size, 'total_pages': 0}
+        except Exception:
+            logger.exception('get_credits_log failed')
+            raise
     
     def get_user_billing_info(self, user_id: int) -> Dict[str, Any]:
         """Return billing and membership snapshot for frontend display.

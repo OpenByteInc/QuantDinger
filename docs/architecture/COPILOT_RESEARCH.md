@@ -29,12 +29,18 @@ For date, parameter and cost comparisons, `backtest.read` accepts
 compatibility and data provenance are returned. The default `summary` view keeps
 the metrics and samples. This avoids paying for two unrelated trade/code bundles
 when the user only needs a settings comparison.
-Planner output is capped at 2,048 tokens for both admission and the provider request.
-Specialist calls made by the conversational agent use the same 2,048-token output
-ceiling and shared credit budget. Budget rejection is propagated with its cause;
-it cannot be converted into a successful specialist result. Markdown newlines and
+The selected model's configured maximum output applies to planning, portfolio
+reviews, specialist calls and the final response. The meter snapshots that value
+for each provider request. All steps share the turn's credit budget. Budget
+rejections keep their original cause. Markdown newlines and
 nullable unused decision fields are accepted without a second model call, while
 ambiguous answer/action objects and unregistered actions are rejected.
+
+An unchanged portfolio review from Assets reads one owner-scoped snapshot and
+requests a Markdown answer without a separate classification or planning call.
+Missing snapshots return a localized recovery message without calling a model.
+The meter validates non-streaming decisions and review responses before charging.
+Rejected outputs retain their usage records with zero debit.
 
 A bare AtlasCloud HTTP 400 `bad request` has been observed to accept an identical
 replay. The planner permits one same-request retry for this narrow opaque-rejection

@@ -52,31 +52,40 @@ def resolve_business_day_window(
     )
 
 
+def _naive_utc(value: datetime) -> datetime:
+    return value.astimezone(timezone.utc).replace(tzinfo=None) if value.tzinfo else value
+
+
 def choose_opening_equity(
     *,
     day_start: datetime,
     before: Dict[str, Any] | None,
     after: Dict[str, Any] | None,
-    reconstructed: float,
-) -> tuple[float, bool, str]:
-    """Choose the closest day-opening equity and report whether it is exact."""
+    reconstructed: float | None,
+) -> tuple[float | None, bool, str]:
+    """Use a near-midnight mark, or the ledger if overnight exposure is ruled out."""
     candidates: list[tuple[float, Dict[str, Any], str]] = []
     for row, source in ((before, "snapshot_before"), (after, "snapshot_after")):
-        if not row or row.get("captured_at") is None:
+        if not row or row.get("captured_at") is None or row.get("equity") is None:
             continue
-        captured_at = row["captured_at"]
-        if getattr(captured_at, "tzinfo", None) is not None:
-            captured_at = captured_at.astimezone(timezone.utc).replace(tzinfo=None)
+        captured_at = _naive_utc(row["captured_at"])
         distance = abs((captured_at - day_start).total_seconds())
-        candidates.append((distance, row, source))
+        if distance <= _OPENING_SNAPSHOT_TOLERANCE_SECONDS:
+            candidates.append((distance, row, source))
     if candidates:
-        distance, row, source = min(candidates, key=lambda item: item[0])
-        return (
-            float(row.get("equity") or 0.0),
-            distance > _OPENING_SNAPSHOT_TOLERANCE_SECONDS,
-            source,
-        )
-    return float(reconstructed or 0.0), True, "ledger_reconstruction"
+        _, row, source = min(candidates, key=lambda item: item[0])
+        return float(row["equity"]), False, source
+    if reconstructed is None:
+        return None, False, "unavailable"
+    return float(reconstructed), True, "ledger_reconstruction"
+
+
+def _flat_at_open(item: Dict[str, Any], day_start: datetime) -> bool:
+    """A flat book now may still have closed a carried position earlier today."""
+    first, last = item.get("first_trade_at"), item.get("last_trade_at")
+    if first is not None and _naive_utc(first) >= day_start:
+        return True
+    return not item.get("open_positions") and (last is None or _naive_utc(last) < day_start)
 
 
 def load_strategy_daily_metrics(
@@ -85,7 +94,7 @@ def load_strategy_daily_metrics(
     user_id: int,
     client_timezone: str = "",
 ) -> Dict[int, Dict[str, Any]]:
-    """Capture current equity and return lifetime plus daily metrics in bulk."""
+    """Return lifetime and local-day metrics without writing snapshots."""
     rows = [dict(row) for row in (strategies or [])]
     strategy_ids = sorted({int(row.get("id") or 0) for row in rows if int(row.get("id") or 0) > 0})
     if not strategy_ids:
@@ -104,11 +113,18 @@ def load_strategy_daily_metrics(
 
     metrics: Dict[int, Dict[str, Any]] = {}
     for strategy_id, item in current.items():
+        flat_at_open = _flat_at_open(item, day_start)
+        prior = before.get(strategy_id)
+        last_trade = item.get("last_trade_at")
+        if flat_at_open and prior and prior.get("captured_at") and last_trade:
+            # Even a recent snapshot can predate the final fill of the previous day.
+            if _naive_utc(prior["captured_at"]) < _naive_utc(last_trade) < day_start:
+                prior = None
         opening, estimated, source = choose_opening_equity(
             day_start=day_start,
-            before=before.get(strategy_id),
-            after=after.get(strategy_id),
-            reconstructed=float(reconstructed.get(strategy_id, item["initial_capital"])),
+            before=prior,
+            after=None if flat_at_open else after.get(strategy_id),
+            reconstructed=reconstructed.get(strategy_id) if flat_at_open else None,
         )
         reset = capital_resets.get(strategy_id)
         if reset:
@@ -119,11 +135,11 @@ def load_strategy_daily_metrics(
         metrics[strategy_id] = {
             "current_equity": round(current_equity, 8),
             "total_pnl": round(current_equity - float(item["initial_capital"]), 8),
-            "today_pnl": round(current_equity - opening, 8),
+            "today_pnl": round(current_equity - opening, 8) if opening is not None else None,
             "today_pnl_estimated": bool(estimated),
             "today_pnl_source": source,
             "today_pnl_timezone": resolved_timezone,
-            "today_opening_equity": round(opening, 8),
+            "today_opening_equity": round(opening, 8) if opening is not None else None,
             "completed_trades": int(item.get("completed_trades") or 0),
             "wins": int(item.get("wins") or 0),
             "win_rate": round(float(item.get("win_rate") or 0.0), 8),
@@ -192,6 +208,7 @@ def _load_current_equity(strategy_ids: Iterable[int], user_id: int | None = None
             f"""
             WITH trade_totals AS (
                 SELECT strategy_id,
+                       MIN(created_at) AS first_trade_at, MAX(created_at) AS last_trade_at,
                        SUM(COALESCE(profit, 0) - COALESCE(commission_quote, commission, 0)) AS realized_net,
                        COUNT(*) FILTER (
                            WHERE LOWER(COALESCE(type, '')) NOT LIKE 'open%%'
@@ -230,6 +247,7 @@ def _load_current_equity(strategy_ids: Iterable[int], user_id: int | None = None
                 WHERE strategy_id IN ({placeholders})
             ), virtual_trade_totals AS (
                 SELECT strategy_id,
+                       MIN(created_at) AS first_trade_at, MAX(created_at) AS last_trade_at,
                        COUNT(*) FILTER (
                            WHERE LOWER(COALESCE(type, '')) IN
                                ('close_long', 'reduce_long', 'close_short', 'reduce_short')
@@ -246,13 +264,15 @@ def _load_current_equity(strategy_ids: Iterable[int], user_id: int | None = None
                 GROUP BY strategy_id
             ), virtual_position_totals AS (
                 SELECT strategy_id,
-                       SUM(COALESCE(unrealized_pnl, 0)) AS unrealized,
+                       SUM(CASE WHEN size <> 0 THEN COALESCE(unrealized_pnl, 0) ELSE 0 END) AS unrealized,
                        SUM(CASE WHEN ABS(COALESCE(size, 0)) > 0 THEN 1 ELSE 0 END) AS open_positions
                 FROM qd_strategy_virtual_positions
                 WHERE strategy_id IN ({placeholders})
                 GROUP BY strategy_id
             )
             SELECT s.id AS strategy_id, s.user_id, s.created_at, s.status, s.execution_mode,
+                   t.first_trade_at, t.last_trade_at,
+                   vt.first_trade_at AS virtual_first_trade_at, vt.last_trade_at AS virtual_last_trade_at,
                    COALESCE(s.initial_capital, 0) AS initial_capital,
                    COALESCE(t.realized_net, 0) AS realized_net,
                    COALESCE(f.funding_payment, 0) AS funding_payment,
@@ -299,6 +319,8 @@ def _load_current_equity(strategy_ids: Iterable[int], user_id: int | None = None
             completed_trades = int(row.get("virtual_completed_trades") or 0)
             wins = int(row.get("virtual_wins") or 0)
             row["open_positions"] = int(row.get("virtual_open_positions") or 0)
+            row["first_trade_at"] = row.get("virtual_first_trade_at")
+            row["last_trade_at"] = row.get("virtual_last_trade_at")
         output[strategy_id] = {
             **row,
             "initial_capital": initial,

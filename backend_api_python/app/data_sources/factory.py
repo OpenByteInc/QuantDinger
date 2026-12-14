@@ -1,7 +1,4 @@
-"""
-数据源工厂
-根据市场类型返回对应的数据源
-"""
+"""Select a market data adapter for the requested market."""
 import os
 import threading
 import time
@@ -75,9 +72,9 @@ _MARKET_ALIASES: Dict[str, str] = {
 
 
 class DataSourceFactory:
-    """
-    数据源工厂。
-    K 线 / 报价 使用哪个接口完全由调用方传入的 market（与自选分类一致）决定，不做根据 symbol 字符串的推断。
+    """Route bar and quote requests by the explicit market supplied by the caller.
+
+    Never infer the market from the symbol. Different markets can share a ticker.
     """
     
     _sources: Dict[str, BaseDataSource] = {}
@@ -141,15 +138,7 @@ class DataSourceFactory:
 
     @classmethod
     def get_source(cls, market: str) -> BaseDataSource:
-        """
-        获取指定市场的数据源
-        
-        Args:
-            market: 市场类型 (Crypto, USStock, Forex, Futures)
-            
-        Returns:
-            数据源实例
-        """
+        """Return the adapter registered for the requested market."""
         market = cls.normalize_market(market or "")
         if market not in cls._sources:
             cls._sources[market] = cls._create_source(market)
@@ -184,7 +173,7 @@ class DataSourceFactory:
     
     @classmethod
     def _create_source(cls, market: str) -> BaseDataSource:
-        """创建数据源实例"""
+        """Create an adapter for a supported market."""
         if market == 'Crypto':
             from app.data_sources.crypto import CryptoDataSource
             return CryptoDataSource()
@@ -222,21 +211,11 @@ class DataSourceFactory:
         market_type: Optional[str] = None,
         closed_only: bool = False,
     ) -> List[Dict[str, Any]]:
-        """
-        获取K线数据的便捷方法
-        
-        Args:
-            market: 市场类型
-            symbol: 交易对/股票代码
-            timeframe: 时间周期
-            limit: 数据条数
-            before_time: 获取此时间之前的数据
-            after_time: 可选，Unix 秒，K 线 time 需 >= 此值（回测左边界）
-            exchange_id: 加密货币运行中策略 — 与策略绑定的交易所 (binance/okx/...)
-            market_type: 加密货币运行中策略 — spot 或 swap
-            
-        Returns:
-            K线数据列表
+        """Return bars for a symbol and timeframe, up to the requested limit.
+
+        The before_time cutoff is exclusive. The optional after_time lower bound
+        is inclusive and expressed in Unix seconds. For crypto strategies, pass
+        the bound exchange_id and the spot or swap market_type.
         """
         rows, _failure = cls.get_kline_with_diagnostics(
             market=market,
@@ -363,22 +342,10 @@ class DataSourceFactory:
 
     @classmethod
     def get_ticker(cls, market: str, symbol: str, exchange_id: Optional[str] = None, market_type: Optional[str] = None) -> Dict[str, Any]:
-        """
-        获取实时报价的便捷方法
-        
-        Args:
-            market: 市场类型
-            symbol: 交易对/股票代码
-            exchange_id: 加密货币运行中策略 — 与策略绑定的交易所
-            market_type: 加密货币运行中策略 — spot 或 swap
-            
-        Returns:
-            实时报价数据: {
-                'last': 最新价,
-                'change': 涨跌额,
-                'changePercent': 涨跌幅,
-                ...
-            }
+        """Return the latest price, absolute change and percentage change.
+
+        For crypto strategies, pass the bound exchange_id and the spot or swap
+        market_type to keep quotes consistent with execution.
         """
         m = cls.normalize_market(market or "")
         try:
