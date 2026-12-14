@@ -1,7 +1,4 @@
-"""
-外汇数据源
-三级降级: Twelve Data → Tiingo → yfinance
-"""
+"""Foreign exchange quotes and bars from Twelve Data, Tiingo and yfinance."""
 from typing import Dict, List, Any, Optional
 from datetime import datetime, timedelta
 import os
@@ -18,7 +15,7 @@ logger = get_logger(__name__)
 
 
 def normalize_forex_pair_symbol(symbol: str) -> str:
-    """EUR/USD、XAU/USD、XAU-USD -> EURUSD、XAUUSD，供 Tiingo SYMBOL_MAP 与内部缓存键一致。"""
+    """Normalize EUR/USD and XAU-USD to EURUSD and XAUUSD for Tiingo and cache keys."""
     if not symbol:
         return symbol
     s = str(symbol).strip().upper().replace(" ", "").replace("-", "")
@@ -108,7 +105,7 @@ def _td_request(url: str, params: dict, timeout: int = 20) -> Optional[dict]:
 
 
 class ForexDataSource(BaseDataSource):
-    """外汇数据源 — Twelve Data (primary) + Tiingo (fallback)"""
+    """Fetch currency pairs with provider fallback."""
 
     name = "Forex/TwelveData+Tiingo"
 
@@ -133,10 +130,7 @@ class ForexDataSource(BaseDataSource):
             logger.warning("Neither Twelve Data nor Tiingo API key configured; FX data will be limited")
     
     def get_ticker(self, symbol: str) -> Dict[str, Any]:
-        """
-        获取外汇实时报价
-        Priority: Twelve Data → Tiingo → yfinance
-        """
+        """Fetch the latest FX quote from Twelve Data, Tiingo or yfinance."""
         symbol = normalize_forex_pair_symbol(symbol)
         cache_key = f"ticker_{symbol}"
         with _forex_cache_lock:
@@ -264,7 +258,7 @@ class ForexDataSource(BaseDataSource):
                                 change = last_price - prev_close
                                 change_pct = (change / prev_close) * 100
                 except Exception:
-                    pass  # 涨跌计算失败不影响主要功能
+                    pass  # A missing percentage change does not invalidate the quote.
                 
                 return {
                     'last': round(last_price, 5),
@@ -308,7 +302,7 @@ class ForexDataSource(BaseDataSource):
             return None
 
     def _get_timeframe_seconds(self, timeframe: str) -> int:
-        """获取时间周期对应的秒数"""
+        """Return the duration of a bar in seconds."""
         return TIMEFRAME_SECONDS.get(timeframe, 86400)
     
     def get_kline(
@@ -319,10 +313,7 @@ class ForexDataSource(BaseDataSource):
         before_time: Optional[int] = None,
         after_time: Optional[int] = None,
     ) -> List[Dict[str, Any]]:
-        """
-        获取外汇K线数据
-        Priority: Twelve Data → Tiingo → yfinance
-        """
+        """Fetch FX bars from Twelve Data, Tiingo or yfinance."""
         symbol = normalize_forex_pair_symbol(symbol)
         for fetcher in (
             self._get_kline_twelvedata,
@@ -408,7 +399,7 @@ class ForexDataSource(BaseDataSource):
             
             aggregate_to_weekly = (timeframe == '1W')
             aggregate_to_monthly = (timeframe == '1M')
-            original_limit = limit  # 保存原始请求数量
+            original_limit = limit
             
             if aggregate_to_weekly or aggregate_to_monthly:
                 resample_freq = '1day'
@@ -429,12 +420,12 @@ class ForexDataSource(BaseDataSource):
                 end_dt = datetime.now()
             
             if aggregate_to_weekly or aggregate_to_monthly:
-                tf_seconds = 86400  # 日线秒数
+                tf_seconds = 86400
             else:
                 tf_seconds = self._get_timeframe_seconds(timeframe)
             start_dt = end_dt - timedelta(seconds=limit * tf_seconds * 1.5)
             
-            max_days = 365 * 3  # 最多 3 年
+            max_days = 365 * 3  # Limit the request to three years.
             if (end_dt - start_dt).days > max_days:
                 start_dt = end_dt - timedelta(days=max_days)
                 logger.info(f"Tiingo: Limited date range to {max_days} days")
@@ -456,7 +447,7 @@ class ForexDataSource(BaseDataSource):
             # logger.info(f"Tiingo Request: {url} params={params}")
             
             max_retries = 3
-            retry_delay = 2  # 秒
+            retry_delay = 2
             response = None
             
             for attempt in range(max_retries):
@@ -469,7 +460,7 @@ class ForexDataSource(BaseDataSource):
                         time.sleep(wait_time)
                         continue
                     
-                    break  # 成功或其他错误，退出重试循环
+                    break
                     
                 except requests.exceptions.Timeout:
                     if attempt < max_retries - 1:
@@ -515,10 +506,10 @@ class ForexDataSource(BaseDataSource):
             for item in data:
                 dt_str = item.get('date')
                 if dt_str.endswith('Z'):
-                    dt_str = dt_str[:-1] + '+00:00'  # 替换 Z 为 +00:00 表示 UTC
+                    dt_str = dt_str[:-1] + '+00:00'
                 
                 dt = datetime.fromisoformat(dt_str)
-                ts = int(dt.timestamp())  # 现在会正确处理 UTC 时区
+                ts = int(dt.timestamp())
                 
                 klines.append({
                     'time': ts,
@@ -526,7 +517,7 @@ class ForexDataSource(BaseDataSource):
                     'high': float(item.get('high')),
                     'low': float(item.get('low')),
                     'close': float(item.get('close')),
-                    'volume': 0.0 # Tiingo FX 通常没有 volume
+                    'volume': 0.0 # Tiingo FX quotes usually omit volume.
                 })
             
             klines.sort(key=lambda x: x['time'])
@@ -551,7 +542,7 @@ class ForexDataSource(BaseDataSource):
             return []
     
     def _aggregate_to_weekly(self, daily_klines: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-        """将日线数据聚合为周线"""
+        """Aggregate daily bars into weekly bars."""
         if not daily_klines:
             return []
         
@@ -588,7 +579,7 @@ class ForexDataSource(BaseDataSource):
         return weekly_klines
     
     def _aggregate_to_monthly(self, daily_klines: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-        """将日线数据聚合为月线"""
+        """Aggregate daily bars into monthly bars."""
         if not daily_klines:
             return []
         

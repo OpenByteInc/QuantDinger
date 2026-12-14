@@ -1,0 +1,36 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "quantdinger-cli"
+version = "0.1.0"
+description = "QuantDinger command line client for the Agent Gateway"
+requires-python = ">=3.10"
+readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+dependencies = []
+authors = [{ name = "QuantDinger" }]
+keywords = ["quantdinger", "cli", "trading", "backtesting", "portfolio"]
+classifiers = [
+  "Environment :: Console",
+  "Operating System :: OS Independent",
+  "Programming Language :: Python :: 3 :: Only",
+  "Topic :: Office/Business :: Financial :: Investment",
+]
+
+[project.urls]
+Homepage = "https://quantdinger.com/"
+Documentation = "https://quantdinger.com/doc/agent/AGENT_QUICKSTART.html"
+Repository = "https://github.com/OpenByteInc/QuantDinger"
+Issues = "https://github.com/OpenByteInc/QuantDinger/issues"
+
+[project.scripts]
+qd = "quantdinger_cli.__main__:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]

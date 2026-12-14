@@ -1,17 +1,7 @@
-<!-- README source: sha256:fcce0b9bdb8713a6c91b7bac6684723b5fd3cc194f51e33a3e9c3ac61867efd5 -->
+<!-- README source: sha256:aca67297a56a7b368c279972ddb68596e06bf2aa9429047e8ec25fe177be7253 -->
 
 <div align="center">
-  <a href="https://github.com/OpenByteInc/QuantDinger">
-    <picture>
-      <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/logo-dark.png">
-      <img src="docs/screenshots/logo.png" alt="QuantDinger" width="420">
-    </picture>
-  </a>
-  <p><strong>QuantDinger — แพลตฟอร์มวิจัยเชิงปริมาณด้วย AI แบบโอเพนซอร์ส</strong></p>
-  <p>เปลี่ยนไอเดียตลาดให้เป็นกลยุทธ์ที่ทดสอบและใช้งานได้</p>
-  <p><em>วิจัยด้วย AI → กลยุทธ์ Python → ทดสอบย้อนหลัง → ซื้อขายจำลอง → ซื้อขายจริง</em></p>
-  <p><sub>Open Byte Inc.</sub></p>
-
+  <a id="top"></a>
   <p>
   <a href="README.md">English</a> ·
   <a href="README_CN.md">简体中文</a> ·
@@ -25,32 +15,19 @@
   <strong><a href="README_TH.md">ไทย</a></strong> ·
   <a href="README_VI.md">Tiếng Việt</a>
   </p>
-
-  <p><strong><a href="https://ai.quantdinger.com">ลองใช้ออนไลน์</a> · <a href="https://youtu.be/y9EiCZSaIt0">ดูการสาธิต</a> · <a href="#quick-start">ติดตั้งอย่างรวดเร็ว</a></strong></p>
+  <a href="https://github.com/OpenByteInc/QuantDinger">
+    <img src="docs/screenshots/platform.svg" alt="QuantDinger — แพลตฟอร์มวิจัยเชิงปริมาณด้วย AI แบบโอเพนซอร์ส" width="100%">
+  </a>
+  <p><strong>แพลตฟอร์มวิจัยเชิงปริมาณด้วย AI แบบโอเพนซอร์ส</strong> · Open Byte Inc.</p>
+  <p>วิจัยด้วย AI → กลยุทธ์ Python → ทดสอบย้อนหลัง → ซื้อขายจำลอง → ซื้อขายจริง</p>
+  <p><strong><a href="https://ai.quantdinger.com">ลองใช้ออนไลน์</a> &nbsp;·&nbsp; <a href="https://youtu.be/y9EiCZSaIt0">ดูการสาธิต</a> &nbsp;·&nbsp; <a href="#quick-start">ติดตั้งอย่างรวดเร็ว</a></strong></p>
   <p>
-    <strong>ดูซอร์สโค้ดบน GitHub</strong><br>
-    <a href="https://github.com/OpenByteInc/QuantDinger-Vue"><img src="https://img.shields.io/badge/Desktop%20Frontend-2563eb?style=for-the-badge&amp;logo=github&amp;logoColor=white" alt="ซอร์สโค้ดส่วนหน้าเดสก์ท็อป"></a>
-    <a href="https://github.com/OpenByteInc/QuantDinger-Mobile"><img src="https://img.shields.io/badge/Mobile%20Frontend-087f5b?style=for-the-badge&amp;logo=github&amp;logoColor=white" alt="ซอร์สโค้ดส่วนหน้ามือถือ"></a>
-    <a href="https://github.com/OpenByteInc/QuantDinger_Codex_Plugin"><img src="https://img.shields.io/badge/Codex%20Plugin-6941c6?style=for-the-badge&amp;logo=github&amp;logoColor=white" alt="ซอร์สโค้ดปลั๊กอิน Codex"></a>
-  </p>
-  <p>
-    <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache%202.0-blue.svg?style=flat-square" alt="Apache 2.0"></a>
     <a href="https://github.com/OpenByteInc/QuantDinger/releases/latest"><img src="docs/badges/latest-release.svg" alt="Latest release"></a>
-  </p>
-  <p>
-    <a href="https://codecov.io/gh/OpenByteInc/QuantDinger"><img src="https://codecov.io/gh/OpenByteInc/QuantDinger/branch/main/graph/badge.svg" alt="Codecov"></a>
-    <a href="https://scorecard.dev/viewer/?uri=github.com/OpenByteInc/QuantDinger"><img src="https://api.scorecard.dev/projects/github.com/OpenByteInc/QuantDinger/badge" alt="OpenSSF Scorecard"></a>
-    <a href="https://www.bestpractices.dev/projects/15860"><img src="https://www.bestpractices.dev/projects/15860/baseline" alt="OpenSSF Baseline"></a>
-    <a href="https://www.bestpractices.dev/projects/15860"><img src="https://www.bestpractices.dev/projects/15860/badge" alt="OpenSSF Best Practices"></a>
+    <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache%202.0-blue.svg?style=flat-square" alt="Apache 2.0"></a>
     <a href="https://sonarcloud.io/summary/new_code?id=OpenByteInc_QuantDinger"><img src="https://sonarcloud.io/api/project_badges/measure?project=OpenByteInc_QuantDinger&metric=alert_status" alt="SonarQube Cloud Quality Gate"></a>
-    <a href="https://api.reuse.software/info/github.com/OpenByteInc/QuantDinger"><img src="https://api.reuse.software/badge/github.com/OpenByteInc/QuantDinger" alt="REUSE status"></a>
-    <a href="docs/compliance/OPENCHAIN_ISO_5230_SELF_ASSESSMENT.md" title="Open Byte Inc. OpenChain ISO/IEC 5230 conformant program"><img src="https://img.shields.io/badge/OpenChain_ISO%2FIEC_5230-conformant-0B6B53?style=flat-square" alt="OpenChain ISO/IEC 5230 conformant"></a>
-    <a href="docs/compliance/OPENCHAIN_ISO_18974_SELF_ASSESSMENT.md" title="Open Byte Inc. OpenChain ISO/IEC 18974 conformant program"><img src="https://img.shields.io/badge/OpenChain_ISO%2FIEC_18974-conformant-0B6B53?style=flat-square" alt="OpenChain ISO/IEC 18974 conformant"></a>
-    <img src="docs/badges/python-3.12.svg" alt="Python 3.12">
-    <img src="https://img.shields.io/badge/PostgreSQL-18-4169E1?style=flat-square&logo=postgresql&logoColor=white" alt="PostgreSQL 18">
-    <img src="https://img.shields.io/badge/Redis-8-DC382D?style=flat-square&logo=redis&logoColor=white" alt="Redis 8">
-    <img src="docs/badges/docker-compose.svg" alt="Docker Compose">
+    <a href="https://codecov.io/gh/OpenByteInc/QuantDinger"><img src="https://codecov.io/gh/OpenByteInc/QuantDinger/branch/main/graph/badge.svg" alt="Codecov"></a>
   </p>
+  <p><a href="https://github.com/OpenByteInc/QuantDinger-Vue">ซอร์สโค้ดส่วนหน้าเดสก์ท็อป</a> &nbsp;·&nbsp; <a href="https://github.com/OpenByteInc/QuantDinger-Mobile">ซอร์สโค้ดส่วนหน้ามือถือ</a> &nbsp;·&nbsp; <a href="https://github.com/OpenByteInc/QuantDinger_Codex_Plugin">ซอร์สโค้ดปลั๊กอิน Codex</a></p>
 </div>
 
 <a id="sponsors"></a>
@@ -65,7 +42,7 @@
       <a href="https://www.atlascloud.ai/?utm_source=github&utm_medium=link&utm_campaign=quantdinger">
         <picture>
           <source media="(prefers-color-scheme: dark)" srcset="https://www.atlascloud.ai/logo-white.svg">
-          <img src="https://www.atlascloud.ai/logo.svg" alt="Atlas Cloud" width="176" align="middle">
+          <img src="https://www.atlascloud.ai/logo.svg" alt="Atlas Cloud" width="132" align="middle">
         </picture>
       </a>
       <br><br>
@@ -77,7 +54,7 @@
       <a href="https://aws.amazon.com/marketplace/pp/prodview-ywy4zb5wnsari">
         <picture>
           <source media="(prefers-color-scheme: dark)" srcset="https://a0.awsstatic.com/libra-css/images/logos/aws_smile-header-desktop-en-white_59x35.png">
-          <img src="https://upload.wikimedia.org/wikipedia/commons/9/93/Amazon_Web_Services_Logo.svg" alt="Amazon Web Services" width="72" align="middle">
+          <img src="https://upload.wikimedia.org/wikipedia/commons/9/93/Amazon_Web_Services_Logo.svg" alt="Amazon Web Services" width="52" align="middle">
         </picture>
       </a>
       <br><br>
@@ -89,7 +66,7 @@
       <a href="https://openai.com/">
         <picture>
           <source media="(prefers-color-scheme: dark)" srcset="docs/badges/openai-wordmark-white.svg">
-          <img src="docs/badges/openai-wordmark-black.svg" alt="OpenAI" width="220" align="middle">
+          <img src="docs/badges/openai-wordmark-black.svg" alt="OpenAI" width="145" align="middle">
         </picture>
       </a>
       <br><br>
@@ -104,7 +81,7 @@
   <a href="https://www.nvidia.com/en-us/startups/" title="Open Byte Inc. has joined NVIDIA Inception">
     <picture>
       <source media="(prefers-color-scheme: dark)" srcset="docs/badges/nvidia-inception-member-dark.png">
-      <img src="docs/badges/nvidia-inception-member.png" alt="NVIDIA Inception Program" width="64" align="middle">
+      <img src="docs/badges/nvidia-inception-member.png" alt="NVIDIA Inception Program" width="44" align="middle">
     </picture>
   </a>
   &nbsp;&nbsp;
@@ -113,7 +90,11 @@
 
 </div>
 
+<div align="center">
+
 [เริ่มต้น](#quick-start) · [ภาพรวม](#overview) · [สาธิตผลิตภัณฑ์](#watch-quantdinger-in-action) · [AI Agent และ MCP](#ai-agents-and-mcp) · [เอกสาร](#documentation) · [ชุมชนและการสนับสนุน](#community-and-support) · [สถาปัตยกรรม](#architecture)
+
+</div>
 
 <a id="quick-start"></a>
 
@@ -193,6 +174,8 @@ docker compose ps
 
 CloudFormation จัดเตรียมระบบโหนดเดียว ดู[คู่มือการติดตั้ง](docs/deployment/AWS_MARKETPLACE_DEPLOYMENT.md)สำหรับการเข้าสู่ระบบ ค่าใช้จ่าย การสำรอง และการย้อนกลับ
 
+<p align="right"><a href="#top">↑ กลับไปด้านบน</a></p>
+
 <a id="watch-quantdinger-in-action"></a>
 
 ## สาธิตผลิตภัณฑ์
@@ -227,12 +210,19 @@ QuantDinger รวมงานวิจัย AI อินดิเคเตอ�
 
 ## สถาปัตยกรรม
 
+<p>
+    <img src="docs/badges/python-3.12.svg" alt="Python 3.12">
+    <img src="https://img.shields.io/badge/PostgreSQL-18-4169E1?style=flat-square&logo=postgresql&logoColor=white" alt="PostgreSQL 18">
+    <img src="https://img.shields.io/badge/Redis-8-DC382D?style=flat-square&logo=redis&logoColor=white" alt="Redis 8">
+    <img src="docs/badges/docker-compose.svg" alt="Docker Compose">
+</p>
+
 PostgreSQL เก็บสถานะถาวร Kafka ส่งเหตุการณ์ที่ระบุเวอร์ชัน และใช้ Redis คนละตัวสำหรับแคชและคิวงาน โพรเซสที่เชื่อถือได้ตรวจสอบผลจาก sandbox ส่วน worker การเทรดดูแลเซสชันโบรกเกอร์และส่งคำสั่งกลยุทธ์
 
 ```mermaid
 flowchart TB
     Web["Desktop web / Mobile H5"] --> Nginx["Nginx"] --> API["Flask API"]
-    Clients["API clients / MCP"] --> API
+    Clients["API clients / MCP / CLI"] --> API
     API -->|Commands and queries| PG[("PostgreSQL · durable state")]
     API --> Cache[("Redis · cache")]
     API -->|Finite jobs| Jobs[("Redis · jobs")] --> Celery["Celery workers"]
@@ -327,11 +317,26 @@ docker compose \
 
 <a id="ai-agents-and-mcp"></a>
 
-## เอเจนต์ AI และ MCP
+## เอเจนต์ AI, MCP และ CLI
 
-Cursor, Claude Code และ Codex เรียกเครื่องมือที่อนุมัติผ่าน `/api/agent/v1` การเทรดจริงต้องใช้โทเค็นที่มีสิทธิ์เทรด `paper_only=false` เปิด `AGENT_LIVE_TRADING_ENABLED=true` บนเซิร์ฟเวอร์ และกำหนดวงเงินกับรายการอนุญาต ดู[ตั้งค่า MCP](docs/agent/MCP_SETUP.md) [เริ่มต้นใช้เอเจนต์](docs/agent/AGENT_QUICKSTART.md) [Agent OpenAPI](docs/agent/agent-openapi.json) และ[แพ็กเกจ MCP](mcp_server/README.md)
+### QuantDinger CLI
+
+ใช้ [QuantDinger CLI](cli/README.md) ดูราคา ทดสอบย้อนหลัง และจัดการกลยุทธ์ ติดตั้งจาก [PyPI](https://pypi.org/project/quantdinger-cli/) ในสภาพแวดล้อมเสมือน Python 3.10 ขึ้นไป
+
+```sh
+python -m pip install -U quantdinger-cli
+qd --help
+```
+
+ไปที่ Agent ของฉัน / MCP / CLI สร้างโทเคนแบบอ่านอย่างเดียว คัดลอกคำสั่ง Bash หรือ PowerShell แล้วตรวจสอบด้วย `qd whoami`
+
+### MCP
+
+Cursor, Claude Code และ Codex เรียกเครื่องมือที่อนุมัติผ่าน `/api/agent/v1` การเทรดจริงต้องใช้โทเค็นที่มีสิทธิ์เทรด `paper_only=false` เปิด `AGENT_LIVE_TRADING_ENABLED=true` และ `LIVE_TRADING_ENABLED=true` (เปิดทั้งสองค่าโดยค่าเริ่มต้น) บนเซิร์ฟเวอร์ และกำหนดวงเงินกับรายการอนุญาต ดู[ตั้งค่า MCP](docs/agent/MCP_SETUP.md) [เริ่มต้นใช้เอเจนต์](docs/agent/AGENT_QUICKSTART.md) [Agent OpenAPI](docs/agent/agent-openapi.json) และ[แพ็กเกจ MCP](mcp_server/README.md)
 
 ดูวิธีติดตั้งบน Windows และ macOS ได้จากคลัง [ปลั๊กอิน QuantDinger สำหรับ Codex](https://github.com/OpenByteInc/QuantDinger_Codex_Plugin)
+
+<p align="right"><a href="#top">↑ กลับไปด้านบน</a></p>
 
 <a id="development"></a>
 
@@ -359,6 +364,9 @@ docker compose -f docker-compose.yml -f docker-compose.production.yml -f docker-
 ## โครงสร้างคลังซอร์ส
 
 คลังนี้เก็บ backend, worker, เอกสาร, ไลบรารี และ MCP ส่วน Compose ใช้อิมเมจเผยแพร่จาก [QuantDinger-Vue](https://github.com/OpenByteInc/QuantDinger-Vue) และ [QuantDinger-Mobile](https://github.com/OpenByteInc/QuantDinger-Mobile)
+
+<details>
+<summary><strong>ดูโครงสร้างไดเรกทอรี</strong></summary>
 
 ```text
 QuantDinger/
@@ -433,6 +441,8 @@ QuantDinger/
 `-- VERSION                            Canonical source version
 ```
 
+</details>
+
 ### เส้นทางการทำงานหลัก
 
 เส้นทาง HTTP ตรวจสอบอินพุตและส่งต่อให้บริการ คำสั่งคงทนผ่าน PostgreSQL ไปยัง worker การเทรด โพรเซสที่เชื่อถือได้ตรวจผลจาก sandbox งานจำกัดระยะเวลาผ่าน Redis ไปยัง Celery ส่วน MCP เรียกบริการเดียวกันผ่าน Agent Gateway
@@ -486,6 +496,15 @@ QuantDinger/
 
 ## การมีส่วนร่วม
 
+<p>
+    <a href="https://scorecard.dev/viewer/?uri=github.com/OpenByteInc/QuantDinger"><img src="https://api.scorecard.dev/projects/github.com/OpenByteInc/QuantDinger/badge" alt="OpenSSF Scorecard"></a>
+    <a href="https://www.bestpractices.dev/projects/15860"><img src="https://www.bestpractices.dev/projects/15860/baseline" alt="OpenSSF Baseline"></a>
+    <a href="https://www.bestpractices.dev/projects/15860"><img src="https://www.bestpractices.dev/projects/15860/badge" alt="OpenSSF Best Practices"></a>
+    <a href="https://api.reuse.software/info/github.com/OpenByteInc/QuantDinger"><img src="https://api.reuse.software/badge/github.com/OpenByteInc/QuantDinger" alt="REUSE status"></a>
+    <a href="docs/compliance/OPENCHAIN_ISO_5230_SELF_ASSESSMENT.md" title="Open Byte Inc. OpenChain ISO/IEC 5230 conformant program"><img src="https://img.shields.io/badge/OpenChain_ISO%2FIEC_5230-conformant-0B6B53?style=flat-square" alt="OpenChain ISO/IEC 5230 conformant"></a>
+    <a href="docs/compliance/OPENCHAIN_ISO_18974_SELF_ASSESSMENT.md" title="Open Byte Inc. OpenChain ISO/IEC 18974 conformant program"><img src="https://img.shields.io/badge/OpenChain_ISO%2FIEC_18974-conformant-0B6B53?style=flat-square" alt="OpenChain ISO/IEC 18974 conformant"></a>
+</p>
+
 | [พัฒนาด้วยตนเอง](docs/getting-started/FIRST_PR.md) | [พัฒนาโดยใช้ AI ช่วย](docs/llm-guides/README.md) |
 | --- | --- |
 | Fork ที่เก็บโค้ด แก้ไขไฟล์ในโปรแกรมที่ถนัด แล้วรันการทดสอบที่เกี่ยวข้อง | เลือกงานให้ Codex, Claude Code หรือผู้ช่วยอื่น ตรวจทานการเปลี่ยนแปลงแล้วรันการทดสอบ |
@@ -494,11 +513,13 @@ QuantDinger/
 
 อ่าน [CONTRIBUTING.md](CONTRIBUTING.md) และ [DEVELOPMENT.md](DEVELOPMENT.md) แนบกราฟหรือผลทดสอบเมื่อส่ง[อินดิเคเตอร์](library/indicators/)หรือ[กลยุทธ์](library/strategies/) ดูงานที่เปิดอยู่ใน[แผนงาน](ROADMAP.md)
 
+<p align="right"><a href="#top">↑ กลับไปด้านบน</a></p>
+
 <a id="license-and-responsible-use"></a>
 
 ## ใบอนุญาตและเงื่อนไขเชิงพาณิชย์
 
-Backend ใช้ [Apache 2.0](LICENSE) [หลักฐาน OpenChain](docs/compliance/README.md) ครอบคลุมขอบเขตโปรแกรมการจัดการที่ระบุ ไคลเอนต์[เว็บ](https://github.com/OpenByteInc/QuantDinger-Vue)และ[มือถือ](https://github.com/OpenByteInc/QuantDinger-Mobile)มีใบอนุญาตเปิดซอร์สให้อ่านแยกกัน ใช้เครื่องหมายการค้าตาม [TRADEMARKS.md](TRADEMARKS.md) ติดต่อด้านพาณิชย์ทาง[เว็บไซต์](https://www.quantdinger.com) [Telegram](https://t.me/worldinbroker) หรือ[อีเมล](mailto:support@quantdinger.com)
+Backend ใช้ [Apache 2.0](LICENSE) [หลักฐาน OpenChain](docs/compliance/README.md) ครอบคลุมขอบเขตโปรแกรมการจัดการที่ระบุ ไคลเอนต์[เว็บ](https://github.com/OpenByteInc/QuantDinger-Vue)และ[มือถือ](https://github.com/OpenByteInc/QuantDinger-Mobile)ใช้ Apache 2.0 เช่นกัน ใช้เชิงพาณิชย์ได้ฟรี [ลงทะเบียนการติดตั้ง](https://quantdinger.com/#license)ได้ตามสมัครใจ บริการคลาวด์อย่างเป็นทางการและ[บริการระดับมืออาชีพ](https://quantdinger.com/#services) คิดค่าบริการแยกต่างหาก ใช้เครื่องหมายการค้าตาม [TRADEMARKS.md](TRADEMARKS.md) ติดต่อด้านพาณิชย์ทาง[เว็บไซต์](https://www.quantdinger.com) [Telegram](https://t.me/worldinbroker) หรือ[อีเมล](mailto:support@quantdinger.com)
 
 ## ประกาศทางกฎหมาย
 
@@ -554,3 +575,16 @@ Backend ใช้ [Apache 2.0](LICENSE) [หลักฐาน OpenChain](docs/c
 ## ที่มาของชื่อ
 
 ชื่อ QuantDinger มาจาก [เออร์วิน ชเรอดิงเงอร์](https://en.wikipedia.org/wiki/Erwin_Schr%C3%B6dinger) การทดสอบย้อนหลังเปิดกล่อง และการจับคู่คำสั่งแสดงผลของกลยุทธ์ในตลาดจริง
+
+---
+
+<p align="center">
+  <a href="#top">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/logo-dark.png">
+      <img src="docs/screenshots/logo.png" alt="QuantDinger" width="158">
+    </picture>
+  </a>
+  <br>
+  <a href="#top">↑ กลับไปด้านบน</a>
+</p>

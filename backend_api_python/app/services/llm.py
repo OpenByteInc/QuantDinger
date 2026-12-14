@@ -21,7 +21,6 @@ from app.services.ai_token_meter import metered, capture_usage, is_agent_wrap_up
 from app.services.ai_token_catalog import selected_channel, channel_key
 from app.services.ai_model_selection import requested_model
 from app.services.ai_reasoning import request_reasoning_payload
-from app.services.ai_model_limits import compatible_output_limit
 from app.services.ai_token_pricing import MeteringError
 
 logger = get_logger(__name__)
@@ -319,7 +318,7 @@ class LLMService:
             model_id = requested_model() or channel['default_model']
             model = next((m for m in channel.get('models', []) if m['id'] == model_id), {})
             if model.get('max_output'):
-                return output_limit(compatible_output_limit(channel['provider'], model_id, int(model['max_output'])))
+                return output_limit(int(model['max_output']))
         config = load_addon_config()
         configured = config.get('llm', {}).get('max_tokens', DEFAULT_MAX_TOKENS)
         try:
@@ -563,9 +562,9 @@ class LLMService:
                 if not APIKeys.OPENROUTER_API_KEY:
                     error_msg += ". OPENROUTER_API_KEY is not configured in the project-root .env"
                 elif response.status_code == 403:
-                    error_msg += ". 可能原因：API 密钥无效/过期、余额不足、或无模型权限。请检查 https://openrouter.ai/keys"
+                    error_msg += ". Check the API key, balance and model permissions at https://openrouter.ai/keys"
                 elif response.status_code == 404:
-                    error_msg += ". 可能原因：模型不可用或账户隐私/数据策略限制。请检查 https://openrouter.ai/settings/privacy"
+                    error_msg += ". Check model availability and privacy settings at https://openrouter.ai/settings/privacy"
 
             raise LLMAPIError(
                 error_msg,
@@ -673,10 +672,7 @@ class LLMService:
 
     def _compatible_payload(self, messages, model, host):
         limit_key = 'max_completion_tokens' if host in {'api.openai.com', 'api.minimax.io', 'openrouter.ai'} else 'max_tokens'
-        limit = self.get_max_tokens()
-        if host == 'atlascloud.ai' or (host or '').endswith('.atlascloud.ai'):
-            limit = compatible_output_limit('atlascloud', model, limit)
-        data = {'model': model, 'messages': messages, limit_key: limit}
+        data = {'model': model, 'messages': messages, limit_key: self.get_max_tokens()}
         data.update(request_reasoning_payload(model))
 
         if host == 'api.minimax.io':
@@ -1378,8 +1374,8 @@ class LLMService:
             if explicit_provider is not None and p == explicit_provider:
                 if p == LLMProvider.CUSTOM:
                     raise ValueError(
-                        "已选择自定义 OpenAI 兼容接口：请配置 CUSTOM_API_URL（例如本机 Ollama："
-                        "http://127.0.0.1:11434/v1）。本地 Ollama 通常无需填写 API Key。"
+                        "Set CUSTOM_API_URL to the OpenAI-compatible endpoint, for example "
+                        "http://127.0.0.1:11434/v1 for local Ollama. A local Ollama server usually needs no API key."
                     )
                 raise ValueError(
                     f"API key not configured for explicit provider: {p.value}. "
@@ -1400,8 +1396,8 @@ class LLMService:
 
         if p == LLMProvider.CUSTOM and not base_url:
             raise ValueError(
-                "Custom LLM base URL 未配置：请在后台设置或 .env 中填写 CUSTOM_API_URL "
-                "（须为 OpenAI 兼容网关的根地址，例如 https://api.example.com/v1）。"
+                "Set CUSTOM_API_URL in system settings or .env to the base URL of an "
+                "OpenAI-compatible gateway such as https://api.example.com/v1."
             )
 
         # Normalize model name for the provider

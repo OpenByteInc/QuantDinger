@@ -1,6 +1,4 @@
-"""
-K线数据服务
-"""
+"""Market price and candlestick services."""
 import time
 from typing import Dict, List, Any, Optional
 
@@ -18,7 +16,7 @@ logger = get_logger(__name__)
 
 
 class KlineService:
-    """K线数据服务"""
+    """Provide bars and real-time quotes across markets."""
     
     def __init__(self):
         self.cache = CacheManager()
@@ -35,20 +33,10 @@ class KlineService:
         market_type: Optional[str] = None,
         instrument_id: Optional[str] = None,
     ) -> List[Dict[str, Any]]:
-        """
-        获取K线数据
-        
-        Args:
-            market: 市场类型 (Crypto, USStock, Forex, Futures)
-            symbol: 交易对/股票代码
-            timeframe: 时间周期
-            limit: 数据条数
-            before_time: 获取此时间之前的数据
-            exchange_id: 加密货币运行中策略 — 策略绑定的交易所
-            market_type: 加密货币运行中策略 — spot 或 swap
-            
-        Returns:
-            K线数据列表
+        """Fetch bars for a symbol and timeframe up to the optional before_time cutoff.
+
+        For a running crypto strategy, pass its exchange_id and its market_type
+        (spot or swap) so the bars match the execution venue.
         """
         normalized_market = DataSourceFactory.normalize_market(market or "")
         if normalized_market == "Futures":
@@ -154,7 +142,7 @@ class KlineService:
         return klines
     
     def get_latest_price(self, market: str, symbol: str) -> Optional[Dict[str, Any]]:
-        """获取最新价格（使用1分钟K线，已弃用，建议使用 get_realtime_price）"""
+        """Return the latest one-minute bar or None. Prefer get_realtime_price for quotes."""
         klines = self.get_kline(market, symbol, '1m', 1)
         if klines:
             return klines[-1]
@@ -169,25 +157,10 @@ class KlineService:
         market_type: Optional[str] = None,
         instrument_id: Optional[str] = None,
     ) -> Dict[str, Any]:
-        """
-        获取实时价格（优先使用 ticker API，降级使用分钟 K 线）
-        
-        Args:
-            market: 市场类型 (Crypto, USStock, Forex, Futures)
-            symbol: 交易对/股票代码
-            force_refresh: 是否强制刷新（跳过缓存）
-            
-        Returns:
-            实时价格数据: {
-                'price': 最新价格,
-                'change': 涨跌额,
-                'changePercent': 涨跌幅,
-                'high': 最高价,
-                'low': 最低价,
-                'open': 开盘价,
-                'previousClose': 昨收价,
-                'source': 数据来源 ('ticker' 或 'kline')
-            }
+        """Fetch a ticker quote with one-minute and daily bar fallbacks.
+
+        Set force_refresh to bypass the quote cache. The source field identifies
+        the provider or fallback interval. An unavailable quote has source 'unknown'.
         """
         ex_key = (exchange_id or "").strip().lower()
         mt_key = (market_type or "").strip().lower()

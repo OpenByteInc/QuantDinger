@@ -24,7 +24,7 @@ SCHEMA = {
                 'key': 'AGENT_LIVE_TRADING_ENABLED',
                 'label': 'settings.field.AGENT_LIVE_TRADING_ENABLED',
                 'type': 'boolean',
-                'default': 'False',
+                'default': 'True',
                 'description': 'settings.desc.AGENT_LIVE_TRADING_ENABLED'
             },
             {

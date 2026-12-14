@@ -105,3 +105,21 @@ def test_factor_does_not_reuse_stale_value_when_latest_output_is_invalid():
 def test_warmup_uses_requested_parameters_and_includes_current_bar():
     assert talib_warmup_bars("talib:SMA", {"timeperiod": 100}) == 100
     assert talib_warmup_bars("talib:RSI", {"period": 30}) == 31
+
+
+def test_catalog_warmup_matches_execution_and_research_for_modified_parameters():
+    from app.services.strategy_v2.factor_research import FactorResearchEngine
+
+    for row in list_talib_factors():
+        name = row["factor_id"]
+        assert row["default_warmup_bars"] == talib_warmup_bars(name, row["default_params"]), name
+    for name, params, expected in [
+        ("talib:RSI", {"timeperiod": 14}, 15),
+        ("talib:ADX", {"timeperiod": 60}, 120),
+        ("talib:MACD", {"slowperiod": 40, "signalperiod": 18}, 57),
+        ("talib:BBANDS", {"timeperiod": 20, "matype": 0, "nbdevup": 2, "nbdevdn": 2}, 20),
+    ]:
+        assert FactorResearchEngine.warmup_bars(name, params) == expected
+        assert np.isfinite(compute_talib_factor(name, _frame().tail(expected), params))
+    with pytest.raises(TalibFactorError, match="customInvalidParameter"):
+        talib_warmup_bars("talib:RSI", {"timeperiod": 1})

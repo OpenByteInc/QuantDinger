@@ -14,6 +14,11 @@ def test_stop_strategy_waits_until_the_runtime_thread_has_exited(monkeypatch):
     executor = TradingExecutor()
     stopped = threading.Event()
     finished = threading.Event()
+    cleanup = []
+    monkeypatch.setattr("app.services.trading_executor.finish_active_strategy_runs",
+                        lambda sid, **kwargs: cleanup.append(("finish", sid, finished.is_set())))
+    monkeypatch.setattr("app.services.virtual_trading.cancel_virtual_limit_orders",
+                        lambda sid: cleanup.append(("cancel", sid, finished.is_set())))
 
     def runtime():
         stopped.wait(2)
@@ -25,6 +30,7 @@ def test_stop_strategy_waits_until_the_runtime_thread_has_exited(monkeypatch):
     thread.start()
 
     assert executor.stop_strategy(17, persist_status=False) is True
+    assert cleanup == [("finish", 17, True), ("cancel", 17, True)]
     assert finished.is_set()
     assert thread.is_alive() is False
     assert 17 not in executor.running_strategies

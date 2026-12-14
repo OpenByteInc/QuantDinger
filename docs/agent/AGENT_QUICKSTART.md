@@ -51,7 +51,7 @@ curl -X POST http://localhost:8888/api/agent/v1/strategies \
   }'
 ```
 
-Update the same canonical fields with `PATCH /api/agent/v1/strategies/{id}`. Starting a deployment is intentionally not part of the W-scope configuration endpoint. A T-scope token can stop a running deployment through `/strategies/{id}/stop`.
+Update the same canonical fields with `PATCH /api/agent/v1/strategies/{id}`. Starting a deployment is intentionally not part of the W-scope configuration endpoint. Use T for `POST /strategies/{id}/start` and `POST /strategies/{id}/stop`. Read recent logs with `GET /strategies/{id}/logs?limit=50&after_id=0` (R).
 
 ## Backtests
 
@@ -111,4 +111,8 @@ For strategy evolution, read `/research/evolution/parameter-space`, POST an esti
 
 Use `/research/factor-runs`, `/backtest/runs` and `/jobs/{job_id}/result` for saved summaries and paginated result sections. Backtests may reference an owned source/version instead of inline code. Market queries accept exchange and market-type identity; `/fundamentals` reads stored snapshots with an optional as-of date.
 
-A stopped deployment is not a running strategy: the Agent Gateway does not expose startup. A stop response with HTTP 202 and `status=stopping` must be followed through `/strategies/{strategy_id}/commands/{command_id}` until the worker reports completion. `cancel_open_paper_orders` was removed because it invoked the tenant-wide emergency stop; use that explicitly named operation only when intended.
+The [CLI](../../cli/README.md) and HTTP API can start a stopped deployment. Send `{"mode":"signal"}` for local simulation or `{"mode":"live","confirm_live_trading":true}` for the saved broker account, with an Idempotency-Key. Live starts require a live T token. Both server switches default to on. Setting `AGENT_LIVE_TRADING_ENABLED=false` blocks new Agent live orders and broker starts without stopping existing strategies. Quick Trade caps apply to direct orders. Running strategies retain their configured risk controls. Restart the API workers after saving the Agent live switch in Settings.
+
+HTTP 202 with `status=starting` means queued. Poll the returned command ID for acknowledgement.
+
+A stop response with HTTP 202 and `status=stopping` must be followed through `/strategies/{strategy_id}/commands/{command_id}` until the worker reports completion. `cancel_open_paper_orders` was removed because it invoked the tenant-wide emergency stop; use that explicitly named operation only when intended.

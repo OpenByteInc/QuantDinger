@@ -302,3 +302,12 @@ def test_installed_prompt_skill_is_always_non_executable(tmp_path, monkeypatch):
     installed = next(item for item in list_skills("en-US") if item["id"] == "safe_prompt")
     assert installed["action_type"] == "prompt"
     assert render_prompt_template(ai_skill_registry.get_skill("safe_prompt"), "en-US", {"symbol": "SPY"}) == "Review SPY"
+
+
+def test_agent_start_and_log_scopes():
+    paths = json.loads((BACKEND_ROOT / "docs/agent/agent-openapi.json").read_text(encoding="utf-8"))["paths"]
+    prefix = "/api/agent/v1/strategies/{strategy_id}/"
+    start = paths[prefix + "start"]["post"]
+    assert start["x-scope-class"] == "T"
+    assert any(p["name"] == "Idempotency-Key" and p["required"] for p in start["parameters"])
+    assert paths[prefix + "logs"]["get"]["x-scope-class"] == "R"

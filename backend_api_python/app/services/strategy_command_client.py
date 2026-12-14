@@ -35,16 +35,21 @@ class StrategyCommandClient:
             logger.error("Failed to queue strategy start: strategy=%s", strategy_id, exc_info=True)
             return False
 
+    def start_command_id(self, strategy_id: int) -> int | None:
+        return self._recall(strategy_id, "start")
+
     def wait_strategy_running(self, strategy_id: int, timeout: float = 3.0) -> tuple[bool, str]:
-        command_id = self._recall(strategy_id, "start")
+        command_id = self.start_command_id(strategy_id)
         if command_id is None:
             return False, "No durable start command was created."
         command = self._wait(command_id, timeout)
         if command is None:
             return False, "Strategy start command was not found."
         if command.status == "succeeded":
+            if (command.result or {}).get("status") == "skipped":
+                return False, "strategyV2.startSkipped"
             return True, ""
-        if command.status == "failed":
+        if command.status in {"failed", "cancelled"}:
             return False, command.error_message or "Trading worker failed to start the strategy."
         logger.info(
             "Strategy start accepted and remains asynchronous: strategy=%s command=%s status=%s",
@@ -131,6 +136,11 @@ class StrategyCommandClient:
             "attempts": int(command.attempts or 0),
             "close_requested": bool(command.payload.get("close_positions")),
         }
+        if command.command_type == "start":
+            state = {"failed": "failed", "cancelled": "cancelled"}.get(command.status, "starting")
+            if command.status == "succeeded":
+                state = (command.result or {}).get("status") or "running"
+            return {**base, "status": state, "success": state in {"running", "starting"}}
         if command.status == "succeeded":
             result = dict(command.result or {})
             result.setdefault("success", True)

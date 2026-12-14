@@ -4,14 +4,14 @@
 
 通过 MCP 客户端连接自己的 QuantDinger 账户，研究因子、比较策略参数、运行回测、管理源码版本和查看交易状态。MCP 封装 `/api/agent/v1`，与网页使用同一套服务和研究记录。
 
-本文对应 **MCP 0.8.0，共 80 个工具**。新增工具需要后端部署对应版本；只升级 MCP 包不会更新后端接口。Codex 插件另外提供两个本地连接工具，不计入这个独立 MCP 包。
+本文对应 **MCP 0.9.0，共 80 个工具**。新增工具需要后端部署对应版本；只升级 MCP 包不会更新后端接口。Codex 插件另外提供两个本地连接工具，不计入这个独立 MCP 包。
 
 ## 安装与运行
 
-需要 Python 3.10+ 和 QuantDinger Agent Token。[0.8.0 已发布到 PyPI](https://pypi.org/project/quantdinger-mcp/0.8.0/)。安装或升级后，配置后端连接：
+需要 Python 3.10+ 和 QuantDinger Agent Token。[0.9.0 已发布到 PyPI](https://pypi.org/project/quantdinger-mcp/0.9.0/)。安装或升级后，配置后端连接：
 
 ```bash
-python -m pip install --upgrade "quantdinger-mcp==0.8.0"
+python -m pip install --upgrade "quantdinger-mcp==0.9.0"
 export QUANTDINGER_BASE_URL=http://localhost:8888
 export QUANTDINGER_AGENT_TOKEN=qd_agent_xxx
 quantdinger-mcp
@@ -19,7 +19,7 @@ quantdinger-mcp
 
 Windows PowerShell 使用 `$env:QUANTDINGER_BASE_URL = 'http://localhost:8888'` 和 `$env:QUANTDINGER_AGENT_TOKEN = 'qd_agent_xxx'` 设置变量。地址应填写实际后端地址，不要附加 `/api/agent/v1`，客户端会自动补齐。
 
-需要独立安装环境时，可使用 `pipx install 'quantdinger-mcp==0.8.0'`；直接运行可使用 `uvx quantdinger-mcp==0.8.0`。升级后重启 MCP 客户端。安装当前仓库源码时，从仓库根目录运行 `python -m pip install ./mcp_server`；开发时使用 `python -m pip install -e './mcp_server[dev]'`。另见[客户端配置](../docs/agent/MCP_SETUP_CN.md)与[发布流程](RELEASE.md)。
+需要独立安装环境时，可使用 `pipx install 'quantdinger-mcp==0.9.0'`；直接运行可使用 `uvx quantdinger-mcp==0.9.0`。升级后重启 MCP 客户端。安装当前仓库源码时，从仓库根目录运行 `python -m pip install ./mcp_server`；开发时使用 `python -m pip install -e './mcp_server[dev]'`。另见[客户端配置](../docs/agent/MCP_SETUP_CN.md)与[发布流程](RELEASE.md)。
 
 默认传输方式为 `stdio`。网络传输支持 `sse`、`streamable-http`。可配置 `QUANTDINGER_TIMEOUT_S`、`QUANTDINGER_MCP_JOB_STREAM_MAX_EVENTS`、`QUANTDINGER_MCP_JOB_STREAM_MAX_SECONDS`、`QUANTDINGER_MCP_JOB_POLL_MAX_SECONDS` 限制请求或等待时间。
 
@@ -72,14 +72,18 @@ Docker 构建默认使用官方 PyPI。需要镜像源时，在 `mcp_server` 目
 | 任务状态、限时等待、事件流与结果分段读取 | R | `list_jobs`, `get_job`, `wait_for_job`, `stream_job_until_done`, `get_job_result` |
 | 取消研究或回测任务 | B | `cancel_job` |
 | 运行状态与停止命令执行回执 | R | `runtime_overview`, `get_strategy_command` |
+| 系统概览、实盘与模拟持仓、运行健康状态、本地订单。须具备全市场及全标的读取权限，可查 `capabilities.runtime.snapshot_views` | R | `runtime_overview(view="system")`、`runtime_overview(view="assets", scope="paper")`、`runtime_overview(view="runtime")`、`runtime_overview(view="orders", source="quick", window="recent")` |
 | 停止运行中的策略 | T | `stop_strategy` |
 | 交易账户元数据、快照与持仓 | R | `list_trading_accounts`, `get_account_snapshot`, `list_account_positions` |
+| 手动持仓及真实资产总览（美元），检查 pending、stale 和 incomplete | R | `list_portfolio_positions()`, `list_portfolio_positions(overview=True)` |
 | 策略持仓、成交、挂单与 Agent 闪电交易记录 | R | `list_strategy_positions`, `list_strategy_trades`, `list_strategy_pending_orders`, `list_agent_quick_trades` |
 | 手工投资组合与 Agent 模拟订单 | R | `list_portfolio_positions`, `list_paper_orders` |
 | 指标信号通知任务与立即检查 | N | `list_signal_alerts`, `create_signal_alert`, `update_signal_alert`, `set_signal_alert_status`, `delete_signal_alert`, `run_signal_alert` |
 | 身份校验后经确认的闪电下单 | R+T | `place_quick_order` |
 | 紧急撤单并撤销 T Token | T | `emergency_stop_trading` |
 | 可用 AI 模型价格与个人用量账单 | R | `list_ai_models`, `list_ai_usage` |
+
+后端更新后，可用 `runtime_overview(view="assets", scope="paper", market="HKStock", symbol="00700.HK")` 查询单个标的。系统先筛选再分页，仅返回匹配的持仓和相关账户，不包含组合总额。遇到空结果时，先检查数据是否完整、是否过期。
 
 ## 权限与费用
 
@@ -176,7 +180,7 @@ submit_backtest(
 
 示例源码和 `source_id` 需替换为实际内容或保存响应中的编号。回测可以传入代码，也可传入已有 `source_id` 和可选的自有 `version_id`；提交时会固定所用源码。不能另传市场、标的或周期覆盖 manifest。
 
-`create_strategy` 从源码创建停止状态的部署；MCP 没有启动策略工具，需在网页启动。`stop_strategy` 需要 T 和 `confirm_stop=true`，且不会请求平仓。响应为 `status=stopping` 表示已接受停止命令，需继续用 `get_strategy_command` 和返回的 `command_id` 查询执行器确认。
+`create_strategy` 从源码创建停止状态的部署；MCP 没有启动策略工具，可通过网页或 [QuantDinger CLI](../cli/README_CN.md) 启动。`stop_strategy` 需要 T 和 `confirm_stop=true`，且不会请求平仓。响应为 `status=stopping` 表示已接受停止命令，需继续用 `get_strategy_command` 和返回的 `command_id` 查询执行器确认。
 
 图表指标仅用于图表，不能直接传给策略回测。源码恢复需要 `confirm_restore=true`。
 

@@ -1,21 +1,15 @@
-"""
-清理网格策略「phantom 账本」：交易所已 flat，但本地仍有初始底仓成交 / 双向持仓。
+"""Reconcile a grid ledger that still shows positions after the exchange is flat.
 
-典型场景：
-- 中性网格在 Bitget 单向模式下初始多+空被 net 成 0，本地仍记 long+short
-- 前端隐藏 neutral 的 initialPositionPct，但 DB 残留 15% 导致误记初始底仓
+In one-way mode, opposing initial positions may offset each other at the
+exchange. A legacy neutral grid may also retain an initialPositionPct value.
 
-用法（在 backend_api_python 目录下）：
-  # 只诊断，不改数据
-  python scripts/reconcile_grid_phantom_ledger.py --strategy-id 123
+Stop the strategy and confirm open orders have been canceled first.
+From backend_api_python, preview the changes with:
 
-  # 确认后执行清理
-  python scripts/reconcile_grid_phantom_ledger.py --strategy-id 123 --apply
+    python -m scripts.reconcile_grid_phantom_ledger --strategy-id 123
 
-  # 交易所仍有仓也强制清本地账本（慎用）
-  python scripts/reconcile_grid_phantom_ledger.py --strategy-id 123 --apply --force
-
-建议：先停止策略并确认 Bitget 挂单已撤，再运行本脚本。
+Append --apply to update the local ledger. Use --force with --apply only
+when deliberately overriding the exchange position check.
 """
 
 from __future__ import annotations

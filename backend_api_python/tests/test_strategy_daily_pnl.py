@@ -102,7 +102,9 @@ def equity_ledger(monkeypatch):
             side TEXT, entry_price REAL, current_price REAL
         );
         CREATE TABLE qd_strategy_virtual_accounts (strategy_id INTEGER, realized_pnl REAL);
-        CREATE TABLE qd_strategy_virtual_trades (strategy_id INTEGER, type TEXT, profit REAL);
+        CREATE TABLE qd_strategy_virtual_trades (
+            strategy_id INTEGER, type TEXT, profit REAL, created_at TEXT DEFAULT '2026-01-01'
+        );
         CREATE TABLE qd_strategy_virtual_positions (strategy_id INTEGER, size REAL, unrealized_pnl REAL);
         INSERT INTO qd_strategies_trading VALUES (7, 2, '2026-01-01', 'running', 'live', 500);
         INSERT INTO qd_strategy_trades (strategy_id, strategy_run_id, type, profit, commission_quote, commission) VALUES
@@ -251,7 +253,7 @@ def test_virtual_debt_forgiveness_is_not_a_winning_trade(equity_ledger):
     equity_ledger.executescript("""
         UPDATE qd_strategies_trading SET execution_mode='signal' WHERE id=7;
         INSERT INTO qd_strategy_virtual_accounts VALUES (7,-500);
-        INSERT INTO qd_strategy_virtual_trades VALUES
+        INSERT INTO qd_strategy_virtual_trades (strategy_id, type, profit) VALUES
             (7,'close_long',-700),(7,'bad_debt',200);
     """)
     metrics = _load_current_equity([7])[7]
@@ -264,7 +266,6 @@ def test_virtual_opening_equity_includes_only_prior_virtual_funding(equity_ledge
     from app.services.strategy_daily_pnl import _load_reconstructed_opening
     equity_ledger.executescript("""
         UPDATE qd_strategies_trading SET execution_mode='signal' WHERE id=7;
-        ALTER TABLE qd_strategy_virtual_trades ADD COLUMN created_at TEXT;
         ALTER TABLE qd_strategy_virtual_trades ADD COLUMN commission_quote REAL;
         ALTER TABLE qd_strategy_funding_fees ADD COLUMN exchange_id TEXT DEFAULT 'binance';
         INSERT INTO qd_strategy_virtual_trades VALUES (7,'close_long',20,'2026-01-01',1);
@@ -272,3 +273,64 @@ def test_virtual_opening_equity_includes_only_prior_virtual_funding(equity_ledge
             (7,-3,'2026-01-01','virtual'), (7,-10,'2026-01-03','virtual');
     """)
     assert _load_reconstructed_opening([7], 2, datetime(2026, 1, 2))[7] == 516
+
+
+def test_stale_boundary_cannot_import_earlier_profit_or_mask_intraday_fees(monkeypatch):
+    from app.services import strategy_daily_pnl as pnl
+
+    start = datetime(2026, 12, 14)
+    old = datetime(2026, 10, 2)
+    today = datetime(2026, 12, 14, 1)
+    flat = dict(initial_capital=1000, equity=973.62, open_positions=0, first_trade_at=old, last_trade_at=old)
+    current = {
+        1: flat,
+        2: dict(flat, equity=1008, open_positions=1),
+        3: dict(flat, equity=994, last_trade_at=today),
+        4: dict(flat, equity=1011, open_positions=1, first_trade_at=today, last_trade_at=today),
+        5: dict(flat, equity=1009, open_positions=1),
+        6: dict(flat, equity=1110, open_positions=1),
+        7: dict(flat, equity=972.62),
+        8: dict(flat, last_trade_at=datetime(2026, 12, 13, 23, 59)),
+        9: dict(flat, last_trade_at=datetime(2026, 12, 13, 23, 50)),
+    }
+    before = {i: dict(equity=973.9, captured_at=old) for i in current}
+    before[5] = dict(equity=1002, captured_at=start)
+    before[8] = dict(equity=995, captured_at=datetime(2026, 12, 13, 23, 55, tzinfo=timezone.utc))
+    before[9] = dict(equity=973.62, captured_at=datetime(2026, 12, 13, 23, 55))
+    after = {4: dict(equity=1011, captured_at=today)}
+    opening = {1: 973.62, 2: 1000, 3: 1000, 4: 1000, 5: 1000, 6: 1100, 7: 973.62}
+    opening.update({8: 973.62, 9: 973.62})
+    monkeypatch.setattr(pnl, "_load_user_timezone", lambda *args: "UTC")
+    monkeypatch.setattr(pnl, "resolve_business_day_window", lambda **kw: (start, datetime(2026, 12, 15), "UTC"))
+    monkeypatch.setattr(pnl, "_load_current_equity", lambda *args, **kw: current)
+    monkeypatch.setattr(pnl, "_load_boundary_snapshots", lambda *args, **kw: before if kw["before"] else after)
+    monkeypatch.setattr(pnl, "_load_latest_capital_resets", lambda *args: {6: {"equity": 1100}})
+    monkeypatch.setattr(pnl, "_load_reconstructed_opening", lambda *args: opening)
+
+    metrics = pnl.load_strategy_daily_metrics([{"id": i} for i in current], user_id=2)
+    assert metrics[1]["today_pnl"] == 0
+    assert metrics[1]["total_pnl"] == -26.38
+    assert metrics[1]["today_pnl_source"] == "ledger_reconstruction"
+    for i in (2, 3):
+        assert metrics[i]["today_opening_equity"] is None
+        assert metrics[i]["today_pnl"] is None
+        assert metrics[i]["today_pnl_source"] == "unavailable"
+    assert metrics[4]["today_pnl"] == 11
+    assert metrics[5]["today_pnl"] == 7
+    assert metrics[6]["today_pnl"] == 10
+    assert metrics[6]["today_pnl_source"] == "capital_change"
+    assert metrics[7]["today_pnl"] == -1
+    assert metrics[8]["today_pnl"] == 0
+    assert metrics[8]["today_pnl_source"] == "ledger_reconstruction"
+    assert metrics[9]["today_pnl"] == 0
+    assert metrics[9]["today_pnl_source"] == "snapshot_before"
+
+
+def test_zero_size_virtual_position_has_no_residual_profit(equity_ledger):
+    equity_ledger.executescript("""
+        UPDATE qd_strategies_trading SET execution_mode='signal' WHERE id=7;
+        INSERT INTO qd_strategy_virtual_positions VALUES (7, 0, 100), (7, 1, -2);
+    """)
+    result = _load_current_equity([7], user_id=2)[7]
+    assert result["open_positions"] == 1
+    assert result["equity"] == 498

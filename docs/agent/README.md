@@ -4,6 +4,7 @@ This folder holds **agent-facing** material for coding assistants (Cursor, Claud
 
 | Document | Purpose |
 |----------|---------|
+| [CLI guide](../../cli/README.md) | Install `qd` for terminal access, research jobs, strategy lifecycle and broker orders |
 | [MCP_SETUP.md](MCP_SETUP.md) | Wire Cursor / Claude Code / Codex / remote agents to a QuantDinger backend via the `quantdinger-mcp` MCP server (local stdio + remote HTTP) |
 | [MCP package README](../../mcp_server/README.md) | Complete 80-tool inventory, scopes, billing, factor research, strategy evolution, result pagination and capability boundaries |
 | [AGENT_QUICKSTART.md](AGENT_QUICKSTART.md) | Operator + integrator walkthrough: issue a token, call the Gateway, run paper trades |
@@ -20,7 +21,7 @@ This folder holds **agent-facing** material for coding assistants (Cursor, Claud
 
 Administrators may revoke any user's token via `DELETE /admin/tokens/{token_id}`. Issuing via `POST /admin/tokens` still creates a token owned by the calling administrator. Lists never expose full tokens, hashes or request/response payloads. Expired active tokens are displayed as expired.
 
-**My Agent / MCP** uses `/me/tokens` and `/me/audit`, which remain restricted to the signed-in user's records, including for administrators. Ordinary user JWTs and Agent Tokens cannot use the platform administration endpoints.
+**My Agent / MCP / CLI** uses `/me/tokens` and `/me/audit`, which remain restricted to the signed-in user's records, including for administrators. Ordinary user JWTs and Agent Tokens cannot use the platform administration endpoints.
 
 Repository-level coding-agent instructions live in [`AGENTS.md`](../../AGENTS.md). Tool-specific entrypoints should load that file instead of duplicating repository rules under this documentation directory.
 

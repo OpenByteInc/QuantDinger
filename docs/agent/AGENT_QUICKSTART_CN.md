@@ -40,7 +40,7 @@ curl -X POST http://localhost:8888/api/agent/v1/strategies \
   }'
 ```
 
-部署配置使用 `W` Scope；停止或下单需要 `T` Scope 和额外服务端保护。Agent Gateway 不提供启动策略接口，需在网页启动。
+创建和修改部署需要 W。`POST /strategies/{id}/start` 和 `POST /strategies/{id}/stop` 需要 T。用 R 权限通过 `GET /strategies/{id}/logs?limit=50&after_id=0` 查询最新日志。
 
 ## 3. 提交回测
 
@@ -73,4 +73,6 @@ curl -X POST http://localhost:8888/api/agent/v1/strategies \
 
 通过 `/research/factor-runs`、`/backtest/runs` 和 `/jobs/{job_id}/result` 读取已保存摘要，并按结果区块分页获取明细。回测可引用当前用户的源码版本，无需重复发送代码。行情查询保留交易所及市场类型；`/fundamentals` 读取已存基本面快照，可指定截止日期。
 
-创建部署后保持停止状态；Agent Gateway 不提供策略启动接口。停止请求返回 HTTP 202 和 `status=stopping` 时，应继续查询 `/strategies/{strategy_id}/commands/{command_id}`，直到执行器确认完成。已删除 `cancel_open_paper_orders` 工具，原实现实际触发租户级紧急停止；只有明确需要整个紧急停止操作时，才使用对应工具。
+创建部署后保持停止状态。通过 [CLI](../../cli/README_CN.md) 或 HTTP 启动，传入 `Idempotency-Key`。本地模拟用 `{"mode":"signal"}`，绑定券商的策略用 `{"mode":"live","confirm_live_trading":true}` 并使用实盘 T 令牌。两个实盘开关默认开启。设为 `AGENT_LIVE_TRADING_ENABLED=false` 可禁止 Agent 发起新的实盘订单和实盘策略启动，已运行的策略继续执行。快捷下单使用令牌额度，策略按部署风控运行。在系统设置保存 Agent 实盘开关后，需重启后端 API 进程。
+
+HTTP 202 且 `status=starting` 表示启动排队中，可用返回的命令 ID 查询进度。停止请求返回 HTTP 202 和 `status=stopping` 时，应继续查询 `/strategies/{strategy_id}/commands/{command_id}`，直到执行器确认完成。已删除 `cancel_open_paper_orders` 工具，原实现实际触发租户级紧急停止；只有明确需要整个紧急停止操作时，才使用对应工具。

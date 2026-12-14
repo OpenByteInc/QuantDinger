@@ -131,6 +131,20 @@ def usage(attempt, count=1000):
     return attempt
 
 
+def test_admin_spending_excludes_holds_and_adjustments_before_pagination(pg):
+    paid = hold(key='paid')
+    assert meter.settle(usage(paid), True)
+    hold(key='pending')
+    pg("""INSERT INTO qd_credits_log (user_id, action, amount, feature, created_at)
+          VALUES (1,'admin_adjust',-10,NULL,NOW()), (1,'refund',3,'backtest',NOW()),
+                 (1,'consume',-3,'backtest',NOW()), (2,'consume',-7,'backtest',NOW()),
+                 (1,'credits_topup',30,NULL,NOW()), (1,'consume',0,'backtest',NOW())""")
+    pages = [credit_statements.credit_statement(1, page, 1, spending_only=True) for page in (1, 2)]
+    assert all(p['total'] == 2 for p in pages)
+    assert {(p['items'][0]['action'], p['items'][0]['amount'], p['items'][0]['feature']) for p in pages} == {
+        ('ai_charge', '-0.100000', 'test'), ('consume', '-3.000000', 'backtest')}
+
+
 def test_credit_statement_merges_calls_before_paging_without_changing_wallet_or_ledger(pg):
     first = hold(key='first')
     second = hold(key='second')
@@ -336,6 +350,8 @@ def test_small_balance_can_start_and_only_pays_available_credits(pg, monkeypatch
     [entry] = credit_statements.credit_statement(1)['items']
     assert entry['action'] == 'ai_charge'
     assert entry['amount'] == '-150.000000' and entry['balance_after'] == '0.000000'
+    [spent] = credit_statements.credit_statement(1, spending_only=True)['items']
+    assert spent['amount'] == entry['amount'] and spent['feature'] == 'test'
     with pytest.raises(MeteringError, match='insufficient_credits'):
         start(key='next-task', budget='1000')
     assert start(key='free-task', budget='1000', rates=dict.fromkeys(TEST_RATES, '0'))['id']
@@ -361,9 +377,11 @@ def test_agent_gets_one_free_final_call_only_when_its_own_debit_exhausts_balance
         for key, feature in [('other', 'copilot_research'), ('new', 'copilot_research'), ('chat', 'chat')]:
             with pytest.raises(MeteringError, match='insufficient_credits'):
                 start(key=key, ordinal=2, feature=feature)
-        final = start(key='active', ordinal=2, feature='copilot_research')
+        final = meter.start_attempt({'user_id': 1, 'key': 'active', 'feature': 'copilot_research',
+                                     'ordinal': 2, 'routing_attempt_ids': ()}, '1000', 'test-channel',
+                                    'test-model', {'rates': TEST_RATES, 'max_output': 7312})
         assert final['snapshot']['agent_wrap_up'] is True
-        assert final['snapshot']['max_output'] == 2048
+        assert final['snapshot']['max_output'] == 7312
         with pytest.raises(MeteringError, match='insufficient_credits'):
             start(key='active', ordinal=3, feature='copilot_research')
     pg('UPDATE qd_users SET credits=50 WHERE id=1')
@@ -487,6 +505,34 @@ def test_optional_cache_roundtrip_and_runtime_settlement(pg, monkeypatch):
     meter.settle(usage(a), True)
     assert pg('SELECT state FROM qd_ai_meter_attempts')[0]['state'] == 'settled'
     assert pg('SELECT credits FROM qd_users WHERE id=1')[0]['credits'] == Decimal('99.9')
+
+
+def test_invalid_research_output_keeps_usage_without_debit(pg, monkeypatch):
+    from app.services.copilot_agent.conversation_graph import parse_decision, review_text
+
+    class Model:
+        @meter.metered()
+        def call(self, response):
+            meter.capture_usage({'usage': {'prompt_tokens': 100, 'completion_tokens': 20}})
+            return response
+
+    attempts = []
+    def begin(*args):
+        attempt = start(key='invalid-review', ordinal=len(attempts) + 1)
+        attempts.append(attempt)
+        return attempt
+
+    monkeypatch.setattr(meter, 'begin', begin)
+    for validate, invalid in [(parse_decision, '{"call":'), (review_text, ' '),
+                              (review_text, '{"call":{"tool":"strategy.list","arguments":{}}}')]:
+        with meter.validate_output(validate), pytest.raises(ValueError, match='invalid_model_response'):
+            Model().call(invalid)
+    assert pg('SELECT credits FROM qd_users WHERE id=1')[0]['credits'] == 100
+    rows = pg('SELECT state,charged,usage FROM qd_ai_meter_attempts')
+    assert len(rows) == 3
+    assert all(r['state'] == 'failed' and r['charged'] == 0 and r['usage']['total'] == 120 for r in rows)
+    assert Model().call('ordinary reply') == 'ordinary reply'
+    assert pg('SELECT credits FROM qd_users WHERE id=1')[0]['credits'] < 100
 
 
 def test_stream_usage_snapshots_are_not_summed(pg, monkeypatch):

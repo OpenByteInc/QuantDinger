@@ -17,11 +17,11 @@ logger = get_logger(__name__)
 
 
 def _safe_json_parse(val, default=None):
-    """安全解析 JSON - 处理已是 Python 对象或字符串的情况"""
+    """Parse JSON text or return the value already decoded by the database driver."""
     if val is None:
         return default
     if isinstance(val, (dict, list)):
-        return val  # 已经是 Python 对象 (PostgreSQL JSONB 自动转换)
+        return val  # The driver may already have decoded the JSONB value.
     if isinstance(val, str):
         try:
             return json.loads(val)
@@ -118,7 +118,6 @@ class AnalysisMemory:
                 cur.execute("""
                     DO $$
                     BEGIN
-                        -- 添加 user_id 列（如果不存在）
                         IF NOT EXISTS (
                             SELECT 1 FROM information_schema.columns 
                             WHERE table_name = 'qd_analysis_memory' AND column_name = 'user_id'
@@ -126,7 +125,6 @@ class AnalysisMemory:
                             ALTER TABLE qd_analysis_memory ADD COLUMN user_id INT;
                         END IF;
                         
-                        -- 添加 raw_result 列（如果不存在）
                         IF NOT EXISTS (
                             SELECT 1 FROM information_schema.columns 
                             WHERE table_name = 'qd_analysis_memory' AND column_name = 'raw_result'

@@ -378,9 +378,41 @@ def get_strategy(strategy_id: int) -> Any:
 
 
 @_tool
-def runtime_overview() -> Any:
-    """Compact runtime overview for this tenant."""
-    return _get("/api/agent/v1/runtime/overview")
+def runtime_overview(view: str = "", scope: str = "", source: str = "", window: str = "",
+                     strategy_id: int | None = None, page: int | None = None,
+                     symbol: str = "", market: str = "") -> Any:
+    """Read-only. Omit arguments for legacy counts. view=system for cross-domain totals,
+    assets for USD portfolios (scope=live/paper/both), runtime for deployed strategy health,
+    orders for local strategy/quick/agent_paper records (source; window=active/recent).
+    For one holding use view=assets, symbol and optional market. Filtered snapshots
+    omit portfolio totals and unrelated accounts. Check coverage before inferring absence.
+    Use strategy_id for runtime or strategy orders. Detail pages start at 1. Respect stale,
+    incomplete and pending flags. Local orders do not confirm venue status. Check leg_counts
+    even for stopped deployments. leg_examples sample up to 3 per deployment by portfolio scope.
+    """
+    params = {k: v for k, v in dict(view=view, scope=scope, source=source, window=window,
+                                    strategy_id=strategy_id, page=page, symbol=symbol, market=market).items() if v not in ("", None)}
+    if not params:
+        return _get("/api/agent/v1/runtime/overview")
+    result = _get("/api/agent/v1/runtime/overview", params=params)
+    if isinstance(result, dict) and result.get("error"):
+        return result
+    # Older gateways may silently ignore query parameters and return legacy counts.
+    if not view or not isinstance(result, dict) or result.get("view") != view:
+        return _unsupported_snapshot()
+    if symbol:
+        assets = result.get("assets")
+        expected = {k: params[k] for k in ("symbol", "market") if k in params}
+        if not isinstance(assets, dict) or (assets.get("filter") != expected and
+                not (assets.get("status") in ("pending", "not_initialized") and not assets.get("items"))):
+            return _unsupported_snapshot()
+    return result
+
+
+def _unsupported_snapshot() -> dict:
+    return {"error": True, "status": 501, "body": {
+        "message": "The Agent Gateway did not confirm the requested snapshot. Update the backend and check the view and filters."
+    }}
 
 
 @_tool
@@ -878,8 +910,11 @@ def submit_backtest(
 
 
 @_tool
-def list_portfolio_positions() -> Any:
-    """Manual portfolio positions for this tenant (read-only, scope R)."""
+def list_portfolio_positions(overview: bool = False) -> Any:
+    """Read manual positions. overview=True requests the live USD portfolio (unrestricted markets and instruments, scope R)."""
+    if overview:
+        result = _get("/api/agent/v1/portfolio/positions", params={"view": "overview"})
+        return result if isinstance(result, dict) else _unsupported_snapshot()
     return _get("/api/agent/v1/portfolio/positions")
 
 

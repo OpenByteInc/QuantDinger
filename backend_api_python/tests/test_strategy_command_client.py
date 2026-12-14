@@ -166,3 +166,25 @@ def test_command_status_rejects_another_strategy_command(monkeypatch):
     client.stop_strategy_with_policy(9)
 
     assert client.get_command_status(10, 1) is None
+
+
+@pytest.mark.parametrize("state,expected", [
+    ("processing", "starting"), ("succeeded", "running"), ("failed", "failed"), ("cancelled", "cancelled"),
+])
+def test_start_command_status_is_distinct_from_stop(state, expected):
+    repository = FakeRepository(status=state)
+    client = StrategyCommandClient(repository)
+    assert client.start_strategy(9)
+    status = client.get_command_status(9, client.start_command_id(9))
+    assert status["status"] == expected
+    assert status["success"] == (state in {"processing", "succeeded"})
+    assert client.wait_strategy_running(9, timeout=0)[0] == status["success"]
+
+
+def test_start_skipped_due_to_new_desired_state_is_not_running():
+    repository = FakeRepository(status="succeeded")
+    client = StrategyCommandClient(repository)
+    client.start_strategy(9)
+    repository.commands[0] = replace(repository.commands[0], result={"status": "skipped"})
+    assert not client.wait_strategy_running(9, timeout=0)[0]
+    assert client.get_command_status(9, 1)["status"] == "skipped"

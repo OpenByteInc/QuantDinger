@@ -1,7 +1,4 @@
-"""
-美股数据源
-使用 yfinance 和 finnhub 获取数据
-"""
+"""US equity market data from yfinance and Finnhub."""
 import math
 import os
 import threading
@@ -23,7 +20,7 @@ logger = get_logger(__name__)
 
 
 class USStockDataSource(BaseDataSource):
-    """美股数据源"""
+    """Fetch US equity quotes and bars."""
     
     name = "USStock/yfinance"
     _quote_batch_lock = threading.RLock()
@@ -383,6 +380,10 @@ class USStockDataSource(BaseDataSource):
             {"last": 0, "symbol": normalized},
         )
 
+    def regular_quote(self, symbol: str) -> Dict[str, Any]:
+        """Keep portfolio marks independent of the extended-hours trading cache."""
+        return self._fetch_yahoo_chart_quote(symbol.strip().upper()) or {}
+
     def _fetch_finnhub_quote(self, symbol: str) -> Dict[str, Any]:
         if not self.finnhub_client:
             return {}
@@ -430,21 +431,9 @@ class USStockDataSource(BaseDataSource):
         return {}
 
     def _fetch_ticker(self, symbol: str) -> Dict[str, Any]:
-        """
-        获取美股实时报价
-        
-        优先使用 Finnhub（更实时），降级使用 yfinance fast_info
-        
-        Returns:
-            dict: {
-                'last': 当前价格,
-                'change': 涨跌额,
-                'changePercent': 涨跌幅,
-                'high': 最高价,
-                'low': 最低价,
-                'open': 开盘价,
-                'previousClose': 昨收价
-            }
+        """Return a US equity quote with last price, change, session range and prior close.
+
+        Prefer Finnhub and fall back to yfinance when needed.
         """
         symbol = (symbol or '').strip().upper()
         
@@ -534,7 +523,7 @@ class USStockDataSource(BaseDataSource):
                         'high': float(hist['High'].max()),
                         'low': float(hist['Low'].min()),
                         'open': open_price,
-                        'previousClose': open_price  # 近似
+                        'previousClose': open_price  # Approximate the prior close with the opening price.
                     }
             except Exception as e:
                 logger.debug(f"yfinance history fallback failed for {symbol}: {e}")
@@ -552,7 +541,7 @@ class USStockDataSource(BaseDataSource):
         before_time: Optional[int] = None,
         after_time: Optional[int] = None,
     ) -> List[Dict[str, Any]]:
-        """获取美股K线数据"""
+        """Fetch US equity bars for the requested interval."""
         klines = []
         timeframe = self._normalize_timeframe(timeframe)
         
@@ -930,7 +919,7 @@ class USStockDataSource(BaseDataSource):
             return []
     
     def _fetch_yfinance(self, symbol: str, interval: str, start_date: datetime, end_date: datetime):
-        """使用 yfinance 获取数据"""
+        """Fetch historical data from yfinance."""
         try:
             ticker = yf.Ticker(self._yahoo_symbol(symbol))
 
@@ -1007,7 +996,7 @@ class USStockDataSource(BaseDataSource):
         end_date: datetime,
         limit: int
     ) -> List[Dict[str, Any]]:
-        """使用 finnhub 获取日线数据"""
+        """Fetch daily bars from Finnhub."""
         klines = []
         try:
             start_ts = int(start_date.timestamp())
@@ -1036,7 +1025,7 @@ class USStockDataSource(BaseDataSource):
         return klines
     
     def _convert_dataframe(self, df, limit: int) -> List[Dict[str, Any]]:
-        """转换 DataFrame 为K线列表"""
+        """Convert a price DataFrame to a list of bars."""
         klines = []
         if limit and limit > 0:
             df = df.tail(limit)

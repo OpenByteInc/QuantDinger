@@ -90,7 +90,7 @@ def test_live_capable_token_never_silently_falls_back_to_paper(client, monkeypat
     monkeypatch.setattr(agent_auth, "_lookup_token", lambda _: token)
     monkeypatch.setattr(agent_auth, "_touch_token_last_used", lambda *_: None)
     monkeypatch.setattr(agent_auth, "_audit", lambda *args, **kwargs: None)
-    monkeypatch.delenv("AGENT_LIVE_TRADING_ENABLED", raising=False)
+    monkeypatch.setenv("AGENT_LIVE_TRADING_ENABLED", "false")
 
     response = client.post(
         "/api/agent/v1/quick-trade/orders",

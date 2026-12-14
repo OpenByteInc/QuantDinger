@@ -1,0 +1,54 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1100" height="220" viewBox="0 0 1100 220" role="img" aria-labelledby="title">
+  <title id="title">QuantDinger · AI QUANT PLATFORM</title>
+  <defs>
+    <radialGradient id="light" cx="80%" cy="50%" r="63%">
+      <stop stop-color="#143c87"/><stop offset="1" stop-color="#0a1228"/>
+    </radialGradient>
+    <pattern id="grid" width="24" height="24" patternUnits="userSpaceOnUse">
+      <circle cx="2" cy="2" r="1" fill="#a7d6ff" opacity=".23"/>
+    </pattern>
+    <linearGradient id="fade" x2="0" y2="1">
+      <stop stop-color="#63d8ff" stop-opacity=".5"/><stop offset="1" stop-color="#63d8ff" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="glass" x2="1" y2="1">
+      <stop stop-color="#3edbff"/><stop offset="1" stop-color="#1d4ee0"/>
+    </linearGradient>
+    <clipPath id="frame"><rect width="1100" height="220" rx="20"/></clipPath>
+  </defs>
+  <g clip-path="url(#frame)">
+    <rect width="1100" height="220" fill="url(#light)"/>
+    <rect x="504" width="596" height="220" fill="url(#grid)"/>
+    <g fill="none" stroke="#63d8ff">
+      <path opacity=".18" d="M490 220 589 151H637L732 45H871L930 3M561 220 618 180H733L842 79H979L1066 0M906 220 967 165H1043L1100 103"/>
+      <path opacity=".4" d="M542 183H611L687 109H735M978 70H1030L1100 13M925 153H994L1053 91H1100" stroke-dasharray="5 6"/>
+      <circle cx="862" cy="107" r="207" opacity=".16"/><circle cx="862" cy="107" r="262" opacity=".1"/>
+    </g>
+    <g fill="#63d8ff"><circle cx="611" cy="183" r="4"/><circle cx="637" cy="151" r="3"/><circle cx="1030" cy="70" r="4"/><circle cx="1053" cy="91" r="3"/></g>
+  </g>
+  <g transform="translate(60 66)">
+    <path d="M4 5Q5 0 10 3L25 16H43L58 3Q64 -1 65 7L68 38Q69 65 34 65Q-1 65 0 38Z" fill="#fff"/>
+    <path d="M60 7 47 20H35Q20 25 32 37Q47 51 36 61Q64 60 64 39Z" fill="#0a1228"/>
+    <rect x="13" y="32" width="9" height="9" rx="2" fill="#0a1228"/>
+    <rect x="45" y="32" width="9" height="9" rx="2" fill="#fff"/>
+  </g>
+  <g font-family="Inter, 'Segoe UI', Arial, sans-serif">
+    <text x="141" y="120" fill="#fff" font-size="67" font-weight="750" letter-spacing="-3">QuantDinger</text>
+    <path d="M62 160H123" stroke="#63d8ff" stroke-width="4"/>
+    <text x="145" y="166" fill="#63d8ff" font-size="19" font-weight="700" letter-spacing="4">AI QUANT PLATFORM</text>
+  </g>
+  <g transform="translate(860 70)" stroke-linejoin="round">
+    <g fill="#132b60" stroke="#599cff" stroke-width="2">
+      <path d="M-131 72 0 20 131 72 0 124Z"/>
+      <path d="M-131 36 0 -16 131 36 0 88Z" fill="#19448c"/>
+      <path d="M-131 0 0 -52 131 0 0 52Z" fill="url(#glass)" stroke="#a2eeff" stroke-width="2.5"/>
+    </g>
+    <path d="M-131 0V72M131 0V72M0 52V124" stroke="#87c6ff" opacity=".58" stroke-dasharray="3 4"/>
+    <path d="m-77 8 32 -13 21 9 31 -15 24 9 32 -14" fill="none" stroke="#d9fbff" stroke-width="5" stroke-linejoin="round"/>
+    <circle cx="63" cy="-16" r="6" fill="#fff"/>
+    <g fill="#77e6ff">
+      <circle cx="-131" r="5"/><circle cx="131" r="5"/><circle cy="52" r="5"/>
+      <circle cx="-131" cy="36" r="4"/><circle cx="131" cy="36" r="4"/><circle cy="88" r="4"/>
+      <circle cx="-131" cy="72" r="4"/><circle cx="131" cy="72" r="4"/><circle cy="124" r="4"/>
+    </g>
+  </g>
+</svg>

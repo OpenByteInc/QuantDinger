@@ -69,7 +69,7 @@ def test_isolated_leverage_takes_precedence_over_cross_limit():
 
 
 def test_okx_net_mode_short_negative_pos():
-    """OKX 买卖模式: posSide=net + pos<0 必须识别为空仓."""
+    """A negative position with posSide=net in OKX one-way mode represents a short."""
     row = {
         "instId": "APT-USDT-SWAP",
         "posSide": "net",

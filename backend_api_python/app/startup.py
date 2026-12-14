@@ -24,7 +24,7 @@ def get_trading_executor():
     """Return a local executor or the durable API command proxy."""
     global _trading_executor
     if _trading_executor is None:
-        if current_process_role() is ProcessRole.API and strategy_commands_enabled():
+        if strategy_commands_enabled():
             from app.services.strategy_command_client import StrategyCommandClient
 
             _trading_executor = StrategyCommandClient()

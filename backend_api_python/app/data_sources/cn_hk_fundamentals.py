@@ -609,13 +609,10 @@ def _prior_year_row(frame, date_columns):
 
 
 def fetch_cn_financial_indicators(tencent_code: str) -> Dict[str, Any]:
-    """
-    Fetch revenue growth, debt/equity, current ratio, FCF, margins from
-    Eastmoney financial statements for A-shares.
+    """Fetch growth, leverage, liquidity, cash flow and margin data for A-shares.
 
-    Uses:
-      - stock_financial_abstract_ths (同花顺财务摘要) for growth/profitability
-      - stock_financial_analysis_indicator (东财财务分析) as fallback
+    Use stock_financial_abstract_ths for growth and profitability, with
+    stock_financial_analysis_indicator as a fallback.
     """
     sym6 = ak_a_code_from_tencent(tencent_code)
     if not sym6:

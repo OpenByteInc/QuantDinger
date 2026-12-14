@@ -13,6 +13,9 @@ def signer():
 def binding(user_id, data):
     identity = {'user_id': user_id, **{key: data.get(key) for key in
                 ('session_id', 'model', 'message', 'attachments', 'language')}}
+    context = data.get('context')
+    if isinstance(context, dict) and 'portfolio_review_scope' in context:
+        identity['portfolio_review_scope'] = context['portfolio_review_scope']
     return hashlib.sha256(json.dumps(identity, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
 
 

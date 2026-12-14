@@ -319,21 +319,11 @@ def _utc_ts_to_user_display(now: int, user_timezone: str) -> Tuple[str, str, str
 
 
 class SignalNotifier:
-    """
-    Notify signal events across channels.
+    """Send strategy and monitoring signals to the user's notification channels.
 
-    通知配置说明:
-    - 用户在个人中心配置自己的通知设置（telegram_bot_token, telegram_chat_id, email 等）
-    - 创建策略/监控时，系统自动使用用户配置的通知目标
-
-    公共服务配置（管理员在系统设置中配置）:
-    - SMTP_HOST, SMTP_PORT, SMTP_USER, SMTP_PASSWORD, SMTP_FROM, SMTP_USE_TLS
-      (邮件服务，所有用户共用)
-    - TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN, TWILIO_FROM_NUMBER
-      (短信服务，所有用户共用)
-
-    可选的环境变量:
-    - SIGNAL_NOTIFY_TIMEOUT_SEC: HTTP timeout (default: 6)
+    Users configure recipients and personal bot credentials in their profile.
+    Administrators configure shared SMTP and Twilio services in system settings.
+    SIGNAL_NOTIFY_TIMEOUT_SEC controls the HTTP timeout in seconds (default 6).
     """
 
     def __init__(self) -> None:
@@ -767,13 +757,12 @@ class SignalNotifier:
         token_override: Any = None,
         signing_secret_override: Any = None,
     ) -> Tuple[bool, str]:
-        """
-        Webhook delivery with auto-detected vendor dialect.
+        """Webhook delivery with auto-detected vendor dialect.
 
         URL hosts recognised automatically:
-          - 飞书/Lark   open.feishu.cn / open.larksuite.com / ...
-          - 钉钉机器人  oapi.dingtalk.com/robot/send
-          - 企微机器人  qyapi.weixin.qq.com/cgi-bin/webhook/send
+          - Feishu/Lark   open.feishu.cn / open.larksuite.com / ...
+          - DingTalk bot  oapi.dingtalk.com/robot/send
+          - WeCom bot  qyapi.weixin.qq.com/cgi-bin/webhook/send
           - Slack       hooks.slack.com/services/...
           - Generic     everything else (keeps QuantDinger's own schema)
 
@@ -1049,7 +1038,7 @@ class SignalNotifier:
     ) -> Tuple[bool, str]:
         token = (token_override or "").strip()
         if not token:
-            return False, "missing_telegram_bot_token (请在个人中心配置 Telegram Bot Token)"
+            return False, "missing_telegram_bot_token (Configure the Telegram bot token in your profile.)"
         if not chat_id:
             return False, "missing_telegram_chat_id"
         url = f"https://api.telegram.org/bot{token}/sendMessage"

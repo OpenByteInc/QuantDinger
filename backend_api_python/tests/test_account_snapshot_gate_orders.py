@@ -106,7 +106,7 @@ def test_fetch_gate_open_orders_keeps_spot_when_futures_fails(monkeypatch):
 
     assert [row["exchange_order_id"] for row in rows] == ["spot-2"]
     assert len(errors) == 1
-    assert "GATE 合约挂单" in errors[0]
+    assert "GATE swap open orders" in errors[0]
 
 
 def test_gate_multi_market_snapshot_includes_spot_and_futures_orders(monkeypatch):

@@ -7,7 +7,9 @@ from flask import g, jsonify, request
 from app.routes.strategy_blueprint import strategy_blp
 from app.routes.strategy_services import get_strategy_service
 from app.utils.auth import login_required
+from app.utils.json_helpers import json_object
 from app.utils.logger import get_logger
+from app.utils.timeutil import to_utc_iso
 
 
 logger = get_logger(__name__)
@@ -64,7 +66,9 @@ def get_grid_resting_orders():
             virtual_rows = list_virtual_limit_orders(strategy_id, status=status, limit=limit or 200)
             out = []
             for row in virtual_rows:
-                client_order_id = str(row.get('client_order_id') or '')
+                client_order_id = str(
+                    row.get('client_order_id') or json_object(row.get('payload_json')).get('client_order_id') or ''
+                )
                 client_parts = client_order_id.split('-')
                 created_at = row.get('created_at')
                 filled_at = row.get('filled_at')
@@ -97,12 +101,8 @@ def get_grid_resting_orders():
                     'filled_quantity': float(row.get('fill_qty') or 0.0),
                     'avg_fill_price': float(row.get('fill_price') or 0.0),
                     'extra': {'source': 'virtual'},
-                    'created_at': created_at.isoformat() if hasattr(created_at, 'isoformat') else created_at,
-                    'updated_at': (
-                        filled_at.isoformat() if hasattr(filled_at, 'isoformat')
-                        else created_at.isoformat() if hasattr(created_at, 'isoformat')
-                        else filled_at or created_at
-                    ),
+                    'created_at': to_utc_iso(created_at),
+                    'updated_at': to_utc_iso(filled_at or created_at),
                 })
             status_counts = {}
             for item in out:
@@ -161,8 +161,8 @@ def get_grid_resting_orders():
                 'filled_quantity': o.filled_quantity,
                 'avg_fill_price': o.avg_fill_price,
                 'extra': o.extra or {},
-                'created_at': o.created_at.isoformat() if hasattr(o.created_at, 'isoformat') else o.created_at,
-                'updated_at': o.updated_at.isoformat() if hasattr(o.updated_at, 'isoformat') else o.updated_at,
+                'created_at': to_utc_iso(o.created_at),
+                'updated_at': to_utc_iso(o.updated_at),
             })
         status_counts = {}
         for item in out:

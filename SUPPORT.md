@@ -36,7 +36,7 @@ in [docs/compliance](docs/compliance/README.md).
 
 ## Commercial support
 
-For commercial licensing, deployment assistance, partnerships, or service-level support, email <support@quantdinger.com>.
+For [professional services](https://quantdinger.com/#services), deployment assistance, partnerships, or service-level support, email <support@quantdinger.com>.
 
 ## Safety notice
 

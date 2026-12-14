@@ -68,7 +68,7 @@ def list_talib_factors() -> list[dict[str, Any]]:
             "outputs": outputs,
             "direction_hint": "neutral",
             "supported_contexts": ["cta", "portfolio"],
-            "default_warmup_bars": int(getattr(function, "lookback", 0) or 0),
+            "default_warmup_bars": _required_bars(function),
         })
     return output
 
@@ -155,13 +155,21 @@ def compute_talib_factor(
     return float(clean.iloc[-1])
 
 
+def _required_bars(function: Any) -> int:
+    # TA-Lib returns the zero-based index of the first usable output.
+    lookback = int(function.lookback)
+    if lookback < 0:
+        raise TalibFactorError("factor.customInvalidParameter")
+    return lookback + 1
+
+
 def talib_warmup_bars(name: str, params: Mapping[str, Any] | None = None) -> int:
     _, abstract = _load_talib()
     library_id = str(name).split(":")[-1].upper()
     try:
         function = abstract.Function(library_id)
         function.set_parameters(_normalized_parameters(function, params))
-        return max(1, int(function.lookback) + 1)
+        return _required_bars(function)
     except Exception as exc:
         raise TalibFactorError("factor.customInvalidParameter") from exc
 
@@ -209,7 +217,10 @@ def _parameter_schema(parameters: Mapping[str, Any], outputs: list[str]) -> dict
             continue
         item = {"type": _parameter_type(value), "default": value}
         if item["type"] == "integer":
-            item.update({"minimum": 1, "maximum": 5000, "step": 1})
+            if key.endswith("matype"):
+                item.update({"minimum": 0, "maximum": 8, "step": 1})
+            else:
+                item.update({"minimum": min(value, 1), "maximum": 5000, "step": 1})
         elif item["type"] == "number":
             item.update({"step": 0.1})
         schema[key] = item
@@ -217,7 +228,7 @@ def _parameter_schema(parameters: Mapping[str, Any], outputs: list[str]) -> dict
 
 
 def _normalized_parameters(function: Any, params: Mapping[str, Any] | None) -> dict[str, Any]:
-    supported = set((function.info.get("parameters") or {}).keys())
+    supported = function.info.get("parameters") or {}
     normalized = dict(params or {})
     normalized.pop("output", None)
     aliases = {
@@ -230,6 +241,10 @@ def _normalized_parameters(function: Any, params: Mapping[str, Any] | None) -> d
         if source in normalized and target in supported:
             value = normalized.pop(source)
             normalized.setdefault(target, value)
+    # JSON round trips integral decimal parameters (e.g. BBANDS nbdevup) as ints.
+    for key, value in normalized.items():
+        if isinstance(supported.get(key), float) and type(value) is int:
+            normalized[key] = float(value)
     return normalized
 
 

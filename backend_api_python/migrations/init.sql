@@ -15,14 +15,14 @@ CREATE TABLE IF NOT EXISTS qd_users (
     status VARCHAR(20) DEFAULT 'active',  -- active/disabled/pending
     role VARCHAR(20) DEFAULT 'user',       -- admin/user/viewer
     credits DECIMAL(20,2) DEFAULT 0,
-    vip_expires_at TIMESTAMP,              -- VIP杩囨湡鏃堕棿
+    vip_expires_at TIMESTAMP,
     vip_plan VARCHAR(64) DEFAULT '',
     vip_is_lifetime BOOLEAN DEFAULT FALSE,
     vip_monthly_credits_last_grant TIMESTAMP,
     email_verified BOOLEAN DEFAULT FALSE,
-    referred_by INTEGER,                   -- 閭€璇蜂汉ID
+    referred_by INTEGER,
     notification_settings TEXT DEFAULT '',
-    chart_templates TEXT DEFAULT '',      -- 鐢ㄦ埛鍥捐〃妯℃澘 JSON锛堟寚鏍囧竷灞€/鏍峰紡锛?
+    chart_templates TEXT DEFAULT '',      -- Chart template layout and style as JSON.
     timezone VARCHAR(64) DEFAULT '',
     token_version INTEGER DEFAULT 1,
     password_changed_at TIMESTAMP,           -- NULL only prompts when bootstrap password is still 123456
@@ -56,10 +56,10 @@ CREATE TABLE IF NOT EXISTS qd_credits_log (
     user_id INTEGER NOT NULL REFERENCES qd_users(id) ON DELETE CASCADE,
     action VARCHAR(50) NOT NULL,            -- recharge/consume/refund/admin_adjust/vip_grant
     amount DECIMAL(20,2) NOT NULL,
-    balance_after DECIMAL(20,2) NOT NULL,   -- 鍙樺姩鍚庝綑棰?
-    feature VARCHAR(50) DEFAULT '',          -- 娑堣垂鐨勫姛鑳斤細ai_analysis/strategy_run/backtest 绛?
+    balance_after DECIMAL(20,2) NOT NULL,
+    feature VARCHAR(50) DEFAULT '',          -- Billable feature, such as ai_analysis or backtest.
     reference_id VARCHAR(100) DEFAULT '',
-    remark TEXT DEFAULT '',                  -- 澶囨敞
+    remark TEXT DEFAULT '',
     operator_id INTEGER,
     created_at TIMESTAMP DEFAULT NOW()
 );
@@ -268,7 +268,7 @@ CREATE INDEX IF NOT EXISTS idx_verification_codes_type ON qd_verification_codes(
 CREATE INDEX IF NOT EXISTS idx_verification_codes_expires ON qd_verification_codes(expires_at);
 
 -- =============================================================================
--- 1.7. Login Attempts (鐧诲綍灏濊瘯璁板綍 - 闃茬垎鐮?
+-- 1.7. Login attempts
 -- =============================================================================
 
 CREATE TABLE IF NOT EXISTS qd_login_attempts (
@@ -1204,10 +1204,8 @@ CREATE TABLE IF NOT EXISTS qd_indicator_codes (
     source_script_source_id int4 NULL,
     source_strategy_id int4 NULL,
 
-    -- (zh-CN / en-US / ja-JP 绛?锛沶ame_i18n / description_i18n 鏄?LLM 缈昏瘧鐢熸垚鐨?
-    -- JSONB锛岀粨鏋勫舰濡?{"en-US": "...", "zh-CN": "...", ...}銆?
-
-    -- 瑙?app/services/indicator_translator.py 涓?community_service.py:_localize_indicator銆?
+    -- Indicator names and descriptions are stored as JSONB maps keyed by locale.
+    -- See indicator_translator.py and community_service.py for translation and lookup.
     source_language varchar(16) DEFAULT NULL,
     name_i18n        jsonb       DEFAULT NULL,
     description_i18n jsonb       DEFAULT NULL,
@@ -2117,6 +2115,36 @@ CREATE TABLE IF NOT EXISTS qd_manual_positions (
 );
 
 CREATE INDEX IF NOT EXISTS idx_manual_positions_user_id ON qd_manual_positions(user_id);
+
+CREATE TABLE IF NOT EXISTS qd_asset_books (
+    user_id INTEGER PRIMARY KEY REFERENCES qd_users(id) ON DELETE CASCADE,
+    version BIGINT NOT NULL DEFAULT 0,
+    config JSONB NOT NULL DEFAULT '{}',
+    snapshot JSONB NOT NULL DEFAULT '{}',
+    next_refresh BIGINT NOT NULL DEFAULT 0,
+    lease BIGINT NOT NULL DEFAULT 0,
+    last_report VARCHAR(10) NOT NULL DEFAULT '',
+    report JSONB NOT NULL DEFAULT '{}'
+);
+CREATE INDEX IF NOT EXISTS idx_asset_books_due ON qd_asset_books(next_refresh);
+
+CREATE TABLE IF NOT EXISTS qd_asset_history (
+    user_id INTEGER NOT NULL REFERENCES qd_users(id) ON DELETE CASCADE,
+    epoch INTEGER NOT NULL,
+    bucket BIGINT NOT NULL,
+    observed BIGINT NOT NULL,
+    totals JSONB NOT NULL,
+    PRIMARY KEY(user_id, epoch, bucket)
+);
+
+CREATE TABLE IF NOT EXISTS qd_asset_events (
+    id BIGSERIAL PRIMARY KEY,
+    user_id INTEGER NOT NULL REFERENCES qd_users(id) ON DELETE CASCADE,
+    epoch INTEGER NOT NULL,
+    recorded BIGINT NOT NULL,
+    details JSONB NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_asset_events_owner ON qd_asset_events(user_id, epoch, id);
 
 -- =============================================================================
 -- 15. Position Alerts
@@ -3257,7 +3285,7 @@ WHERE commission_quote IS NULL
   AND UPPER(COALESCE(commission_ccy, '')) IN ('USD', 'USDT', 'USDC', 'BUSD', 'FDUSD', 'TUSD');
 
 -- =============================================================================
--- Polymarket (宸茬Щ闄?/ removed in v3.0.7)
+-- Polymarket (removed in v3.0.7)
 -- =============================================================================
 
 

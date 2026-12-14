@@ -1,17 +1,7 @@
-<!-- README source: sha256:fcce0b9bdb8713a6c91b7bac6684723b5fd3cc194f51e33a3e9c3ac61867efd5 -->
+<!-- README source: sha256:aca67297a56a7b368c279972ddb68596e06bf2aa9429047e8ec25fe177be7253 -->
 
 <div align="center">
-  <a href="https://github.com/OpenByteInc/QuantDinger">
-    <picture>
-      <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/logo-dark.png">
-      <img src="docs/screenshots/logo.png" alt="QuantDinger" width="420">
-    </picture>
-  </a>
-  <p><strong>QuantDinger — 오픈 소스 AI 퀀트 리서치 플랫폼</strong></p>
-  <p>시장의 아이디어를 검증하고 실행할 수 있는 전략으로 바꾸세요.</p>
-  <p><em>AI 리서치 → Python 전략 → 백테스트 → 모의거래 → 실거래</em></p>
-  <p><sub>Open Byte Inc.</sub></p>
-
+  <a id="top"></a>
   <p>
   <a href="README.md">English</a> ·
   <a href="README_CN.md">简体中文</a> ·
@@ -25,32 +15,19 @@
   <a href="README_TH.md">ไทย</a> ·
   <a href="README_VI.md">Tiếng Việt</a>
   </p>
-
-  <p><strong><a href="https://ai.quantdinger.com">온라인 체험</a> · <a href="https://youtu.be/y9EiCZSaIt0">데모 보기</a> · <a href="#quick-start">빠른 설치</a></strong></p>
+  <a href="https://github.com/OpenByteInc/QuantDinger">
+    <img src="docs/screenshots/platform.svg" alt="QuantDinger — 오픈 소스 AI 퀀트 리서치 플랫폼" width="100%">
+  </a>
+  <p><strong>오픈 소스 AI 퀀트 리서치 플랫폼</strong> · Open Byte Inc.</p>
+  <p>AI 리서치 → Python 전략 → 백테스트 → 모의거래 → 실거래</p>
+  <p><strong><a href="https://ai.quantdinger.com">온라인 체험</a> &nbsp;·&nbsp; <a href="https://youtu.be/y9EiCZSaIt0">데모 보기</a> &nbsp;·&nbsp; <a href="#quick-start">빠른 설치</a></strong></p>
   <p>
-    <strong>GitHub에서 소스 코드 보기</strong><br>
-    <a href="https://github.com/OpenByteInc/QuantDinger-Vue"><img src="https://img.shields.io/badge/Desktop%20Frontend-2563eb?style=for-the-badge&amp;logo=github&amp;logoColor=white" alt="데스크톱 프런트엔드 소스"></a>
-    <a href="https://github.com/OpenByteInc/QuantDinger-Mobile"><img src="https://img.shields.io/badge/Mobile%20Frontend-087f5b?style=for-the-badge&amp;logo=github&amp;logoColor=white" alt="모바일 프런트엔드 소스"></a>
-    <a href="https://github.com/OpenByteInc/QuantDinger_Codex_Plugin"><img src="https://img.shields.io/badge/Codex%20Plugin-6941c6?style=for-the-badge&amp;logo=github&amp;logoColor=white" alt="Codex 플러그인 소스"></a>
-  </p>
-  <p>
-    <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache%202.0-blue.svg?style=flat-square" alt="Apache 2.0"></a>
     <a href="https://github.com/OpenByteInc/QuantDinger/releases/latest"><img src="docs/badges/latest-release.svg" alt="Latest release"></a>
-  </p>
-  <p>
-    <a href="https://codecov.io/gh/OpenByteInc/QuantDinger"><img src="https://codecov.io/gh/OpenByteInc/QuantDinger/branch/main/graph/badge.svg" alt="Codecov"></a>
-    <a href="https://scorecard.dev/viewer/?uri=github.com/OpenByteInc/QuantDinger"><img src="https://api.scorecard.dev/projects/github.com/OpenByteInc/QuantDinger/badge" alt="OpenSSF Scorecard"></a>
-    <a href="https://www.bestpractices.dev/projects/15860"><img src="https://www.bestpractices.dev/projects/15860/baseline" alt="OpenSSF Baseline"></a>
-    <a href="https://www.bestpractices.dev/projects/15860"><img src="https://www.bestpractices.dev/projects/15860/badge" alt="OpenSSF Best Practices"></a>
+    <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache%202.0-blue.svg?style=flat-square" alt="Apache 2.0"></a>
     <a href="https://sonarcloud.io/summary/new_code?id=OpenByteInc_QuantDinger"><img src="https://sonarcloud.io/api/project_badges/measure?project=OpenByteInc_QuantDinger&metric=alert_status" alt="SonarQube Cloud Quality Gate"></a>
-    <a href="https://api.reuse.software/info/github.com/OpenByteInc/QuantDinger"><img src="https://api.reuse.software/badge/github.com/OpenByteInc/QuantDinger" alt="REUSE status"></a>
-    <a href="docs/compliance/OPENCHAIN_ISO_5230_SELF_ASSESSMENT.md" title="Open Byte Inc. OpenChain ISO/IEC 5230 conformant program"><img src="https://img.shields.io/badge/OpenChain_ISO%2FIEC_5230-conformant-0B6B53?style=flat-square" alt="OpenChain ISO/IEC 5230 conformant"></a>
-    <a href="docs/compliance/OPENCHAIN_ISO_18974_SELF_ASSESSMENT.md" title="Open Byte Inc. OpenChain ISO/IEC 18974 conformant program"><img src="https://img.shields.io/badge/OpenChain_ISO%2FIEC_18974-conformant-0B6B53?style=flat-square" alt="OpenChain ISO/IEC 18974 conformant"></a>
-    <img src="docs/badges/python-3.12.svg" alt="Python 3.12">
-    <img src="https://img.shields.io/badge/PostgreSQL-18-4169E1?style=flat-square&logo=postgresql&logoColor=white" alt="PostgreSQL 18">
-    <img src="https://img.shields.io/badge/Redis-8-DC382D?style=flat-square&logo=redis&logoColor=white" alt="Redis 8">
-    <img src="docs/badges/docker-compose.svg" alt="Docker Compose">
+    <a href="https://codecov.io/gh/OpenByteInc/QuantDinger"><img src="https://codecov.io/gh/OpenByteInc/QuantDinger/branch/main/graph/badge.svg" alt="Codecov"></a>
   </p>
+  <p><a href="https://github.com/OpenByteInc/QuantDinger-Vue">데스크톱 프런트엔드 소스</a> &nbsp;·&nbsp; <a href="https://github.com/OpenByteInc/QuantDinger-Mobile">모바일 프런트엔드 소스</a> &nbsp;·&nbsp; <a href="https://github.com/OpenByteInc/QuantDinger_Codex_Plugin">Codex 플러그인 소스</a></p>
 </div>
 
 <a id="sponsors"></a>
@@ -65,7 +42,7 @@
       <a href="https://www.atlascloud.ai/?utm_source=github&utm_medium=link&utm_campaign=quantdinger">
         <picture>
           <source media="(prefers-color-scheme: dark)" srcset="https://www.atlascloud.ai/logo-white.svg">
-          <img src="https://www.atlascloud.ai/logo.svg" alt="Atlas Cloud" width="176" align="middle">
+          <img src="https://www.atlascloud.ai/logo.svg" alt="Atlas Cloud" width="132" align="middle">
         </picture>
       </a>
       <br><br>
@@ -77,7 +54,7 @@
       <a href="https://aws.amazon.com/marketplace/pp/prodview-ywy4zb5wnsari">
         <picture>
           <source media="(prefers-color-scheme: dark)" srcset="https://a0.awsstatic.com/libra-css/images/logos/aws_smile-header-desktop-en-white_59x35.png">
-          <img src="https://upload.wikimedia.org/wikipedia/commons/9/93/Amazon_Web_Services_Logo.svg" alt="Amazon Web Services" width="72" align="middle">
+          <img src="https://upload.wikimedia.org/wikipedia/commons/9/93/Amazon_Web_Services_Logo.svg" alt="Amazon Web Services" width="52" align="middle">
         </picture>
       </a>
       <br><br>
@@ -89,7 +66,7 @@
       <a href="https://openai.com/">
         <picture>
           <source media="(prefers-color-scheme: dark)" srcset="docs/badges/openai-wordmark-white.svg">
-          <img src="docs/badges/openai-wordmark-black.svg" alt="OpenAI" width="220" align="middle">
+          <img src="docs/badges/openai-wordmark-black.svg" alt="OpenAI" width="145" align="middle">
         </picture>
       </a>
       <br><br>
@@ -104,7 +81,7 @@
   <a href="https://www.nvidia.com/en-us/startups/" title="Open Byte Inc. has joined NVIDIA Inception">
     <picture>
       <source media="(prefers-color-scheme: dark)" srcset="docs/badges/nvidia-inception-member-dark.png">
-      <img src="docs/badges/nvidia-inception-member.png" alt="NVIDIA Inception Program" width="64" align="middle">
+      <img src="docs/badges/nvidia-inception-member.png" alt="NVIDIA Inception Program" width="44" align="middle">
     </picture>
   </a>
   &nbsp;&nbsp;
@@ -113,7 +90,11 @@
 
 </div>
 
-[빠른 시작](#quick-start) · [개요](#overview) · [제품 데모](#watch-quantdinger-in-action) · [AI 에이전트와 MCP](#ai-agents-and-mcp) · [문서](#documentation) · [커뮤니티와 지원](#community-and-support) · [아키텍처](#architecture)
+<div align="center">
+
+[빠른 시작](#quick-start) · [개요](#overview) · [제품 데모](#watch-quantdinger-in-action) · [AI 에이전트, MCP 및 CLI](#ai-agents-and-mcp) · [문서](#documentation) · [커뮤니티와 지원](#community-and-support) · [아키텍처](#architecture)
+
+</div>
 
 <a id="quick-start"></a>
 
@@ -193,6 +174,8 @@ docker compose ps
 
 CloudFormation으로 단일 노드를 구성합니다. 로그인, 비용, 백업, 롤백은 [배포 가이드](docs/deployment/AWS_MARKETPLACE_DEPLOYMENT.md)를 확인하세요.
 
+<p align="right"><a href="#top">↑ 맨 위로</a></p>
+
 <a id="watch-quantdinger-in-action"></a>
 
 ## 제품 데모
@@ -227,12 +210,19 @@ QuantDinger는 AI 리서치, 지표, Strategy API V2, 백테스트와 거래 운
 
 ## 아키텍처
 
+<p>
+    <img src="docs/badges/python-3.12.svg" alt="Python 3.12">
+    <img src="https://img.shields.io/badge/PostgreSQL-18-4169E1?style=flat-square&logo=postgresql&logoColor=white" alt="PostgreSQL 18">
+    <img src="https://img.shields.io/badge/Redis-8-DC382D?style=flat-square&logo=redis&logoColor=white" alt="Redis 8">
+    <img src="docs/badges/docker-compose.svg" alt="Docker Compose">
+</p>
+
 PostgreSQL은 영속 상태를, Kafka는 버전이 지정된 이벤트를 담당합니다. 캐시와 작업 대기열은 별도의 Redis를 사용합니다. 신뢰된 워커가 샌드박스 결과를 검증하며 거래 워커가 브로커 세션과 주문 전송을 맡습니다.
 
 ```mermaid
 flowchart TB
     Web["Desktop web / Mobile H5"] --> Nginx["Nginx"] --> API["Flask API"]
-    Clients["API clients / MCP"] --> API
+    Clients["API clients / MCP / CLI"] --> API
     API -->|Commands and queries| PG[("PostgreSQL · durable state")]
     API --> Cache[("Redis · cache")]
     API -->|Finite jobs| Jobs[("Redis · jobs")] --> Celery["Celery workers"]
@@ -327,11 +317,26 @@ Python 지표와 Strategy API V2는 차트, 신호, 주문 의도, 규모, 위�
 
 <a id="ai-agents-and-mcp"></a>
 
-## AI 에이전트와 MCP
+## AI 에이전트, MCP 및 CLI
 
-Cursor, Claude Code, Codex는 `/api/agent/v1`에서 승인된 도구를 호출합니다. 실거래에는 거래 범위가 있는 토큰, `paper_only=false`, 서버의 `AGENT_LIVE_TRADING_ENABLED=true`, 운영자 한도 및 허용 목록이 필요합니다. [MCP 설정](docs/agent/MCP_SETUP.md), [에이전트 시작](docs/agent/AGENT_QUICKSTART.md), [Agent OpenAPI](docs/agent/agent-openapi.json), [MCP 패키지](mcp_server/README.md)를 확인하세요.
+### QuantDinger CLI
+
+[QuantDinger CLI](cli/README.md)로 시세를 조회하고 백테스트와 전략을 관리할 수 있습니다. Python 3.10 이상 가상 환경에서 [PyPI](https://pypi.org/project/quantdinger-cli/) 패키지를 설치하세요.
+
+```sh
+python -m pip install -U quantdinger-cli
+qd --help
+```
+
+내 에이전트 / MCP / CLI에서 읽기 전용 토큰을 만들고 Bash 또는 PowerShell 명령을 복사한 뒤 `qd whoami`로 확인하세요.
+
+### MCP
+
+Cursor, Claude Code, Codex는 `/api/agent/v1`에서 승인된 도구를 호출합니다. 실거래에는 거래 범위가 있는 토큰, `paper_only=false`, 서버의 `AGENT_LIVE_TRADING_ENABLED=true` 및 `LIVE_TRADING_ENABLED=true`(둘 다 기본적으로 활성화됨), 운영자 한도 및 허용 목록이 필요합니다. [MCP 설정](docs/agent/MCP_SETUP.md), [에이전트 시작](docs/agent/AGENT_QUICKSTART.md), [Agent OpenAPI](docs/agent/agent-openapi.json), [MCP 패키지](mcp_server/README.md)를 확인하세요.
 
 Windows 및 macOS 설치 방법은 [QuantDinger Codex 플러그인](https://github.com/OpenByteInc/QuantDinger_Codex_Plugin) 저장소에서 확인할 수 있습니다.
+
+<p align="right"><a href="#top">↑ 맨 위로</a></p>
 
 <a id="development"></a>
 
@@ -359,6 +364,9 @@ docker compose -f docker-compose.yml -f docker-compose.production.yml -f docker-
 ## 저장소 구조
 
 백엔드, 워커, 문서, 라이브러리와 MCP가 이 저장소에 있습니다. Compose는 [QuantDinger-Vue](https://github.com/OpenByteInc/QuantDinger-Vue)와 [QuantDinger-Mobile](https://github.com/OpenByteInc/QuantDinger-Mobile)의 이미지를 사용합니다.
+
+<details>
+<summary><strong>디렉터리 구조 보기</strong></summary>
 
 ```text
 QuantDinger/
@@ -433,6 +441,8 @@ QuantDinger/
 `-- VERSION                            Canonical source version
 ```
 
+</details>
+
 ### 주요 실행 경로
 
 HTTP 라우트는 입력을 검증하고 서비스에 위임합니다. 명령은 PostgreSQL을 거쳐 거래 워커로 갑니다. 신뢰된 워커가 샌드박스 결과를 검증합니다. 유한 작업은 Redis와 Celery로 처리하고 MCP는 Agent Gateway를 통해 같은 서비스를 사용합니다.
@@ -486,6 +496,15 @@ HTTP 라우트는 입력을 검증하고 서비스에 위임합니다. 명령은
 
 ## 기여
 
+<p>
+    <a href="https://scorecard.dev/viewer/?uri=github.com/OpenByteInc/QuantDinger"><img src="https://api.scorecard.dev/projects/github.com/OpenByteInc/QuantDinger/badge" alt="OpenSSF Scorecard"></a>
+    <a href="https://www.bestpractices.dev/projects/15860"><img src="https://www.bestpractices.dev/projects/15860/baseline" alt="OpenSSF Baseline"></a>
+    <a href="https://www.bestpractices.dev/projects/15860"><img src="https://www.bestpractices.dev/projects/15860/badge" alt="OpenSSF Best Practices"></a>
+    <a href="https://api.reuse.software/info/github.com/OpenByteInc/QuantDinger"><img src="https://api.reuse.software/badge/github.com/OpenByteInc/QuantDinger" alt="REUSE status"></a>
+    <a href="docs/compliance/OPENCHAIN_ISO_5230_SELF_ASSESSMENT.md" title="Open Byte Inc. OpenChain ISO/IEC 5230 conformant program"><img src="https://img.shields.io/badge/OpenChain_ISO%2FIEC_5230-conformant-0B6B53?style=flat-square" alt="OpenChain ISO/IEC 5230 conformant"></a>
+    <a href="docs/compliance/OPENCHAIN_ISO_18974_SELF_ASSESSMENT.md" title="Open Byte Inc. OpenChain ISO/IEC 18974 conformant program"><img src="https://img.shields.io/badge/OpenChain_ISO%2FIEC_18974-conformant-0B6B53?style=flat-square" alt="OpenChain ISO/IEC 18974 conformant"></a>
+</p>
+
 | [직접 개발하기](docs/getting-started/FIRST_PR.md) | [AI와 함께 개발하기](docs/llm-guides/README.md) |
 | --- | --- |
 | 저장소를 포크하고 익숙한 편집기에서 수정한 뒤 관련 테스트를 실행하세요. | Codex, Claude Code 등에 작업을 맡긴 뒤 변경 사항을 검토하고 테스트를 실행하세요. |
@@ -494,11 +513,13 @@ HTTP 라우트는 입력을 검증하고 서비스에 위임합니다. 명령은
 
 [CONTRIBUTING.md](CONTRIBUTING.md)와 [DEVELOPMENT.md](DEVELOPMENT.md)를 읽으세요. [지표](library/indicators/)와 [전략](library/strategies/) 기여에는 차트 또는 백테스트 결과를 첨부하세요. [로드맵](ROADMAP.md)에서 기여할 항목을 찾을 수 있습니다.
 
+<p align="right"><a href="#top">↑ 맨 위로</a></p>
+
 <a id="license-and-responsible-use"></a>
 
 ## 라이선스와 상업적 이용
 
-백엔드는 [Apache 2.0](LICENSE)을 사용합니다. [OpenChain 자료](docs/compliance/README.md)가 적용되는 관리 프로그램 범위를 설명합니다. [웹](https://github.com/OpenByteInc/QuantDinger-Vue)과 [모바일](https://github.com/OpenByteInc/QuantDinger-Mobile)은 별도 소스 공개 라이선스를 사용합니다. 상표는 [TRADEMARKS.md](TRADEMARKS.md)를 보세요. 상업적 문의는 [웹사이트](https://www.quantdinger.com), [Telegram](https://t.me/worldinbroker), [이메일](mailto:support@quantdinger.com)로 받습니다.
+백엔드는 [Apache 2.0](LICENSE)을 사용합니다. [OpenChain 자료](docs/compliance/README.md)가 적용되는 관리 프로그램 범위를 설명합니다. [웹](https://github.com/OpenByteInc/QuantDinger-Vue)과 [모바일](https://github.com/OpenByteInc/QuantDinger-Mobile)도 Apache 2.0으로 상업적 이용이 무료이며 [배포 등록](https://quantdinger.com/#license)은 선택 사항입니다. 공식 클라우드와 [전문 서비스](https://quantdinger.com/#services)는 별도 요금이 적용됩니다. 상표는 [TRADEMARKS.md](TRADEMARKS.md)를 보세요. 상업적 문의는 [웹사이트](https://www.quantdinger.com), [Telegram](https://t.me/worldinbroker), [이메일](mailto:support@quantdinger.com)로 받습니다.
 
 ## 법적 고지
 
@@ -554,3 +575,16 @@ HTTP 라우트는 입력을 검증하고 서비스에 위임합니다. 명령은
 ## 이름의 유래
 
 QuantDinger는 [에르빈 슈뢰딩거](https://en.wikipedia.org/wiki/Erwin_Schr%C3%B6dinger)의 이름에서 따왔습니다. 백테스트가 상자를 열고, 주문이 체결되면 전략의 실제 결과가 드러납니다.
+
+---
+
+<p align="center">
+  <a href="#top">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/logo-dark.png">
+      <img src="docs/screenshots/logo.png" alt="QuantDinger" width="158">
+    </picture>
+  </a>
+  <br>
+  <a href="#top">↑ 맨 위로</a>
+</p>

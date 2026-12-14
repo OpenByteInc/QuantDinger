@@ -23,6 +23,27 @@ def test_api_enables_durable_strategy_commands_by_default(monkeypatch):
     assert strategy_commands_enabled() is True
 
 
+@pytest.mark.parametrize("override", ["false", "0", "", "invalid", "true"])
+def test_api_never_schedules_a_local_runtime(monkeypatch, override):
+    from app import startup
+    from app.services.strategy_command_client import StrategyCommandClient
+
+    monkeypatch.setenv("QD_PROCESS_ROLE", "api")
+    monkeypatch.setenv("STRATEGY_COMMANDS_ENABLED", override)
+    monkeypatch.setattr(startup, "_trading_executor", None)
+    assert strategy_commands_enabled()
+    client = startup.get_trading_executor()
+    assert isinstance(client, StrategyCommandClient)
+    assert startup.get_trading_executor() is client
+
+
+@pytest.mark.parametrize("role", ["legacy", "trading"])
+def test_runtime_owner_does_not_send_commands_to_itself(monkeypatch, role):
+    monkeypatch.setenv("QD_PROCESS_ROLE", role)
+    monkeypatch.setenv("STRATEGY_COMMANDS_ENABLED", "true")
+    assert not strategy_commands_enabled()
+
+
 def test_invalid_process_role_fails_fast(monkeypatch):
     monkeypatch.setenv("QD_PROCESS_ROLE", "unknown")
     with pytest.raises(RuntimeError, match="Invalid QD_PROCESS_ROLE"):

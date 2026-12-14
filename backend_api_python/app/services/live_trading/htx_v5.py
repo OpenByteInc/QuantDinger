@@ -45,7 +45,7 @@ def is_single_asset_mode_unavailable(msg: str) -> bool:
 
 
 def is_multi_asset_v1_unavailable(msg: str) -> bool:
-    """V1 linear-swap order APIs reject accounts on multi-asset (联合保证金) collateral."""
+    """V1 linear-swap order APIs reject accounts on multi-asset collateral."""
     text = str(msg or "").lower()
     return "multi-assets" in text or "multi assets" in text or "联合保证金" in text
 
@@ -292,8 +292,7 @@ def build_v1_cross_order_body(
 def resolve_v5_position_side(
     *, side: str, reduce_only: bool, hedge_mode: bool, pos_side: str = ""
 ) -> str:
-    """
-    HTX V5 multi-asset (联合保证金) ``position_side``: ``long`` / ``short`` / ``both``.
+    """HTX V5 multi-asset ``position_side``: ``long`` / ``short`` / ``both``.
 
     - single_side (one-way) account: always ``both``
     - dual_side (hedge) account:
@@ -329,8 +328,7 @@ def build_swap_order_body(
     position_side: str = "both",
     lever_rate: Optional[int] = None,
 ) -> Dict[str, Any]:
-    """
-    Build POST /v5/trade/order body for HTX **multi-asset collateral (联合保证金 / asset_mode=1)**.
+    """Build POST /v5/trade/order body for HTX **multi-asset collateral (asset_mode=1)**.
 
     Per the HTX V5 API specification:
 

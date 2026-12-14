@@ -4,13 +4,15 @@ QuantDinger's MCP server wraps the Agent Gateway and keeps the REST API as the s
 
 ## Install
 
-MCP **0.8.0 with 80 tools** is [available on PyPI](https://pypi.org/project/quantdinger-mcp/0.8.0/). Install or upgrade:
+MCP **0.9.0 with 80 tools** is [available on PyPI](https://pypi.org/project/quantdinger-mcp/0.9.0/). Install or upgrade:
 
 ```bash
-python -m pip install --upgrade "quantdinger-mcp==0.8.0"
+python -m pip install --upgrade "quantdinger-mcp==0.9.0"
 ```
 
-Alternatively, use `pipx install 'quantdinger-mcp==0.8.0'` for an isolated installation or `uvx quantdinger-mcp==0.8.0` to run directly. To install this checkout, run `python -m pip install ./mcp_server` from the repository root; for development, use `python -m pip install -e './mcp_server[dev]'`. New tools also require the corresponding backend and worker update.
+Alternatively, use `pipx install 'quantdinger-mcp==0.9.0'` for an isolated installation or `uvx quantdinger-mcp==0.9.0` to run directly. To install this checkout, run `python -m pip install ./mcp_server` from the repository root; for development, use `python -m pip install -e './mcp_server[dev]'`. New tools also require the corresponding backend and worker update.
+
+For the new read-only views, deploy the matching Agent Gateway first. Use `runtime_overview(view="assets", scope="paper", symbol="00700.HK", market="HKStock")` to look up one holding. An older gateway may return a 501 compatibility error through MCP. Calls without arguments remain compatible.
 
 Set these environment variables in the MCP client process:
 

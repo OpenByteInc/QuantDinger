@@ -1,17 +1,7 @@
-<!-- README source: sha256:fcce0b9bdb8713a6c91b7bac6684723b5fd3cc194f51e33a3e9c3ac61867efd5 -->
+<!-- README source: sha256:aca67297a56a7b368c279972ddb68596e06bf2aa9429047e8ec25fe177be7253 -->
 
 <div align="center">
-  <a href="https://github.com/OpenByteInc/QuantDinger">
-    <picture>
-      <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/logo-dark.png">
-      <img src="docs/screenshots/logo.png" alt="QuantDinger" width="420">
-    </picture>
-  </a>
-  <p><strong>QuantDinger — 开源 AI 量化投研平台</strong></p>
-  <p>把市场想法，变成可以验证和运行的交易策略。</p>
-  <p><em>AI 投研 → Python 策略 → 回测验证 → 模拟交易 → 实盘运行</em></p>
-  <p><sub>Open Byte Inc.</sub></p>
-
+  <a id="top"></a>
   <p>
   <a href="README.md">English</a> ·
   <strong><a href="README_CN.md">简体中文</a></strong> ·
@@ -25,32 +15,19 @@
   <a href="README_TH.md">ไทย</a> ·
   <a href="README_VI.md">Tiếng Việt</a>
   </p>
-
-  <p><strong><a href="https://ai.quantdinger.com">在线体验</a> · <a href="https://youtu.be/y9EiCZSaIt0">观看演示</a> · <a href="#quick-start">快速安装</a></strong></p>
+  <a href="https://github.com/OpenByteInc/QuantDinger">
+    <img src="docs/screenshots/platform.svg" alt="QuantDinger — 开源 AI 量化投研平台" width="100%">
+  </a>
+  <p><strong>开源 AI 量化投研平台</strong> · Open Byte Inc.</p>
+  <p>AI 投研 → Python 策略 → 回测验证 → 模拟交易 → 实盘运行</p>
+  <p><strong><a href="https://ai.quantdinger.com">在线体验</a> &nbsp;·&nbsp; <a href="https://youtu.be/y9EiCZSaIt0">观看演示</a> &nbsp;·&nbsp; <a href="#quick-start">快速安装</a></strong></p>
   <p>
-    <strong>桌面端、手机端和 Codex 插件源码均公开</strong><br>
-    <a href="https://github.com/OpenByteInc/QuantDinger-Vue"><img src="https://img.shields.io/badge/Desktop%20Frontend-2563eb?style=for-the-badge&amp;logo=github&amp;logoColor=white" alt="PC 桌面端源码"></a>
-    <a href="https://github.com/OpenByteInc/QuantDinger-Mobile"><img src="https://img.shields.io/badge/Mobile%20Frontend-087f5b?style=for-the-badge&amp;logo=github&amp;logoColor=white" alt="手机端源码"></a>
-    <a href="https://github.com/OpenByteInc/QuantDinger_Codex_Plugin"><img src="https://img.shields.io/badge/Codex%20Plugin-6941c6?style=for-the-badge&amp;logo=github&amp;logoColor=white" alt="Codex 插件源码"></a>
-  </p>
-  <p>
-    <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache%202.0-blue.svg?style=flat-square" alt="Apache 2.0"></a>
     <a href="https://github.com/OpenByteInc/QuantDinger/releases/latest"><img src="docs/badges/latest-release.svg" alt="Latest release"></a>
-  </p>
-  <p>
-    <a href="https://codecov.io/gh/OpenByteInc/QuantDinger"><img src="https://codecov.io/gh/OpenByteInc/QuantDinger/branch/main/graph/badge.svg" alt="Codecov"></a>
-    <a href="https://scorecard.dev/viewer/?uri=github.com/OpenByteInc/QuantDinger"><img src="https://api.scorecard.dev/projects/github.com/OpenByteInc/QuantDinger/badge" alt="OpenSSF Scorecard"></a>
-    <a href="https://www.bestpractices.dev/projects/15860"><img src="https://www.bestpractices.dev/projects/15860/baseline" alt="OpenSSF Baseline"></a>
-    <a href="https://www.bestpractices.dev/projects/15860"><img src="https://www.bestpractices.dev/projects/15860/badge" alt="OpenSSF Best Practices"></a>
+    <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache%202.0-blue.svg?style=flat-square" alt="Apache 2.0"></a>
     <a href="https://sonarcloud.io/summary/new_code?id=OpenByteInc_QuantDinger"><img src="https://sonarcloud.io/api/project_badges/measure?project=OpenByteInc_QuantDinger&metric=alert_status" alt="SonarQube Cloud Quality Gate"></a>
-    <a href="https://api.reuse.software/info/github.com/OpenByteInc/QuantDinger"><img src="https://api.reuse.software/badge/github.com/OpenByteInc/QuantDinger" alt="REUSE status"></a>
-    <a href="docs/compliance/OPENCHAIN_ISO_5230_SELF_ASSESSMENT.md" title="Open Byte Inc. OpenChain ISO/IEC 5230 conformant program"><img src="https://img.shields.io/badge/OpenChain_ISO%2FIEC_5230-conformant-0B6B53?style=flat-square" alt="OpenChain ISO/IEC 5230 conformant"></a>
-    <a href="docs/compliance/OPENCHAIN_ISO_18974_SELF_ASSESSMENT.md" title="Open Byte Inc. OpenChain ISO/IEC 18974 conformant program"><img src="https://img.shields.io/badge/OpenChain_ISO%2FIEC_18974-conformant-0B6B53?style=flat-square" alt="OpenChain ISO/IEC 18974 conformant"></a>
-    <img src="docs/badges/python-3.12.svg" alt="Python 3.12">
-    <img src="https://img.shields.io/badge/PostgreSQL-18-4169E1?style=flat-square&logo=postgresql&logoColor=white" alt="PostgreSQL 18">
-    <img src="https://img.shields.io/badge/Redis-8-DC382D?style=flat-square&logo=redis&logoColor=white" alt="Redis 8">
-    <img src="docs/badges/docker-compose.svg" alt="Docker Compose">
+    <a href="https://codecov.io/gh/OpenByteInc/QuantDinger"><img src="https://codecov.io/gh/OpenByteInc/QuantDinger/branch/main/graph/badge.svg" alt="Codecov"></a>
   </p>
+  <p><a href="https://github.com/OpenByteInc/QuantDinger-Vue">PC 桌面端源码</a> &nbsp;·&nbsp; <a href="https://github.com/OpenByteInc/QuantDinger-Mobile">手机端源码</a> &nbsp;·&nbsp; <a href="https://github.com/OpenByteInc/QuantDinger_Codex_Plugin">Codex 插件源码</a></p>
 </div>
 
 <a id="sponsors"></a>
@@ -65,7 +42,7 @@
       <a href="https://www.atlascloud.ai/?utm_source=github&utm_medium=link&utm_campaign=quantdinger">
         <picture>
           <source media="(prefers-color-scheme: dark)" srcset="https://www.atlascloud.ai/logo-white.svg">
-          <img src="https://www.atlascloud.ai/logo.svg" alt="Atlas Cloud" width="176" align="middle">
+          <img src="https://www.atlascloud.ai/logo.svg" alt="Atlas Cloud" width="132" align="middle">
         </picture>
       </a>
       <br><br>
@@ -77,7 +54,7 @@
       <a href="https://aws.amazon.com/marketplace/pp/prodview-ywy4zb5wnsari">
         <picture>
           <source media="(prefers-color-scheme: dark)" srcset="https://a0.awsstatic.com/libra-css/images/logos/aws_smile-header-desktop-en-white_59x35.png">
-          <img src="https://upload.wikimedia.org/wikipedia/commons/9/93/Amazon_Web_Services_Logo.svg" alt="Amazon Web Services" width="72" align="middle">
+          <img src="https://upload.wikimedia.org/wikipedia/commons/9/93/Amazon_Web_Services_Logo.svg" alt="Amazon Web Services" width="52" align="middle">
         </picture>
       </a>
       <br><br>
@@ -89,7 +66,7 @@
       <a href="https://openai.com/">
         <picture>
           <source media="(prefers-color-scheme: dark)" srcset="docs/badges/openai-wordmark-white.svg">
-          <img src="docs/badges/openai-wordmark-black.svg" alt="OpenAI" width="220" align="middle">
+          <img src="docs/badges/openai-wordmark-black.svg" alt="OpenAI" width="145" align="middle">
         </picture>
       </a>
       <br><br>
@@ -104,7 +81,7 @@
   <a href="https://www.nvidia.com/en-us/startups/" title="Open Byte Inc. has joined NVIDIA Inception">
     <picture>
       <source media="(prefers-color-scheme: dark)" srcset="docs/badges/nvidia-inception-member-dark.png">
-      <img src="docs/badges/nvidia-inception-member.png" alt="NVIDIA Inception Program" width="64" align="middle">
+      <img src="docs/badges/nvidia-inception-member.png" alt="NVIDIA Inception Program" width="44" align="middle">
     </picture>
   </a>
   &nbsp;&nbsp;
@@ -113,7 +90,11 @@
 
 </div>
 
-[快速开始](#quick-start) · [产品概览](#overview) · [产品演示](#watch-quantdinger-in-action) · [AI Agent 与 MCP](#ai-agents-and-mcp) · [文档](#documentation) · [社区与支持](#community-and-support) · [系统架构](#architecture)
+<div align="center">
+
+[快速开始](#quick-start) · [产品概览](#overview) · [产品演示](#watch-quantdinger-in-action) · [AI Agent、MCP 与 CLI](#ai-agents-and-mcp) · [文档](#documentation) · [社区与支持](#community-and-support) · [系统架构](#architecture)
+
+</div>
 
 <a id="quick-start"></a>
 
@@ -224,6 +205,8 @@ docker compose ps
 
 Marketplace 使用 CloudFormation 配置单节点服务栈。首次登录、备份、回滚和费用请见[部署与升级指南](docs/deployment/AWS_MARKETPLACE_DEPLOYMENT_CN.md)。
 
+<p align="right"><a href="#top">↑ 返回顶部</a></p>
+
 <a id="watch-quantdinger-in-action"></a>
 
 ## 观看 QuantDinger 实际运行
@@ -279,12 +262,19 @@ QuantDinger 提供基于文件的[社区代码库](library/)，用户不需要�
 
 ## 系统架构
 
+<p>
+    <img src="docs/badges/python-3.12.svg" alt="Python 3.12">
+    <img src="https://img.shields.io/badge/PostgreSQL-18-4169E1?style=flat-square&logo=postgresql&logoColor=white" alt="PostgreSQL 18">
+    <img src="https://img.shields.io/badge/Redis-8-DC382D?style=flat-square&logo=redis&logoColor=white" alt="Redis 8">
+    <img src="docs/badges/docker-compose.svg" alt="Docker Compose">
+</p>
+
 默认 Compose 栈分别运行 HTTP、交易、策略评估和有限后台任务。PostgreSQL 保存持久业务状态，Kafka 传输带版本的事件，两个 Redis 实例分别服务缓存和任务队列。沙箱子进程将结果交给可信宿主验证，交易工作进程负责券商会话和策略订单提交。
 
 ```mermaid
 flowchart TB
     Web["Desktop web / Mobile H5"] --> Nginx["Nginx"] --> API["Flask API"]
-    Clients["API clients / MCP"] --> API
+    Clients["API clients / MCP / CLI"] --> API
     API -->|Commands and queries| PG[("PostgreSQL · durable state")]
     API --> Cache[("Redis · cache")]
     API -->|Finite jobs| Jobs[("Redis · jobs")] --> Celery["Celery workers"]
@@ -432,7 +422,20 @@ LLM，并保留决策结果供审计。确定性风控仍是最终权威；平�
 
 <a id="ai-agents-and-mcp"></a>
 
-## AI Agent 与 MCP
+## AI Agent、MCP 与 CLI
+
+### QuantDinger CLI
+
+使用 [QuantDinger CLI](cli/README.md) 在终端或脚本里查行情、跑回测、管理策略。使用 Python 3.10+，在虚拟环境中从 [PyPI](https://pypi.org/project/quantdinger-cli/) 安装。
+
+```sh
+python -m pip install -U quantdinger-cli
+qd --help
+```
+
+打开 **AI 投研 → 我的 Agent / MCP / CLI → CLI**，创建只读令牌，复制当前实例的 Bash 或 PowerShell 命令。`qd health` 检查服务连接，`qd whoami` 验证令牌。
+
+### 通过 MCP 连接 AI 客户端
 
 安装方法和工具列表见 [MCP 软件包](mcp_server/README.md)。
 
@@ -443,7 +446,7 @@ Codex 等客户端调用经过批准的工具，而无需获取券商凭据或�
 
 1. Token 具有交易权限范围；
 2. 该 Token 设置为 `paper_only=false`；
-3. 服务端设置 `AGENT_LIVE_TRADING_ENABLED=true`；
+3. 服务端 `AGENT_LIVE_TRADING_ENABLED` 和 `LIVE_TRADING_ENABLED` 均开启，默认值为 `true`。
 4. 运营者已配置限制和允许列表。
 
 请参阅 [MCP 设置](docs/agent/MCP_SETUP.md)、
@@ -451,6 +454,8 @@ Codex 等客户端调用经过批准的工具，而无需获取券商凭据或�
 [Agent OpenAPI 文档](docs/agent/agent-openapi.json)。
 
 Windows 和 macOS 用户可在 [QuantDinger Codex 插件仓库](https://github.com/OpenByteInc/QuantDinger_Codex_Plugin) 查看安装指南。
+
+<p align="right"><a href="#top">↑ 返回顶部</a></p>
 
 <a id="development"></a>
 
@@ -486,6 +491,9 @@ API 变更应遵循 [API 约定](docs/architecture/API_CONVENTIONS.md)，在需�
 
 本仓库包含后端、工作进程、部署定义、运维配置、文档、社区指标与策略代码库以及 MCP Server。
 桌面端与移动端客户端源码位于独立仓库；本仓库在 Compose 服务栈中使用它们发布的镜像。
+
+<details>
+<summary><strong>查看完整目录树</strong></summary>
 
 ```text
 QuantDinger/
@@ -559,6 +567,8 @@ QuantDinger/
 |-- install.sh / install.ps1           Linux/macOS and Windows installers
 `-- VERSION                            Canonical source version
 ```
+
+</details>
 
 ### 主要执行路径
 
@@ -642,6 +652,15 @@ Web 与移动端仓库分别发布自己的 GHCR 镜像。只有从源码构建�
 
 ## 参与贡献
 
+<p>
+    <a href="https://scorecard.dev/viewer/?uri=github.com/OpenByteInc/QuantDinger"><img src="https://api.scorecard.dev/projects/github.com/OpenByteInc/QuantDinger/badge" alt="OpenSSF Scorecard"></a>
+    <a href="https://www.bestpractices.dev/projects/15860"><img src="https://www.bestpractices.dev/projects/15860/baseline" alt="OpenSSF Baseline"></a>
+    <a href="https://www.bestpractices.dev/projects/15860"><img src="https://www.bestpractices.dev/projects/15860/badge" alt="OpenSSF Best Practices"></a>
+    <a href="https://api.reuse.software/info/github.com/OpenByteInc/QuantDinger"><img src="https://api.reuse.software/badge/github.com/OpenByteInc/QuantDinger" alt="REUSE status"></a>
+    <a href="docs/compliance/OPENCHAIN_ISO_5230_SELF_ASSESSMENT.md" title="Open Byte Inc. OpenChain ISO/IEC 5230 conformant program"><img src="https://img.shields.io/badge/OpenChain_ISO%2FIEC_5230-conformant-0B6B53?style=flat-square" alt="OpenChain ISO/IEC 5230 conformant"></a>
+    <a href="docs/compliance/OPENCHAIN_ISO_18974_SELF_ASSESSMENT.md" title="Open Byte Inc. OpenChain ISO/IEC 18974 conformant program"><img src="https://img.shields.io/badge/OpenChain_ISO%2FIEC_18974-conformant-0B6B53?style=flat-square" alt="OpenChain ISO/IEC 18974 conformant"></a>
+</p>
+
 | [手动开发](docs/getting-started/FIRST_PR_CN.md) | [AI 辅助开发](docs/llm-guides/README_CN.md) |
 | --- | --- |
 | Fork 仓库，用自己的编辑器修改代码或文档，运行相关测试。 | 选择任务交给 Codex、Claude Code 等助手，逐行审阅改动并运行测试。 |
@@ -658,6 +677,8 @@ Web 与移动端仓库分别发布自己的 GHCR 镜像。只有从源码构建�
 
 [公开路线图](ROADMAP.md)列出了当前产品主题、规划阶段以及认领范围明确的贡献任务的流程。
 
+<p align="right"><a href="#top">↑ 返回顶部</a></p>
+
 <a id="license-and-responsible-use"></a>
 
 ## 许可证与商业条款
@@ -666,20 +687,22 @@ Web 与移动端仓库分别发布自己的 GHCR 镜像。只有从源码构建�
 - 本仓库通过 REUSE 自动检查；Open Byte Inc. 已完成
   [OpenChain ISO/IEC 5230 与 ISO/IEC 18974 在线自我认证，并维护符合性证据](docs/compliance/README.md)。
   认证对象是限定范围内的管理流程，不是对 QuantDinger 软件的第三方产品认证。
-- QuantDinger 是 **Open Byte Inc** 旗下产品。名称、Logo、产品标识和商业许可与代码许可证分开管理。
+- QuantDinger 是 **Open Byte Inc** 旗下产品。名称、Logo、产品标识与代码许可证分开管理。
 - Web 前端源码发布在
-  [QuantDinger Frontend](https://github.com/OpenByteInc/QuantDinger-Vue)，采用其独立的源码可用许可证。
+  [QuantDinger Frontend](https://github.com/OpenByteInc/QuantDinger-Vue)，采用 Apache 2.0。
 - 移动 H5 和原生客户端源码发布在
-  [QuantDinger Mobile](https://github.com/OpenByteInc/QuantDinger-Mobile)，采用其独立的源码可用许可证。
+  [QuantDinger Mobile](https://github.com/OpenByteInc/QuantDinger-Mobile)，采用 Apache 2.0。
 - 商标、品牌、署名和水印使用受 [TRADEMARKS.md](TRADEMARKS.md) 约束。Apache 2.0 不授予商标权。
 
-如需商业许可、前端源码访问、品牌授权或部署支持：
+代码可免费商用，[部署登记](https://quantdinger.com/#license)完全自愿。官方云服务和[专业技术服务](https://quantdinger.com/#services)另行计费。
 
 - 网站：[quantdinger.com](https://www.quantdinger.com)
 - Telegram: [t.me/worldinbroker](https://t.me/worldinbroker)
 - 邮箱：[support@quantdinger.com](mailto:support@quantdinger.com)
 
 ## 法律声明与合规
+
+对外提供服务时，请使用自有品牌。可如实注明软件来源。未经书面许可，不得冒用 QuantDinger 名称、商标、Logo 或品牌形象，或暗示由官方运营、授权、合作或背书。自愿提交的部署资料仅作内部记录，登记不授予商标使用权，也不代表监管许可。
 
 QuantDinger 仅用于**合法研究、教育和合规交易**。不得用于欺诈、市场操纵、规避制裁、洗钱或
 其他违法活动。运营者有责任遵守其部署或使用本软件的每个司法辖区所适用的法律、许可要求、
@@ -753,3 +776,16 @@ QuantDinger 建立在强大的开源生态之上。特别感谢以下项目的�
 回测打开盒子，实盘交易让波函数坍缩。请谨慎交易。
 
 <p align="center"><sub>如果 QuantDinger 对您有帮助，一个 GitHub Star 会给项目很大支持。</sub></p>
+
+---
+
+<p align="center">
+  <a href="#top">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/logo-dark.png">
+      <img src="docs/screenshots/logo.png" alt="QuantDinger" width="158">
+    </picture>
+  </a>
+  <br>
+  <a href="#top">↑ 返回顶部</a>
+</p>

@@ -523,7 +523,7 @@ def get_openrouter_balance():
         if not api_key:
             return jsonify({
                 'code': 0, 
-                'msg': 'OpenRouter API Key 未配置',
+                'msg': 'OpenRouter API key is not configured.',
                 'data': None
             })
         
@@ -540,9 +540,9 @@ def get_openrouter_balance():
         if resp.status_code == 200:
             data = resp.json()
             key_data = data.get('data', {})
-            usage = key_data.get('usage', 0)  # 已使用金额
-            limit = key_data.get('limit')  # 限额（可能为null表示无限制）
-            limit_remaining = key_data.get('limit_remaining')  # 剩余额度
+            usage = key_data.get('usage', 0)
+            limit = key_data.get('limit')  # None means no spending limit.
+            limit_remaining = key_data.get('limit_remaining')
             is_free_tier = key_data.get('is_free_tier', False)
             rate_limit = key_data.get('rate_limit', {})
             
@@ -550,9 +550,9 @@ def get_openrouter_balance():
                 'code': 1,
                 'msg': 'success',
                 'data': {
-                    'usage': round(usage, 4),  # 已使用（美元）
-                    'limit': limit,  # 总限额
-                    'limit_remaining': round(limit_remaining, 4) if limit_remaining is not None else None,  # 剩余额度
+                    'usage': round(usage, 4),  # USD
+                    'limit': limit,
+                    'limit_remaining': round(limit_remaining, 4) if limit_remaining is not None else None,
                     'is_free_tier': is_free_tier,
                     'rate_limit': rate_limit,
                     'label': key_data.get('label', '')
@@ -561,27 +561,27 @@ def get_openrouter_balance():
         elif resp.status_code == 401:
             return jsonify({
                 'code': 0,
-                'msg': 'API Key 无效或已过期',
+                'msg': 'The OpenRouter API key is invalid or expired.',
                 'data': None
             })
         else:
             return jsonify({
                 'code': 0,
-                'msg': f'查询失败: HTTP {resp.status_code}',
+                'msg': f'OpenRouter balance request failed (HTTP {resp.status_code}).',
                 'data': None
             })
             
     except requests.exceptions.Timeout:
         return jsonify({
             'code': 0,
-            'msg': '请求超时，请检查网络连接',
+            'msg': 'OpenRouter balance request timed out. Check the connection and retry.',
             'data': None
         })
     except Exception as e:
-        logger.error(f"Get OpenRouter balance failed: {e}")
+        logger.error("OpenRouter balance request failed (%s)", type(e).__name__)
         return jsonify({
             'code': 0,
-            'msg': f'查询失败: {str(e)}',
+            'msg': 'Unable to retrieve the OpenRouter balance.',
             'data': None
         })
 

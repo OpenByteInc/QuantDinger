@@ -201,6 +201,28 @@ def reconcile_virtual_account_capital(
     return normalized
 
 
+def _can_settle_signal(cur, strategy: Mapping[str, Any], run_id: int, action: str, reason: str) -> bool:
+    """Check the run while holding the strategy lock used by stop and restart."""
+    if strategy["status"] == "stopped":
+        return action in {"close_long", "close_short"} and reason == "user_stop_and_close"
+    if strategy["status"] != "running":
+        return False
+    if not run_id:
+        # Only legacy strategies without a run history may have unscoped orders.
+        cur.execute("SELECT 1 FROM strategy_runs WHERE strategy_id = %s LIMIT 1", (strategy["id"],))
+        return not cur.fetchone()
+    cur.execute(
+        """
+        SELECT id FROM strategy_runs
+        WHERE id = %s AND strategy_id = %s AND user_id = %s AND runtime_epoch = %s
+          AND runtime_status = 'running' AND stopped_at IS NULL
+        FOR SHARE
+        """,
+        (run_id, strategy["id"], strategy["user_id"], strategy["desired_runtime_epoch"]),
+    )
+    return bool(cur.fetchone())
+
+
 def execute_virtual_signal_order(order_row: Mapping[str, Any], payload: Mapping[str, Any]) -> dict[str, Any]:
     """Atomically fill a signal order in the isolated virtual ledger."""
     mode = str(order_row.get("execution_mode") or payload.get("execution_mode") or "").strip().lower()
@@ -233,7 +255,7 @@ def execute_virtual_signal_order(order_row: Mapping[str, Any], payload: Mapping[
         cur.execute(
             """
             SELECT id, user_id, execution_mode, initial_capital, exchange_config,
-                   trading_config, market_type, leverage, market_category
+                   trading_config, market_type, leverage, market_category, status, desired_runtime_epoch
             FROM qd_strategies_trading
             WHERE id = %s AND user_id = %s
             FOR UPDATE
@@ -248,19 +270,8 @@ def execute_virtual_signal_order(order_row: Mapping[str, Any], payload: Mapping[
             cur.close()
             raise ValueError("virtualTrading.liveStrategyRejected")
 
-        def _json_mapping(value: Any) -> dict[str, Any]:
-            if isinstance(value, dict):
-                return value
-            if isinstance(value, str) and value.strip():
-                try:
-                    decoded = json.loads(value)
-                    return decoded if isinstance(decoded, dict) else {}
-                except (TypeError, ValueError):
-                    return {}
-            return {}
-
-        exchange_config = _json_mapping(strategy.get("exchange_config"))
-        trading_config = _json_mapping(strategy.get("trading_config"))
+        exchange_config = _mapping(strategy.get("exchange_config"))
+        trading_config = _mapping(strategy.get("trading_config"))
         cost_policy = resolve_virtual_execution_cost_policy(
             payload=payload,
             order_row=order_row,
@@ -289,11 +300,27 @@ def execute_virtual_signal_order(order_row: Mapping[str, Any], payload: Mapping[
             (order_id,),
         )
         existing = cur.fetchone() or {}
-        if existing and not (
-            market_open
-            and forced_fill_price > 0
-            and str(existing.get("status") or "").strip().lower() == "open"
-        ):
+        resting = existing.get("status") == "open"
+        if not existing or resting:
+            cur.execute(
+                """
+                SELECT status FROM pending_orders
+                WHERE id = %s AND strategy_id = %s AND user_id = %s
+                  AND execution_mode = 'signal' AND COALESCE(strategy_run_id, 0) = %s
+                FOR UPDATE
+                """,
+                (order_id, strategy_id, user_id, strategy_run_id),
+            )
+            pending = cur.fetchone()
+            if not pending or pending["status"] not in {"pending", "processing", "sent", "syncing"}:
+                cur.close()
+                return {"status": "cancelled"}
+            if not _can_settle_signal(cur, strategy, strategy_run_id, action, payload.get("reason", "")):
+                _cancel_signal_chain(cur, order_id, existing.get("id"), order_intent_id)
+                db.commit()
+                cur.close()
+                return {"status": "cancelled"}
+        if existing and not (market_open and forced_fill_price > 0 and resting):
             cur.close()
             return {
                 "virtual_order_id": int(existing.get("id") or 0),
@@ -619,9 +646,8 @@ def settle_virtual_pending_order(pending_order_id: int) -> dict[str, Any]:
     return execute_virtual_signal_order(row, payload)
 
 
-def _cancel_virtual_order(pending_order_id: int, virtual_order_id: int, order_intent_id: int) -> None:
-    with get_db_connection() as db:
-        cur = db.cursor()
+def _cancel_signal_chain(cur, pending_order_id: int, virtual_order_id: int | None, order_intent_id: int) -> None:
+    if virtual_order_id:
         cur.execute(
             """
             UPDATE qd_strategy_virtual_orders
@@ -630,49 +656,78 @@ def _cancel_virtual_order(pending_order_id: int, virtual_order_id: int, order_in
             """,
             (int(virtual_order_id),),
         )
+    cur.execute(
+        """
+        UPDATE pending_orders
+        SET status = 'cancelled', updated_at = NOW()
+        WHERE id = %s AND execution_mode = 'signal' AND status IN ('pending', 'processing', 'sent', 'syncing')
+        """,
+        (int(pending_order_id),),
+    )
+    if int(order_intent_id or 0) > 0:
         cur.execute(
             """
-            UPDATE pending_orders
+            UPDATE strategy_order_intents
             SET status = 'cancelled', updated_at = NOW()
-            WHERE id = %s AND status IN ('pending', 'processing', 'sent', 'syncing')
+            WHERE id = %s AND status NOT IN ('filled', 'cancelled', 'rejected', 'failed', 'expired')
             """,
-            (int(pending_order_id),),
+            (int(order_intent_id),),
         )
-        if int(order_intent_id or 0) > 0:
-            cur.execute(
-                """
-                UPDATE strategy_order_intents
-                SET status = 'cancelled', updated_at = NOW()
-                WHERE id = %s AND status NOT IN ('filled', 'cancelled', 'rejected', 'failed', 'expired')
-                """,
-                (int(order_intent_id),),
-            )
+
+
+def _cancel_virtual_order(pending_order_id: int, virtual_order_id: int, order_intent_id: int) -> None:
+    with get_db_connection() as db:
+        cur = db.cursor()
+        _cancel_signal_chain(cur, pending_order_id, virtual_order_id, order_intent_id)
         db.commit()
         cur.close()
 
 
 def cancel_virtual_limit_orders(strategy_id: int, strategy_run_id: int = 0) -> int:
-    """Cancel open virtual limits when a signal strategy is stopped or replaced."""
+    """Drain queued signals and resting virtual orders after a business stop."""
     with get_db_connection() as db:
         cur = db.cursor()
         cur.execute(
             """
-            SELECT id, pending_order_id, order_intent_id
-            FROM qd_strategy_virtual_orders
-            WHERE strategy_id = %s AND status = 'open'
-              AND (%s = 0 OR strategy_run_id = %s)
+            SELECT id FROM qd_strategies_trading
+            WHERE id = %s AND execution_mode = 'signal' FOR UPDATE
             """,
-            (int(strategy_id), int(strategy_run_id), int(strategy_run_id)),
+            (int(strategy_id),),
         )
-        rows = [dict(row) for row in (cur.fetchall() or [])]
+        if not cur.fetchone():
+            cur.close()
+            return 0
+        scope = (int(strategy_id), int(strategy_run_id), int(strategy_run_id))
+        cur.execute(
+            """
+            WITH resting AS (
+                UPDATE qd_strategy_virtual_orders
+                SET status = 'cancelled', filled_at = NULL
+                WHERE strategy_id = %s AND status = 'open'
+                  AND (%s = 0 OR strategy_run_id = %s)
+                RETURNING pending_order_id, order_intent_id
+            ), cancelled AS (
+                UPDATE pending_orders
+                SET status = 'cancelled', updated_at = NOW()
+                WHERE strategy_id = %s AND execution_mode = 'signal'
+                  AND (%s = 0 OR strategy_run_id = %s)
+                  AND (status IN ('pending', 'processing')
+                       OR (status IN ('sent', 'syncing') AND id IN (SELECT pending_order_id FROM resting)))
+                RETURNING order_intent_id
+            ), intents AS (
+                UPDATE strategy_order_intents SET status = 'cancelled', updated_at = NOW()
+                WHERE strategy_id = %s
+                  AND id IN (SELECT order_intent_id FROM resting UNION SELECT order_intent_id FROM cancelled)
+                  AND status NOT IN ('filled', 'cancelled', 'rejected', 'failed', 'expired')
+            )
+            SELECT count(*) AS n FROM resting
+            """,
+            (*scope, *scope, int(strategy_id)),
+        )
+        count = int(cur.fetchone()["n"])
+        db.commit()
         cur.close()
-    for row in rows:
-        _cancel_virtual_order(
-            int(row.get("pending_order_id") or 0),
-            int(row.get("id") or 0),
-            int(row.get("order_intent_id") or 0),
-        )
-    return len(rows)
+    return count
 
 
 def match_virtual_limit_orders(
@@ -769,7 +824,8 @@ def match_virtual_limit_orders(
             },
             payload,
         )
-        matched.append(result)
+        if result.get("status") == "filled" and not result.get("idempotent"):
+            matched.append(result)
     return matched
 
 

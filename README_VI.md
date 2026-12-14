@@ -1,17 +1,7 @@
-<!-- README source: sha256:fcce0b9bdb8713a6c91b7bac6684723b5fd3cc194f51e33a3e9c3ac61867efd5 -->
+<!-- README source: sha256:aca67297a56a7b368c279972ddb68596e06bf2aa9429047e8ec25fe177be7253 -->
 
 <div align="center">
-  <a href="https://github.com/OpenByteInc/QuantDinger">
-    <picture>
-      <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/logo-dark.png">
-      <img src="docs/screenshots/logo.png" alt="QuantDinger" width="420">
-    </picture>
-  </a>
-  <p><strong>QuantDinger — Nền tảng nghiên cứu định lượng AI mã nguồn mở</strong></p>
-  <p>Biến ý tưởng thị trường thành chiến lược có thể kiểm chứng và vận hành.</p>
-  <p><em>Nghiên cứu AI → Chiến lược Python → Kiểm thử → Giao dịch mô phỏng → Giao dịch thực</em></p>
-  <p><sub>Open Byte Inc.</sub></p>
-
+  <a id="top"></a>
   <p>
   <a href="README.md">English</a> ·
   <a href="README_CN.md">简体中文</a> ·
@@ -25,32 +15,19 @@
   <a href="README_TH.md">ไทย</a> ·
   <strong><a href="README_VI.md">Tiếng Việt</a></strong>
   </p>
-
-  <p><strong><a href="https://ai.quantdinger.com">Trải nghiệm trực tuyến</a> · <a href="https://youtu.be/y9EiCZSaIt0">Xem demo</a> · <a href="#quick-start">Cài đặt nhanh</a></strong></p>
+  <a href="https://github.com/OpenByteInc/QuantDinger">
+    <img src="docs/screenshots/platform.svg" alt="QuantDinger — Nền tảng nghiên cứu định lượng AI mã nguồn mở" width="100%">
+  </a>
+  <p><strong>Nền tảng nghiên cứu định lượng AI mã nguồn mở</strong> · Open Byte Inc.</p>
+  <p>Nghiên cứu AI → Chiến lược Python → Kiểm thử → Giao dịch mô phỏng → Giao dịch thực</p>
+  <p><strong><a href="https://ai.quantdinger.com">Trải nghiệm trực tuyến</a> &nbsp;·&nbsp; <a href="https://youtu.be/y9EiCZSaIt0">Xem demo</a> &nbsp;·&nbsp; <a href="#quick-start">Cài đặt nhanh</a></strong></p>
   <p>
-    <strong>Xem mã nguồn trên GitHub</strong><br>
-    <a href="https://github.com/OpenByteInc/QuantDinger-Vue"><img src="https://img.shields.io/badge/Desktop%20Frontend-2563eb?style=for-the-badge&amp;logo=github&amp;logoColor=white" alt="Mã nguồn giao diện máy tính"></a>
-    <a href="https://github.com/OpenByteInc/QuantDinger-Mobile"><img src="https://img.shields.io/badge/Mobile%20Frontend-087f5b?style=for-the-badge&amp;logo=github&amp;logoColor=white" alt="Mã nguồn giao diện di động"></a>
-    <a href="https://github.com/OpenByteInc/QuantDinger_Codex_Plugin"><img src="https://img.shields.io/badge/Codex%20Plugin-6941c6?style=for-the-badge&amp;logo=github&amp;logoColor=white" alt="Mã nguồn plugin Codex"></a>
-  </p>
-  <p>
-    <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache%202.0-blue.svg?style=flat-square" alt="Apache 2.0"></a>
     <a href="https://github.com/OpenByteInc/QuantDinger/releases/latest"><img src="docs/badges/latest-release.svg" alt="Latest release"></a>
-  </p>
-  <p>
-    <a href="https://codecov.io/gh/OpenByteInc/QuantDinger"><img src="https://codecov.io/gh/OpenByteInc/QuantDinger/branch/main/graph/badge.svg" alt="Codecov"></a>
-    <a href="https://scorecard.dev/viewer/?uri=github.com/OpenByteInc/QuantDinger"><img src="https://api.scorecard.dev/projects/github.com/OpenByteInc/QuantDinger/badge" alt="OpenSSF Scorecard"></a>
-    <a href="https://www.bestpractices.dev/projects/15860"><img src="https://www.bestpractices.dev/projects/15860/baseline" alt="OpenSSF Baseline"></a>
-    <a href="https://www.bestpractices.dev/projects/15860"><img src="https://www.bestpractices.dev/projects/15860/badge" alt="OpenSSF Best Practices"></a>
+    <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache%202.0-blue.svg?style=flat-square" alt="Apache 2.0"></a>
     <a href="https://sonarcloud.io/summary/new_code?id=OpenByteInc_QuantDinger"><img src="https://sonarcloud.io/api/project_badges/measure?project=OpenByteInc_QuantDinger&metric=alert_status" alt="SonarQube Cloud Quality Gate"></a>
-    <a href="https://api.reuse.software/info/github.com/OpenByteInc/QuantDinger"><img src="https://api.reuse.software/badge/github.com/OpenByteInc/QuantDinger" alt="REUSE status"></a>
-    <a href="docs/compliance/OPENCHAIN_ISO_5230_SELF_ASSESSMENT.md" title="Open Byte Inc. OpenChain ISO/IEC 5230 conformant program"><img src="https://img.shields.io/badge/OpenChain_ISO%2FIEC_5230-conformant-0B6B53?style=flat-square" alt="OpenChain ISO/IEC 5230 conformant"></a>
-    <a href="docs/compliance/OPENCHAIN_ISO_18974_SELF_ASSESSMENT.md" title="Open Byte Inc. OpenChain ISO/IEC 18974 conformant program"><img src="https://img.shields.io/badge/OpenChain_ISO%2FIEC_18974-conformant-0B6B53?style=flat-square" alt="OpenChain ISO/IEC 18974 conformant"></a>
-    <img src="docs/badges/python-3.12.svg" alt="Python 3.12">
-    <img src="https://img.shields.io/badge/PostgreSQL-18-4169E1?style=flat-square&logo=postgresql&logoColor=white" alt="PostgreSQL 18">
-    <img src="https://img.shields.io/badge/Redis-8-DC382D?style=flat-square&logo=redis&logoColor=white" alt="Redis 8">
-    <img src="docs/badges/docker-compose.svg" alt="Docker Compose">
+    <a href="https://codecov.io/gh/OpenByteInc/QuantDinger"><img src="https://codecov.io/gh/OpenByteInc/QuantDinger/branch/main/graph/badge.svg" alt="Codecov"></a>
   </p>
+  <p><a href="https://github.com/OpenByteInc/QuantDinger-Vue">Mã nguồn giao diện máy tính</a> &nbsp;·&nbsp; <a href="https://github.com/OpenByteInc/QuantDinger-Mobile">Mã nguồn giao diện di động</a> &nbsp;·&nbsp; <a href="https://github.com/OpenByteInc/QuantDinger_Codex_Plugin">Mã nguồn plugin Codex</a></p>
 </div>
 
 <a id="sponsors"></a>
@@ -65,7 +42,7 @@
       <a href="https://www.atlascloud.ai/?utm_source=github&utm_medium=link&utm_campaign=quantdinger">
         <picture>
           <source media="(prefers-color-scheme: dark)" srcset="https://www.atlascloud.ai/logo-white.svg">
-          <img src="https://www.atlascloud.ai/logo.svg" alt="Atlas Cloud" width="176" align="middle">
+          <img src="https://www.atlascloud.ai/logo.svg" alt="Atlas Cloud" width="132" align="middle">
         </picture>
       </a>
       <br><br>
@@ -77,7 +54,7 @@
       <a href="https://aws.amazon.com/marketplace/pp/prodview-ywy4zb5wnsari">
         <picture>
           <source media="(prefers-color-scheme: dark)" srcset="https://a0.awsstatic.com/libra-css/images/logos/aws_smile-header-desktop-en-white_59x35.png">
-          <img src="https://upload.wikimedia.org/wikipedia/commons/9/93/Amazon_Web_Services_Logo.svg" alt="Amazon Web Services" width="72" align="middle">
+          <img src="https://upload.wikimedia.org/wikipedia/commons/9/93/Amazon_Web_Services_Logo.svg" alt="Amazon Web Services" width="52" align="middle">
         </picture>
       </a>
       <br><br>
@@ -89,7 +66,7 @@
       <a href="https://openai.com/">
         <picture>
           <source media="(prefers-color-scheme: dark)" srcset="docs/badges/openai-wordmark-white.svg">
-          <img src="docs/badges/openai-wordmark-black.svg" alt="OpenAI" width="220" align="middle">
+          <img src="docs/badges/openai-wordmark-black.svg" alt="OpenAI" width="145" align="middle">
         </picture>
       </a>
       <br><br>
@@ -104,7 +81,7 @@
   <a href="https://www.nvidia.com/en-us/startups/" title="Open Byte Inc. has joined NVIDIA Inception">
     <picture>
       <source media="(prefers-color-scheme: dark)" srcset="docs/badges/nvidia-inception-member-dark.png">
-      <img src="docs/badges/nvidia-inception-member.png" alt="NVIDIA Inception Program" width="64" align="middle">
+      <img src="docs/badges/nvidia-inception-member.png" alt="NVIDIA Inception Program" width="44" align="middle">
     </picture>
   </a>
   &nbsp;&nbsp;
@@ -113,7 +90,11 @@
 
 </div>
 
+<div align="center">
+
 [Bắt đầu nhanh](#quick-start) · [Tổng quan](#overview) · [Giới thiệu sản phẩm](#watch-quantdinger-in-action) · [AI Agent và MCP](#ai-agents-and-mcp) · [Tài liệu](#documentation) · [Cộng đồng và hỗ trợ](#community-and-support) · [Kiến trúc](#architecture)
+
+</div>
 
 <a id="quick-start"></a>
 
@@ -193,6 +174,8 @@ Hướng dẫn cho [Windows](docs/deployment/WINDOWS_INSTALLATION.md), [Linux v�
 
 CloudFormation tạo hệ thống một nút. Xem [hướng dẫn AWS](docs/deployment/AWS_MARKETPLACE_DEPLOYMENT.md) về đăng nhập, chi phí, sao lưu và quay lui.
 
+<p align="right"><a href="#top">↑ Về đầu trang</a></p>
+
 <a id="watch-quantdinger-in-action"></a>
 
 ## Giới thiệu sản phẩm
@@ -227,12 +210,19 @@ Chọn [chỉ báo Python](library/indicators/) hoặc [chiến lược API V2](
 
 ## Kiến trúc
 
+<p>
+    <img src="docs/badges/python-3.12.svg" alt="Python 3.12">
+    <img src="https://img.shields.io/badge/PostgreSQL-18-4169E1?style=flat-square&logo=postgresql&logoColor=white" alt="PostgreSQL 18">
+    <img src="https://img.shields.io/badge/Redis-8-DC382D?style=flat-square&logo=redis&logoColor=white" alt="Redis 8">
+    <img src="docs/badges/docker-compose.svg" alt="Docker Compose">
+</p>
+
 PostgreSQL giữ trạng thái bền vững, Kafka vận chuyển sự kiện có phiên bản. Hai Redis tách bộ nhớ đệm và hàng đợi. Worker tin cậy xác thực dữ liệu từ sandbox. Worker giao dịch quản lý phiên kết nối và gửi lệnh chiến lược.
 
 ```mermaid
 flowchart TB
     Web["Desktop web / Mobile H5"] --> Nginx["Nginx"] --> API["Flask API"]
-    Clients["API clients / MCP"] --> API
+    Clients["API clients / MCP / CLI"] --> API
     API -->|Commands and queries| PG[("PostgreSQL · durable state")]
     API --> Cache[("Redis · cache")]
     API -->|Finite jobs| Jobs[("Redis · jobs")] --> Celery["Celery workers"]
@@ -327,11 +317,26 @@ Chiến lược live có thể dùng JEV hoặc LLM để đánh giá lệnh m�
 
 <a id="ai-agents-and-mcp"></a>
 
-## AI agent và MCP
+## AI agent, MCP và CLI
 
-Cursor, Claude Code và Codex gọi công cụ đã duyệt qua `/api/agent/v1`. Giao dịch thật cần token có quyền giao dịch, `paper_only=false`, máy chủ bật `AGENT_LIVE_TRADING_ENABLED=true`, hạn mức và danh sách cho phép. Xem [thiết lập MCP](docs/agent/MCP_SETUP.md), [bắt đầu với agent](docs/agent/AGENT_QUICKSTART.md), [Agent OpenAPI](docs/agent/agent-openapi.json) và [gói MCP](mcp_server/README.md).
+### QuantDinger CLI
+
+Dùng [QuantDinger CLI](cli/README.md) để xem giá, chạy kiểm thử quá khứ và quản lý chiến lược. Cài đặt từ [PyPI](https://pypi.org/project/quantdinger-cli/) trong môi trường ảo Python 3.10 trở lên.
+
+```sh
+python -m pip install -U quantdinger-cli
+qd --help
+```
+
+Trong Agent của tôi / MCP / CLI, tạo mã truy cập chỉ đọc, sao chép lệnh Bash hoặc PowerShell rồi xác minh bằng `qd whoami`.
+
+### MCP
+
+Cursor, Claude Code và Codex gọi công cụ đã duyệt qua `/api/agent/v1`. Giao dịch thật cần token có quyền giao dịch, `paper_only=false`, máy chủ bật `AGENT_LIVE_TRADING_ENABLED=true` và `LIVE_TRADING_ENABLED=true` (cả hai mặc định đều bật), hạn mức và danh sách cho phép. Xem [thiết lập MCP](docs/agent/MCP_SETUP.md), [bắt đầu với agent](docs/agent/AGENT_QUICKSTART.md), [Agent OpenAPI](docs/agent/agent-openapi.json) và [gói MCP](mcp_server/README.md).
 
 Kho mã [plugin QuantDinger cho Codex](https://github.com/OpenByteInc/QuantDinger_Codex_Plugin) có hướng dẫn cài đặt trên Windows và macOS.
+
+<p align="right"><a href="#top">↑ Về đầu trang</a></p>
 
 <a id="development"></a>
 
@@ -359,6 +364,9 @@ docker compose -f docker-compose.yml -f docker-compose.production.yml -f docker-
 ## Cấu trúc kho mã
 
 Kho này chứa backend, worker, thư viện, tài liệu và MCP. Compose dùng image phát hành của [QuantDinger-Vue](https://github.com/OpenByteInc/QuantDinger-Vue) và [QuantDinger-Mobile](https://github.com/OpenByteInc/QuantDinger-Mobile).
+
+<details>
+<summary><strong>Xem cây thư mục</strong></summary>
 
 ```text
 QuantDinger/
@@ -433,6 +441,8 @@ QuantDinger/
 `-- VERSION                            Canonical source version
 ```
 
+</details>
+
 ### Luồng thực thi chính
 
 Route HTTP xác thực và chuyển việc cho dịch vụ. Lệnh bền vững đi qua PostgreSQL đến worker giao dịch. Worker kiểm tra kết quả sandbox. Redis và Celery xử lý tác vụ hữu hạn. MCP dùng cùng lớp dịch vụ qua Agent Gateway.
@@ -486,6 +496,15 @@ Hướng dẫn phát triển, vận hành và tích hợp.
 
 ## Đóng góp
 
+<p>
+    <a href="https://scorecard.dev/viewer/?uri=github.com/OpenByteInc/QuantDinger"><img src="https://api.scorecard.dev/projects/github.com/OpenByteInc/QuantDinger/badge" alt="OpenSSF Scorecard"></a>
+    <a href="https://www.bestpractices.dev/projects/15860"><img src="https://www.bestpractices.dev/projects/15860/baseline" alt="OpenSSF Baseline"></a>
+    <a href="https://www.bestpractices.dev/projects/15860"><img src="https://www.bestpractices.dev/projects/15860/badge" alt="OpenSSF Best Practices"></a>
+    <a href="https://api.reuse.software/info/github.com/OpenByteInc/QuantDinger"><img src="https://api.reuse.software/badge/github.com/OpenByteInc/QuantDinger" alt="REUSE status"></a>
+    <a href="docs/compliance/OPENCHAIN_ISO_5230_SELF_ASSESSMENT.md" title="Open Byte Inc. OpenChain ISO/IEC 5230 conformant program"><img src="https://img.shields.io/badge/OpenChain_ISO%2FIEC_5230-conformant-0B6B53?style=flat-square" alt="OpenChain ISO/IEC 5230 conformant"></a>
+    <a href="docs/compliance/OPENCHAIN_ISO_18974_SELF_ASSESSMENT.md" title="Open Byte Inc. OpenChain ISO/IEC 18974 conformant program"><img src="https://img.shields.io/badge/OpenChain_ISO%2FIEC_18974-conformant-0B6B53?style=flat-square" alt="OpenChain ISO/IEC 18974 conformant"></a>
+</p>
+
 | [Tự phát triển](docs/getting-started/FIRST_PR.md) | [Phát triển với AI](docs/llm-guides/README.md) |
 | --- | --- |
 | Tạo bản fork, chỉnh sửa tệp bằng trình soạn thảo quen thuộc và chạy các bài kiểm thử liên quan. | Giao việc cho Codex, Claude Code hoặc trợ lý khác. Xem lại các thay đổi và chạy kiểm thử. |
@@ -494,11 +513,13 @@ Cả hai cách đều áp dụng cùng yêu cầu về kiểm thử, ký xác nh
 
 Đọc [CONTRIBUTING.md](CONTRIBUTING.md) và [DEVELOPMENT.md](DEVELOPMENT.md). Thêm biểu đồ hoặc backtest khi đóng góp [chỉ báo](library/indicators/) hoặc [chiến lược](library/strategies/). [Lộ trình](ROADMAP.md) liệt kê việc đang mở.
 
+<p align="right"><a href="#top">↑ Về đầu trang</a></p>
+
 <a id="license-and-responsible-use"></a>
 
 ## Giấy phép và điều khoản thương mại
 
-Backend sử dụng [Apache 2.0](LICENSE). Hồ sơ [OpenChain](docs/compliance/README.md) mô tả phạm vi tuân thủ của chương trình quản lý. Ứng dụng [web](https://github.com/OpenByteInc/QuantDinger-Vue) và [di động](https://github.com/OpenByteInc/QuantDinger-Mobile) dùng giấy phép công bố mã nguồn riêng. Nhãn hiệu theo [TRADEMARKS.md](TRADEMARKS.md). Liên lạc thương mại qua [website](https://www.quantdinger.com), [Telegram](https://t.me/worldinbroker) hoặc [email](mailto:support@quantdinger.com).
+Backend sử dụng [Apache 2.0](LICENSE). Hồ sơ [OpenChain](docs/compliance/README.md) mô tả phạm vi tuân thủ của chương trình quản lý. Ứng dụng [web](https://github.com/OpenByteInc/QuantDinger-Vue) và [di động](https://github.com/OpenByteInc/QuantDinger-Mobile) cũng dùng Apache 2.0, miễn phí cho mục đích thương mại và không bắt buộc [đăng ký triển khai](https://quantdinger.com/#license). Dịch vụ đám mây chính thức và [dịch vụ chuyên môn](https://quantdinger.com/#services) được tính phí riêng. Nhãn hiệu theo [TRADEMARKS.md](TRADEMARKS.md). Liên lạc thương mại qua [website](https://www.quantdinger.com), [Telegram](https://t.me/worldinbroker) hoặc [email](mailto:support@quantdinger.com).
 
 ## Lưu ý pháp lý
 
@@ -554,3 +575,16 @@ Dùng cho nghiên cứu, học tập và giao dịch hợp pháp. Tuân thủ lu
 ## Nguồn gốc tên gọi
 
 QuantDinger là lời tri ân [Erwin Schrödinger](https://en.wikipedia.org/wiki/Erwin_Schr%C3%B6dinger). Backtest mở chiếc hộp. Khi lệnh khớp, tác động thực tế của chiến lược mới hiện rõ.
+
+---
+
+<p align="center">
+  <a href="#top">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/logo-dark.png">
+      <img src="docs/screenshots/logo.png" alt="QuantDinger" width="158">
+    </picture>
+  </a>
+  <br>
+  <a href="#top">↑ Về đầu trang</a>
+</p>

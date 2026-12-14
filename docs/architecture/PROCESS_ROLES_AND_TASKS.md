@@ -19,6 +19,11 @@ The production deployment uses one backend image with independent process roles.
 ## Ownership rules
 
 - HTTP processes never start trading or scheduler threads.
+- With `QD_PROCESS_ROLE=api`, the strategy client always enqueues durable
+  commands, even if a shared environment file sets the obsolete
+  `STRATEGY_COMMANDS_ENABLED=false`. Run a trading worker against the same
+  database. Without a worker, commands stay queued. A standalone `legacy`
+  instance must use a separate database from any worker deployment.
 - Strategy start, stop, restart, and reconcile requests use `qd_strategy_commands`.
 - Trading workers claim commands with PostgreSQL `SKIP LOCKED` semantics.
 - A strategy runtime requires a renewable row in `qd_strategy_runtime_leases`.

@@ -33,14 +33,7 @@ logger = get_logger(__name__)
 
 
 class FastAnalysisService(FastAnalysisScoringMixin):
-    """
-    快速分析服务 3.0
-    
-    架构：
-    1. 数据采集层 - MarketDataCollector (统一数据源)
-    2. 分析层 - 单次LLM调用 (强约束prompt)
-    3. 记忆层 - 分析历史存储和检索
-    """
+    """Combine shared market data, a constrained model request and analysis history."""
     
     def __init__(self):
         self.llm_service = LLMService()
@@ -65,22 +58,14 @@ class FastAnalysisService(FastAnalysisScoringMixin):
         timeout: int = 45,
         recovery_target: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
-        """
-        使用统一的数据采集器收集市场数据
-        
-        数据层次：
-        1. 核心数据: 价格、K线、技术指标
-        2. 基本面: 公司信息、财务数据
-        3. 宏观数据: DXY、VIX、TNX、黄金等
-        4. 情绪数据: 新闻、市场情绪
-        """
+        """Collect prices, bars, indicators, fundamentals, macro data and sentiment."""
         collected = self.data_collector.collect_all(
             market=market,
             symbol=symbol,
             timeframe=timeframe,
             include_macro=include_macro,
             include_news=include_news,
-            timeout=timeout,  # 增加超时时间，确保数据收集完成
+            timeout=timeout,
         )
         if recovery_target is not None:
             self._backfill_primary_enrichment(recovery_target, collected)
@@ -384,7 +369,7 @@ class FastAnalysisService(FastAnalysisScoringMixin):
         return format_financial_statements(statements)
     
     def _format_earnings_data(self, earnings: Dict[str, Any]) -> str:
-        """格式化盈利数据用于提示词"""
+        """Format earnings data for the model prompt."""
         if not earnings:
             return "盈利数据暂不可用"
         
@@ -428,7 +413,7 @@ class FastAnalysisService(FastAnalysisScoringMixin):
         return "\n".join(lines) if lines else "盈利数据暂不可用"
     
     def _format_macro_summary(self, macro: Dict[str, Any], market: str) -> str:
-        """格式化宏观数据摘要"""
+        """Format a summary of macroeconomic indicators."""
         if not macro:
             return "宏观数据暂不可用"
         
@@ -1279,10 +1264,9 @@ class FastAnalysisService(FastAnalysisScoringMixin):
         return "\n".join(guidance_parts) if guidance_parts else "Technical data is insufficient; prefer HOLD."
     
     def _has_major_news(self, news_data: List[Dict]) -> bool:
-        """
-        检查是否有重大新闻事件。
-        重大新闻包括：监管变化、重大合作、丑闻、重大政策、地缘政治事件等。
-        地缘类使用词边界与分级，避免 toward/extension/us 等子串误判。
+        """Detect material regulatory, corporate and geopolitical events.
+
+        Use word boundaries for ambiguous geopolitical terms to avoid substring matches.
         """
         if not news_data:
             return False
@@ -1324,29 +1308,26 @@ class FastAnalysisService(FastAnalysisScoringMixin):
         return False
     
     def _has_macro_event(self, macro_data: Dict, market: str) -> bool:
-        """
-        检查是否有重大宏观事件。
-        重大宏观事件包括：VIX异常高、DXY大幅波动、利率政策变化等。
-        """
+        """Check for exceptional volatility, dollar moves and interest rate changes."""
         if not macro_data:
             return False
         
         if "VIX" in macro_data:
             vix = macro_data["VIX"]
             vix_value = vix.get("price", 0)
-            if vix_value > 30:  # VIX > 30 表示极度恐慌
+            if vix_value > 30:  # A high VIX signals extreme fear.
                 return True
         
         if "DXY" in macro_data:
             dxy = macro_data["DXY"]
             change_pct = abs(dxy.get("changePercent", 0))
-            if change_pct > 1.0:  # 美元指数波动超过1%
+            if change_pct > 1.0:
                 return True
         
         if "TNX" in macro_data and market in ["USStock", "Crypto"]:
             tnx = macro_data["TNX"]
             change_pct = abs(tnx.get("changePercent", 0))
-            if change_pct > 2.0:  # 利率变化超过2%
+            if change_pct > 2.0:
                 return True
         
         return False
@@ -1407,15 +1388,9 @@ class FastAnalysisService(FastAnalysisScoringMixin):
     
     def _validate_decision_against_indicators(self, analysis: Dict, indicators: Dict, confidence: int, 
                                                has_major_news: bool = False, has_macro_event: bool = False) -> Dict:
-        """
-        根据技术指标验证决策的合理性，但允许宏观/新闻因素覆盖技术指标。
-        
-        Args:
-            analysis: AI分析结果
-            indicators: 技术指标数据
-            confidence: 置信度
-            has_major_news: 是否有重大新闻事件
-            has_macro_event: 是否有重大宏观事件
+        """Check the decision against indicators and confidence.
+
+        Major news or macro events may outweigh the technical signal.
         """
         decision = analysis.get("decision", "HOLD")
         rsi_data = indicators.get("rsi", {})
@@ -1472,7 +1447,7 @@ class FastAnalysisService(FastAnalysisScoringMixin):
             if not direction_supported_by_consensus(analysis, decision):
                 logger.warning(f"Decision {decision} with low confidence {confidence}, forcing to HOLD")
                 analysis["decision"] = "HOLD"
-                analysis["confidence"] = max(confidence, 45)  # 降低置信度
+                analysis["confidence"] = max(confidence, 45)
                 analysis["decision_guard"] = "low_confidence_without_consensus"
                 return analysis
             logger.info(
@@ -1561,25 +1536,7 @@ class FastAnalysisService(FastAnalysisScoringMixin):
         return "ranging"
 
     def _score_to_decision(self, score: float, *, market: str = "Crypto") -> str:
-        """
-        根据客观评分转换为决策
-        
-        优化后的阈值（大幅缩小HOLD区间，使决策更明确）：
-        - score >= +20: BUY（利多）
-        - score <= -20: SELL（利空）
-        - -20 < score < +20: HOLD（中性）
-        
-        分级决策（用于更细粒度的判断）：
-        - score >= +70: 强烈BUY
-        - +40 <= score < +70: 明显BUY
-        - +20 <= score < +40: BUY
-        - +10 < score < +20: 弱利多（倾向于BUY，但可HOLD）
-        - -10 <= score <= +10: 中性HOLD（真正的中性区间）
-        - -20 < score < -10: 弱利空（倾向于SELL，但可HOLD）
-        - -40 < score <= -20: SELL
-        - -70 < score <= -40: 明显SELL
-        - score <= -70: 强烈SELL
-        """
+        """Map the score to BUY, SELL or HOLD using the thresholds for this market."""
         cfg = self._get_ai_calibration(market=market)
         buy_thr = float(cfg.get("buy_threshold") or 20.0)
         sell_thr = float(cfg.get("sell_threshold") or -20.0)

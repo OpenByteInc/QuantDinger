@@ -18,6 +18,7 @@ from app.services.factors import (
     get_factor_metadata,
 )
 from app.services.custom_factors import CustomFactorError, compute_custom_factor
+from app.services.factors.talib_adapter import talib_warmup_bars
 
 
 class FactorResearchEngine:
@@ -57,7 +58,9 @@ class FactorResearchEngine:
             return cls._suffix_number(cleaned, 20) + 1
         if cleaned in {"reversal", "reversal_5"}:
             return 6
-        if not cleaned.startswith(("qlib:", "talib:")):
+        if cleaned.startswith("talib:"):
+            return talib_warmup_bars(cleaned, params)
+        if not cleaned.startswith("qlib:"):
             try:
                 return factor_warmup_bars(cleaned, params)
             except FactorError:
@@ -66,18 +69,7 @@ class FactorResearchEngine:
             metadata = get_factor_metadata(factor_id)
         except ValueError:
             return 0
-        base = int(metadata.get("default_warmup_bars") or 0)
-        defaults = metadata.get("default_params") or {}
-        requested = dict(params or {})
-        default_periods = [
-            int(value) for key, value in defaults.items()
-            if key != "output" and isinstance(value, int) and not isinstance(value, bool)
-        ]
-        requested_periods = [
-            int(value) for key, value in requested.items()
-            if key != "output" and isinstance(value, int) and not isinstance(value, bool)
-        ]
-        return base + max(0, max(requested_periods or [0]) - max(default_periods or [0]))
+        return int(metadata.get("default_warmup_bars") or 0)
 
     def run(
         self,

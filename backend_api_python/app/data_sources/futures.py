@@ -1,9 +1,4 @@
-"""
-期货数据源
-支持：
-1. 加密货币期货（Binance Futures native REST）
-2. 传统期货（三级降级: Twelve Data → yfinance → Tiingo(贵金属)）
-"""
+"""Fetch crypto futures from Binance and conventional futures from market data providers."""
 from typing import Dict, List, Any, Optional
 from datetime import datetime, timedelta, timezone
 import os
@@ -64,7 +59,7 @@ _TIINGO_TIMEFRAME_MAP = {
 
 
 class FuturesDataSource(BaseDataSource):
-    """期货数据源"""
+    """Fetch futures contract data."""
     
     name = "Futures"
     
@@ -82,12 +77,12 @@ class FuturesDataSource(BaseDataSource):
     CRYPTO_TIMEFRAME_MAP = CryptoPublicConfig.TIMEFRAME_MAP
     
     YF_SYMBOLS = {
-        'GC': 'GC=F',   # 黄金期货
-        'SI': 'SI=F',   # 白银期货
-        'CL': 'CL=F',   # 原油期货
-        'NG': 'NG=F',   # 天然气期货
-        'ZC': 'ZC=F',   # 玉米期货
-        'ZW': 'ZW=F',   # 小麦期货
+        'GC': 'GC=F',   # Gold
+        'SI': 'SI=F',   # Silver
+        'CL': 'CL=F',   # Crude oil
+        'NG': 'NG=F',   # Natural gas
+        'ZC': 'ZC=F',   # Corn
+        'ZW': 'ZW=F',   # Wheat
     }
     
     def __init__(self):
@@ -218,7 +213,7 @@ class FuturesDataSource(BaseDataSource):
             return None
 
     def _get_timeframe_seconds(self, timeframe: str) -> int:
-        """获取时间周期对应的秒数"""
+        """Return the duration of a bar in seconds."""
         return TIMEFRAME_SECONDS.get(timeframe, 86400)
     
     def get_kline(
@@ -229,15 +224,9 @@ class FuturesDataSource(BaseDataSource):
         before_time: Optional[int] = None,
         after_time: Optional[int] = None,
     ) -> List[Dict[str, Any]]:
-        """
-        获取期货K线数据
-        
-        Args:
-            symbol: 期货合约代码
-            timeframe: 时间周期
-            limit: 数据条数
-            before_time: 结束时间戳
-            after_time: 预留与基类一致（当前期货链路未使用）
+        """Return up to limit bars for the requested interval preceding before_time.
+
+        The after_time argument is reserved for compatibility with the base adapter.
         """
         _ = after_time
         feed = dated_future_feed(symbol, required=is_dated_future(symbol), allow_default=True)

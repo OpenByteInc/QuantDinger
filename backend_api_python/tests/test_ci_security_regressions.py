@@ -134,9 +134,26 @@ def test_strategy_start_keeps_internal_failure_details_private(app, monkeypatch,
 
 def test_snapshot_error_does_not_echo_exchange_exception():
     from app.services.live_trading.account_snapshot import _user_facing_exchange_error
-    result = _user_facing_exchange_error(RuntimeError('secret-key in provider URL'), context='positions')
-    assert 'positions' in result
+    result = _user_facing_exchange_error(RuntimeError('secret-key in provider URL 1745140142912'), context='positions')
+    assert result == 'positions: Unable to retrieve data.'
     assert 'secret-key' not in result
+
+
+@pytest.mark.parametrize('raw,expected', [
+    ('HTTP 451', 'HTTP 451'),
+    ('HTTP 401', 'authentication failed'),
+    ('HTTP 429', 'Rate limit'),
+])
+def test_snapshot_warnings_group_account_failures_without_raw_details(raw, expected, caplog):
+    from app.services.live_trading.account_snapshot import _append_snapshot_error, _error_fingerprint
+
+    errors = []
+    for market in ('spot', 'swap'):
+        exc = RuntimeError(f'{raw} private-provider-detail')
+        _append_snapshot_error(errors, exc, context=f'GATE {market} positions')
+    assert all('GATE' in msg and expected in msg and 'Binance' not in msg for msg in errors)
+    assert len({_error_fingerprint(msg) for msg in errors}) == 1
+    assert 'private-provider-detail' not in ' '.join(errors) + caplog.text
 
 
 @pytest.mark.parametrize('failure', ['serialize', 'start', 'decode'])

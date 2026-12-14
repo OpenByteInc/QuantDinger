@@ -96,16 +96,13 @@ def _format_alpaca_error(err: Exception, *, context: str = "") -> str:
     if "invalid syntax" in low or status == 400:
         return (
             prefix
-            + "Alpaca 返回 400 invalid syntax。若使用行情 WebSocket，请确认："
-            "① 连接后 10 秒内发送 {\"action\":\"auth\",\"key\":\"...\",\"secret\":\"...\"}；"
-            "② 订阅格式为 {\"action\":\"subscribe\",\"trades\":[\"AAPL\"]}（美股）或 "
-            "{\"action\":\"subscribe\",\"trades\":[\"BTC/USD\"]}（加密，勿用 BTC/USDT）。"
-            "本系统「测试连接」仅走 REST 交易接口，不经过该 WebSocket。"
+            + "Alpaca rejected the request (HTTP 400). Check the request syntax, symbol and parameters. "
+            "The connection test uses the REST trading API and does not test the market data WebSocket."
         )
     if status == 401 or "auth failed" in low or "not authenticated" in low or "unauthorized" in low:
-        return prefix + f"Alpaca authentication failed. Check API Key/Secret and paper(PK*)/live(AK*) mode. Raw error: {msg}"
+        return prefix + "Alpaca authentication failed. Check the API key, secret and selected trading mode."
     if status == 403:
-        return prefix + f"Alpaca rejected the request. Raw error: {msg}"
+        return prefix + "Alpaca rejected the request (HTTP 403). Check the account permissions."
     return prefix + msg
 
 

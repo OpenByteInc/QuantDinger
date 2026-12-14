@@ -291,6 +291,8 @@ def test_closed_equity_market_order_is_persisted_open_instead_of_filled(monkeypa
                     "id": 3,
                     "user_id": 7,
                     "execution_mode": "signal",
+                    "status": "running",
+                    "desired_runtime_epoch": 1,
                     "initial_capital": 100000,
                     "exchange_config": {},
                     "trading_config": {},
@@ -298,6 +300,10 @@ def test_closed_equity_market_order_is_persisted_open_instead_of_filled(monkeypa
                     "leverage": 1,
                     "market_category": "USStock",
                 }
+            if "FROM pending_orders" in self.query:
+                return {"status": "processing"}
+            if "FROM strategy_runs" in self.query:
+                return {"id": 4}
             if "FROM qd_strategy_virtual_orders" in self.query:
                 return {}
             if "FROM qd_strategy_virtual_accounts" in self.query:
@@ -486,7 +492,8 @@ def test_virtual_execution_rejects_live_mode_before_database_access():
         )
 
 
-def test_signal_dispatch_fills_virtual_account_without_live_execution(monkeypatch):
+@pytest.mark.parametrize("status", ["filled", "cancelled"])
+def test_signal_dispatch_only_notifies_settled_virtual_orders(monkeypatch, status):
     from app.services import virtual_trading
     from app.services.strategy_runtime import cancellations
 
@@ -500,14 +507,17 @@ def test_signal_dispatch_fills_virtual_account_without_live_execution(monkeypatc
         "execute_virtual_signal_order",
         lambda row, payload: virtual_calls.append((row, payload)) or {
             "virtual_order_id": 91,
-            "status": "filled",
+            "status": status,
             "fill_quantity": 2,
             "fill_price": 101,
         },
     )
 
     worker = object.__new__(worker_module.PendingOrderWorker)
-    worker._notifier = SimpleNamespace(notify_signal=lambda **kwargs: {"browser": {"ok": True}})
+    notifications = []
+    worker._notifier = SimpleNamespace(
+        notify_signal=lambda **kwargs: notifications.append(kwargs) or {"browser": {"ok": True}}
+    )
     worker._load_strategy_name = lambda strategy_id: "Test"
     worker._load_notification_config = lambda strategy_id: {"browser": True}
     worker._mark_sent = lambda **kwargs: sent.append(kwargs)
@@ -531,6 +541,10 @@ def test_signal_dispatch_fills_virtual_account_without_live_execution(monkeypatc
     })
 
     assert len(virtual_calls) == 1
+    if status == "cancelled":
+        assert not notifications and not sent
+        return
+    assert len(notifications) == 1
     assert sent[0]["final_filled"] is True
     assert sent[0]["filled"] == pytest.approx(2)
     assert sent[0]["avg_price"] == pytest.approx(101)

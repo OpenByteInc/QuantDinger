@@ -14,13 +14,10 @@ from typing import Tuple
 
 
 def _split_base_quote(symbol: str) -> Tuple[str, str]:
-    """
-    分割符号为基础货币和报价货币。
-    
-    处理各种格式：
-    - BTC/USDT -> (BTC, USDT)
-    - BTCUSDT -> (BTCUSDT, "") - 需要进一步处理
-    - PI, TRX -> (PI, "") - 需要进一步处理
+    """Split a delimited pair or recognize a common quote suffix in a compact pair.
+
+    Both BTC/USDT:USDT and BTCUSDT resolve to BTC and USDT. Return an
+    empty quote when the symbol has no delimiter or recognized suffix.
     """
     s = (symbol or "").strip()
     if ":" in s:

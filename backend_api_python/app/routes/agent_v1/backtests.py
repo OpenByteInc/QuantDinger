@@ -14,7 +14,7 @@ from app.services.billing_service import BillingError
 from app.services.strategy_v2 import StrategyV2BacktestService
 from app.utils.agent_auth import (
     SCOPE_B, agent_required, current_token, current_user_id,
-    instrument_allowed, market_allowed, with_idempotency,
+    with_idempotency,
 )
 from app.utils.agent_jobs import _job_receipt, count_active_jobs, submit_job
 from app.utils.logger import get_logger
@@ -24,6 +24,7 @@ from flask import request
 from . import agent_v1_bp
 from ._helpers import envelope, error, get_json_or_400
 from ._security import assert_indicator_code_size
+from ._strategy_access import manifest_error
 
 logger = get_logger(__name__)
 _backtest = StrategyV2BacktestService()
@@ -32,11 +33,6 @@ _BACKTEST_FIELDS = {
     "leverageEnabled", "leverage", "params",
     "instrumentRulesSnapshotId",
 }
-
-
-def _token_has_restricted_allowlist(field: str) -> bool:
-    raw = str(current_token().get(field) or "*").strip()
-    return raw not in {"", "*"}
 
 
 def _validate_request(body: dict) -> tuple[Any, Any]:
@@ -91,42 +87,9 @@ def _validate_request(body: dict) -> tuple[Any, Any]:
     except Exception as exc:
         return None, error(400, public_strategy_error(exc), http=400)
 
-    for market in manifest.markets:
-        if not market_allowed(market):
-            return None, error(403, f"Market not allowed: {market}", http=403)
-
-    instruments: list[dict] = list((metadata.get("universe") or {}).get("instruments") or [])
-    for subscription in metadata.get("subscriptions") or []:
-        instruments.extend(subscription.get("instruments") or [])
-    if isinstance(metadata.get("benchmark"), dict):
-        instruments.append(metadata["benchmark"])
-
-    seen: set[tuple[str, str]] = set()
-    for instrument in instruments:
-        market = str(instrument.get("market") or "")
-        symbol = str(instrument.get("symbol") or "")
-        key = (market, symbol)
-        if key in seen:
-            continue
-        seen.add(key)
-        if market and not market_allowed(market):
-            return None, error(403, f"Market not allowed: {market}", http=403)
-        if symbol and not instrument_allowed(symbol):
-            return None, error(403, f"Instrument not allowed: {symbol}", http=403)
-
-    universe = metadata.get("universe") or {}
-    dynamic_references = [str(universe.get("reference") or "").strip()]
-    dynamic_references.extend(
-        str(item.get("universeReference") or "").strip()
-        for item in metadata.get("subscriptions") or []
-    )
-    if any(dynamic_references) and _token_has_restricted_allowlist("instruments"):
-        return None, error(
-            403,
-            "Dynamic universes require an unrestricted instrument allowlist",
-            http=403,
-        )
-
+    denied = manifest_error(metadata)
+    if denied:
+        return None, denied
     return program, None
 
 

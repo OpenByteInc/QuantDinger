@@ -1643,7 +1643,8 @@ def handle_data(context, data):
     assert session.program.state.legacy_result is None
     assert session.program.state.explicit_reference == "custom-explicit-order"
     snapshot = session.session_snapshot()
-    assert set(snapshot) == {"version", "protection"}
+    assert set(snapshot) == {"version", "protection", "lastProcessed"}
+    assert snapshot["lastProcessed"] == frame.index[-1].isoformat()
 
     restored = StrategyV2LiveSession(
         code=code,
@@ -1655,6 +1656,34 @@ def handle_data(context, data):
         "strategyState": {"counter": 99},
     })
     assert restored.program.state.counter == 0
+    duplicate, _, _ = restored.process({"Crypto:BTC/USDT@spot": frame})
+    assert duplicate == []
+    assert restored.program.state.counter == 0
+    fresh, _, _ = restored.process({"Crypto:BTC/USDT@spot": _frame([100, 101, 102])})
+    assert len(fresh) == 2
+    assert restored.program.state.counter == 1
+
+
+def test_bad_schedule_clock_does_not_discard_processed_bar():
+    code = '''
+def initialize(context):
+    context.set_universe(["USStock:AAPL"])
+    context.subscribe(frequency="1d")
+
+def handle_data(context, data):
+    order_target_percent("AAPL", 0.5)
+'''
+    frame = _frame([100, 101])
+    frames = {"USStock:AAPL": frame}
+    session = StrategyV2LiveSession(
+        code=code, frames=frames, initial_capital=10000, params={"persist_runtime_state": True},
+    )
+    session.restore_session_snapshot({
+        "lastProcessed": frame.index[-1].isoformat(), "lastScheduleCheck": "invalid",
+    })
+    assert session.last_schedule_check is None
+    assert session.last_processed == frame.index[-1]
+    assert session.process(frames)[0] == []
 
 
 def test_portfolio_restart_retains_bar_cursor_without_persisting_user_state():

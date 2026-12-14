@@ -46,6 +46,15 @@ def test_alpaca_authentication_error_is_still_classified():
     assert "authentication failed" in message.lower()
 
 
+@pytest.mark.parametrize("status", [400, 401, 403])
+def test_alpaca_connection_errors_keep_context_without_provider_details(status):
+    error = RuntimeError(f"HTTP {status} private-provider-detail")
+    message = _format_alpaca_error(error, context="REST account")
+    assert message.startswith("REST account: Alpaca")
+    assert message.isascii()
+    assert "private-provider-detail" not in message
+
+
 @pytest.mark.parametrize(
     "base_url",
     [
