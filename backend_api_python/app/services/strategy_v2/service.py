@@ -39,6 +39,7 @@ from .frequencies import SUPPORTED_SUBSCRIPTION_FREQUENCIES, normalize_frequency
 from .instruments import instrument_key_from_metadata
 from .models import InstrumentSpec, StrategyManifest
 from .market_data import load_strategy_frame
+from .equity import EQUITY_MARKETS
 from .equity_data import EquityHistoryNotStartedError, load_backtest_frame
 from .sandbox import run_strategy_backtest_isolated
 from .runtime import StrategyV2BacktestRunner
@@ -879,11 +880,11 @@ class StrategyV2BacktestService:
             benchmark_frame = frames.get(benchmark_spec.key)
             if benchmark_frame is None:
                 try:
-                    benchmark_frequency = _review_frequency_for_window(
+                    benchmark_frequency = _benchmark_frequency_for_window(
+                        benchmark_spec.market,
                         frequency,
                         int((end_date - start_date).total_seconds()),
-                        max_bars=3000,
-                    )[0]
+                    )
                     benchmark_frame = self.backtest_frame_fetcher(
                         benchmark_spec.market,
                         benchmark_spec.symbol,
@@ -908,14 +909,13 @@ class StrategyV2BacktestService:
         )
         result.update(benchmark)
         result["excessReturn"] = float(result.get("totalReturn") or 0.0) - float(result.get("benchmarkTotalReturn") or 0.0)
-        normalized_benchmark_frequency = normalize_frequency(benchmark_frequency)
         benchmark_markets = (benchmark_spec.market,) if benchmark_spec is not None else manifest.markets
         result["benchmarkRelativeMetrics"] = calculate_benchmark_relative_metrics(
             result.get("equityCurve") or [],
             benchmark_level_curve(benchmark_return_frame),
             benchmark=benchmark_spec.key if benchmark_spec is not None else None,
-            frequency=normalized_benchmark_frequency,
-            annualization_factor=periods_per_year(normalized_benchmark_frequency, benchmark_markets),
+            frequency=benchmark_frequency,
+            annualization_factor=periods_per_year(benchmark_frequency, benchmark_markets),
             market=benchmark_spec.market if benchmark_spec is not None else "",
         )
         timeframe_provenance = {
@@ -1628,6 +1628,15 @@ def _review_window_fits(
 ) -> bool:
     span_seconds = max(0, int((end - start).total_seconds()))
     return span_seconds // max(1, bar_seconds) + 2 <= max(1, max_bars)
+
+
+def _benchmark_frequency_for_window(market: str, source_frequency: str, span_seconds: int) -> str:
+    label, _, _ = _review_frequency_for_window(source_frequency, span_seconds, max_bars=3000)
+    frequency = normalize_frequency(label)
+    if market in EQUITY_MARKETS:
+        # Use supported stock bars and keep intraday comparisons intraday.
+        return {"3m": "5m", "4h": "1h", "1w": "1d"}.get(frequency, frequency)
+    return frequency
 
 
 def _review_frequency_for_window(

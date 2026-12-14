@@ -10,9 +10,11 @@ from app.services.strategy_v2 import (
     SubscriptionSpec,
     UniverseSpec,
 )
+from app.services.strategy_v2.equity_data import _raw_interval
 from app.services.strategy_v2.service import (
     StrategyV2BacktestService,
     _benchmark_for_manifest,
+    _benchmark_frequency_for_window,
     _build_benchmark_result,
     _build_review_candle_snapshots,
     _instrument_rules_as_of,
@@ -526,6 +528,51 @@ def rebalance(context, data):
         "USStock:MSFT",
     }
     assert result["benchmark"]["symbol"] == "SPY"
+
+
+@pytest.mark.parametrize(("market", "source", "days", "expected"), [
+    ("USStock", "1m", 5, "5m"),
+    ("USStock", "1h", 90, "1h"),
+    ("USStock", "1h", 365, "1h"),
+    ("USStock", "1d", 3200, "1d"),
+    ("Crypto", "1h", 365, "4h"),
+])
+def test_benchmark_uses_provider_intervals(market, source, days, expected):
+    frequency = _benchmark_frequency_for_window(market, source, days * 86400)
+    assert frequency == expected
+    if market == "USStock":
+        _raw_interval(market, "SPY", frequency)
+
+
+def test_daily_equity_portfolio_fetches_inferred_spy_with_a_supported_interval(tmp_path):
+    code = """
+def initialize(context):
+    context.set_universe(["USStock:AAPL", "USStock:MSFT"])
+    context.subscribe(frequency="1d", fields=["open", "close"])
+
+def handle_data(context, data):
+    pass
+"""
+
+    def fetch(market, symbol, timeframe, *args, **kwargs):
+        _raw_interval(market, symbol, timeframe)
+        return _frame()
+
+    service = StrategyV2BacktestService(
+        repository=_Repository(),
+        frame_fetcher=fetch,
+        snapshot_store=MarketDataSnapshotStore(tmp_path),
+    )
+    _, result = service.run(
+        user_id=1, code=code, start_date=datetime(2026, 1, 1),
+        end_date=datetime(2026, 1, 5, 23, 59), initial_capital=10000, persist=False,
+    )
+    assert result["benchmark"]["symbol"] == "SPY"
+    assert result["benchmarkStatus"] == "available", result["benchmarkError"]
+    assert len(result["benchmarkCurve"]) == 5
+    assert result["benchmarkTotalReturn"] == pytest.approx(4)
+    assert result["excessReturn"] == pytest.approx(-4)
+    assert result["benchmarkRelativeMetrics"]["observations"] == 4
 
 
 def test_dynamic_universe_reference_matches_canonical_universe_code():
