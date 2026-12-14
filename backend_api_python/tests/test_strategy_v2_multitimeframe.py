@@ -151,11 +151,14 @@ def handle_data(context, data):
 
 
 def test_service_loads_and_reports_every_declared_frequency():
-    calls: list[str] = []
+    calls: list[tuple[str, str]] = []
     bundles = _frequency_frames()
+    spot = _frame(bundles["1h"][SYMBOL].index, start=200.0)
 
-    def fetch(_market, _symbol, frequency, *_args, **_kwargs):
-        calls.append(frequency)
+    def fetch(_market, _symbol, frequency, *_args, market_type, **_kwargs):
+        calls.append((market_type, frequency))
+        if market_type == "spot":
+            return spot
         return bundles[frequency][SYMBOL]
 
     code = f'''\
@@ -177,10 +180,9 @@ def handle_data(context, data):
         persist=False,
     )
 
-    # Benchmark retrieval has its own review frequency and is intentionally
-    # independent from the strategy's declared subscriptions.
-    declared_calls = [frequency for frequency in calls if frequency in bundles]
-    assert sorted(declared_calls) == ["1d", "1h", "4h"]
+    assert sorted(calls) == [("spot", "1h"), ("swap", "1d"), ("swap", "1h"), ("swap", "4h")]
+    assert result["dataProvenance"]["benchmark"]["instrument"] == "Crypto:BTC/USDT@binance:spot"
+    assert result["benchmarkTotalReturn"] == pytest.approx(2.5)
     assert result["dataProvenance"]["frequencies"] == ["1d", "4h", "1h"]
     assert set(result["dataProvenance"]["timeframes"]) == {"1d", "4h", "1h"}
     assert result["executionAssumptions"]["drivingFrequency"] == "1h"
