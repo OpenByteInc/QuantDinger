@@ -276,6 +276,18 @@ the main [contribution guide](CONTRIBUTING.md).
   commission on executed notional and 0.05% adverse slippage; leverage is not
   charged a second time in the commission calculation.
 
+<a id="research"></a>
+
+## Research & publications
+
+**[Auditing Directional Forecasts in a Financial LLM Agent: Evidence from Three Markets and a Protocol for Testing Outcome Memory](https://doi.org/10.5281/zenodo.25245206)**
+
+Henry Xu · Felix Xu · OPEN BYTE INC · Preprint · Zenodo · 2026-12-15
+
+Across three markets, 146 of 224 QuantDinger reports got the direction right (65.18%). That beat a single majority-direction baseline (59.38%) but fell short of separate baselines for each market (70.54%). Both baselines were calculated after observing the outcomes.
+
+[DOI 10.5281/zenodo.25245206](https://doi.org/10.5281/zenodo.25245206) · [Download the script (Python)](https://zenodo.org/records/25245206/files/audit.py?download=1)
+
 <a id="architecture"></a>
 
 ## Architecture

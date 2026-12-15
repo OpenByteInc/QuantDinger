@@ -1,4 +1,4 @@
-<!-- README source: sha256:ab499a01784ada306a8fd2390e8ddcc96fa3ef3d91d5fbdbbc7f4629346088de -->
+<!-- README source: sha256:5686afe5376ec3fff712e875cd1bc038049cb88f1d0cb4c5d8f600e38f8f8c95 -->
 
 <div align="center">
   <a id="top"></a>
@@ -203,6 +203,18 @@ Chọn [chỉ báo Python](library/indicators/) hoặc [chiến lược API V2](
 **Tối ưu chiến lược** dùng tìm kiếm ngẫu nhiên, lưới hoặc TPE, kiểm định walk-forward và tập kiểm chứng cuối độc lập. PBO, Sharpe hiệu chỉnh, bootstrap theo khối và kiểm tra biến động chi phí đánh giá độ vững.
 
 **Tài khoản ảo theo tín hiệu** ghi lệnh, khớp lệnh, vị thế, PnL và đường vốn nội bộ. Mỗi lần khớp có phí 0,05% trên giá trị danh nghĩa khớp và trượt giá bất lợi 0,05%.
+
+<a id="research"></a>
+
+## Nghiên cứu và công bố
+
+**[Auditing Directional Forecasts in a Financial LLM Agent: Evidence from Three Markets and a Protocol for Testing Outcome Memory](https://doi.org/10.5281/zenodo.25245206)**
+
+Henry Xu · Felix Xu · OPEN BYTE INC · Bản thảo tiền xuất bản · Zenodo · 2026-12-15
+
+Trên ba thị trường, 146 trong số 224 báo cáo của QuantDinger dự đoán đúng chiều biến động (65,18%). Khi dùng chiều biến động phổ biến nhất sau khi biết kết quả làm mốc, tỷ lệ đúng là 59,38% nếu tính chung và 70,54% nếu tính riêng từng thị trường.
+
+[DOI 10.5281/zenodo.25245206](https://doi.org/10.5281/zenodo.25245206) · [Tải mã kiểm tra (Python)](https://zenodo.org/records/25245206/files/audit.py?download=1)
 
 <a id="architecture"></a>
 

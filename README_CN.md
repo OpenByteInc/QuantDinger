@@ -1,4 +1,4 @@
-<!-- README source: sha256:ab499a01784ada306a8fd2390e8ddcc96fa3ef3d91d5fbdbbc7f4629346088de -->
+<!-- README source: sha256:5686afe5376ec3fff712e875cd1bc038049cb88f1d0cb4c5d8f600e38f8f8c95 -->
 
 <div align="center">
   <a id="top"></a>
@@ -253,6 +253,18 @@ QuantDinger 提供基于文件的[社区代码库](library/)，用户不需要�
 - **仅通知模式虚拟账户**：仅通知策略产生的信号会在系统内部形成虚拟委托、成交、持仓、
   交易记录、盈亏和净值曲线；该模式不连接券商，也不会向实盘发送订单。虚拟成交统一按成交
   名义价值收取 0.05% 手续费，并按每次成交计入 0.05% 不利滑点；杠杆不会被重复计入手续费。
+
+<a id="research"></a>
+
+## 研究与论文
+
+**[Auditing Directional Forecasts in a Financial LLM Agent: Evidence from Three Markets and a Protocol for Testing Outcome Memory](https://doi.org/10.5281/zenodo.25245206)**
+
+Henry Xu · Felix Xu · OPEN BYTE INC · 预印本 · Zenodo · 2026-12-15
+
+三个市场的 224 份 QuantDinger 报告中，有 146 份判断对了涨跌方向（65.18%）。作为对照，事后选取出现次数最多的涨跌方向，三个市场合并计算的命中率为 59.38%，分别选取再汇总则为 70.54%。
+
+[DOI 10.5281/zenodo.25245206](https://doi.org/10.5281/zenodo.25245206) · [下载复算脚本 (Python)](https://zenodo.org/records/25245206/files/audit.py?download=1)
 
 <a id="architecture"></a>
 

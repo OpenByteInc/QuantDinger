@@ -1,4 +1,4 @@
-<!-- README source: sha256:ab499a01784ada306a8fd2390e8ddcc96fa3ef3d91d5fbdbbc7f4629346088de -->
+<!-- README source: sha256:5686afe5376ec3fff712e875cd1bc038049cb88f1d0cb4c5d8f600e38f8f8c95 -->
 
 <div align="center">
   <a id="top"></a>
@@ -203,6 +203,18 @@ QuantDinger объединяет ИИ-исследования, индикато
 **Оптимизация** использует случайный поиск, сетку, TPE, walk-forward и финальную слепую проверку. PBO, скорректированный Sharpe, блочный бутстрэп и стресс-тест издержек показывают устойчивость.
 
 **Виртуальные счета по сигналам** ведут заявки, исполнения, позиции, PnL и кривую капитала внутри системы. Комиссия составляет 0,05 % от исполненного номинала, неблагоприятное проскальзывание — 0,05 % за исполнение.
+
+<a id="research"></a>
+
+## Исследования и публикации
+
+**[Auditing Directional Forecasts in a Financial LLM Agent: Evidence from Three Markets and a Protocol for Testing Outcome Memory](https://doi.org/10.5281/zenodo.25245206)**
+
+Henry Xu · Felix Xu · OPEN BYTE INC · Препринт · Zenodo · 2026-12-15
+
+На трёх рынках направление движения цены было верно указано в 146 из 224 отчётов QuantDinger (65,18 %). Если постфактум выбрать самое частое направление, доля совпадений составит 59,38 % для всех рынков вместе и 70,54 % при выборе отдельно для каждого рынка.
+
+[DOI 10.5281/zenodo.25245206](https://doi.org/10.5281/zenodo.25245206) · [Скачать скрипт проверки (Python)](https://zenodo.org/records/25245206/files/audit.py?download=1)
 
 <a id="architecture"></a>
 

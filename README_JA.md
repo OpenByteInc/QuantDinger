@@ -1,4 +1,4 @@
-<!-- README source: sha256:ab499a01784ada306a8fd2390e8ddcc96fa3ef3d91d5fbdbbc7f4629346088de -->
+<!-- README source: sha256:5686afe5376ec3fff712e875cd1bc038049cb88f1d0cb4c5d8f600e38f8f8c95 -->
 
 <div align="center">
   <a id="top"></a>
@@ -203,6 +203,18 @@ QuantDinger は AI リサーチ、指標、Strategy API V2、バックテスト�
 **戦略最適化**はランダム、グリッド、TPE 探索とウォークフォワード、最終ブラインド検証を使います。PBO、補正 Sharpe、ブロックブートストラップ、コスト耐性で堅牢性を比較します。
 
 **通知専用仮想口座**は注文、約定、ポジション、損益、資産曲線を内部で記録します。約定ごとに名目約定額に対する手数料 0.05% と不利なスリッページ 0.05% が適用されます。
+
+<a id="research"></a>
+
+## 研究・論文
+
+**[Auditing Directional Forecasts in a Financial LLM Agent: Evidence from Three Markets and a Protocol for Testing Outcome Memory](https://doi.org/10.5281/zenodo.25245206)**
+
+Henry Xu · Felix Xu · OPEN BYTE INC · プレプリント · Zenodo · 2026-12-15
+
+3市場の QuantDinger レポート224件のうち、146件（65.18%）で騰落の方向が一致しました。実績から事後的に求めた多数派の方向を基準にすると、全市場共通では59.38%、市場別では70.54%でした。
+
+[DOI 10.5281/zenodo.25245206](https://doi.org/10.5281/zenodo.25245206) · [検算用スクリプトをダウンロード (Python)](https://zenodo.org/records/25245206/files/audit.py?download=1)
 
 <a id="architecture"></a>
 

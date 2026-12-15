@@ -1,4 +1,4 @@
-<!-- README source: sha256:ab499a01784ada306a8fd2390e8ddcc96fa3ef3d91d5fbdbbc7f4629346088de -->
+<!-- README source: sha256:5686afe5376ec3fff712e875cd1bc038049cb88f1d0cb4c5d8f600e38f8f8c95 -->
 
 <div align="center">
   <a id="top"></a>
@@ -203,6 +203,18 @@ Die [Community-Bibliothek](library/) enthält kopierbare [Python-Indikatoren](li
 **Strategieoptimierung** nutzt Zufalls-, Raster- und TPE-Suche, Walk-forward-Validierung und eine abschließende Blindstichprobe. Pruning, PBO, Deflated Sharpe, Block-Bootstrap und Kostenstress prüfen die Robustheit.
 
 **Virtuelle Signalkonten** bilden Orders, Ausführungen, Positionen, PnL und Kapitalkurven intern ab. Je Ausführung gelten 0,05 % Provision auf den ausgeführten Nominalwert und 0,05 % ungünstige Slippage.
+
+<a id="research"></a>
+
+## Forschung und Publikationen
+
+**[Auditing Directional Forecasts in a Financial LLM Agent: Evidence from Three Markets and a Protocol for Testing Outcome Memory](https://doi.org/10.5281/zenodo.25245206)**
+
+Henry Xu · Felix Xu · OPEN BYTE INC · Preprint · Zenodo · 2026-12-15
+
+In drei Märkten trafen 146 von 224 QuantDinger-Berichten die Kursrichtung (65,18 %). Die im Nachhinein ermittelte häufigste Richtung ergab eine Trefferquote von 59,38 % über alle Märkte und 70,54 % bei getrennter Bestimmung je Markt.
+
+[DOI 10.5281/zenodo.25245206](https://doi.org/10.5281/zenodo.25245206) · [Skript herunterladen (Python)](https://zenodo.org/records/25245206/files/audit.py?download=1)
 
 <a id="architecture"></a>
 
