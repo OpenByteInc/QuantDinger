@@ -56,6 +56,14 @@ qd billing usage --page 1
 
 `portfolio positions` 默认只列手动持仓。加 `--overview` 查看已保存的组合快照。余额也来自快照，需关注时间与覆盖情况。`account snapshot` 会查询券商。查价格和 K 线时，仅对 /USDT 交易对自动识别加密市场，其他标的请传 `--market`。
 
+CLI 0.2.0 及以上版本配合新版网关，可以只查模拟盘的单个标的。使用本地源码时，在仓库根目录执行 `python -m pip install ./cli` 安装。
+
+```sh
+qd account balance --scope paper --symbol NVDA --market USStock --page 1 --json
+```
+
+查询资产快照需要读取权限，且令牌的市场和标的范围均不受限。筛选后不返回组合总额。按 `assets.next_page` 翻页，快照尚未生成或覆盖不全时不能据此判断没有持仓。
+
 ## 创建、回测、启动和停止
 
 每个新操作先用 `qd key` 生成一个独立请求键并保留。下方使用 PowerShell。Bash 用 `key=$(qd key)`。超时先查状态，重试同一操作须保持键、参数和目标一致。工具不会自动重发写请求。编号请替换为实际返回值。

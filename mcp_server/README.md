@@ -1,17 +1,19 @@
 # QuantDinger MCP Server
 
+<!-- mcp-name: io.github.openbyteinc/quantdinger -->
+
 [English](README.md) · [简体中文](README_CN.md)
 
 Connect an MCP client to your QuantDinger account to research factors, compare strategy parameters, run backtests, manage source versions and inspect trading activity. The server wraps `/api/agent/v1` and uses the same services and saved records as the web application.
 
-This README describes **MCP 0.9.0, with 80 tools**. New tools require the corresponding backend update. Installing an MCP package does not update the backend. The Codex plugin adds two local connection tools; those are not part of this standalone package.
+MCP 0.9.0 and 0.9.1 share the same **80 tools**. Version 0.9.1 adds package discovery metadata. New tools require the corresponding backend update. Installing an MCP package does not update the backend. The Codex plugin adds two local connection tools; those are not part of this standalone package.
 
 ## Install and run
 
-Requires Python 3.10+ and a scoped Agent Token from QuantDinger. Version [0.9.0 is available on PyPI](https://pypi.org/project/quantdinger-mcp/0.9.0/). Install or upgrade, then configure your backend connection:
+Requires Python 3.10+ and a scoped Agent Token from QuantDinger. Get the latest [PyPI release](https://pypi.org/project/quantdinger-mcp/). Install or upgrade, then configure your backend connection:
 
 ```bash
-python -m pip install --upgrade "quantdinger-mcp==0.9.0"
+python -m pip install --upgrade "quantdinger-mcp"
 export QUANTDINGER_BASE_URL=http://localhost:8888
 export QUANTDINGER_AGENT_TOKEN=qd_agent_xxx
 quantdinger-mcp
@@ -19,7 +21,7 @@ quantdinger-mcp
 
 On Windows PowerShell, set environment variables with `$env:QUANTDINGER_BASE_URL = 'http://localhost:8888'` and `$env:QUANTDINGER_AGENT_TOKEN = 'qd_agent_xxx'`. Use your actual backend origin; the client adds `/api/agent/v1`. Do not append that path to the base URL.
 
-For an isolated installation, use `pipx install 'quantdinger-mcp==0.9.0'`; to run without a persistent installation, use `uvx quantdinger-mcp==0.9.0`. Restart your MCP client after upgrading. To install this checkout instead, run `python -m pip install ./mcp_server` from the repository root; use `python -m pip install -e './mcp_server[dev]'` for development. See the [client configuration](../docs/agent/MCP_SETUP.md) and [release procedure](RELEASE.md).
+For an isolated installation, use `pipx install 'quantdinger-mcp'`; to run without a persistent installation, use `uvx quantdinger-mcp`. Restart your MCP client after upgrading. To install this checkout instead, run `python -m pip install ./mcp_server` from the repository root; use `python -m pip install -e './mcp_server[dev]'` for development. See the [client configuration](../docs/agent/MCP_SETUP.md) and [release procedure](RELEASE.md).
 
 The default transport is `stdio`. Set `QUANTDINGER_MCP_TRANSPORT` to `sse` or `streamable-http` for a network transport. Optional limits include `QUANTDINGER_TIMEOUT_S`, `QUANTDINGER_MCP_JOB_STREAM_MAX_EVENTS`, `QUANTDINGER_MCP_JOB_STREAM_MAX_SECONDS`, and `QUANTDINGER_MCP_JOB_POLL_MAX_SECONDS`.
 
@@ -104,7 +106,7 @@ Every mutating W/B/N/T tool requires a caller-generated `idempotency_key`; retri
 
 ## Research workflows
 
-Use `get_capabilities` first. Version 0.9.0 exposes 80 tools and requires the matching Agent Gateway update for the new routes. The removed `cancel_open_paper_orders` alias previously invoked the tenant-wide emergency stop; use `emergency_stop_trading` only when that full action is intended.
+Use `get_capabilities` first. The 0.9 series exposes 80 tools and requires the matching Agent Gateway update for the new routes. The removed `cancel_open_paper_orders` alias previously invoked the tenant-wide emergency stop; use `emergency_stop_trading` only when that full action is intended.
 
 ### Factor laboratory
 

@@ -44,6 +44,11 @@ def get_data(api, args, path):
         k: v for k, v in vars(args).items()
         if k not in {"command", "method", "path", "json", "result_id"} and "{" + k + "}" not in args.path
     })
+    if args.command == "account balance":
+        if args.market and not args.symbol:
+            raise Failure("--market requires --symbol.")
+        if args.page and args.page > 10000:
+            raise Failure("--page must be between 1 and 10000.")
     if args.command in ("market price", "market kline") and not args.market:
         if not args.symbol.upper().endswith("/USDT"):
             raise Failure("Specify --market for this symbol.")
@@ -58,6 +63,17 @@ def get_data(api, args, path):
     if path == "/runtime/overview" and params.get("view"):
         if not isinstance(data, dict) or data.get("view") != params["view"]:
             raise Failure("Gateway did not return the requested snapshot view. Check 'qd capabilities'.", 3)
+        if args.command == "account balance" and (args.symbol or args.page):
+            assets = data.get("assets")
+            if not isinstance(assets, dict):
+                raise Failure("Gateway did not return the asset snapshot.", 3)
+            if assets.get("status") in ("pending", "not_initialized") and not assets.get("items"):
+                return data
+            expected = {k: params[k] for k in ("symbol", "market") if k in params}
+            if expected and assets.get("filter") != expected:
+                raise Failure("Gateway did not confirm the requested holding filter. Check the backend version.", 3)
+            if args.page and assets.get("page") != args.page:
+                raise Failure("Gateway did not confirm the requested page.", 3)
     if path == "/portfolio/positions" and params.get("view") and not isinstance(data, dict):
         raise Failure("Gateway did not return a portfolio overview.", 3)
     if args.command == "strategy command" and isinstance(data, dict) and data.get("success") is False:
