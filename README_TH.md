@@ -1,4 +1,4 @@
-<!-- README source: sha256:ab499a01784ada306a8fd2390e8ddcc96fa3ef3d91d5fbdbbc7f4629346088de -->
+<!-- README source: sha256:aa8a480f1fcf34a164bd92b33f8dcd32f9f97e558b799aeb0948f3b4258a91e0 -->
 
 <div align="center">
   <a id="top"></a>
@@ -27,6 +27,7 @@
     <a href="https://sonarcloud.io/summary/new_code?id=OpenByteInc_QuantDinger"><img src="https://sonarcloud.io/api/project_badges/measure?project=OpenByteInc_QuantDinger&metric=alert_status" alt="SonarQube Cloud Quality Gate"></a>
     <a href="https://codecov.io/gh/OpenByteInc/QuantDinger"><img src="https://codecov.io/gh/OpenByteInc/QuantDinger/branch/main/graph/badge.svg" alt="Codecov"></a>
     <a href="https://glama.ai/mcp/servers/OpenByteInc/QuantDinger"><img src="https://glama.ai/mcp/servers/OpenByteInc/QuantDinger/badges/score.svg" alt="QuantDinger MCP · Glama"></a>
+    <a href="https://doi.org/10.5281/zenodo.25245206"><img src="https://zenodo.org/badge/DOI/10.5281/zenodo.25245206.svg" alt="DOI: 10.5281/zenodo.25245206"></a>
   </p>
   <p><a href="https://github.com/OpenByteInc/QuantDinger-Vue">ซอร์สโค้ดส่วนหน้าเดสก์ท็อป</a> &nbsp;·&nbsp; <a href="https://github.com/OpenByteInc/QuantDinger-Mobile">ซอร์สโค้ดส่วนหน้ามือถือ</a> &nbsp;·&nbsp; <a href="https://github.com/OpenByteInc/QuantDinger_Codex_Plugin">ซอร์สโค้ดปลั๊กอิน Codex</a></p>
   <a id="watch-quantdinger-in-action"></a>
@@ -203,6 +204,18 @@ QuantDinger รวมงานวิจัย AI อินดิเคเตอ�
 **การปรับกลยุทธ์** ใช้การค้นหาสุ่ม กริด และ TPE ตรวจสอบแบบ walk-forward และกันชุดทดสอบสุดท้ายไว้ ประเมินความทนทานด้วย PBO, Sharpe ที่ปรับแล้ว, block bootstrap และการทดสอบความไวต่อต้นทุน
 
 **บัญชีเสมือนจากสัญญาณ** บันทึกคำสั่ง การจับคู่ สถานะ กำไรขาดทุน และเส้นมูลค่าบัญชี คิดค่าธรรมเนียม 0.05% ของมูลค่าที่จับคู่และ slippage ในทางเสียเปรียบ 0.05% ต่อการจับคู่
+
+<a id="research"></a>
+
+## งานวิจัยและสิ่งพิมพ์
+
+**[Auditing Directional Forecasts in a Financial LLM Agent: Evidence from Three Markets and a Protocol for Testing Outcome Memory](https://doi.org/10.5281/zenodo.25245206)**
+
+Henry Xu · Felix Xu · OPEN BYTE INC · บทความก่อนตีพิมพ์ · Zenodo · 2026-12-15
+
+รายงาน QuantDinger จาก 3 ตลาดคาดทิศทางราคาได้ถูกต้อง 146 จาก 224 ฉบับ (65.18%) เมื่อใช้ทิศทางที่พบมากที่สุดหลังทราบผลจริงเป็นเกณฑ์ อัตราที่ถูกต้องคือ 59.38% เมื่อรวมทุกตลาด และ 70.54% เมื่อแยกตามตลาด
+
+[DOI 10.5281/zenodo.25245206](https://doi.org/10.5281/zenodo.25245206) · [ดาวน์โหลดสคริปต์ตรวจสอบ (Python)](https://zenodo.org/records/25245206/files/audit.py?download=1)
 
 <a id="architecture"></a>
 

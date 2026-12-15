@@ -1,4 +1,4 @@
-<!-- README source: sha256:ab499a01784ada306a8fd2390e8ddcc96fa3ef3d91d5fbdbbc7f4629346088de -->
+<!-- README source: sha256:aa8a480f1fcf34a164bd92b33f8dcd32f9f97e558b799aeb0948f3b4258a91e0 -->
 
 <div align="center">
   <a id="top"></a>
@@ -27,6 +27,7 @@
     <a href="https://sonarcloud.io/summary/new_code?id=OpenByteInc_QuantDinger"><img src="https://sonarcloud.io/api/project_badges/measure?project=OpenByteInc_QuantDinger&metric=alert_status" alt="SonarQube Cloud Quality Gate"></a>
     <a href="https://codecov.io/gh/OpenByteInc/QuantDinger"><img src="https://codecov.io/gh/OpenByteInc/QuantDinger/branch/main/graph/badge.svg" alt="Codecov"></a>
     <a href="https://glama.ai/mcp/servers/OpenByteInc/QuantDinger"><img src="https://glama.ai/mcp/servers/OpenByteInc/QuantDinger/badges/score.svg" alt="QuantDinger MCP · Glama"></a>
+    <a href="https://doi.org/10.5281/zenodo.25245206"><img src="https://zenodo.org/badge/DOI/10.5281/zenodo.25245206.svg" alt="DOI: 10.5281/zenodo.25245206"></a>
   </p>
   <p><a href="https://github.com/OpenByteInc/QuantDinger-Vue">Code source de l’interface Web</a> &nbsp;·&nbsp; <a href="https://github.com/OpenByteInc/QuantDinger-Mobile">Code source de l’interface mobile</a> &nbsp;·&nbsp; <a href="https://github.com/OpenByteInc/QuantDinger_Codex_Plugin">Code source du plugin Codex</a></p>
   <a id="watch-quantdinger-in-action"></a>
@@ -203,6 +204,18 @@ Copiez des [indicateurs Python](library/indicators/) ou des [stratégies API V2]
 **Optimisation** utilise la recherche aléatoire, par grille ou TPE, la validation walk-forward et un test final à l’aveugle. PBO, Sharpe déflaté, bootstrap par blocs et stress des coûts mesurent la robustesse.
 
 **Comptes virtuels** suivent ordres, exécutions, positions, PnL et courbe de capital. Chaque exécution interne inclut 0,05 % de commission sur le nominal exécuté et 0,05 % de glissement défavorable.
+
+<a id="research"></a>
+
+## Recherche et publications
+
+**[Auditing Directional Forecasts in a Financial LLM Agent: Evidence from Three Markets and a Protocol for Testing Outcome Memory](https://doi.org/10.5281/zenodo.25245206)**
+
+Henry Xu · Felix Xu · OPEN BYTE INC · Prépublication · Zenodo · 2026-12-15
+
+Sur trois marchés, 146 des 224 rapports de QuantDinger ont correctement anticipé le sens de la variation (65,18 %). En prenant après coup la direction majoritaire comme référence, on obtient 59,38 % tous marchés confondus et 70,54 % en la déterminant par marché.
+
+[DOI 10.5281/zenodo.25245206](https://doi.org/10.5281/zenodo.25245206) · [Télécharger le script (Python)](https://zenodo.org/records/25245206/files/audit.py?download=1)
 
 <a id="architecture"></a>
 

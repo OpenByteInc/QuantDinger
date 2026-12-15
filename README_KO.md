@@ -1,4 +1,4 @@
-<!-- README source: sha256:ab499a01784ada306a8fd2390e8ddcc96fa3ef3d91d5fbdbbc7f4629346088de -->
+<!-- README source: sha256:aa8a480f1fcf34a164bd92b33f8dcd32f9f97e558b799aeb0948f3b4258a91e0 -->
 
 <div align="center">
   <a id="top"></a>
@@ -27,6 +27,7 @@
     <a href="https://sonarcloud.io/summary/new_code?id=OpenByteInc_QuantDinger"><img src="https://sonarcloud.io/api/project_badges/measure?project=OpenByteInc_QuantDinger&metric=alert_status" alt="SonarQube Cloud Quality Gate"></a>
     <a href="https://codecov.io/gh/OpenByteInc/QuantDinger"><img src="https://codecov.io/gh/OpenByteInc/QuantDinger/branch/main/graph/badge.svg" alt="Codecov"></a>
     <a href="https://glama.ai/mcp/servers/OpenByteInc/QuantDinger"><img src="https://glama.ai/mcp/servers/OpenByteInc/QuantDinger/badges/score.svg" alt="QuantDinger MCP · Glama"></a>
+    <a href="https://doi.org/10.5281/zenodo.25245206"><img src="https://zenodo.org/badge/DOI/10.5281/zenodo.25245206.svg" alt="DOI: 10.5281/zenodo.25245206"></a>
   </p>
   <p><a href="https://github.com/OpenByteInc/QuantDinger-Vue">데스크톱 프런트엔드 소스</a> &nbsp;·&nbsp; <a href="https://github.com/OpenByteInc/QuantDinger-Mobile">모바일 프런트엔드 소스</a> &nbsp;·&nbsp; <a href="https://github.com/OpenByteInc/QuantDinger_Codex_Plugin">Codex 플러그인 소스</a></p>
   <a id="watch-quantdinger-in-action"></a>
@@ -203,6 +204,18 @@ QuantDinger는 AI 리서치, 지표, Strategy API V2, 백테스트와 거래 운
 **전략 최적화**는 무작위·격자·TPE 탐색, 워크포워드와 최종 블라인드 검증, PBO, 보정 Sharpe, 블록 부트스트랩과 비용 스트레스를 사용합니다.
 
 **신호 전용 가상 계좌**는 주문, 체결, 포지션, 손익, 자산 곡선을 내부에서 기록합니다. 체결 명목금액에 수수료 0.05%와 불리한 슬리피지 0.05%를 적용합니다.
+
+<a id="research"></a>
+
+## 연구 및 논문
+
+**[Auditing Directional Forecasts in a Financial LLM Agent: Evidence from Three Markets and a Protocol for Testing Outcome Memory](https://doi.org/10.5281/zenodo.25245206)**
+
+Henry Xu · Felix Xu · OPEN BYTE INC · 프리프린트 · Zenodo · 2026-12-15
+
+세 시장의 QuantDinger 보고서 224건 중 146건(65.18%)이 등락 방향을 맞혔습니다. 실제 결과에서 더 자주 나타난 방향을 사후에 기준으로 삼으면 전체 시장 기준 적중률은 59.38%, 시장별 기준 적중률은 70.54%였습니다.
+
+[DOI 10.5281/zenodo.25245206](https://doi.org/10.5281/zenodo.25245206) · [검산 스크립트 다운로드 (Python)](https://zenodo.org/records/25245206/files/audit.py?download=1)
 
 <a id="architecture"></a>
 

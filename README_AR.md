@@ -1,4 +1,4 @@
-<!-- README source: sha256:ab499a01784ada306a8fd2390e8ddcc96fa3ef3d91d5fbdbbc7f4629346088de -->
+<!-- README source: sha256:aa8a480f1fcf34a164bd92b33f8dcd32f9f97e558b799aeb0948f3b4258a91e0 -->
 
 <div align="center">
   <a id="top"></a>
@@ -27,6 +27,7 @@
     <a href="https://sonarcloud.io/summary/new_code?id=OpenByteInc_QuantDinger"><img src="https://sonarcloud.io/api/project_badges/measure?project=OpenByteInc_QuantDinger&metric=alert_status" alt="SonarQube Cloud Quality Gate"></a>
     <a href="https://codecov.io/gh/OpenByteInc/QuantDinger"><img src="https://codecov.io/gh/OpenByteInc/QuantDinger/branch/main/graph/badge.svg" alt="Codecov"></a>
     <a href="https://glama.ai/mcp/servers/OpenByteInc/QuantDinger"><img src="https://glama.ai/mcp/servers/OpenByteInc/QuantDinger/badges/score.svg" alt="QuantDinger MCP · Glama"></a>
+    <a href="https://doi.org/10.5281/zenodo.25245206"><img src="https://zenodo.org/badge/DOI/10.5281/zenodo.25245206.svg" alt="DOI: 10.5281/zenodo.25245206"></a>
   </p>
   <p><a href="https://github.com/OpenByteInc/QuantDinger-Vue">مصدر واجهة سطح المكتب</a> &nbsp;·&nbsp; <a href="https://github.com/OpenByteInc/QuantDinger-Mobile">مصدر واجهة الهاتف</a> &nbsp;·&nbsp; <a href="https://github.com/OpenByteInc/QuantDinger_Codex_Plugin">مصدر إضافة Codex</a></p>
   <a id="watch-quantdinger-in-action"></a>
@@ -203,6 +204,18 @@ docker compose ps
 يستخدم **تحسين الاستراتيجيات** البحث العشوائي والشبكي وTPE والتحقق المتدرج واختبارًا نهائيًا أعمى. تستخدم مقاييس PBO وSharpe المصحح وإعادة المعاينة الكتلية واختبار ضغط التكاليف لمقارنة المتانة.
 
 تسجل **حسابات الإشارات الافتراضية** الأوامر والتنفيذ والمراكز والأرباح والخسائر ومنحنى رأس المال داخليًا. لكل تنفيذ عمولة 0.05% على القيمة الاسمية المنفذة وانزلاق معاكس 0.05%.
+
+<a id="research"></a>
+
+## الأبحاث والمنشورات
+
+**[Auditing Directional Forecasts in a Financial LLM Agent: Evidence from Three Markets and a Protocol for Testing Outcome Memory](https://doi.org/10.5281/zenodo.25245206)**
+
+Henry Xu · Felix Xu · OPEN BYTE INC · مسودة بحثية · Zenodo · 2026-12-15
+
+في ثلاث أسواق، أصاب 146 تقريرًا من أصل 224 تقريرًا من QuantDinger في تحديد اتجاه السعر (65.18%). وعند اعتماد الاتجاه الأكثر شيوعًا بعد معرفة النتائج، بلغت نسبة الإصابة 59.38% للأسواق مجتمعة و70.54% عند تحديد الاتجاه لكل سوق على حدة.
+
+[DOI 10.5281/zenodo.25245206](https://doi.org/10.5281/zenodo.25245206) · [تنزيل برنامج التحقق (Python)](https://zenodo.org/records/25245206/files/audit.py?download=1)
 
 <a id="architecture"></a>
 

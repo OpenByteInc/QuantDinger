@@ -1,4 +1,4 @@
-<!-- README source: sha256:ab499a01784ada306a8fd2390e8ddcc96fa3ef3d91d5fbdbbc7f4629346088de -->
+<!-- README source: sha256:aa8a480f1fcf34a164bd92b33f8dcd32f9f97e558b799aeb0948f3b4258a91e0 -->
 
 <div align="center">
   <a id="top"></a>
@@ -27,6 +27,7 @@
     <a href="https://sonarcloud.io/summary/new_code?id=OpenByteInc_QuantDinger"><img src="https://sonarcloud.io/api/project_badges/measure?project=OpenByteInc_QuantDinger&metric=alert_status" alt="SonarQube Cloud Quality Gate"></a>
     <a href="https://codecov.io/gh/OpenByteInc/QuantDinger"><img src="https://codecov.io/gh/OpenByteInc/QuantDinger/branch/main/graph/badge.svg" alt="Codecov"></a>
     <a href="https://glama.ai/mcp/servers/OpenByteInc/QuantDinger"><img src="https://glama.ai/mcp/servers/OpenByteInc/QuantDinger/badges/score.svg" alt="QuantDinger MCP · Glama"></a>
+    <a href="https://doi.org/10.5281/zenodo.25245206"><img src="https://zenodo.org/badge/DOI/10.5281/zenodo.25245206.svg" alt="DOI: 10.5281/zenodo.25245206"></a>
   </p>
   <p><a href="https://github.com/OpenByteInc/QuantDinger-Vue">Исходный код веб-клиента</a> &nbsp;·&nbsp; <a href="https://github.com/OpenByteInc/QuantDinger-Mobile">Исходный код мобильного клиента</a> &nbsp;·&nbsp; <a href="https://github.com/OpenByteInc/QuantDinger_Codex_Plugin">Исходный код плагина Codex</a></p>
   <a id="watch-quantdinger-in-action"></a>
@@ -203,6 +204,18 @@ QuantDinger объединяет ИИ-исследования, индикато
 **Оптимизация** использует случайный поиск, сетку, TPE, walk-forward и финальную слепую проверку. PBO, скорректированный Sharpe, блочный бутстрэп и стресс-тест издержек показывают устойчивость.
 
 **Виртуальные счета по сигналам** ведут заявки, исполнения, позиции, PnL и кривую капитала внутри системы. Комиссия составляет 0,05 % от исполненного номинала, неблагоприятное проскальзывание — 0,05 % за исполнение.
+
+<a id="research"></a>
+
+## Исследования и публикации
+
+**[Auditing Directional Forecasts in a Financial LLM Agent: Evidence from Three Markets and a Protocol for Testing Outcome Memory](https://doi.org/10.5281/zenodo.25245206)**
+
+Henry Xu · Felix Xu · OPEN BYTE INC · Препринт · Zenodo · 2026-12-15
+
+На трёх рынках направление движения цены было верно указано в 146 из 224 отчётов QuantDinger (65,18 %). Если постфактум выбрать самое частое направление, доля совпадений составит 59,38 % для всех рынков вместе и 70,54 % при выборе отдельно для каждого рынка.
+
+[DOI 10.5281/zenodo.25245206](https://doi.org/10.5281/zenodo.25245206) · [Скачать скрипт проверки (Python)](https://zenodo.org/records/25245206/files/audit.py?download=1)
 
 <a id="architecture"></a>
 
