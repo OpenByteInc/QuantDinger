@@ -1,4 +1,4 @@
-<!-- README source: sha256:aca67297a56a7b368c279972ddb68596e06bf2aa9429047e8ec25fe177be7253 -->
+<!-- README source: sha256:271c240f6f1d8286418a38e7ad9414aceb4ecbf080f610c7ad658f141f39cf70 -->
 
 <div align="center">
   <a id="top"></a>
@@ -20,7 +20,7 @@
   </a>
   <p><strong>แพลตฟอร์มวิจัยเชิงปริมาณด้วย AI แบบโอเพนซอร์ส</strong> · Open Byte Inc.</p>
   <p>วิจัยด้วย AI → กลยุทธ์ Python → ทดสอบย้อนหลัง → ซื้อขายจำลอง → ซื้อขายจริง</p>
-  <p><strong><a href="https://ai.quantdinger.com">ลองใช้ออนไลน์</a> &nbsp;·&nbsp; <a href="https://youtu.be/y9EiCZSaIt0">ดูการสาธิต</a> &nbsp;·&nbsp; <a href="#quick-start">ติดตั้งอย่างรวดเร็ว</a></strong></p>
+  <p><strong><a href="https://ai.quantdinger.com">ลองใช้ออนไลน์</a> &nbsp;·&nbsp; <a href="https://youtu.be/fI_88sF-MNc">ดูการสาธิต</a> &nbsp;·&nbsp; <a href="#quick-start">ติดตั้งอย่างรวดเร็ว</a></strong></p>
   <p>
     <a href="https://github.com/OpenByteInc/QuantDinger/releases/latest"><img src="docs/badges/latest-release.svg" alt="Latest release"></a>
     <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache%202.0-blue.svg?style=flat-square" alt="Apache 2.0"></a>
@@ -28,6 +28,13 @@
     <a href="https://codecov.io/gh/OpenByteInc/QuantDinger"><img src="https://codecov.io/gh/OpenByteInc/QuantDinger/branch/main/graph/badge.svg" alt="Codecov"></a>
   </p>
   <p><a href="https://github.com/OpenByteInc/QuantDinger-Vue">ซอร์สโค้ดส่วนหน้าเดสก์ท็อป</a> &nbsp;·&nbsp; <a href="https://github.com/OpenByteInc/QuantDinger-Mobile">ซอร์สโค้ดส่วนหน้ามือถือ</a> &nbsp;·&nbsp; <a href="https://github.com/OpenByteInc/QuantDinger_Codex_Plugin">ซอร์สโค้ดปลั๊กอิน Codex</a></p>
+  <a id="watch-quantdinger-in-action"></a>
+  <a href="https://youtu.be/fI_88sF-MNc">
+    <picture>
+      <source media="(prefers-reduced-motion: reduce)" srcset="docs/screenshots/quantdinger-youtube-overview.png">
+      <img src="docs/screenshots/quantdinger-tour.webp" alt="ดูวิดีโอสาธิต QuantDinger บน YouTube" width="960">
+    </picture>
+  </a>
 </div>
 
 <a id="sponsors"></a>
@@ -175,16 +182,6 @@ docker compose ps
 CloudFormation จัดเตรียมระบบโหนดเดียว ดู[คู่มือการติดตั้ง](docs/deployment/AWS_MARKETPLACE_DEPLOYMENT.md)สำหรับการเข้าสู่ระบบ ค่าใช้จ่าย การสำรอง และการย้อนกลับ
 
 <p align="right"><a href="#top">↑ กลับไปด้านบน</a></p>
-
-<a id="watch-quantdinger-in-action"></a>
-
-## สาธิตผลิตภัณฑ์
-
-<p align="center">
-  <a href="https://youtu.be/y9EiCZSaIt0"><img src="docs/screenshots/quantdinger-youtube-overview.png" alt="สาธิตผลิตภัณฑ์" width="800"></a>
-  <br>
-  <a href="https://youtu.be/y9EiCZSaIt0">ดูการสาธิตบน YouTube</a>
-</p>
 
 <a id="overview"></a>
 

@@ -1,4 +1,4 @@
-<!-- README source: sha256:aca67297a56a7b368c279972ddb68596e06bf2aa9429047e8ec25fe177be7253 -->
+<!-- README source: sha256:271c240f6f1d8286418a38e7ad9414aceb4ecbf080f610c7ad658f141f39cf70 -->
 
 <div align="center">
   <a id="top"></a>
@@ -20,7 +20,7 @@
   </a>
   <p><strong>Открытая платформа количественных исследований с ИИ</strong> · Open Byte Inc.</p>
   <p>ИИ-исследование → Python-стратегия → Бэктест → Учебная торговля → Реальная торговля</p>
-  <p><strong><a href="https://ai.quantdinger.com">Попробовать онлайн</a> &nbsp;·&nbsp; <a href="https://youtu.be/y9EiCZSaIt0">Смотреть демо</a> &nbsp;·&nbsp; <a href="#quick-start">Быстрая установка</a></strong></p>
+  <p><strong><a href="https://ai.quantdinger.com">Попробовать онлайн</a> &nbsp;·&nbsp; <a href="https://youtu.be/fI_88sF-MNc">Смотреть демо</a> &nbsp;·&nbsp; <a href="#quick-start">Быстрая установка</a></strong></p>
   <p>
     <a href="https://github.com/OpenByteInc/QuantDinger/releases/latest"><img src="docs/badges/latest-release.svg" alt="Latest release"></a>
     <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache%202.0-blue.svg?style=flat-square" alt="Apache 2.0"></a>
@@ -28,6 +28,13 @@
     <a href="https://codecov.io/gh/OpenByteInc/QuantDinger"><img src="https://codecov.io/gh/OpenByteInc/QuantDinger/branch/main/graph/badge.svg" alt="Codecov"></a>
   </p>
   <p><a href="https://github.com/OpenByteInc/QuantDinger-Vue">Исходный код веб-клиента</a> &nbsp;·&nbsp; <a href="https://github.com/OpenByteInc/QuantDinger-Mobile">Исходный код мобильного клиента</a> &nbsp;·&nbsp; <a href="https://github.com/OpenByteInc/QuantDinger_Codex_Plugin">Исходный код плагина Codex</a></p>
+  <a id="watch-quantdinger-in-action"></a>
+  <a href="https://youtu.be/fI_88sF-MNc">
+    <picture>
+      <source media="(prefers-reduced-motion: reduce)" srcset="docs/screenshots/quantdinger-youtube-overview.png">
+      <img src="docs/screenshots/quantdinger-tour.webp" alt="Посмотреть демонстрацию QuantDinger на YouTube" width="960">
+    </picture>
+  </a>
 </div>
 
 <a id="sponsors"></a>
@@ -175,16 +182,6 @@ docker compose ps
 CloudFormation поднимает стек на одном узле. Вход, затраты, резервные копии и откат описаны в [руководстве AWS](docs/deployment/AWS_MARKETPLACE_DEPLOYMENT.md).
 
 <p align="right"><a href="#top">↑ Наверх</a></p>
-
-<a id="watch-quantdinger-in-action"></a>
-
-## Демонстрация
-
-<p align="center">
-  <a href="https://youtu.be/y9EiCZSaIt0"><img src="docs/screenshots/quantdinger-youtube-overview.png" alt="Демонстрация" width="800"></a>
-  <br>
-  <a href="https://youtu.be/y9EiCZSaIt0">Смотреть обзор на YouTube</a>
-</p>
 
 <a id="overview"></a>
 

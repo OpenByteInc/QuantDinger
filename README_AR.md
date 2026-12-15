@@ -1,4 +1,4 @@
-<!-- README source: sha256:aca67297a56a7b368c279972ddb68596e06bf2aa9429047e8ec25fe177be7253 -->
+<!-- README source: sha256:271c240f6f1d8286418a38e7ad9414aceb4ecbf080f610c7ad658f141f39cf70 -->
 
 <div align="center">
   <a id="top"></a>
@@ -20,7 +20,7 @@
   </a>
   <p><strong>منصة مفتوحة المصدر للأبحاث الكمية بالذكاء الاصطناعي</strong> · Open Byte Inc.</p>
   <p>بحث بالذكاء الاصطناعي → استراتيجية Python → اختبار تاريخي → تداول تجريبي → تداول فعلي</p>
-  <p><strong><a href="https://ai.quantdinger.com">جرّب عبر الإنترنت</a> &nbsp;·&nbsp; <a href="https://youtu.be/y9EiCZSaIt0">شاهد العرض</a> &nbsp;·&nbsp; <a href="#quick-start">التثبيت السريع</a></strong></p>
+  <p><strong><a href="https://ai.quantdinger.com">جرّب عبر الإنترنت</a> &nbsp;·&nbsp; <a href="https://youtu.be/fI_88sF-MNc">شاهد العرض</a> &nbsp;·&nbsp; <a href="#quick-start">التثبيت السريع</a></strong></p>
   <p>
     <a href="https://github.com/OpenByteInc/QuantDinger/releases/latest"><img src="docs/badges/latest-release.svg" alt="Latest release"></a>
     <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache%202.0-blue.svg?style=flat-square" alt="Apache 2.0"></a>
@@ -28,6 +28,13 @@
     <a href="https://codecov.io/gh/OpenByteInc/QuantDinger"><img src="https://codecov.io/gh/OpenByteInc/QuantDinger/branch/main/graph/badge.svg" alt="Codecov"></a>
   </p>
   <p><a href="https://github.com/OpenByteInc/QuantDinger-Vue">مصدر واجهة سطح المكتب</a> &nbsp;·&nbsp; <a href="https://github.com/OpenByteInc/QuantDinger-Mobile">مصدر واجهة الهاتف</a> &nbsp;·&nbsp; <a href="https://github.com/OpenByteInc/QuantDinger_Codex_Plugin">مصدر إضافة Codex</a></p>
+  <a id="watch-quantdinger-in-action"></a>
+  <a href="https://youtu.be/fI_88sF-MNc">
+    <picture>
+      <source media="(prefers-reduced-motion: reduce)" srcset="docs/screenshots/quantdinger-youtube-overview.png">
+      <img src="docs/screenshots/quantdinger-tour.webp" alt="شاهد العرض التوضيحي لمنصة QuantDinger على YouTube" width="960">
+    </picture>
+  </a>
 </div>
 
 <a id="sponsors"></a>
@@ -175,16 +182,6 @@ docker compose ps
 ينشئ CloudFormation بيئة على عقدة واحدة. راجع [دليل النشر](docs/deployment/AWS_MARKETPLACE_DEPLOYMENT.md) للدخول والتكاليف والنسخ الاحتياطي والتراجع.
 
 <p align="right"><a href="#top">↑ العودة إلى الأعلى</a></p>
-
-<a id="watch-quantdinger-in-action"></a>
-
-## عرض المنتج
-
-<p align="center">
-  <a href="https://youtu.be/y9EiCZSaIt0"><img src="docs/screenshots/quantdinger-youtube-overview.png" alt="عرض المنتج" width="800"></a>
-  <br>
-  <a href="https://youtu.be/y9EiCZSaIt0">شاهد العرض على YouTube</a>
-</p>
 
 <a id="overview"></a>
 

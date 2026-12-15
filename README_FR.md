@@ -1,4 +1,4 @@
-<!-- README source: sha256:aca67297a56a7b368c279972ddb68596e06bf2aa9429047e8ec25fe177be7253 -->
+<!-- README source: sha256:271c240f6f1d8286418a38e7ad9414aceb4ecbf080f610c7ad658f141f39cf70 -->
 
 <div align="center">
   <a id="top"></a>
@@ -20,7 +20,7 @@
   </a>
   <p><strong>Plateforme open source de recherche quantitative avec IA</strong> · Open Byte Inc.</p>
   <p>Recherche IA → Stratégie Python → Backtest → Simulation → Trading réel</p>
-  <p><strong><a href="https://ai.quantdinger.com">Essayer en ligne</a> &nbsp;·&nbsp; <a href="https://youtu.be/y9EiCZSaIt0">Voir la démo</a> &nbsp;·&nbsp; <a href="#quick-start">Installation rapide</a></strong></p>
+  <p><strong><a href="https://ai.quantdinger.com">Essayer en ligne</a> &nbsp;·&nbsp; <a href="https://youtu.be/fI_88sF-MNc">Voir la démo</a> &nbsp;·&nbsp; <a href="#quick-start">Installation rapide</a></strong></p>
   <p>
     <a href="https://github.com/OpenByteInc/QuantDinger/releases/latest"><img src="docs/badges/latest-release.svg" alt="Latest release"></a>
     <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache%202.0-blue.svg?style=flat-square" alt="Apache 2.0"></a>
@@ -28,6 +28,13 @@
     <a href="https://codecov.io/gh/OpenByteInc/QuantDinger"><img src="https://codecov.io/gh/OpenByteInc/QuantDinger/branch/main/graph/badge.svg" alt="Codecov"></a>
   </p>
   <p><a href="https://github.com/OpenByteInc/QuantDinger-Vue">Code source de l’interface Web</a> &nbsp;·&nbsp; <a href="https://github.com/OpenByteInc/QuantDinger-Mobile">Code source de l’interface mobile</a> &nbsp;·&nbsp; <a href="https://github.com/OpenByteInc/QuantDinger_Codex_Plugin">Code source du plugin Codex</a></p>
+  <a id="watch-quantdinger-in-action"></a>
+  <a href="https://youtu.be/fI_88sF-MNc">
+    <picture>
+      <source media="(prefers-reduced-motion: reduce)" srcset="docs/screenshots/quantdinger-youtube-overview.png">
+      <img src="docs/screenshots/quantdinger-tour.webp" alt="Voir la démonstration de QuantDinger sur YouTube" width="960">
+    </picture>
+  </a>
 </div>
 
 <a id="sponsors"></a>
@@ -175,16 +182,6 @@ Voir [Windows](docs/deployment/WINDOWS_INSTALLATION.md), [Linux et macOS](docs/d
 CloudFormation installe la pile sur un nœud. Le [guide AWS](docs/deployment/AWS_MARKETPLACE_DEPLOYMENT.md) couvre la première connexion, les coûts, la sauvegarde et le retour arrière.
 
 <p align="right"><a href="#top">↑ Retour en haut</a></p>
-
-<a id="watch-quantdinger-in-action"></a>
-
-## Démonstration
-
-<p align="center">
-  <a href="https://youtu.be/y9EiCZSaIt0"><img src="docs/screenshots/quantdinger-youtube-overview.png" alt="Démonstration" width="800"></a>
-  <br>
-  <a href="https://youtu.be/y9EiCZSaIt0">Voir la présentation sur YouTube</a>
-</p>
 
 <a id="overview"></a>
 

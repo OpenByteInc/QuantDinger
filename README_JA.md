@@ -1,4 +1,4 @@
-<!-- README source: sha256:aca67297a56a7b368c279972ddb68596e06bf2aa9429047e8ec25fe177be7253 -->
+<!-- README source: sha256:271c240f6f1d8286418a38e7ad9414aceb4ecbf080f610c7ad658f141f39cf70 -->
 
 <div align="center">
   <a id="top"></a>
@@ -20,7 +20,7 @@
   </a>
   <p><strong>オープンソース AI クオンツリサーチ基盤</strong> · Open Byte Inc.</p>
   <p>AI リサーチ → Python 戦略 → バックテスト → ペーパー取引 → 実取引</p>
-  <p><strong><a href="https://ai.quantdinger.com">オンラインで試す</a> &nbsp;·&nbsp; <a href="https://youtu.be/y9EiCZSaIt0">デモを見る</a> &nbsp;·&nbsp; <a href="#quick-start">クイックインストール</a></strong></p>
+  <p><strong><a href="https://ai.quantdinger.com">オンラインで試す</a> &nbsp;·&nbsp; <a href="https://youtu.be/fI_88sF-MNc">デモを見る</a> &nbsp;·&nbsp; <a href="#quick-start">クイックインストール</a></strong></p>
   <p>
     <a href="https://github.com/OpenByteInc/QuantDinger/releases/latest"><img src="docs/badges/latest-release.svg" alt="Latest release"></a>
     <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache%202.0-blue.svg?style=flat-square" alt="Apache 2.0"></a>
@@ -28,6 +28,13 @@
     <a href="https://codecov.io/gh/OpenByteInc/QuantDinger"><img src="https://codecov.io/gh/OpenByteInc/QuantDinger/branch/main/graph/badge.svg" alt="Codecov"></a>
   </p>
   <p><a href="https://github.com/OpenByteInc/QuantDinger-Vue">デスクトップ版のソースコード</a> &nbsp;·&nbsp; <a href="https://github.com/OpenByteInc/QuantDinger-Mobile">モバイル版のソースコード</a> &nbsp;·&nbsp; <a href="https://github.com/OpenByteInc/QuantDinger_Codex_Plugin">Codex プラグインのソースコード</a></p>
+  <a id="watch-quantdinger-in-action"></a>
+  <a href="https://youtu.be/fI_88sF-MNc">
+    <picture>
+      <source media="(prefers-reduced-motion: reduce)" srcset="docs/screenshots/quantdinger-youtube-overview.png">
+      <img src="docs/screenshots/quantdinger-tour.webp" alt="QuantDinger の製品デモを YouTube で見る" width="960">
+    </picture>
+  </a>
 </div>
 
 <a id="sponsors"></a>
@@ -175,16 +182,6 @@ docker compose ps
 CloudFormation で単一ノードの構成を作成します。初回ログイン、費用、バックアップ、ロールバックは[デプロイガイド](docs/deployment/AWS_MARKETPLACE_DEPLOYMENT.md)を参照してください。
 
 <p align="right"><a href="#top">↑ 先頭に戻る</a></p>
-
-<a id="watch-quantdinger-in-action"></a>
-
-## 製品デモ
-
-<p align="center">
-  <a href="https://youtu.be/y9EiCZSaIt0"><img src="docs/screenshots/quantdinger-youtube-overview.png" alt="製品デモ" width="800"></a>
-  <br>
-  <a href="https://youtu.be/y9EiCZSaIt0">YouTube で製品デモを見る</a>
-</p>
 
 <a id="overview"></a>
 

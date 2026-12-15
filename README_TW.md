@@ -1,4 +1,4 @@
-<!-- README source: sha256:aca67297a56a7b368c279972ddb68596e06bf2aa9429047e8ec25fe177be7253 -->
+<!-- README source: sha256:271c240f6f1d8286418a38e7ad9414aceb4ecbf080f610c7ad658f141f39cf70 -->
 
 <div align="center">
   <a id="top"></a>
@@ -20,7 +20,7 @@
   </a>
   <p><strong>開源 AI 量化投研平臺</strong> · Open Byte Inc.</p>
   <p>AI 投研 → Python 策略 → 回測驗證 → 模擬交易 → 實盤執行</p>
-  <p><strong><a href="https://ai.quantdinger.com">線上體驗</a> &nbsp;·&nbsp; <a href="https://youtu.be/y9EiCZSaIt0">觀看演示</a> &nbsp;·&nbsp; <a href="#quick-start">快速安裝</a></strong></p>
+  <p><strong><a href="https://ai.quantdinger.com">線上體驗</a> &nbsp;·&nbsp; <a href="https://youtu.be/fI_88sF-MNc">觀看演示</a> &nbsp;·&nbsp; <a href="#quick-start">快速安裝</a></strong></p>
   <p>
     <a href="https://github.com/OpenByteInc/QuantDinger/releases/latest"><img src="docs/badges/latest-release.svg" alt="Latest release"></a>
     <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache%202.0-blue.svg?style=flat-square" alt="Apache 2.0"></a>
@@ -28,6 +28,13 @@
     <a href="https://codecov.io/gh/OpenByteInc/QuantDinger"><img src="https://codecov.io/gh/OpenByteInc/QuantDinger/branch/main/graph/badge.svg" alt="Codecov"></a>
   </p>
   <p><a href="https://github.com/OpenByteInc/QuantDinger-Vue">PC 桌面版原始碼</a> &nbsp;·&nbsp; <a href="https://github.com/OpenByteInc/QuantDinger-Mobile">手機版原始碼</a> &nbsp;·&nbsp; <a href="https://github.com/OpenByteInc/QuantDinger_Codex_Plugin">Codex 外掛原始碼</a></p>
+  <a id="watch-quantdinger-in-action"></a>
+  <a href="https://youtu.be/fI_88sF-MNc">
+    <picture>
+      <source media="(prefers-reduced-motion: reduce)" srcset="docs/screenshots/quantdinger-youtube-overview.png">
+      <img src="docs/screenshots/quantdinger-tour.webp" alt="在 YouTube 觀看 QuantDinger 產品示範" width="960">
+    </picture>
+  </a>
 </div>
 
 <a id="sponsors"></a>
@@ -206,18 +213,6 @@ docker compose ps
 Marketplace 使用 CloudFormation 設定單節點服務棧。首次登錄、備份、回滾和費用請見[部署與升級指南](docs/deployment/AWS_MARKETPLACE_DEPLOYMENT_CN.md)。
 
 <p align="right"><a href="#top">↑ 回到頂端</a></p>
-
-<a id="watch-quantdinger-in-action"></a>
-
-## 觀看 QuantDinger 實際運行
-
-<p align="center">
-  <a href="https://youtu.be/y9EiCZSaIt0">
-    <img src="docs/screenshots/quantdinger-youtube-overview.png" alt="在 YouTube 觀看最新 QuantDinger 介紹視頻" width="800">
-  </a>
-  <br>
-  <strong><a href="https://youtu.be/y9EiCZSaIt0">▶ 在 YouTube 觀看最新 QuantDinger 產品介紹</a></strong>
-</p>
 
 <a id="overview"></a>
 
