@@ -1,12 +1,12 @@
 # QuantDinger MCP Server
 
-<!-- mcp-name: io.github.openbyteinc/quantdinger -->
+<!-- mcp-name: io.github.OpenByteInc/quantdinger -->
 
 [English](README.md) · [简体中文](README_CN.md)
 
 Connect an MCP client to your QuantDinger account to research factors, compare strategy parameters, run backtests, manage source versions and inspect trading activity. The server wraps `/api/agent/v1` and uses the same services and saved records as the web application.
 
-MCP 0.9.0 and 0.9.1 share the same **80 tools**. Version 0.9.1 adds package discovery metadata. New tools require the corresponding backend update. Installing an MCP package does not update the backend. The Codex plugin adds two local connection tools; those are not part of this standalone package.
+MCP 0.9.0 through 0.9.2 share the same **80 tools**. Version 0.9.2 corrects the registry namespace to match the GitHub organization. New tools require the corresponding backend update. Installing an MCP package does not update the backend. The Codex plugin provides two additional local connection tools.
 
 ## Install and run
 

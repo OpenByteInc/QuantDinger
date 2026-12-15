@@ -1,4 +1,4 @@
-<!-- README source: sha256:aca67297a56a7b368c279972ddb68596e06bf2aa9429047e8ec25fe177be7253 -->
+<!-- README source: sha256:271c240f6f1d8286418a38e7ad9414aceb4ecbf080f610c7ad658f141f39cf70 -->
 
 <div align="center">
   <a id="top"></a>
@@ -20,7 +20,7 @@
   </a>
   <p><strong>Nền tảng nghiên cứu định lượng AI mã nguồn mở</strong> · Open Byte Inc.</p>
   <p>Nghiên cứu AI → Chiến lược Python → Kiểm thử → Giao dịch mô phỏng → Giao dịch thực</p>
-  <p><strong><a href="https://ai.quantdinger.com">Trải nghiệm trực tuyến</a> &nbsp;·&nbsp; <a href="https://youtu.be/y9EiCZSaIt0">Xem demo</a> &nbsp;·&nbsp; <a href="#quick-start">Cài đặt nhanh</a></strong></p>
+  <p><strong><a href="https://ai.quantdinger.com">Trải nghiệm trực tuyến</a> &nbsp;·&nbsp; <a href="https://youtu.be/fI_88sF-MNc">Xem demo</a> &nbsp;·&nbsp; <a href="#quick-start">Cài đặt nhanh</a></strong></p>
   <p>
     <a href="https://github.com/OpenByteInc/QuantDinger/releases/latest"><img src="docs/badges/latest-release.svg" alt="Latest release"></a>
     <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache%202.0-blue.svg?style=flat-square" alt="Apache 2.0"></a>
@@ -28,6 +28,13 @@
     <a href="https://codecov.io/gh/OpenByteInc/QuantDinger"><img src="https://codecov.io/gh/OpenByteInc/QuantDinger/branch/main/graph/badge.svg" alt="Codecov"></a>
   </p>
   <p><a href="https://github.com/OpenByteInc/QuantDinger-Vue">Mã nguồn giao diện máy tính</a> &nbsp;·&nbsp; <a href="https://github.com/OpenByteInc/QuantDinger-Mobile">Mã nguồn giao diện di động</a> &nbsp;·&nbsp; <a href="https://github.com/OpenByteInc/QuantDinger_Codex_Plugin">Mã nguồn plugin Codex</a></p>
+  <a id="watch-quantdinger-in-action"></a>
+  <a href="https://youtu.be/fI_88sF-MNc">
+    <picture>
+      <source media="(prefers-reduced-motion: reduce)" srcset="docs/screenshots/quantdinger-youtube-overview.png">
+      <img src="docs/screenshots/quantdinger-tour.webp" alt="Xem video giới thiệu QuantDinger trên YouTube" width="960">
+    </picture>
+  </a>
 </div>
 
 <a id="sponsors"></a>
@@ -175,16 +182,6 @@ Hướng dẫn cho [Windows](docs/deployment/WINDOWS_INSTALLATION.md), [Linux v�
 CloudFormation tạo hệ thống một nút. Xem [hướng dẫn AWS](docs/deployment/AWS_MARKETPLACE_DEPLOYMENT.md) về đăng nhập, chi phí, sao lưu và quay lui.
 
 <p align="right"><a href="#top">↑ Về đầu trang</a></p>
-
-<a id="watch-quantdinger-in-action"></a>
-
-## Giới thiệu sản phẩm
-
-<p align="center">
-  <a href="https://youtu.be/y9EiCZSaIt0"><img src="docs/screenshots/quantdinger-youtube-overview.png" alt="Giới thiệu sản phẩm" width="800"></a>
-  <br>
-  <a href="https://youtu.be/y9EiCZSaIt0">Xem giới thiệu trên YouTube</a>
-</p>
 
 <a id="overview"></a>
 

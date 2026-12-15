@@ -1,4 +1,4 @@
-<!-- README source: sha256:aca67297a56a7b368c279972ddb68596e06bf2aa9429047e8ec25fe177be7253 -->
+<!-- README source: sha256:271c240f6f1d8286418a38e7ad9414aceb4ecbf080f610c7ad658f141f39cf70 -->
 
 <div align="center">
   <a id="top"></a>
@@ -20,7 +20,7 @@
   </a>
   <p><strong>오픈 소스 AI 퀀트 리서치 플랫폼</strong> · Open Byte Inc.</p>
   <p>AI 리서치 → Python 전략 → 백테스트 → 모의거래 → 실거래</p>
-  <p><strong><a href="https://ai.quantdinger.com">온라인 체험</a> &nbsp;·&nbsp; <a href="https://youtu.be/y9EiCZSaIt0">데모 보기</a> &nbsp;·&nbsp; <a href="#quick-start">빠른 설치</a></strong></p>
+  <p><strong><a href="https://ai.quantdinger.com">온라인 체험</a> &nbsp;·&nbsp; <a href="https://youtu.be/fI_88sF-MNc">데모 보기</a> &nbsp;·&nbsp; <a href="#quick-start">빠른 설치</a></strong></p>
   <p>
     <a href="https://github.com/OpenByteInc/QuantDinger/releases/latest"><img src="docs/badges/latest-release.svg" alt="Latest release"></a>
     <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache%202.0-blue.svg?style=flat-square" alt="Apache 2.0"></a>
@@ -28,6 +28,13 @@
     <a href="https://codecov.io/gh/OpenByteInc/QuantDinger"><img src="https://codecov.io/gh/OpenByteInc/QuantDinger/branch/main/graph/badge.svg" alt="Codecov"></a>
   </p>
   <p><a href="https://github.com/OpenByteInc/QuantDinger-Vue">데스크톱 프런트엔드 소스</a> &nbsp;·&nbsp; <a href="https://github.com/OpenByteInc/QuantDinger-Mobile">모바일 프런트엔드 소스</a> &nbsp;·&nbsp; <a href="https://github.com/OpenByteInc/QuantDinger_Codex_Plugin">Codex 플러그인 소스</a></p>
+  <a id="watch-quantdinger-in-action"></a>
+  <a href="https://youtu.be/fI_88sF-MNc">
+    <picture>
+      <source media="(prefers-reduced-motion: reduce)" srcset="docs/screenshots/quantdinger-youtube-overview.png">
+      <img src="docs/screenshots/quantdinger-tour.webp" alt="YouTube에서 QuantDinger 제품 데모 보기" width="960">
+    </picture>
+  </a>
 </div>
 
 <a id="sponsors"></a>
@@ -175,16 +182,6 @@ docker compose ps
 CloudFormation으로 단일 노드를 구성합니다. 로그인, 비용, 백업, 롤백은 [배포 가이드](docs/deployment/AWS_MARKETPLACE_DEPLOYMENT.md)를 확인하세요.
 
 <p align="right"><a href="#top">↑ 맨 위로</a></p>
-
-<a id="watch-quantdinger-in-action"></a>
-
-## 제품 데모
-
-<p align="center">
-  <a href="https://youtu.be/y9EiCZSaIt0"><img src="docs/screenshots/quantdinger-youtube-overview.png" alt="제품 데모" width="800"></a>
-  <br>
-  <a href="https://youtu.be/y9EiCZSaIt0">YouTube에서 제품 데모 보기</a>
-</p>
 
 <a id="overview"></a>
 

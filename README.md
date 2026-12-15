@@ -18,7 +18,7 @@
   </a>
   <p><strong>Open-Source AI Quant Research Platform</strong> · Open Byte Inc.</p>
   <p>Research with AI → Build in Python → Backtest → Paper trade → Go live</p>
-  <p><strong><a href="https://ai.quantdinger.com">Try QuantDinger</a> &nbsp;·&nbsp; <a href="https://youtu.be/y9EiCZSaIt0">Watch the demo</a> &nbsp;·&nbsp; <a href="#quick-start">Quick install</a></strong></p>
+  <p><strong><a href="https://ai.quantdinger.com">Try QuantDinger</a> &nbsp;·&nbsp; <a href="https://youtu.be/fI_88sF-MNc">Watch the demo</a> &nbsp;·&nbsp; <a href="#quick-start">Quick install</a></strong></p>
   <p>
     <a href="https://github.com/OpenByteInc/QuantDinger/releases/latest"><img src="docs/badges/latest-release.svg" alt="Latest release"></a>
     <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache%202.0-blue.svg?style=flat-square" alt="Apache 2.0"></a>
@@ -26,6 +26,13 @@
     <a href="https://codecov.io/gh/OpenByteInc/QuantDinger"><img src="https://codecov.io/gh/OpenByteInc/QuantDinger/branch/main/graph/badge.svg" alt="Codecov"></a>
   </p>
   <p><a href="https://github.com/OpenByteInc/QuantDinger-Vue">Desktop frontend</a> &nbsp;·&nbsp; <a href="https://github.com/OpenByteInc/QuantDinger-Mobile">Mobile frontend</a> &nbsp;·&nbsp; <a href="https://github.com/OpenByteInc/QuantDinger_Codex_Plugin">Codex plugin</a></p>
+  <a id="watch-quantdinger-in-action"></a>
+  <a href="https://youtu.be/fI_88sF-MNc">
+    <picture>
+      <source media="(prefers-reduced-motion: reduce)" srcset="docs/screenshots/quantdinger-youtube-overview.png">
+      <img src="docs/screenshots/quantdinger-tour.webp" alt="Watch the QuantDinger product demo on YouTube" width="960">
+    </picture>
+  </a>
 </div>
 
 <a id="sponsors"></a>
@@ -216,16 +223,6 @@ and [upgrade and rollback guide](docs/deployment/UPGRADE_ROLLBACK.md).
 The Marketplace deployment uses CloudFormation to provision a single-node stack. See the [deployment and upgrade guide](docs/deployment/AWS_MARKETPLACE_DEPLOYMENT.md) for setup, first login, backups, rollback, and costs.
 
 <p align="right"><a href="#top">↑ Back to top</a></p>
-
-<a id="watch-quantdinger-in-action"></a>
-
-## Product tour
-
-<p align="center">
-  <a href="https://youtu.be/y9EiCZSaIt0"><img src="docs/screenshots/quantdinger-youtube-overview.png" alt="Product tour" width="800"></a>
-  <br>
-  <a href="https://youtu.be/y9EiCZSaIt0">Watch the product tour on YouTube</a>
-</p>
 
 <a id="overview"></a>
 
