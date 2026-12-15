@@ -24,6 +24,7 @@
     <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache%202.0-blue.svg?style=flat-square" alt="Apache 2.0"></a>
     <a href="https://sonarcloud.io/summary/new_code?id=OpenByteInc_QuantDinger"><img src="https://sonarcloud.io/api/project_badges/measure?project=OpenByteInc_QuantDinger&metric=alert_status" alt="SonarQube Cloud Quality Gate"></a>
     <a href="https://codecov.io/gh/OpenByteInc/QuantDinger"><img src="https://codecov.io/gh/OpenByteInc/QuantDinger/branch/main/graph/badge.svg" alt="Codecov"></a>
+    <a href="https://glama.ai/mcp/servers/OpenByteInc/QuantDinger"><img src="https://glama.ai/mcp/servers/OpenByteInc/QuantDinger/badges/score.svg" alt="QuantDinger MCP · Glama"></a>
   </p>
   <p><a href="https://github.com/OpenByteInc/QuantDinger-Vue">Desktop frontend</a> &nbsp;·&nbsp; <a href="https://github.com/OpenByteInc/QuantDinger-Mobile">Mobile frontend</a> &nbsp;·&nbsp; <a href="https://github.com/OpenByteInc/QuantDinger_Codex_Plugin">Codex plugin</a></p>
   <a id="watch-quantdinger-in-action"></a>
