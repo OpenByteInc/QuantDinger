@@ -4,14 +4,14 @@
 
 通过 MCP 客户端连接自己的 QuantDinger 账户，研究因子、比较策略参数、运行回测、管理源码版本和查看交易状态。MCP 封装 `/api/agent/v1`，与网页使用同一套服务和研究记录。
 
-本文对应 **MCP 0.9.0，共 80 个工具**。新增工具需要后端部署对应版本；只升级 MCP 包不会更新后端接口。Codex 插件另外提供两个本地连接工具，不计入这个独立 MCP 包。
+MCP 0.9.0 和 0.9.1 均提供 **80 个工具**。0.9.1 补充了包的注册信息。新增工具需要后端部署对应版本；只升级 MCP 包不会更新后端接口。Codex 插件另外提供两个本地连接工具，不计入这个独立 MCP 包。
 
 ## 安装与运行
 
-需要 Python 3.10+ 和 QuantDinger Agent Token。[0.9.0 已发布到 PyPI](https://pypi.org/project/quantdinger-mcp/0.9.0/)。安装或升级后，配置后端连接：
+需要 Python 3.10+ 和 QuantDinger Agent Token。可在 [PyPI](https://pypi.org/project/quantdinger-mcp/) 查看已发布版本。安装或升级后，配置后端连接：
 
 ```bash
-python -m pip install --upgrade "quantdinger-mcp==0.9.0"
+python -m pip install --upgrade "quantdinger-mcp"
 export QUANTDINGER_BASE_URL=http://localhost:8888
 export QUANTDINGER_AGENT_TOKEN=qd_agent_xxx
 quantdinger-mcp
@@ -19,7 +19,7 @@ quantdinger-mcp
 
 Windows PowerShell 使用 `$env:QUANTDINGER_BASE_URL = 'http://localhost:8888'` 和 `$env:QUANTDINGER_AGENT_TOKEN = 'qd_agent_xxx'` 设置变量。地址应填写实际后端地址，不要附加 `/api/agent/v1`，客户端会自动补齐。
 
-需要独立安装环境时，可使用 `pipx install 'quantdinger-mcp==0.9.0'`；直接运行可使用 `uvx quantdinger-mcp==0.9.0`。升级后重启 MCP 客户端。安装当前仓库源码时，从仓库根目录运行 `python -m pip install ./mcp_server`；开发时使用 `python -m pip install -e './mcp_server[dev]'`。另见[客户端配置](../docs/agent/MCP_SETUP_CN.md)与[发布流程](RELEASE.md)。
+需要独立安装环境时，可使用 `pipx install 'quantdinger-mcp'`；直接运行可使用 `uvx quantdinger-mcp`。升级后重启 MCP 客户端。安装当前仓库源码时，从仓库根目录运行 `python -m pip install ./mcp_server`；开发时使用 `python -m pip install -e './mcp_server[dev]'`。另见[客户端配置](../docs/agent/MCP_SETUP_CN.md)与[发布流程](RELEASE.md)。
 
 默认传输方式为 `stdio`。网络传输支持 `sse`、`streamable-http`。可配置 `QUANTDINGER_TIMEOUT_S`、`QUANTDINGER_MCP_JOB_STREAM_MAX_EVENTS`、`QUANTDINGER_MCP_JOB_STREAM_MAX_SECONDS`、`QUANTDINGER_MCP_JOB_POLL_MAX_SECONDS` 限制请求或等待时间。
 

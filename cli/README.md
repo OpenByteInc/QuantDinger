@@ -56,6 +56,14 @@ qd billing usage --page 1
 
 `portfolio positions` alone lists manual holdings. The overview and balances use the saved snapshot. Check timestamps and coverage. Account snapshots query the broker. Price and candle reads infer Crypto for /USDT pairs only. Explicitly select the market for other symbols.
 
+With CLI 0.2.0 or later and a matching gateway, inspect a single paper holding without fetching unrelated balances. For a source checkout, install with `python -m pip install ./cli` from the repository root.
+
+```sh
+qd account balance --scope paper --symbol NVDA --market USStock --page 1 --json
+```
+
+Snapshot queries need read access without market or instrument restrictions. Filtered results omit portfolio totals. Follow `assets.next_page` for more rows. Pending or incomplete data cannot confirm that a holding is absent.
+
 ## Strategy workflow
 
 Use an independent key for every intended write. Generate it once with `qd key` and retain it. The examples below are PowerShell. In Bash use `key=$(qd key)` for each new operation. A retry must preserve the key, input and target. Check the recorded state after a timeout before retrying. The CLI never automatically retries writes.

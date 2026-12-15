@@ -1,6 +1,23 @@
 # Release quantdinger-mcp to PyPI
 
-## This release: 0.9.0
+## 0.9.1 — MCP Registry metadata
+
+The 80 tools, permissions and runtime behavior are unchanged from 0.9.0.
+The [registry manifest](server.json) describes the PyPI stdio package. The
+English package README includes the matching ownership marker. The existing
+0.9.0 distribution predates that marker and cannot supply this proof.
+
+1. Keep both manifest versions in sync with `pyproject.toml` and `__version__`.
+   From `mcp_server/`, run `mcp-publisher validate` before publication.
+2. After publishing to PyPI, verify that the release description contains the
+   exact [PyPI ownership marker](https://modelcontextprotocol.io/registry/package-types).
+3. For a separately authorized registry release, authenticate for the
+   [organization namespace](https://modelcontextprotocol.io/registry/authentication)
+   using GitHub Actions OIDC or a supported organization-owner login. Run
+   `mcp-publisher publish` from this directory and check the
+   [registry entry](https://registry.modelcontextprotocol.io/?q=io.github.openbyteinc%2Fquantdinger).
+
+## Previous release: 0.9.0
 
 Published on [PyPI](https://pypi.org/project/quantdinger-mcp/0.9.0/). Both public
 downloads were independently verified against the local build using SHA-256.
@@ -87,10 +104,10 @@ Remove-Item -Recurse -Force src\quantdinger_mcp.egg-info -ErrorAction SilentlyCo
 py -3.13 -m build
 
 # 5. Upload (Twine prompts for the PyPI token without echoing it)
-py -3.13 -m twine upload --username __token__ dist/quantdinger_mcp-0.9.0*
+py -3.13 -m twine upload --username __token__ dist/quantdinger_mcp-0.9.1*
 
 # 6. Verify
-pip install --upgrade "quantdinger-mcp==0.9.0"
+pip install --upgrade "quantdinger-mcp==0.9.1"
 quantdinger-mcp
 ```
 
@@ -102,7 +119,7 @@ pip install -e ".[dev]"
 python -m pytest tests/ -q
 rm -rf dist build src/*.egg-info
 python -m build
-python -m twine upload --username __token__ dist/quantdinger_mcp-0.9.0*
+python -m twine upload --username __token__ dist/quantdinger_mcp-0.9.1*
 ```
 
 ## Notes

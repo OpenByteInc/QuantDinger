@@ -67,8 +67,27 @@ class CliTests(unittest.TestCase):
         self.assertEqual(call("market kline BTC/USDT --interval 1h")[0], 0)
         self.request.assert_called_with("/klines", params={"market": "Crypto", "symbol": "BTC/USDT", "timeframe": "1h"})
 
+    def test_filtered_balance_needs_snapshot_evidence(self):
+        command = "account balance --scope paper --symbol BTC/USDT --market Crypto --page 2"
+        filters = {"symbol": "BTC/USDT", "market": "Crypto"}
+        reply = {"view": "assets", "assets": {"filter": filters, "page": 2, "items": []}}
+        self.request.return_value = reply
+        self.assertEqual(call(command), (0, reply))
+        self.request.assert_called_once_with("/runtime/overview", params={
+            "view": "assets", "scope": "paper", **filters, "page": 2})
+        for assets in (None, {"items": ["unrelated"]}, {"status": "pending", "items": ["unrelated"]},
+                       {"filter": filters, "page": 1}, {"filter": {"symbol": "BTC/USDT"}, "page": 2}):
+            self.request.return_value = {"view": "assets", "assets": assets}
+            code, error = call(command)
+            self.assertEqual(code, 3)
+            self.assertNotIn("unrelated", str(error))
+        for status in ("pending", "not_initialized"):
+            self.request.return_value = {"view": "assets", "assets": {"status": status}}
+            self.assertEqual(call(command), (0, self.request.return_value))
+
     def test_invalid_inputs_never_send(self):
-        for command in ("job get ../secrets", "strategy get 0", "strategy stop 2 --confirm",
+        for command in ("account balance --market USStock", "account balance --page 0", "account balance --page 10001",
+                        "job get ../secrets", "strategy get 0", "strategy stop 2 --confirm",
                         "strategy start 2 --mode live --key demo", "strategy start 2 --mode paper --confirm-live --key k",
                         "strategy create --source 1 --mode live --name test --capital 5 --key k",
                         "backtest compare 3 3", "paper order A --market Crypto --qty nan --side buy --confirm --key k",

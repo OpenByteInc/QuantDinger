@@ -149,6 +149,9 @@ def read_commands(tree):
     balance.set_defaults(view="assets")
     balance.add_argument(
         "--scope", choices=("live", "paper", "both"), default="both")
+    balance.add_argument("--symbol", type=text, help="Filter holdings by symbol. Omits portfolio totals.")
+    balance.add_argument("--market", type=text, help="Narrow --symbol to one market.")
+    balance.add_argument("--page", type=positive, help="Position page starting at 1.")
     cmd("account snapshot", "Fetch broker positions and open orders.", "/trading/accounts/{credential_id}/snapshot")
     cmd("account positions", "Fetch positions by credential.", "/trading/accounts/{credential_id}/positions").add_argument(
         "--market-type", type=text)
