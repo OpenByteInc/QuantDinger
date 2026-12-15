@@ -11,11 +11,16 @@ English package README includes the matching ownership marker. The existing
    From `mcp_server/`, run `mcp-publisher validate` before publication.
 2. After publishing to PyPI, verify that the release description contains the
    exact [PyPI ownership marker](https://modelcontextprotocol.io/registry/package-types).
-3. For a separately authorized registry release, authenticate for the
-   [organization namespace](https://modelcontextprotocol.io/registry/authentication)
-   using GitHub Actions OIDC or a supported organization-owner login. Run
-   `mcp-publisher publish` from this directory and check the
-   [registry entry](https://registry.modelcontextprotocol.io/?q=io.github.openbyteinc%2Fquantdinger).
+3. The [registry workflow](../.github/workflows/publish-mcp-registry.yml)
+   checks the manifest on `main` after changes and every six hours. To sync
+   immediately after a PyPI release, run **Publish to MCP Registry** in
+   GitHub Actions on `main`. Only a missing version with a matching public
+   package is published via [GitHub OIDC](https://modelcontextprotocol.io/registry/github-actions).
+   No PyPI or GitHub token needs to be stored for this workflow.
+4. Run `python registry_check.py --verify` from `mcp_server/` to check the
+   [public entry](https://registry.modelcontextprotocol.io/?q=io.github.openbyteinc%2Fquantdinger).
+   A missing PyPI version waits for the next run. Existing active versions
+   are skipped. For metadata changes, release a new version.
 
 ## Previous release: 0.9.0
 
