@@ -1,11 +1,13 @@
 # Release quantdinger-mcp to PyPI
 
-## 0.9.1 — MCP Registry metadata
+## 0.9.2 — Match the GitHub organization namespace
 
 The 80 tools, permissions and runtime behavior are unchanged from 0.9.0.
 The [registry manifest](server.json) describes the PyPI stdio package. The
-English package README includes the matching ownership marker. The existing
-0.9.0 distribution predates that marker and cannot supply this proof.
+English package README includes the matching ownership marker. Preserve the
+exact spelling of `OpenByteInc` in both files. GitHub OIDC grants a
+[case-sensitive namespace](https://github.com/modelcontextprotocol/registry/issues/689).
+Version 0.9.1 used a lowercase organization name.
 
 1. Keep both manifest versions in sync with `pyproject.toml` and `__version__`.
    From `mcp_server/`, run `mcp-publisher validate` before publication.
@@ -18,7 +20,7 @@ English package README includes the matching ownership marker. The existing
    package is published via [GitHub OIDC](https://modelcontextprotocol.io/registry/github-actions).
    No PyPI or GitHub token needs to be stored for this workflow.
 4. Run `python registry_check.py --verify` from `mcp_server/` to check the
-   [public entry](https://registry.modelcontextprotocol.io/?q=io.github.openbyteinc%2Fquantdinger).
+   [public entry](https://registry.modelcontextprotocol.io/?q=io.github.OpenByteInc%2Fquantdinger).
    A missing PyPI version waits for the next run. Existing active versions
    are skipped. For metadata changes, release a new version.
 
@@ -109,10 +111,10 @@ Remove-Item -Recurse -Force src\quantdinger_mcp.egg-info -ErrorAction SilentlyCo
 py -3.13 -m build
 
 # 5. Upload (Twine prompts for the PyPI token without echoing it)
-py -3.13 -m twine upload --username __token__ dist/quantdinger_mcp-0.9.1*
+py -3.13 -m twine upload --username __token__ dist/quantdinger_mcp-0.9.2*
 
 # 6. Verify
-pip install --upgrade "quantdinger-mcp==0.9.1"
+pip install --upgrade "quantdinger-mcp==0.9.2"
 quantdinger-mcp
 ```
 
@@ -124,7 +126,7 @@ pip install -e ".[dev]"
 python -m pytest tests/ -q
 rm -rf dist build src/*.egg-info
 python -m build
-python -m twine upload --username __token__ dist/quantdinger_mcp-0.9.1*
+python -m twine upload --username __token__ dist/quantdinger_mcp-0.9.2*
 ```
 
 ## Notes

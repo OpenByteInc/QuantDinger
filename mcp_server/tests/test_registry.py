@@ -12,6 +12,9 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def test_pypi_registry_contract():
     manifest = json.loads((ROOT / "server.json").read_text(encoding="utf-8"))
+    owner = manifest["repository"]["url"].split("/")[3]
+    assert owner == "OpenByteInc"
+    assert manifest["name"] == f"io.github.{owner}/quantdinger"
     package, = manifest["packages"]
     version = manifest["version"]
     project = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
@@ -69,7 +72,7 @@ def test_existing_release_and_delayed_visibility(registry, monkeypatch):
     responses = iter([listing, None, listing, listing])
 
     def read(url):
-        assert url.endswith(f"/io.github.openbyteinc%2Fquantdinger/versions/{manifest['version']}")
+        assert url.endswith(f"/io.github.OpenByteInc%2Fquantdinger/versions/{manifest['version']}")
         return next(responses)
 
     monkeypatch.setattr(sync, "fetch", read)

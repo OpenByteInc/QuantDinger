@@ -9,7 +9,7 @@ from urllib.parse import quote
 from urllib.request import urlopen
 
 
-NAME = "io.github.openbyteinc/quantdinger"
+NAME = "io.github.OpenByteInc/quantdinger"
 PACKAGE = "quantdinger-mcp"
 REGISTRY = "https://registry.modelcontextprotocol.io/v0.1/servers"
 
