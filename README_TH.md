@@ -1,4 +1,4 @@
-<!-- README source: sha256:271c240f6f1d8286418a38e7ad9414aceb4ecbf080f610c7ad658f141f39cf70 -->
+<!-- README source: sha256:ab499a01784ada306a8fd2390e8ddcc96fa3ef3d91d5fbdbbc7f4629346088de -->
 
 <div align="center">
   <a id="top"></a>
@@ -26,6 +26,7 @@
     <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache%202.0-blue.svg?style=flat-square" alt="Apache 2.0"></a>
     <a href="https://sonarcloud.io/summary/new_code?id=OpenByteInc_QuantDinger"><img src="https://sonarcloud.io/api/project_badges/measure?project=OpenByteInc_QuantDinger&metric=alert_status" alt="SonarQube Cloud Quality Gate"></a>
     <a href="https://codecov.io/gh/OpenByteInc/QuantDinger"><img src="https://codecov.io/gh/OpenByteInc/QuantDinger/branch/main/graph/badge.svg" alt="Codecov"></a>
+    <a href="https://glama.ai/mcp/servers/OpenByteInc/QuantDinger"><img src="https://glama.ai/mcp/servers/OpenByteInc/QuantDinger/badges/score.svg" alt="QuantDinger MCP · Glama"></a>
   </p>
   <p><a href="https://github.com/OpenByteInc/QuantDinger-Vue">ซอร์สโค้ดส่วนหน้าเดสก์ท็อป</a> &nbsp;·&nbsp; <a href="https://github.com/OpenByteInc/QuantDinger-Mobile">ซอร์สโค้ดส่วนหน้ามือถือ</a> &nbsp;·&nbsp; <a href="https://github.com/OpenByteInc/QuantDinger_Codex_Plugin">ซอร์สโค้ดปลั๊กอิน Codex</a></p>
   <a id="watch-quantdinger-in-action"></a>
