@@ -174,8 +174,13 @@ def read_connection(uid, cid, cfg, venue, paper):
                 rows[-1].update(price=numeric(quotes.get("mark")), linear=linear,
                                 reportedPnl=numeric(quotes.get("upl")) if linear else None)
     equity = numeric(snap.get("equityUSD"))
-    margin = numeric(snap.get("marginUSDT")) if equity is None else None
-    return rows, equity, "USD" if equity is not None else None, paper, margin
+    margins = {}
+    if equity is None:
+        for currency in ("USD", "USDT", "USDC"):
+            amount = numeric(snap.get("margin" + currency))
+            if amount is not None:
+                margins[currency] = amount
+    return rows, equity, "USD" if equity is not None else None, paper, margins
 
 
 def forthright_client(uid, cid, cfg, paper):

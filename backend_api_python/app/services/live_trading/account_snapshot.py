@@ -316,6 +316,50 @@ def _classic_margin(client, venue):
     return None
 
 
+def _margin_amount(value):
+    amount = float(value)
+    if isinstance(value, bool) or not math.isfinite(amount):
+        raise ValueError("invalid_margin_balance")
+    return amount
+
+
+def _binance_margin(account, positions):
+    """USD-M account v2 totals include unrealized P&L, but not the spot wallet."""
+    mode = account["multiAssetsMargin"]
+    if mode is True:
+        return {"marginUSD": _margin_amount(account["totalMarginBalance"])}
+    if mode is not False:
+        raise ValueError("unknown_margin_mode")
+
+    # In single-asset mode the top-level total covers only USDT.
+    balances = {}
+    for row in account.get("assets", []):
+        coin = row["asset"]
+        amount = _margin_amount(row["marginBalance"])
+        if coin in balances or (amount and coin not in ("USDT", "USDC")):
+            raise ValueError("unverified_margin_asset")
+        balances[coin] = amount
+    if "USDC" not in balances and any(p["symbol"].endswith("/USDC") for p in positions):
+        raise ValueError("missing_usdc_margin")
+    total = _margin_amount(account.get("totalMarginBalance", balances.get("USDT")))
+    if "USDT" in balances and not math.isclose(total, balances["USDT"], rel_tol=0, abs_tol=1e-8):
+        raise ValueError("inconsistent_usdt_margin")
+    result = {"marginUSDT": total}
+    if balances.get("USDC"):
+        result["marginUSDC"] = balances["USDC"]
+    return result
+
+
+def _read_swap_holdings(client, venue, scope, positions, errors):
+    positions["swap_positions"] = _fetch_swap_positions_snapshot(client, venue, errors)
+    if venue in ("binance", "binanceusdm", "binancefutures") and not errors:
+        positions.update(_binance_margin(client.get_account(), positions["swap_positions"]))
+    elif venue in ("gate", "gateio", "bitget"):
+        positions["marginUSDT"] = _classic_margin(client, venue)
+    elif scope == "swap" and venue in ("okx", "okex"):
+        positions["equityUSD"] = client.get_balance()["data"][0].get("totalEq")
+
+
 def fetch_crypto_holdings(config, exchange_id, scope, user_id):
     """Read only the configured holdings. Portfolio refreshes do not require open orders."""
     errors = []
@@ -328,11 +372,7 @@ def fetch_crypto_holdings(config, exchange_id, scope, user_id):
             if client is None:
                 raise ValueError("missing_exchange_client")
             if market == "swap":
-                positions["swap_positions"] = _fetch_swap_positions_snapshot(client, exchange_id, errors)
-                if exchange_id in ("gate", "gateio", "bitget"):
-                    positions["marginUSDT"] = _classic_margin(client, exchange_id)
-                elif scope == "swap" and exchange_id in ("okx", "okex"):
-                    positions["equityUSD"] = client.get_balance()["data"][0].get("totalEq")
+                _read_swap_holdings(client, exchange_id, scope, positions, errors)
             else:
                 positions["spot_positions"] = _holdings_balance(client, exchange_id, positions)
         except Exception as exc:

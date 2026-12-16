@@ -130,6 +130,17 @@ def project_manual(book, previous, *, quotes=None, paper=None, now=None):
     return snap
 
 
+def _margin_usd(balances, rates, fresh):
+    total = 0.0
+    for currency, amount in balances.items():
+        if not amount:
+            continue
+        if currency != "USD" and (not fresh or not rates.get(currency)):
+            return None
+        total += amount * rates[currency]
+    return total if math.isfinite(total) else None
+
+
 def snapshot(uid, book, legacy, previous, now=None, *, interactive=False):
     now = now or int(time.time())
     forthright_lock = threading.Lock()
@@ -143,6 +154,7 @@ def snapshot(uid, book, legacy, previous, now=None, *, interactive=False):
     fx_read = sources.connections.submit(sources.rates) if active else None
     prior = {row["id"]: row for row in previous.get("accounts", [])}
     accounts, needed = [], set()
+    margins = {}
     configs = list(book["accounts"])
     if legacy and book["legacy"]:
         configs.append(dict(kind="legacy", id="legacy", enabled=True, name=""))
@@ -164,9 +176,9 @@ def snapshot(uid, book, legacy, previous, now=None, *, interactive=False):
                 items, record["equity"], record["currency"], simulated, *margin = reads[key].result(
                     timeout=max(0, account_deadline - time.monotonic()))
                 record["paper"] |= simulated
-                if margin and margin[0] is not None and record["equity"] is None:
-                    record["marginUSDT"] = margin[0]
-                if not items and not record["equity"] and not record.get("marginUSDT") and prior.get(key, {}).get("total"):
+                if margin and margin[0] and record["equity"] is None:
+                    margins[key] = margin[0]
+                if not items and not record["equity"] and key not in margins and prior.get(key, {}).get("total"):
                     raise ValueError("unexpected empty snapshot")
             for item in items:
                 if item.pop("incomplete", False):
@@ -178,7 +190,7 @@ def snapshot(uid, book, legacy, previous, now=None, *, interactive=False):
                 if item["market"] == "Cash":
                     item["price"] = 1
                 elif item.get("contract"):
-                    if record["equity"] is None and "marginUSDT" not in record:
+                    if record["equity"] is None and key not in margins:
                         record["partial"] = True
                         record["marginMissing"] = True
                 elif (item.get("price") or 0) <= 0:
@@ -238,12 +250,15 @@ def snapshot(uid, book, legacy, previous, now=None, *, interactive=False):
                 else:
                     acc["total"] = acc["equity"] * fx
                     acc["residual"] = acc["total"] - subtotal
-            elif "marginUSDT" in acc:
-                if not rates.get("USDT") or fx_time != now:
+            elif key in margins:
+                margin_usd = _margin_usd(margins[key], rates, fx_time == now)
+                if margin_usd is None:
                     acc["stale"] = True
                 else:
-                    acc["marginUSD"] = acc["marginUSDT"] * rates["USDT"]
-                    acc["total"] = subtotal + acc["marginUSD"]
+                    if "USDT" in margins[key]:
+                        acc["marginUSDT"] = margins[key]["USDT"]
+                    acc["marginUSD"] = margin_usd
+                    acc["total"] = subtotal + margin_usd
             else:
                 acc["total"] = None if acc["rows"] and all(r.get("contract") for r in acc["rows"]) else subtotal
             if acc["stale"]:
