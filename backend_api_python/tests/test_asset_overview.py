@@ -292,6 +292,136 @@ def test_crypto_equity_precedes_positions_and_keeps_wallets_separate(monkeypatch
         assert incomplete["paper"]["total"] == 1000 and incomplete["paper"]["missing"]
 
 
+@pytest.fixture
+def binance_book(monkeypatch):
+    from app.services import exchange_execution
+    from app.services.live_trading import factory
+    from app.services.live_trading.binance import BinanceFuturesClient
+    from app.services.live_trading.binance_spot import BinanceSpotClient
+
+    cfg = dict(exchange_id="binance", environment="demo", market_scope="both", api_key="test", secret_key="test")
+    replies = {
+        "/fapi/v2/positionRisk": [dict(symbol="BTCUSDT", positionAmt="2", markPrice="110",
+                                       entryPrice="115", unRealizedProfit="-10")],
+        "/fapi/v2/account": dict(multiAssetsMargin=False, totalMarginBalance="90", totalWalletBalance="100",
+                                 totalUnrealizedProfit="-10", availableBalance="30"),
+        "/api/v3/account": dict(balances=[dict(asset="USDT", free="800", locked="200")]),
+    }
+    calls = []
+
+    def request(client, method, path, *, params):
+        calls.append((client.base_url, method, path))
+        reply = replies[path]
+        if isinstance(reply, Exception):
+            raise reply
+        return reply
+
+    monkeypatch.setattr(factory, "is_trading_venue_enabled", lambda _: True)
+    monkeypatch.setattr(exchange_execution, "resolve_exchange_config", lambda ref, user_id: cfg)
+    monkeypatch.setattr(BinanceFuturesClient, "_signed_request", request)
+    monkeypatch.setattr(BinanceSpotClient, "_signed_request", request)
+    monkeypatch.setattr(sources, "rates", lambda: {"USD": 1, "USDT": 0.99, "USDC": 1.01})
+    state = account(book.empty(), "Binance", kind="api", credential=7)
+    return cfg, replies, calls, state
+
+
+def test_binance_single_asset_wallets_add_margin_once(binance_book):
+    _, replies, calls, state = binance_book
+    replies["/fapi/v2/account"]["assets"] = [dict(asset="USDT", marginBalance="90"),
+                                             dict(asset="USDC", marginBalance="20")]
+    snap = valuation.snapshot(1, state, [], {})
+    acc = snap["accounts"][0]
+    assert acc["marginUSDT"] == 90
+    assert acc["marginUSD"] == pytest.approx(90 * 0.99 + 20 * 1.01)
+    assert snap["paper"]["total"] == pytest.approx(990 + acc["marginUSD"])
+    assert snap["paper"]["cash"] == 990 and snap["total"] == 0
+    assert snap["paper"]["pnl"] == pytest.approx(-9.9)
+    assert snap["paper"]["exposure"] == pytest.approx(217.8)
+    assert not snap["paper"]["missing"] and not acc.get("marginMissing")
+    assert snap["paperDays"][0]["total"] == snap["paper"]["total"]
+    assert calls == [
+        ("https://demo-fapi.binance.com", "GET", "/fapi/v2/positionRisk"),
+        ("https://demo-fapi.binance.com", "GET", "/fapi/v2/account"),
+        ("https://demo-api.binance.com", "GET", "/api/v3/account"),
+    ]
+
+
+def test_binance_multi_asset_usd_does_not_replace_spot_or_need_another_conversion(binance_book):
+    cfg, replies, calls, state = binance_book
+    cfg["environment"] = "live"
+    replies["/fapi/v2/account"].update(multiAssetsMargin=True, assets=[dict(asset="USDT", marginBalance="75")])
+    snap = valuation.snapshot(1, state, [], {})
+    assert snap["total"] == 1080 and snap["accounts"][0]["marginUSD"] == 90
+    assert not snap["missing"] and not snap["paperDays"]
+    assert ("https://fapi.binance.com", "GET", "/fapi/v2/account") in calls
+
+
+def test_binance_scopes_and_empty_futures_wallet(binance_book):
+    cfg, replies, calls, state = binance_book
+    cfg["market_scope"] = "spot"
+    assert valuation.snapshot(1, state, [], {})["paper"]["total"] == 990
+    assert calls == [("https://demo-api.binance.com", "GET", "/api/v3/account")]
+    calls.clear()
+    cfg["market_scope"] = "swap"
+    replies["/fapi/v2/positionRisk"] = []
+    previous = valuation.snapshot(1, state, [], {})
+    assert previous["paper"]["total"] == pytest.approx(89.1)
+    replies["/fapi/v2/account"]["totalMarginBalance"] = "0"
+    snap = valuation.snapshot(1, state, [], previous)
+    assert snap["paper"]["total"] == 0 and not snap["paper"]["missing"]
+    assert all(path.startswith("/fapi/") for _, _, path in calls)
+
+
+@pytest.mark.parametrize("response", [
+    RuntimeError("HTTP 451"), {}, dict(multiAssetsMargin=False, totalMarginBalance="NaN"),
+    dict(multiAssetsMargin=True, availableBalance="50"), dict(multiAssetsMargin="false", totalMarginBalance="50"),
+    dict(multiAssetsMargin=False, totalMarginBalance="90", assets=[dict(asset="USDT", marginBalance="10")]),
+])
+def test_binance_unverified_futures_margin_keeps_usable_positions_partial(binance_book, response):
+    _, replies, _, state = binance_book
+    replies["/fapi/v2/account"] = response
+    snap = valuation.snapshot(1, state, [], {})
+    acc = snap["accounts"][0]
+    assert acc["partial"] and acc["marginMissing"] and "marginUSD" not in acc
+    assert snap["paper"]["total"] == 990 and snap["paper"]["pnl"] == pytest.approx(-9.9)
+    assert not snap["paperDays"] and snap["paper"]["missing"]
+
+
+def test_binance_futures_missing_fx_does_not_assume_parity(monkeypatch, binance_book):
+    cfg, _, _, state = binance_book
+    cfg["market_scope"] = "swap"
+    monkeypatch.setattr(sources, "rates", lambda: {"USD": 1})
+    snap = valuation.snapshot(1, state, [], {})
+    assert snap["accounts"][0]["stale"] and snap["paper"]["total"] is None
+    assert not snap["paperDays"]
+
+
+def test_binance_position_denial_skips_account_call_and_recovers(binance_book):
+    cfg, replies, calls, state = binance_book
+    cfg["market_scope"] = "swap"
+    replies["/fapi/v2/positionRisk"] = RuntimeError("HTTP 451")
+    blocked = valuation.snapshot(1, state, [], {})
+    assert blocked["accounts"][0]["reason"] == "regionBlocked"
+    assert blocked["paper"]["total"] is None and not blocked["paperDays"]
+    assert len(calls) == 1
+    replies["/fapi/v2/positionRisk"] = []
+    replies["/fapi/v2/account"] = dict(multiAssetsMargin=False, assets=[dict(asset="USDT", marginBalance="80")])
+    restored = valuation.snapshot(1, state, [], blocked)
+    assert restored["paper"]["total"] == pytest.approx(79.2) and not restored["paper"]["missing"]
+
+
+def test_binance_unverified_usdc_leg_does_not_use_usdt_as_whole_balance(binance_book):
+    _, replies, _, state = binance_book
+    replies["/fapi/v2/positionRisk"][0]["symbol"] = "BTCUSDC"
+    snap = valuation.snapshot(1, state, [], {})
+    assert snap["accounts"][0]["marginMissing"] and not snap["paperDays"]
+    replies["/fapi/v2/account"]["assets"] = [dict(asset="USDC", marginBalance="15")]
+    snap = valuation.snapshot(1, state, [], snap)
+    assert snap["paper"]["pnl"] == pytest.approx(-10.1)
+    assert snap["paper"]["total"] == pytest.approx(990 + 90 * 0.99 + 15 * 1.01)
+    assert not snap["paper"]["missing"]
+
+
 def test_threshold_uses_absolute_net_position_excludes_cash_and_requires_complete_accounts():
     items = [dict(market="USStock", symbol="ABC", value=v) for v in (400, -100)]
     items.append(dict(market="Cash", symbol="USD", value=700))
