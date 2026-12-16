@@ -128,11 +128,12 @@ class MarketScheduler:
     def _drain(self, lane, load):
         market, provider, priority, purpose = lane
         time.sleep(self._window)
-        while True:
+        more = True
+        while more:
             with self._condition:
                 pending = self._queued[lane]
                 batch = {s: pending.pop(s) for s in list(pending)[:100]}
-            values = {}
+            values = None
             token = _display_lane.set((market, provider))
             try:
                 with request_priority(priority):
@@ -140,15 +141,21 @@ class MarketScheduler:
             except Exception as exc:
                 self.display_failure(market, provider, exc)
                 logger.warning("Display batch failed for %s (%s)", market, type(exc).__name__)
+                values = {}
             finally:
                 _display_lane.reset(token)
                 with self._condition:
+                    if values is None:
+                        # An unexpected exit leaves no worker to serve the rest of this lane.
+                        batch.update(pending)
+                        pending.clear()
+                        values = {}
                     for symbol, future in batch.items():
                         future.set_result(values.get(symbol))
                         del self._symbols[lane][symbol]
-                    if not pending:
+                    more = bool(pending)
+                    if not more:
                         del self._queued[lane], self._symbols[lane]
-                        return
 
     def cooling_down(self, market, provider, *, shared=False):
         from app.utils.cache import CacheManager

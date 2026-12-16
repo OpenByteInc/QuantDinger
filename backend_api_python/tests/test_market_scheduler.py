@@ -38,6 +38,25 @@ def bind(market, name, batch):
     return adapter
 
 
+@pytest.mark.parametrize("count", [1, 101])
+def test_display_cleanup_releases_lane_without_swallowing_errors(monkeypatch, count):
+    scheduler = MarketScheduler(window=0)
+    submit = Mock()
+    monkeypatch.setattr(scheduler._pool, "submit", submit)
+    load = Mock(side_effect=TimeoutError())
+    monkeypatch.setattr(scheduler, "display_failure", Mock(side_effect=RuntimeError("cooldown failed")))
+
+    symbols = [f"S{i}" for i in range(count)]
+    assert scheduler.display("USStock", "feed", symbols, load, timeout=0) == {}
+    drain, lane, loader = submit.call_args.args
+    jobs = list(scheduler._symbols[lane].values())
+    with pytest.raises(RuntimeError, match="cooldown failed"):
+        drain(lane, loader)
+    assert all(job.result(timeout=0) is None for job in jobs)
+    assert lane not in scheduler._queued
+    assert lane not in scheduler._symbols
+
+
 def test_asset_watchlist_and_chart_share_overlapping_batch(monkeypatch):
     monkeypatch.setattr(market_scheduler, "_window", 0.12)
     barrier = Barrier(3)
