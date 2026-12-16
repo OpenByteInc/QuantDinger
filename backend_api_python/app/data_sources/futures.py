@@ -1,6 +1,7 @@
 """Fetch crypto futures from Binance and conventional futures from market data providers."""
 from typing import Dict, List, Any, Optional
 from datetime import datetime, timedelta, timezone
+from math import isfinite
 import os
 import requests
 import yfinance as yf
@@ -165,6 +166,7 @@ class FuturesDataSource(BaseDataSource):
             last = None
             source = "yfinance"
             timestamp = None
+            previous = None
             try:
                 last = getattr(t, "fast_info", {}).get("last_price")
             except Exception:
@@ -175,11 +177,17 @@ class FuturesDataSource(BaseDataSource):
                     last = float(hist["Close"].iloc[-1])
                     source = "kline_1d"
                     timestamp = int(hist.index[-1].timestamp())
+                    if exact and len(hist) >= 2 and hist.index[-2].date() < hist.index[-1].date():
+                        previous = float(hist["Close"].iloc[-2])
             if exact:
                 metadata = t.history_metadata or {}
                 if metadata.get("symbol") != yf_symbol or metadata.get("instrumentType") != "FUTURE":
                     return {"symbol": symbol, "last": 0.0}
-            return {"symbol": yf_symbol, "last": float(last or 0.0), "source": source, "timestamp": timestamp}
+            quote = {"symbol": yf_symbol, "last": float(last or 0.0), "source": source, "timestamp": timestamp}
+            if previous is not None and isfinite(previous) and previous > 0 and isfinite(last):
+                change = last - previous
+                quote.update(previousClose=previous, change=change, changePercent=change / previous * 100)
+            return quote
         except Exception:
             return {"symbol": symbol, "last": 0.0}
 

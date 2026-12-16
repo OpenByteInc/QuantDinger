@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
+from functools import lru_cache
 from typing import Optional
 
 import pandas as pd
@@ -136,6 +137,16 @@ def equity_intraday_bar_open(market: str, seconds: int, now: Optional[datetime] 
     raise MarketScheduleError("portfolio.noCompletedMarketSession")
 
 
+@lru_cache(maxsize=16384)
+def _daily_close_ready_at(calendar, market: str, label: int):
+    """Share the session boundary across symbols, never the current open/closed decision."""
+    stamp = pd.Timestamp(label, unit="ms" if label > 10_000_000_000 else "s", tz="UTC")
+    day = pd.Timestamp(equity_bar_session_date(stamp, market))
+    if not calendar.is_session(day):
+        return None
+    return _python_utc(calendar.session_close(day)) + timedelta(minutes=15)
+
+
 def filter_closed_equity_klines(rows, timeframe: str, market: str, now: Optional[datetime] = None):
     """Use exchange sessions, not label plus 24 hours, to confirm equity bars."""
     from app.data_sources.base import timeframe_seconds
@@ -144,6 +155,11 @@ def filter_closed_equity_klines(rows, timeframe: str, market: str, now: Optional
     calendar = _calendar(market)
     accepted = {}
     for row in rows or []:
+        if 86400 <= seconds < 604800:
+            closes = _daily_close_ready_at(calendar, market, int(row["time"]))
+            if closes is not None and closes <= current:
+                accepted[row["time"]] = row
+            continue
         stamp = pd.Timestamp(int(row["time"]), unit="ms" if int(row["time"]) > 10_000_000_000 else "s", tz="UTC")
         day = pd.Timestamp(equity_bar_session_date(stamp, market))
         if seconds >= 604800:
@@ -151,10 +167,6 @@ def filter_closed_equity_klines(rows, timeframe: str, market: str, now: Optional
             if not len(sessions):
                 continue
             closes = _python_utc(calendar.session_close(sessions[-1])) + timedelta(minutes=15)
-        elif seconds >= 86400:
-            if not calendar.is_session(day):
-                continue
-            closes = _python_utc(calendar.session_close(day)) + timedelta(minutes=15)
         else:
             if not calendar.is_session(day):
                 continue

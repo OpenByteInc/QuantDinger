@@ -127,6 +127,39 @@ class CacheManager:
         except Exception as e:
             logger.error(f"Cache write failed: {e}")
     
+    def get_many(self, keys):
+        """Use one Redis round trip for an entire public quote batch."""
+        keys = list(keys)
+        if not keys or not self._use_redis:
+            return {key: self.get(key) for key in keys}
+        try:
+            data = self._client.mget([cache_key(key) for key in keys])
+            result = {}
+            for key, raw in zip(keys, data):
+                if raw:
+                    try:
+                        result[key] = json.loads(raw)
+                    except (TypeError, ValueError):
+                        continue
+            return result
+        except Exception as exc:
+            logger.warning("Cache batch read failed (%s)", type(exc).__name__)
+            return {}
+
+    def set_many(self, entries):
+        """Each entry contains a value and its own expiration in seconds."""
+        if not entries or not self._use_redis:
+            for key, (value, ttl) in entries.items():
+                self.set(key, value, ttl)
+            return
+        try:
+            with self._client.pipeline(transaction=False) as batch:
+                for key, (value, ttl) in entries.items():
+                    batch.setex(cache_key(key), ttl, json.dumps(value, allow_nan=False))
+                batch.execute()
+        except Exception as exc:
+            logger.warning("Cache batch write failed (%s)", type(exc).__name__)
+
     @property
     def redis_client(self):
         return self._client if self._use_redis else None

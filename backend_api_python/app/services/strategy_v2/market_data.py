@@ -21,6 +21,7 @@ from app.data_sources.errors import (
 )
 from app.services.backtest_cache import KlineCache
 from app.services.market_data_service import market_data
+from app.services.market_scheduler import market_scheduler
 from app.services.market_schedule import equity_data_market
 from app.utils.logger import get_logger
 from app.utils.market_cache import CACHE_READS, shared_fill
@@ -295,12 +296,13 @@ def _load_strategy_frame_uncached(
         ):
             from app.data_providers.bitget_reality_market import get_bitget_reality_klines
 
-            rows = get_bitget_reality_klines(
-                str(instrument_id or symbol),
-                timeframe,
-                limit,
-                before_time=before_time,
-                after_time=after_time,
+            native = str(instrument_id or symbol)
+            rows = market_scheduler.read(
+                "Crypto", "kline", ("reality", native, timeframe, limit, before_time, after_time, True),
+                lambda: get_bitget_reality_klines(
+                    native, timeframe, limit, before_time=before_time, after_time=after_time,
+                ),
+                venue="bitget", product="spot",
             )
         else:
             rows = None

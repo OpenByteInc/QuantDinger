@@ -2,6 +2,7 @@
 import math
 import time
 from concurrent.futures import ThreadPoolExecutor, wait
+from threading import Lock
 import requests
 
 from .book import CURRENCIES
@@ -202,7 +203,10 @@ def portfolio_quote(market, symbol):
     if market == "USStock" and not market_data.prefix(market):
         from app.data_sources import DataSourceFactory
         from app.services.market_schedule import valid_us_portfolio_mark
-        quote = DataSourceFactory.get_source(market).regular_quote(symbol)
+        from app.services.market_scheduler import market_scheduler
+        quote = market_scheduler.read(
+            market, "regular", symbol, lambda: DataSourceFactory.get_source(market).regular_quote(symbol),
+        )
         stamp = numeric(quote.get("quote_time"))
         if quote.get("stale") or not valid_us_portfolio_mark(stamp):
             return {}
@@ -210,18 +214,132 @@ def portfolio_quote(market, symbol):
     return get_single_price(market, symbol)
 
 
-def quotes(keys):
-    jobs = {executor.submit(portfolio_quote, market, symbol): (market, symbol) for market, symbol in sorted(keys)}
-    if not jobs:
-        return {}
+_BENCHMARKS = {("USStock", "SPY"), ("Crypto", "BTC/USDT")}
+_benchmark_pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="asset_benchmarks")
+_benchmark_lock = Lock()
+_benchmark_jobs = {}
+
+
+def _benchmark_job(key, provider):
+    # Keep at most one outstanding read per reference. A timed-out future may still be running.
+    with _benchmark_lock:
+        route, started, job = _benchmark_jobs.get(key, (None, 0, None))
+        if job is not None and not job.done():
+            return job if route == provider else None
+        if job is not None and route == provider and time.monotonic() - started < 30:
+            return job
+        job = _benchmark_pool.submit(portfolio_quote, *key)
+        _benchmark_jobs[key] = provider, time.monotonic(), job
+        return job
+
+
+_research_pool = ThreadPoolExecutor(max_workers=8, thread_name_prefix="research_quotes")
+
+
+def research_quotes(accounts):
+    from app.services.market.crypto_quotes import display_crypto_prices
+    from app.services.market.equity_quotes import EQUITIES, display_equity_prices, display_wait, quote_cache_key
+    from app.services.market_context import default_crypto_exchange_id, normalize_exchange_id
+    from app.utils.cache import CacheManager
+
+    groups = {}
+    for account in accounts:
+        for row in account.get("rows") or []:
+            market, symbol = row.get("market"), row.get("symbol")
+            if not symbol or (market != "Crypto" and market not in EQUITIES):
+                continue
+            venue = str(row.get("venue") or "").lower() if market == "Crypto" else ""
+            product = "swap" if row.get("contract") else "spot"
+            groups.setdefault((market, venue, product), set()).add(symbol)
+    tasks = {}
+    wait_sec = 3.0
+    for group, symbols in groups.items():
+        market, venue, product = group
+        if market == "Crypto":
+            job = _research_pool.submit(display_crypto_prices, sorted(symbols), venue, product)
+        else:
+            timeout = display_wait(market, default=3.0)
+            wait_sec = max(wait_sec, timeout)
+            job = _research_pool.submit(display_equity_prices, market, sorted(symbols), timeout=timeout)
+        tasks[job] = group
+    done, pending = wait(tasks, timeout=wait_sec + 0.5)
+    for job in pending:
+        job.cancel()
+    rows, missing = [], {}
+    for job, group in tasks.items():
+        market, venue, product = group
+        prices = job.result() if job in done and not job.cancelled() and not job.exception() else {}
+        route = {}
+        if market == "Crypto":
+            route = dict(exchange_id=normalize_exchange_id(venue) or default_crypto_exchange_id(), market_type=product)
+        for symbol in sorted(groups[group]):
+            quote = prices.get(symbol) or {}
+            price = numeric(quote.get("price"))
+            item = dict(market=market, venue=venue, product=product, symbol=symbol)
+            if price and price > 0 and not quote.get("stale"):
+                rows.append(dict(item, price=price, changePercent=numeric(quote.get("changePercent"))))
+            else:
+                key = quote_cache_key(market, symbol, stale=True, **route)
+                missing.setdefault(key, []).append(item)
+    if missing:
+        for key, quote in CacheManager().get_many(missing).items():
+            price = numeric(quote.get("price")) if isinstance(quote, dict) else None
+            if price and price > 0:
+                rows.extend(dict(item, price=price, changePercent=numeric(quote.get("changePercent")), stale=True)
+                            for item in missing[key])
+    return rows
+
+
+def quotes(keys, *, benchmark_wait=None):
+    from app.services.market.equity_quotes import EQUITIES, display_equity_prices
+    from app.services.market_data_service import market_data, timestamp_ms
+    from app.services.market_schedule import valid_us_portfolio_mark
+
+    keys = set(keys)
+    singles = keys.copy()
+    jobs = {}
+    for market in EQUITIES:
+        symbols = sorted(s for m, s in singles if m == market)
+        if market == "USStock" and not market_data.prefix(market) and len(symbols) == 1:
+            continue
+        if symbols:
+            jobs[executor.submit(display_equity_prices, market, symbols, regular=True)] = market, None
+            singles.difference_update((market, s) for s in symbols)
+    crypto = sorted(s for m, s in singles if m == "Crypto")
+    if len(crypto) > 1:
+        from app.services.market.crypto_quotes import display_crypto_prices
+        jobs[executor.submit(display_crypto_prices, crypto)] = "Crypto", None
+        singles.difference_update(("Crypto", s) for s in crypto)
+    for market, symbol in sorted(singles):
+        jobs[executor.submit(portfolio_quote, market, symbol)] = market, symbol
+    references = {}
+    if benchmark_wait is not None:
+        for key in _BENCHMARKS.difference(keys):
+            job = _benchmark_job(key, market_data.prefix(key[0]))
+            if job is not None:
+                references[job] = key
+    deadline = time.monotonic() + 18
     ready, pending = wait(jobs, timeout=18)
     for job in pending:
         job.cancel()
+    if references:
+        remaining = max(0, deadline - time.monotonic())
+        done, _ = wait(references, timeout=min(benchmark_wait, remaining))
+        ready.update(done)
+        jobs.update(references)
     result = {}
     for job in ready:
-        if not job.exception():
-            quote = job.result()
+        if job.cancelled() or job.exception():
+            continue
+        market, symbol = jobs[job]
+        batch = {symbol: job.result()} if symbol else job.result()
+        for name, quote in batch.items():
             price = numeric(quote.get("price"))
-            if price and price > 0:
-                result[jobs[job]] = dict(price=price, source=quote.get("source"), at=quote.get("timestamp"))
+            at = quote.get("quote_time") or quote.get("timestamp")
+            if market == "USStock" and (not symbol or market_data.prefix(market)):
+                at = timestamp_ms(at) / 1000
+                if not valid_us_portfolio_mark(at):
+                    continue
+            if price and price > 0 and not quote.get("stale"):
+                result[market, name] = dict(price=price, source=quote.get("quote_source") or quote.get("source"), at=at)
     return result

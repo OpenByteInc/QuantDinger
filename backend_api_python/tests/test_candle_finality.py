@@ -83,6 +83,20 @@ def test_daily_equity_close_uses_session_not_24_hours(market, label, before, aft
     assert filter_closed_equity_klines(rows, "1d", market, utc(after)) == rows
 
 
+def test_daily_boundary_reused_across_symbols_but_not_prices_markets_or_clock():
+    from app.services.market_schedule import _daily_close_ready_at
+
+    _daily_close_ready_at.cache_clear()
+    label = int(utc("2025-07-07T00:00:00").timestamp()) * 1000
+    before, after = utc("2025-07-07T20:14:59"), utc("2025-07-07T20:15:00")
+    first = [{"time": label, "close": 10}]
+    second = [{"time": label, "close": 50}]
+    assert filter_closed_equity_klines(first, "1d", "USStock", before) == []
+    assert filter_closed_equity_klines(first, "1d", "HKStock", before) == first
+    assert filter_closed_equity_klines(second, "1d", "USStock", after) == second
+    assert _daily_close_ready_at.cache_info().hits == 1
+
+
 def test_weekly_equity_waits_for_shortened_last_session():
     rows = [{"time": int(utc("2025-06-30T04:00:00").timestamp()), "close": 10}]
     assert filter_closed_equity_klines(rows, "1w", "USStock", utc("2025-07-03T17:10:00")) == []

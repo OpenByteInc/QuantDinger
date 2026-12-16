@@ -7,7 +7,7 @@ import time
 
 from app.services.market.assets import resolve_research_instrument
 from app.services.market_data_service import market_data
-from app.services.market.quotes import get_single_price
+from app.services.market.quotes import batch_crypto, batch_equity, get_single_price, load_crypto_batch, load_equity_batch
 from app.services.market.quote_stream import QuoteSnapshotStore
 from app.services.market.watchlist_ticker import WatchlistTickerFeed
 from app.utils.logger import get_logger
@@ -93,7 +93,8 @@ class WatchlistQuoteCollector:
                 continue
             del self._pending[key]
             try:
-                product, quote = future.result()
+                result = future.result()
+                product, quote = result[key] if isinstance(result, dict) else result
                 if key in active:
                     self._products[key] = product
                     if float(quote.get("price") or 0) > 0:
@@ -109,7 +110,10 @@ class WatchlistQuoteCollector:
         streaming = {}
         for _, feed in self._feeds.values():
             streaming.update(feed.quotes())
-        pending_counts = {name: sum(p == name for p, _ in self._pending.values()) for name in self._pools}
+        pending_counts = {name: len({f for p, f in self._pending.values() if p == name}) for name in self._pools}
+        if "other" in pending_counts:
+            pending_counts["other"] = self._schedule_equities(active, now, pending_counts["other"])
+        crypto_batch = {}
         for key, row in active.items():
             streamed = streaming.get(key)
             if (streamed and not streamed.get("stale")
@@ -121,9 +125,14 @@ class WatchlistQuoteCollector:
                 self._record(key, quote)
             else:
                 pool_key = "Crypto" if row["market"] == "Crypto" else "other"
-                if key not in self._pending and now >= self._next_fetch.get(key, 0) and pending_counts[pool_key] < 4:
-                    self._pending[key] = (pool_key, self._pools[pool_key].submit(load_quote, dict(row)))
-                    pending_counts[pool_key] += 1
+                if (key not in self._pending and now >= self._next_fetch.get(key, 0)
+                        and pending_counts[pool_key] < 4 and not batch_equity(row)):
+                    if batch_crypto(row):
+                        if len(crypto_batch) < 100:
+                            crypto_batch[key] = dict(row)
+                    else:
+                        self._pending[key] = (pool_key, self._pools[pool_key].submit(load_quote, dict(row)))
+                        pending_counts[pool_key] += 1
             quote = self._quotes.get(key)
             if quote and self._written.get(key) != quote:
                 if streamed and quote.get("source") == "public_websocket":
@@ -134,6 +143,28 @@ class WatchlistQuoteCollector:
                     )
                 self.store.write(key, quote)
                 self._written[key] = dict(quote)
+
+        if crypto_batch:
+            future = self._pools["Crypto"].submit(load_crypto_batch, crypto_batch)
+            for key in crypto_batch:
+                self._pending[key] = ("Crypto", future)
+
+    def _schedule_equities(self, active, now, count):
+        # Reserve capacity for non-batched instruments. Submit at most one chunk per market per tick.
+        batches = {}
+        for key, row in active.items():
+            if key not in self._pending and now >= self._next_fetch.get(key, 0) and batch_equity(row):
+                batch = batches.setdefault(row["market"], {})
+                if len(batch) < 100:
+                    batch[key] = dict(row)
+        for market, batch in batches.items():
+            if count >= 4:
+                break
+            future = self._pools["other"].submit(load_equity_batch, market, batch)
+            for key in batch:
+                self._pending[key] = ("other", future)
+            count += 1
+        return count
 
     def _reconcile_feeds(self, active):
         groups = {}

@@ -26,7 +26,11 @@ def overview():
             data = request.get_json(silent=True)
             require(isinstance(data, dict))
             op = data.get("op")
-            if op == "refresh":
+            if op == "marks":
+                result = storage.refresh_marks(uid, data)
+            elif op == "researchQuotes":
+                result = storage.research_quotes(uid)
+            elif op == "refresh":
                 storage.refresh(uid, force=True)
                 result = storage.load(uid, include_events=include_events)
             elif op in ("extract", "diagnose"):
@@ -41,7 +45,7 @@ def overview():
                                                paper=data.get("paper", False))}
             else:
                 storage.save(uid, data)
-                result = storage.load(uid, include_events=include_events)
+                result = storage.load(uid, include_events=include_events, known_epochs=data.get("knownEpochs"))
         response = jsonify(code=1, data=result, msg="success")
         response.headers["Cache-Control"] = "private, no-store"
         return response

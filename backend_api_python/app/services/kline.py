@@ -11,6 +11,8 @@ from app.data_providers.gate_public_market import get_gate_spot_klines
 from app.data_providers.bitget_reality_market import get_bitget_reality_klines
 from app.services.market.product_catalog import get_catalog_product
 from app.services.market_data_service import market_data
+from app.services.market_scheduler import market_scheduler
+from app.services.market.equity_quotes import EQUITIES, display_equity_prices
 
 logger = get_logger(__name__)
 
@@ -101,11 +103,11 @@ class KlineService:
             except Exception:
                 product = None
             if product and str(product.get("api_family") or "").strip().lower() == "reality":
-                klines = get_bitget_reality_klines(
-                    str(product.get("instrument_id") or instrument_id or symbol),
-                    timeframe,
-                    limit,
-                    before_time=before_time,
+                native = str(product.get("instrument_id") or instrument_id or symbol)
+                klines = market_scheduler.read(
+                    "Crypto", "kline", ("reality", native, timeframe, limit, before_time),
+                    lambda: get_bitget_reality_klines(native, timeframe, limit, before_time=before_time),
+                    venue="bitget", product="spot",
                 )
         if (
             not klines
@@ -115,7 +117,10 @@ class KlineService:
             and not before_time
         ):
             try:
-                klines = get_gate_spot_klines(symbol, timeframe, limit)
+                klines = market_scheduler.read(
+                    "Crypto", "kline", ("gate_spot", symbol, timeframe, limit),
+                    lambda: get_gate_spot_klines(symbol, timeframe, limit), venue="gate", product="spot",
+                )
             except Exception as exc:
                 logger.warning(
                     "Native Gate spot candles unavailable for %s %s; falling back to standard provider: %s",
@@ -148,6 +153,23 @@ class KlineService:
             return klines[-1]
         return None
     
+    @staticmethod
+    def price_from_ticker(ticker):
+        return {
+            'price': ticker.get('last', 0),
+            'change': ticker.get('change', 0),
+            'changePercent': (ticker.get('changePercent') if ticker.get('changePercent') is not None
+                              else ticker.get('percentage')),
+            'high': ticker.get('high', 0),
+            'low': ticker.get('low', 0),
+            'open': ticker.get('open', 0),
+            'previousClose': ticker.get('previousClose', 0),
+            'source': ticker.get('quote_source') or ticker.get('source') or 'ticker',
+            'timestamp': ticker.get('quote_time') if ticker.get('quote_time') is not None else ticker.get('timestamp'),
+            'received_at_ms': ticker.get('received_at_ms') or int(time.time() * 1000),
+            'stale': bool(ticker.get('stale')),
+        }
+
     def get_realtime_price(
         self,
         market: str,
@@ -165,13 +187,21 @@ class KlineService:
         ex_key = (exchange_id or "").strip().lower()
         mt_key = (market_type or "").strip().lower()
         native_key = (instrument_id or "").strip()
-        prefix = market_data.prefix(DataSourceFactory.normalize_market(market), ex_key, mt_key)
+        normalized_market = DataSourceFactory.normalize_market(market)
+        prefix = market_data.prefix(normalized_market, ex_key, mt_key)
+        shared_equity = normalized_market in EQUITIES and not (ex_key or mt_key or native_key or force_refresh)
         cache_key = prefix + f"realtime_price:{market}:{ex_key}:{mt_key}:{native_key}:{symbol}"
         
         if not force_refresh:
             cached = self.cache.get(cache_key)
-            if cached:
+            if cached and not shared_equity:
                 return cached
+            if shared_equity:
+                tick = display_equity_prices(normalized_market, [symbol]).get(symbol)
+                if tick:
+                    return tick
+                if cached:
+                    return cached
         
         result = {
             'price': 0,
@@ -200,24 +230,12 @@ class KlineService:
 
         try:
             ticker = None
-            if api_family not in {"reality", "stock"}:
+            if not shared_equity and api_family not in {"reality", "stock"}:
                 ticker = DataSourceFactory.get_ticker(
                     market, symbol, exchange_id=exchange_id, market_type=market_type
                 )
             if ticker and ticker.get('last', 0) > 0:
-                result = {
-                    'price': ticker.get('last', 0),
-                    'change': ticker.get('change', 0),
-                    'changePercent': ticker.get('changePercent') or ticker.get('percentage', 0),
-                    'high': ticker.get('high', 0),
-                    'low': ticker.get('low', 0),
-                    'open': ticker.get('open', 0),
-                    'previousClose': ticker.get('previousClose', 0),
-                    'source': ticker.get('quote_source') or ticker.get('source') or 'ticker',
-                    'timestamp': ticker.get('quote_time') if ticker.get('quote_time') is not None else ticker.get('timestamp'),
-                    'received_at_ms': ticker.get('received_at_ms') or int(time.time() * 1000),
-                    'stale': bool(ticker.get('stale')),
-                }
+                result = self.price_from_ticker(ticker)
                 if not result['stale']:
                     self.cache.set(cache_key, result, 5)
                 return result

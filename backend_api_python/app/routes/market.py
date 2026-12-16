@@ -10,6 +10,7 @@ import traceback
 from app.utils.logger import get_logger
 from app.utils.config_loader import load_addon_config
 from app.utils.auth import login_required
+from app.services.market.equity_quotes import display_wait
 from app.services.market.quotes import get_price_map, get_single_price
 from app.services.market.assets import (
     AssetResolutionError,
@@ -426,7 +427,9 @@ def get_watchlist_prices():
             watchlist = get_user_watchlist_pairs(user_id)
             if not watchlist:
                 return []
-            results = get_price_map(watchlist, timeout_sec=10)
+            markets = {row.get("market") for row in watchlist}
+            wait_sec = max(display_wait(market) for market in markets)
+            results = get_price_map(watchlist, timeout_sec=max(3, wait_sec + 0.5))
             success_count = sum(1 for r in results if r.get('price', 0) > 0)
             logger.debug("Watchlist prices: %s/%s successful", success_count, len(results))
             return results
@@ -436,10 +439,10 @@ def get_watchlist_prices():
             _compute,
             ttl_sec=5,
             stale_ttl_sec=120,
-            timeout_sec=11,
+            timeout_sec=7,
             namespace="watchlist_prices",
             max_concurrent=8,
-            cache_if=lambda rows: not rows or all(float(row.get('price') or 0) > 0 for row in rows),
+            cache_if=lambda rows: all(float(row.get('price') or 0) > 0 and not row.get("stale") for row in rows),
         )
         from app.services.market.quote_stream import update_snapshot_age
         import time

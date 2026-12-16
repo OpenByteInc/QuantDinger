@@ -91,15 +91,12 @@ def position(data, book):
             require(date.fromisoformat(day).isoformat() == day)
         except ValueError:
             raise Invalid("invalid") from None
-    mark = number(data.get("price"), True)
+    number(data.get("price"), True)  # Validate legacy clients without accepting a price override.
     natural = {"HKStock": "HKD", "CNStock": "CNY", "USStock": "USD"}.get(market)
-    require(mark or not natural or natural == ccy)
-    if market == "Cash":
-        mark = None
-    require(market not in ("Fund", "Other") or mark is not None)
+    require(not natural or natural == ccy)
     return dict(account=account["id"], market=market, currency=ccy, symbol=symbol, side=side,
                 quantity=number(data.get("quantity")), cost=number(data.get("cost"), True),
-                price=mark, group=text(data.get("group", "")), sector=text(data.get("sector", "")),
+                price=None, group=text(data.get("group", "")), sector=text(data.get("sector", "")),
                 note=text(data.get("note", ""), 256), date=day)
 
 
@@ -172,6 +169,9 @@ def edit(original, data, credentials):
             book["paperNotifications"] = notification_edit(
                 data["paperNotifications"], notifications(book, True), data.get("consent"))
         book["locale"] = text(data.get("locale", "en-US"), 12)
+        if "reportCurrency" in data:
+            require(data["reportCurrency"] in CURRENCIES)
+            book["reportCurrency"] = data["reportCurrency"]
     elif op == "targets":
         values = data.get("targets")
         require(isinstance(values, dict) and all(k in MARKETS for k in values))
@@ -212,7 +212,12 @@ def edit(original, data, credentials):
             require(name and not any(a != account and a["name"].casefold() == name.casefold() for a in accounts))
             account.update(name=name, group=text(data.get("group", "")))
         else:
-            require(not any(p["account"] == key for p in rows), "notEmpty")
+            owned = [p for p in rows if p["account"] == key]
+            if owned:
+                require(account["kind"] == "manual" and data.get("confirmPositions") is True
+                        and data.get("positionCount") == len(owned), "notEmpty")
+                event.update(removedPositions=owned, count=len(owned))
+                rows[:] = [p for p in rows if p["account"] != key]
             accounts.remove(account)
             if account["kind"] == "api":
                 book.setdefault("dismissed", []).append(account["credential"])
@@ -283,6 +288,10 @@ def edit(original, data, credentials):
                 event["account"] = account["id"]
         elif op != "legacy":
             event.update(account=account["id"], paper=account["paper"])
+        if op == "save" and key and all(existing.get(k) == event["after"].get(k) for k in
+                                        ("account", "market", "symbol", "side", "currency", "quantity", "cost")):
+            event["metadataOnly"] = True
+            return book, event
         previous = book["epoch"]
         book["epoch"] += 1
         if op == "legacy" or account["kind"] == "manual":

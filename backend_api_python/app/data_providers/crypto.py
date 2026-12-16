@@ -28,9 +28,8 @@ TOP_CRYPTO_SYMBOLS = [
 def fetch_crypto_prices_native() -> List[Dict[str, Any]]:
     """Fetch crypto prices using native exchange public REST APIs."""
     try:
-        from app.data_sources.crypto import CryptoDataSource
-
-        crypto_source = CryptoDataSource()
+        from app.data_sources import DataSourceFactory
+        from app.services.market_context import default_crypto_exchange_id
 
         symbols = [
             "BTC/USDT", "ETH/USDT", "BNB/USDT", "SOL/USDT", "XRP/USDT",
@@ -39,16 +38,19 @@ def fetch_crypto_prices_native() -> List[Dict[str, Any]]:
         ]
 
         result = []
+        ticks = DataSourceFactory.get_tickers(
+            "Crypto", symbols, exchange_id=default_crypto_exchange_id(), market_type="spot",
+        )
         for symbol in symbols:
             try:
-                ticker = crypto_source.get_ticker(symbol)
-                if ticker:
+                ticker = ticks.get(symbol)
+                if ticker and not ticker.get("stale") and safe_float(ticker.get("last") or ticker.get("close")) > 0:
                     base = symbol.split("/")[0]
                     result.append({
                         "symbol": base,
                         "name": base,
                         "price": safe_float(ticker.get("last") or ticker.get("close")),
-                        "change_24h": safe_float(ticker.get("percentage", 0)),
+                        "change_24h": safe_float(ticker.get("percentage", ticker.get("changePercent", 0))),
                         "change_7d": 0,
                         "market_cap": 0,
                         "volume_24h": safe_float(ticker.get("quoteVolume", 0)),

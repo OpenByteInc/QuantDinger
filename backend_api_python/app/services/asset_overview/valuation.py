@@ -4,6 +4,7 @@ import math
 import threading
 import time
 
+from app.services.market_data_service import market_data
 from . import sources
 from .book import notifications
 
@@ -40,7 +41,96 @@ def paper_days(accounts, previous, epoch, now, flows=None):
     return history
 
 
-def snapshot(uid, book, legacy, previous, now=None):
+def quote_key(row):
+    market, currency = row["market"], row["currency"]
+    if market in ("Fund", "Other", "Cash"):
+        return None
+    native = {"USStock": "USD", "HKStock": "HKD", "CNStock": "CNY"}.get(market)
+    if native and currency != native:
+        return None
+    return market, row["symbol"]
+
+
+def value_spot(row, unit, fx):
+    size = row["quantity"] * (-1 if row.get("side") == "short" else 1)
+    cost = row.get("cost")
+    gain = size * (unit - cost) * fx if cost and cost > 0 and row["market"] != "Cash" else None
+    row.update(mark=unit, value=size * unit * fx, pnl=gain)
+
+
+def manual_account(cfg, positions, prior, rates, quotes, now):
+    """Project authoritative rows using only compatible marks, never cached quantities."""
+    old = {(r["market"], r["symbol"], r["currency"]): r for r in prior.get("rows", [])
+           if r.get("mark") and r.get("markSource") != "fixed" and not r.get("price")
+           and r.get("markFeed", "") == market_data.prefix(r["market"])}
+    rows = []
+    stale = False
+    for p in positions:
+        row = dict(p, price=None, group=p.get("group") or cfg.get("group", ""), value=None, pnl=None)
+        rows.append(row)
+        key = quote_key(row)
+        if row["market"] == "Cash":
+            unit = 1
+        else:
+            if key:
+                row["markFeed"] = market_data.prefix(row["market"])
+            cached = old.get((row["market"], row["symbol"], row["currency"]), {}) if key else {}
+            quote = (quotes or {}).get(key, {})
+            if quote.get("price"):
+                unit = quote["price"]
+                row.update(markSource=quote.get("source"), markAt=quote.get("at"))
+            else:
+                unit = cached.get("mark")
+                row.update(markSource=cached.get("markSource"), markAt=cached.get("markAt"))
+                if unit and (quotes is not None or cached.get("cached") or
+                             (prior.get("stale") and not prior.get("partial"))):
+                    row["cached"] = True
+                    stale = True
+        fx = rates.get(row["currency"])
+        if unit and fx:
+            value_spot(row, unit, fx)
+        elif unit:
+            row["mark"] = unit
+    values = [r["value"] for r in rows if r["value"] is not None]
+    partial = len(values) != len(rows)
+    return dict(id=cfg["id"], kind="manual", name=cfg["name"], paper=cfg.get("paper", False),
+                equity=None, currency=None, rows=rows, stale=stale or partial, partial=partial,
+                observed=prior.get("observed") if stale or quotes is None else (None if partial else now),
+                total=sum(values) if values or not rows else None)
+
+
+def project_manual(book, previous, *, quotes=None, paper=None, now=None):
+    """Rebuild manual rows without reading brokers or advancing the complete snapshot clock."""
+    snap = dict(previous)
+    prior = {a["id"]: a for a in snap.get("accounts", [])}
+    accounts = []
+    positions = defaultdict(list)
+    for p in book["positions"]:
+        positions[p["account"]].append(p)
+    rates = snap.get("rates", {"USD": 1})
+    if snap.get("fxTime") != snap.get("at"):
+        rates = {"USD": 1}
+    for cfg in book["accounts"]:
+        if not cfg["enabled"]:
+            continue
+        key = cfg["id"]
+        if cfg["kind"] != "manual" or (paper is not None and cfg["paper"] != paper):
+            if key in prior:
+                accounts.append(prior[key])
+            continue
+        accounts.append(manual_account(cfg, positions[key], prior.get(key, {}), rates, quotes, now))
+    if book.get("legacy") and "legacy" in prior:
+        accounts.append(prior["legacy"])
+    snap.update(accounts=accounts, **summarize(accounts, book["threshold"], False),
+                paper=summarize(accounts, notifications(book, True)["threshold"], True))
+    snap["epoch"] = book["epoch"]
+    epoch = book.get("paperEpoch", book["epoch"])
+    if snap.get("paperEpoch") != epoch:
+        snap.update(paperDays=[], paperEpoch=epoch)
+    return snap
+
+
+def snapshot(uid, book, legacy, previous, now=None, *, interactive=False):
     now = now or int(time.time())
     forthright_lock = threading.Lock()
     reads = {a["id"]: sources.connections.submit(sources.external, uid, a, forthright_lock)
@@ -65,7 +155,9 @@ def snapshot(uid, book, legacy, previous, now=None):
         accounts.append(record)
         try:
             if cfg["kind"] == "manual":
-                items = [dict(r) for r in book["positions"] if r["account"] == key]
+                record["rows"] = [p for p in book["positions"] if p["account"] == key]
+                needed.update(k for p in record["rows"] if (k := quote_key(p)))
+                continue
             elif cfg["kind"] == "legacy":
                 items = [{k: v for k, v in r.items() if k not in ("created", "updated", "note")} for r in legacy]
             else:
@@ -103,7 +195,7 @@ def snapshot(uid, book, legacy, previous, now=None):
             record["name"] = cfg["name"]
             record["stale"] = True
             record["observed"] = record.get("observed") if "total" in record else None
-    quotes = sources.quotes(needed | {("USStock", "SPY"), ("Crypto", "BTC/USDT")}) if active else {}
+    quotes = sources.quotes(needed, benchmark_wait=0 if interactive else 18) if active else {}
     if fx_read:
         try:
             rates = fx_read.result(timeout=max(0, fx_deadline - time.monotonic()))
@@ -112,8 +204,12 @@ def snapshot(uid, book, legacy, previous, now=None):
             rates.update(previous.get("rates", {}))
             fx_time = previous.get("fxTime", 0)
     marks = {key: q["price"] for key, q in quotes.items()}
-    for acc in accounts:
+    for acc, cfg in zip(accounts, (c for c in configs if c["enabled"])):
         key = acc["id"]
+        if cfg["kind"] == "manual":
+            available = rates if fx_time == now else {"USD": 1}
+            acc.update(manual_account(cfg, acc["rows"], prior.get(key, {}), available, quotes, now))
+            continue
         if not acc["stale"]:
             subtotal = 0
             for item in acc["rows"]:
@@ -127,18 +223,14 @@ def snapshot(uid, book, legacy, previous, now=None):
                     unit = quote.get("price")
                     item.update(markSource=quote.get("source"), markAt=quote.get("at"))
                 elif item["market"] != "Cash":
-                    item["markSource"] = "fixed" if acc["kind"] == "manual" else "broker"
+                    item["markSource"] = "broker"
                 fx = rates.get(item["currency"])
                 if not unit or unit <= 0 or not fx or (item["currency"] != "USD" and fx_time != now):
                     acc["stale"] = True
                     item.update(value=None, pnl=None)
                     continue
-                size = item["quantity"] * (-1 if item.get("side") == "short" else 1)
-                value = size * unit * fx
-                cost = item.get("cost")
-                gain = size * (unit - cost) * fx if cost and cost > 0 and item["market"] != "Cash" else None
-                item.update(mark=unit, value=value, pnl=gain)
-                subtotal += value
+                value_spot(item, unit, fx)
+                subtotal += item["value"]
             if acc["equity"] is not None:
                 fx = rates.get(acc["currency"])
                 if not fx or (acc["currency"] != "USD" and fx_time != now):

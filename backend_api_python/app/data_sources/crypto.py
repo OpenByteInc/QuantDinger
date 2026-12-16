@@ -387,6 +387,17 @@ class CryptoDataSource(BaseDataSource):
         
         return normalized
 
+    def get_tickers(self, symbols):
+        """Batch routed pairs without loading a symbol catalog or changing venue."""
+        if getattr(self, "_allow_public_fallback", False) or not hasattr(self.exchange, "fetch_tickers"):
+            raise NotImplementedError
+        pairs = {symbol: self._normalize_symbol(symbol)[0] for symbol in symbols}
+        if len(pairs) == 1:
+            symbol, pair = next(iter(pairs.items()))
+            return {symbol: self.exchange.fetch_ticker(pair)}
+        ticks = self.exchange.fetch_tickers(set(pairs.values()))
+        return {symbol: ticks[pair] for symbol, pair in pairs.items() if pair in ticks}
+
     def get_ticker(self, symbol: str) -> Dict[str, Any]:
         """Fetch a native public ticker for a pair or a bare asset such as BTC."""
         if not symbol or not symbol.strip():

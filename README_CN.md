@@ -1,4 +1,4 @@
-<!-- README source: sha256:aa8a480f1fcf34a164bd92b33f8dcd32f9f97e558b799aeb0948f3b4258a91e0 -->
+<!-- README source: sha256:29d7d4df8986985cd747e0d31ce16206a9ef9c65824a640db15be9e3add91b11 -->
 
 <div align="center">
   <a id="top"></a>
@@ -27,7 +27,12 @@
     <a href="https://sonarcloud.io/summary/new_code?id=OpenByteInc_QuantDinger"><img src="https://sonarcloud.io/api/project_badges/measure?project=OpenByteInc_QuantDinger&metric=alert_status" alt="SonarQube Cloud Quality Gate"></a>
     <a href="https://codecov.io/gh/OpenByteInc/QuantDinger"><img src="https://codecov.io/gh/OpenByteInc/QuantDinger/branch/main/graph/badge.svg" alt="Codecov"></a>
     <a href="https://glama.ai/mcp/servers/OpenByteInc/QuantDinger"><img src="https://glama.ai/mcp/servers/OpenByteInc/QuantDinger/badges/score.svg" alt="QuantDinger MCP · Glama"></a>
-    <a href="https://doi.org/10.5281/zenodo.25245206"><img src="https://zenodo.org/badge/DOI/10.5281/zenodo.25245206.svg" alt="DOI: 10.5281/zenodo.25245206"></a>
+    <a href="https://doi.org/10.5281/zenodo.25245206">
+      <picture>
+        <source srcset="docs/badges/zenodo.25245206.svg">
+        <img src="https://zenodo.org/badge/DOI/10.5281/zenodo.25245206.svg" alt="DOI: 10.5281/zenodo.25245206">
+      </picture>
+    </a>
   </p>
   <p><a href="https://github.com/OpenByteInc/QuantDinger-Vue">PC 桌面端源码</a> &nbsp;·&nbsp; <a href="https://github.com/OpenByteInc/QuantDinger-Mobile">手机端源码</a> &nbsp;·&nbsp; <a href="https://github.com/OpenByteInc/QuantDinger_Codex_Plugin">Codex 插件源码</a></p>
   <a id="watch-quantdinger-in-action"></a>

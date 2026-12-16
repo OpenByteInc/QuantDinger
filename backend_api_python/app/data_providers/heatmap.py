@@ -1,12 +1,11 @@
 """Heatmap data aggregator — pulls from crypto / forex / commodities / indices."""
 from __future__ import annotations
 
-import math
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Dict, List
 
 from app.utils.logger import get_logger
-from app.data_providers import get_cached, set_cached, safe_float
+from app.data_providers import section_quotes, get_cached, set_cached, safe_float
 from app.data_providers.crypto import (
     fetch_crypto_heatmap_coingecko,
     fetch_crypto_heatmap_coincap,
@@ -40,6 +39,9 @@ def _stock_rows(stock_data: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
 
 
 def _fetch_crypto_data() -> List[Dict[str, Any]]:
+    from app.services.market_data_service import market_data
+    if market_data.prefix("Overview"):
+        return get_cached("crypto_prices") or section_quotes("crypto", fetch_crypto_prices)
     for cache_key in ("crypto_heatmap", "crypto_prices"):
         cached = get_cached(cache_key)
         if cached and len(cached) >= HEATMAP_CELL_COUNT:
@@ -106,7 +108,7 @@ def _fetch_hk_stocks() -> List[Dict[str, Any]]:
 def _fetch_commodities_heatmap() -> List[Dict[str, Any]]:
     commodities_data = get_cached("commodities")
     if not commodities_data or len(commodities_data) < HEATMAP_CELL_COUNT:
-        commodities_data = fetch_commodities()
+        commodities_data = section_quotes("commodities", fetch_commodities)
         if commodities_data:
             set_cached("commodities", commodities_data)
     rows = []
@@ -125,7 +127,7 @@ def _fetch_commodities_heatmap() -> List[Dict[str, Any]]:
 def _fetch_forex_heatmap() -> List[Dict[str, Any]]:
     forex_data = get_cached("forex_pairs")
     if not forex_data or len(forex_data) < HEATMAP_CELL_COUNT:
-        forex_data = fetch_forex_pairs()
+        forex_data = section_quotes("forex", fetch_forex_pairs)
         if forex_data:
             set_cached("forex_pairs", forex_data, 120)
     rows = []
@@ -160,37 +162,14 @@ def _fetch_sectors_heatmap() -> List[Dict[str, Any]]:
         {"name": "生物科技", "name_en": "Biotech", "etf": "IBB", "value": 0, "stocks": ["AMGN", "GILD", "VRTX", "REGN", "BIIB"]},
     ]
 
-    def _load_etf_values() -> List[Dict[str, Any]]:
-        try:
-            import yfinance as yf
-            etf_symbols = [s["etf"] for s in sectors]
-            tickers = yf.Tickers(" ".join(etf_symbols))
-            for sector in sectors:
-                try:
-                    ticker = tickers.tickers.get(sector["etf"])
-                    if ticker:
-                        hist = ticker.history(period="2d")
-                        if len(hist) >= 2:
-                            prev = float(hist["Close"].iloc[-2])
-                            curr = float(hist["Close"].iloc[-1])
-                            if not (math.isnan(prev) or math.isnan(curr)) and prev > 0:
-                                sector["value"] = round(((curr - prev) / prev) * 100, 2)
-                        elif len(hist) == 1:
-                            sector["value"] = 0
-                except Exception:
-                    pass
-        except Exception as e:
-            logger.debug("Failed to fetch sector ETFs: %s", e)
-        return sectors
-
-    with ThreadPoolExecutor(max_workers=1) as pool:
-        fut = pool.submit(_load_etf_values)
-        try:
-            sectors = fut.result(timeout=8)
-        except Exception:
-            logger.warning("Sector ETF fetch timed out for heatmap; using zero values")
-
-    set_cached("heatmap_sectors", sectors, 300)
+    from app.services.market.equity_quotes import display_equity_prices
+    prices = display_equity_prices("USStock", [sector["etf"] for sector in sectors])
+    for sector in sectors:
+        quote = prices.get(sector["etf"])
+        if quote:
+            sector["value"] = round(safe_float(quote.get("changePercent")), 2)
+    if prices:
+        set_cached("heatmap_sectors", sectors, 300)
     return _cap_heatmap_rows(sectors)
 
 

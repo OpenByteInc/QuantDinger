@@ -6,6 +6,7 @@ from typing import Dict, List, Any, Optional
 
 from app.data_sources.base import BaseDataSource, filter_closed_klines
 from app.observability.market import market_read
+from app.services.market_scheduler import market_scheduler
 from app.data_sources.errors import (
     MarketDataFailure,
     MarketDataUnavailableError,
@@ -13,6 +14,7 @@ from app.data_sources.errors import (
     classify_market_data_failure,
 )
 from app.utils.logger import get_logger
+from app.utils.request_priority import Priority, current_priority
 from app.utils.resource_guard import (
     ResourceExhaustedError,
     assert_fd_available,
@@ -251,9 +253,18 @@ class DataSourceFactory:
             source = cls._resolve_source(m, exchange_id=exchange_id, market_type=market_type)
             from app.data_sources.crypto import CryptoDataSource
             candle_options = {"closed_only": True} if closed_only and isinstance(source, CryptoDataSource) else {}
-            klines = market_read(
-                exchange_id or m, "kline",
-                lambda: source.get_kline(symbol, timeframe, limit, before_time, after_time, **candle_options),
+
+            def fetch():
+                rows = market_read(
+                    exchange_id or m, "kline",
+                    lambda: source.get_kline(symbol, timeframe, limit, before_time, after_time, **candle_options),
+                )
+                diagnostic = getattr(source, "get_last_failure", None)
+                return rows, diagnostic() if not rows and callable(diagnostic) else None
+
+            klines, failure = market_scheduler.read(
+                m, "kline", (symbol, timeframe, limit, before_time, after_time, closed_only), fetch,
+                venue=exchange_id, product=market_type,
             )
 
             if closed_only:
@@ -264,11 +275,7 @@ class DataSourceFactory:
                     klines = filter_closed_klines(klines, timeframe)
 
             klines.sort(key=lambda x: x['time'])
-            failure = None
             if not klines:
-                get_last_failure = getattr(source, "get_last_failure", None)
-                if callable(get_last_failure):
-                    failure = get_last_failure()
                 if failure is None:
                     failure = classify_market_data_failure(
                         "Exchange returned no K-line rows",
@@ -351,7 +358,7 @@ class DataSourceFactory:
         try:
             assert_fd_available(f"market-data ticker {m}:{symbol}")
             source = cls._resolve_source(m, exchange_id=exchange_id, market_type=market_type)
-            return market_read(exchange_id or m, "ticker", lambda: source.get_ticker(symbol))
+            return cls._scheduled_ticker(m, symbol, source, exchange_id, market_type)
         except ResourceExhaustedError as e:
             cls._log_limited(
                 "error",
@@ -384,6 +391,14 @@ class DataSourceFactory:
             )
             return {'last': 0, 'symbol': symbol}
 
+    @staticmethod
+    def _scheduled_ticker(market, symbol, source, venue, product):
+        return market_scheduler.read(
+            market, "ticker", symbol,
+            lambda: market_read(venue or market, "ticker", lambda: source.get_ticker(symbol)),
+            venue=venue, product=product,
+        )
+
     @classmethod
     def get_tickers(
         cls,
@@ -407,9 +422,17 @@ class DataSourceFactory:
             batch_fetch = getattr(source, "get_tickers", None)
             if callable(batch_fetch):
                 try:
-                    return market_read(
-                        exchange_id or m, "batch", lambda: dict(batch_fetch(normalized_symbols) or {}),
-                        expected=len(normalized_symbols),
+                    timeout = 15.0
+                    budget = getattr(type(source), "batch_wait_seconds", None)
+                    if current_priority() == Priority.LIVE_DATA and callable(budget):
+                        timeout = min(30.0, max(timeout, budget(len(normalized_symbols))))
+                    return market_scheduler.read(
+                        m, "batch", tuple(sorted(normalized_symbols)),
+                        lambda: market_read(
+                            exchange_id or m, "batch", lambda: dict(batch_fetch(normalized_symbols) or {}),
+                            expected=len(normalized_symbols),
+                        ),
+                        venue=exchange_id, product=market_type, timeout=timeout,
                     )
                 except NotImplementedError:
                     pass
@@ -422,7 +445,7 @@ class DataSourceFactory:
         for symbol in normalized_symbols:
             try:
                 assert_fd_available(f"market-data ticker {m}:{symbol}")
-                quotes[symbol] = market_read(exchange_id or m, "ticker", lambda s=symbol: source.get_ticker(s))
+                quotes[symbol] = cls._scheduled_ticker(m, symbol, source, exchange_id, market_type)
             except Exception as exc:
                 if cls._report_batch_error(m, exc):
                     break

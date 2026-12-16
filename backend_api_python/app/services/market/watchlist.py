@@ -3,7 +3,7 @@
 import re
 from typing import Optional
 
-from app.services.market.assets import AssetResolutionError, get_asset_capabilities, get_market_asset
+from app.services.market.assets import AssetResolutionError, active_product_contexts, get_asset_capabilities, get_market_asset
 from app.utils.db import get_db_connection
 
 VALID_MARKETS = frozenset({
@@ -50,14 +50,12 @@ def list_watchlist(user_id: int) -> list[dict]:
         rows = [dict(row) for row in (cur.fetchall() or [])]
         cur.close()
 
+    products = active_product_contexts(row["asset_id"] for row in rows)
     for row in rows:
-        try:
-            capabilities = get_asset_capabilities(int(row.get("asset_id") or 0))
-        except AssetResolutionError:
-            capabilities = {"market_types": [], "exchange_ids": [], "contexts": []}
-        row["market_types"] = capabilities.get("market_types") or []
-        row["exchange_ids"] = capabilities.get("exchange_ids") or []
-        row["product_count"] = len(capabilities.get("contexts") or [])
+        contexts = products.get(int(row["asset_id"]), [])
+        row["market_types"] = sorted({p["market_type"] for p in contexts})
+        row["exchange_ids"] = sorted({p["exchange_id"] for p in contexts if p["exchange_id"]})
+        row["product_count"] = len(contexts)
     return rows
 
 
