@@ -8,6 +8,7 @@ from typing import Any
 
 from app.services.market.instrument_products import PRODUCT_CRYPTO
 from app.services.market.names import listing_filter, normalize_catalog_keyword, search_condition
+from app.services.market_context import default_crypto_exchange_id
 from app.services.openapi_brokers.symbols import equity_symbol
 from app.utils.db import get_db_connection
 
@@ -286,6 +287,34 @@ def get_asset_capabilities(asset_id: int, *, exchange_id: str = "") -> dict[str,
     }
 
 
+def active_product_contexts(asset_ids):
+    """Resolve a list of logical assets with one catalog query."""
+    ids = sorted({int(key) for key in asset_ids if key})
+    if not ids:
+        return {}
+    result = {}
+    with get_db_connection() as db:
+        cur = db.cursor()
+        cur.execute(
+            f"""
+            SELECT s.asset_id, s.market, s.symbol, s.name, s.exchange AS exchange_id, s.market_type,
+                   s.instrument_id, s.settle_currency, s.asset_class, s.product_type, s.api_family,
+                   s.underlying_market, s.underlying_symbol, s.product_meta, s.metadata_updated_at
+            FROM qd_market_symbols s
+            JOIN qd_market_assets a ON a.id = s.asset_id AND a.is_active = 1
+            WHERE s.is_active = 1 AND s.asset_id IN ({",".join("?" for _ in ids)})
+            ORDER BY s.asset_id, s.exchange, s.market_type, s.instrument_id
+            """,
+            tuple(ids),
+        )
+        for row in cur.fetchall() or []:
+            product = normalize_product_row(row)
+            if product:
+                result.setdefault(product["asset_id"], []).append(product)
+        cur.close()
+    return result
+
+
 def resolve_research_instrument(
     asset_id: int,
     *,
@@ -294,17 +323,25 @@ def resolve_research_instrument(
 ) -> dict[str, Any]:
     """Choose a deterministic quote context without persisting it on the watchlist."""
     capabilities = get_asset_capabilities(int(asset_id or 0))
-    contexts = capabilities.get("contexts") or []
+    return choose_research_instrument(capabilities.get("contexts"), preferred_exchange_id, preferred_market_type)
+
+
+def choose_research_instrument(contexts, preferred_exchange_id="", preferred_market_type="spot"):
     if not contexts:
         raise AssetResolutionError("market.assetHasNoProducts")
     exchange_id = _clean(preferred_exchange_id).lower()
     market_type = _clean(preferred_market_type or "spot").lower()
+    # A legacy generic spot entry is not evidence the default venue lists this pair.
+    has_placeholder = any(p.get("market") == "Crypto" and not p.get("exchange_id") for p in contexts)
+    default_venue = default_crypto_exchange_id() if has_placeholder else None
     ranked = sorted(
         contexts,
         key=lambda product: (
             0 if exchange_id and product.get("exchange_id") == exchange_id else 1,
             0 if product.get("market_type") == market_type else 1,
             0 if product.get("market_type") == "spot" else 1,
+            0 if default_venue and product.get("exchange_id") == default_venue else 1,
+            1 if has_placeholder and not product.get("exchange_id") else 0,
             product.get("exchange_id") or "",
             product.get("instrument_id") or "",
         ),

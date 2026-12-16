@@ -33,54 +33,21 @@ def fetch_stock_indices() -> List[Dict[str, Any]]:
         import yfinance as yf
 
         symbols = [idx["symbol"] for idx in INDICES]
-        tickers = yf.Tickers(" ".join(symbols))
-
+        frame = yf.download(symbols, period="5d", interval="1d", group_by="ticker",
+                            auto_adjust=True, threads=4, progress=False, timeout=6)
         result = []
         for idx in INDICES:
+            current = change = 0
             try:
-                ticker = tickers.tickers.get(idx["symbol"])
-                if ticker:
-                    hist = ticker.history(period="5d")
-                    closes = hist["Close"].dropna() if len(hist) > 0 else []
-
-                    if len(closes) >= 2:
-                        current = float(closes.iloc[-1])
-                        prev_close = float(closes.iloc[-2])
-                        change = ((current - prev_close) / prev_close) * 100 if prev_close else 0
-                    elif len(closes) == 1:
-                        current = float(closes.iloc[-1])
-                        change = 0
-                    else:
-                        current = 0
-                        change = 0
-
-                    result.append({
-                        "symbol": idx["symbol"],
-                        "name_cn": idx["name_cn"],
-                        "name_en": idx["name_en"],
-                        "price": _safe_round(current),
-                        "change": _safe_round(change),
-                        "region": idx["region"],
-                        "flag": idx["flag"],
-                        "lat": idx["lat"],
-                        "lng": idx["lng"],
-                        "category": "index",
-                    })
-            except Exception as e:
-                logger.debug("Failed to fetch %s: %s", idx["symbol"], e)
-                result.append({
-                    "symbol": idx["symbol"],
-                    "name_cn": idx["name_cn"],
-                    "name_en": idx["name_en"],
-                    "price": 0,
-                    "change": 0,
-                    "region": idx["region"],
-                    "flag": idx["flag"],
-                    "lat": idx["lat"],
-                    "lng": idx["lng"],
-                    "category": "index",
-                })
-
+                closes = frame[idx["symbol"]]["Close"].dropna()
+                if len(closes):
+                    current = float(closes.iloc[-1])
+                if len(closes) >= 2:
+                    previous = float(closes.iloc[-2])
+                    change = (current - previous) / previous * 100 if previous else 0
+            except (KeyError, TypeError, ValueError):
+                logger.debug("Index absent from quote batch: %s", idx["symbol"])
+            result.append(dict(idx, price=_safe_round(current), change=_safe_round(change), category="index"))
         return result
     except Exception as e:
         logger.error("Failed to fetch stock indices: %s", e)

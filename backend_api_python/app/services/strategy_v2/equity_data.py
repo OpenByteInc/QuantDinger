@@ -5,6 +5,7 @@ from __future__ import annotations
 from contextlib import nullcontext
 import math
 import pandas as pd
+from app.services.market_scheduler import market_scheduler
 from app.services.market_data_service import market_data
 from app.utils.market_cache import CACHE_READS, FETCH_SECONDS, shared_fill
 from app.services.backtest_cache import KlineCache
@@ -230,7 +231,9 @@ def load_raw_frame(market, symbol, timeframe, start_date, end_date, *, refresh=F
             CACHE_READS.labels("raw_equity", "miss").inc()
             with FETCH_SECONDS.labels("raw_equity").time():
                 if callable(raw_loader):
-                    raw = raw_loader(symbol, timeframe, start, end)
+                    raw = market_scheduler.read(
+                        market, "raw_equity", cache_key, lambda: raw_loader(symbol, timeframe, start, end),
+                    )
                     if not isinstance(raw, pd.DataFrame) or not {"split_ratio", "cash_dividend"}.issubset(raw):
                         raise ValueError("strategyV2.equityActionsUnavailable")
                     result = validate_frame(raw)
@@ -238,7 +241,10 @@ def load_raw_frame(market, symbol, timeframe, start_date, end_date, *, refresh=F
                             or not _covers_equity_window(result, result.index.min(), end, TIMEFRAME_SECONDS[timeframe])):
                         raise ValueError(f"strategyV2.equityRawDataUnavailable:{symbol}")
                 else:
-                    result = validate_frame(_fetch_raw_frame(market, symbol, timeframe, start_date, end_date, **kwargs))
+                    result = validate_frame(market_scheduler.read(
+                        market, "raw_equity", cache_key,
+                        lambda: _fetch_raw_frame(market, symbol, timeframe, start_date, end_date, **kwargs),
+                    ))
             _equity_cache.put(cache_key, result, timeframe)
             return result
 

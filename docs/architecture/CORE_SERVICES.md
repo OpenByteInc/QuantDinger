@@ -32,6 +32,21 @@ licensed_v1 = "example_feed:build"
 
 The inclusive bounds use timezone-naive UTC timestamps. The end is capped at the last closed bar. Label US daily bars at UTC midnight on the trading date. Use historical trade prices and report corporate actions on their effective sessions. Backtests use yfinance when this method is absent. Once implemented, a provider failure, missing action columns or invalid prices fail the read to avoid mixing datasets. Change the registered provider name when changing datasets or adjustment conventions to isolate caches.
 
+## Scheduling public market reads
+
+Business services request data through the public quote or candle services. `MarketScheduler` coordinates outbound work in each backend process. Redis shares cache entries, identical equity batch fills and provider backoff across processes when enabled. Deploy the same route configuration to API and worker processes. A single deployment-wide QPS budget still belongs to the adapter or its shared rate limiter.
+
+| Request | Scheduling and freshness |
+| --- | --- |
+| Portfolio, watchlist, scanners, heatmap, chart price | Cash equities share a five-second tick cache by default. A 15 ms collection window merges overlapping requests, with up to 100 symbols per batch and 2,000 outstanding symbols per lane. Default display waits are two seconds, or three for research holdings. Both allow five seconds for rate-limited native mainland China and Hong Kong feeds. Explicit deadlines and the configured fetch ceiling still apply. Late results can warm the cache. A partial batch does not trigger a single request for each missing symbol. |
+| Watchlist feed | The collector checks demand every 0.5 s. Completed REST reads become eligible again after 10 s. The HTTP snapshot reuses fresh stream rows and allows three seconds for the remaining price map, or 5.5 seconds when the list includes native mainland China or Hong Kong quotes. |
+| US portfolio | Regular-session validation applies to configured feed timestamps. The built-in multi-symbol loader requests regular minutes separately from extended trading. Quotes from bars or stale display fallbacks cannot mark manual equities. |
+| Indicators, strategies and backtests | Each process groups identical in-flight reads by feed, venue, product, operation and priority. Candle identity includes both time bounds, limit, interval and closed-only policy. Raw corporate-action history is independent. Trading priority has separate capacity. |
+| Strategy stock quotes | With Redis, simultaneous `LIVE_DATA` requests for the same set of US, HK or mainland Chinese stocks on the same route share a single in-flight provider batch across processes. Only waiters on that generation can read the response. The next scan calls the adapter again. Provider timestamps and freshness checks still apply. Redis outages and non-JSON or oversized responses (over 1 MiB) fall back to local fetching. |
+| Global overview | An optional `{"market":"Overview","provider":"licensed_v1"}` route implements `get_market_overview(section)` for `indices`, `forex`, `commodities` and `crypto`. Return the existing list of dashboard rows for each section, with numeric prices and the existing names, symbols and change fields. This route needs only that method. Each section caches for 120 s and can finish independently. |
+
+Use `quantdinger_market_dispatch_total` grouped by operation and decision to separate joined requests, local saturation, caller deadlines and provider cooldown. Explicit rate limits and access denial pause display batches for 30 s, timeouts for 5 s. HTTP timeouts and the number of network calls inside a batch remain adapter responsibilities. The scheduler does not place orders or refresh private balances.
+
 ## Caching and freshness
 
 - Public market data and trading use separate HTTP pools. The built-in US equity batch loader limits follow-up reads to four symbols per batch. Missing prices take priority. Stale prices rotate through remaining slots during trading sessions. Execution freshness checks still apply.

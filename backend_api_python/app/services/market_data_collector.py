@@ -352,7 +352,7 @@ class MarketDataCollector:
     def _get_price(self, market: str, symbol: str) -> Optional[Dict[str, Any]]:
         """Fetch the latest quote using the watchlist's price service."""
         try:
-            price_data = self.kline_service.get_realtime_price(market, symbol, force_refresh=True)
+            price_data = self.kline_service.get_realtime_price(market, symbol)
             if price_data and price_data.get('price', 0) > 0:
                 def safe_float(val, default=0.0):
                     if val is None:

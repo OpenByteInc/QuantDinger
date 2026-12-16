@@ -893,6 +893,23 @@ def test_exchange_specific_dated_feeds_preserve_expiry(monkeypatch, symbol, suff
         dated_future_feed(symbol, required=True)
 
 
+@pytest.mark.parametrize("closes,expected", [([100, 102], 2), ([100, 100], 0), ([102], None), ([0, 102], None)])
+def test_dated_futures_ticker_needs_a_previous_session(monkeypatch, closes, expected):
+    import pandas as pd
+    from app.data_sources import futures
+
+    source = futures.FuturesDataSource.__new__(futures.FuturesDataSource)
+    frame = pd.DataFrame({"Close": closes}, index=pd.date_range("2026-01-01", periods=len(closes), tz="UTC"))
+    ticker = SimpleNamespace(history=lambda **kwargs: frame, fast_info={},
+                             history_metadata={"symbol": "MESZ26.CME", "instrumentType": "FUTURE"})
+    monkeypatch.setattr(futures.yf, "Ticker", lambda symbol: ticker)
+    quote = source._get_ticker_yfinance("MESZ26.CME", exact=True)
+    assert quote["last"] == closes[-1]
+    assert quote.get("changePercent") == expected
+    ticker.history_metadata["symbol"] = "MES=F"
+    assert not source._get_ticker_yfinance("MESZ26.CME", exact=True)["last"]
+
+
 @pytest.mark.parametrize("timeframe,interval,expected", [("3m", "1m", 2), ("4H", "1h", 2)])
 def test_dated_futures_resample_ohlcv_without_daily_fallback(monkeypatch, timeframe, interval, expected):
     import pandas as pd

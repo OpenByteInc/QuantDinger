@@ -99,10 +99,12 @@ class MarketDataService:
             name = spec.get("provider")
             market = spec.get("market")
             matches = [plugin for plugin in plugins if plugin.name == name]
-            if len(matches) != 1 or market not in DataSourceFactory.CANONICAL_MARKETS:
+            if len(matches) != 1 or market not in (*DataSourceFactory.CANONICAL_MARKETS, "Overview"):
                 raise ValueError("A route requires a market and exactly one installed provider")
             if any(not isinstance(spec.get(key, ""), str) for key in ("venue", "product")):
                 raise ValueError("Market route venue and product must be strings")
+            if market == "Overview" and (spec.get("venue") or spec.get("product")):
+                raise ValueError("Overview routes have no venue or product")
             route = FeedRoute.of(market, spec.get("venue"), spec.get("product"))
             if market == "Crypto" and (not route.venue or not spec.get("product", "").strip()
                                        or route.product not in {"spot", "swap"}):
@@ -120,7 +122,8 @@ class MarketDataService:
             return ""
         from app.data_sources import DataSourceFactory
 
-        market = DataSourceFactory.normalize_market(market)
+        if market != "Overview":
+            market = DataSourceFactory.normalize_market(market)
         binding = self._providers.get(FeedRoute.of(market, venue, product))
         return f"feed:{binding.name}:" if binding else ""
 
@@ -267,8 +270,9 @@ def _plugin_factory(plugin, route):
         with lock:
             if adapter is None:
                 candidate = plugin.load()(route)
-                if not all(callable(getattr(candidate, method, None)) for method in ("get_kline", "get_ticker")):
-                    raise TypeError("Market data provider must implement get_ticker and get_kline")
+                methods = ("get_market_overview",) if route.market == "Overview" else ("get_kline", "get_ticker")
+                if not all(callable(getattr(candidate, method, None)) for method in methods):
+                    raise TypeError("Market data provider must implement " + ", ".join(methods))
                 adapter = candidate
         return adapter
     return build

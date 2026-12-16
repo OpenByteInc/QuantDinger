@@ -1,4 +1,5 @@
 """Scoped daily attribution and public evidence for portfolio reports."""
+import math
 import re
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor, wait
@@ -37,6 +38,7 @@ def observation(snap, book, paper):
             else:
                 values[key] = [sign * row["quantity"], mark, fx]
     return dict(at=snap["at"], total=sum(a["total"] for a in covered), flows=flows, scope=scope,
+                references={key: snap.get(key) for key in ("BTC", "SPY")},
                 epoch=book.get("paperEpoch" if paper else "liveEpoch", book["epoch"]),
                 legs=[list(k) + v for k, v in values.items() if v])
 
@@ -71,6 +73,7 @@ def attribution(start, end, period):
     pnl = end["total"] - start["total"] - net_flow
     old = {tuple(r[:6]): r[6:] for r in start["legs"]}
     moves = defaultdict(float)
+    prices = defaultdict(set)
     fx_effect = 0
     for row in end["legs"]:
         key = tuple(row[:6])
@@ -78,17 +81,70 @@ def attribution(start, end, period):
         if key not in old or old[key][0] != qty:
             continue
         _, prior_price, prior_fx = old[key]
-        moves[(key[1], key[2], key[4])] += qty * (price - prior_price) * fx
+        instrument = (key[1], key[2], key[4])
+        moves[instrument] += qty * (price - prior_price) * fx
+        if prior_price > 0:
+            prices[instrument].add(round((price / prior_price - 1) * 100, 2))
         if not key[4]:
             fx_effect += qty * prior_price * (fx - prior_fx)
     ranked = sorted(moves.items(), key=lambda pair: -abs(pair[1]))
+    # Reserve one slot for the other direction, even on a very one-sided day.
+    leaders = ranked[:5]
+    if leaders and all(value * leaders[0][1] > 0 for _, value in leaders):
+        offset = next((pair for pair in ranked[5:] if pair[1] * leaders[0][1] < 0 and abs(pair[1]) >= .005), None)
+        if offset:
+            leaders[-1] = offset
     return dict(period=period, start_utc=utc(start["at"]), end_utc=utc(end["at"]),
                 accounts=len(end["scope"]), net_deposits=round(net_flow, 2), pnl=round(pnl, 2),
                 return_ratio=pnl / start["total"] if start["total"] > 0 and not net_flow else None,
                 price_effect=round(sum(moves.values()), 2), fx_effect=round(fx_effect, 2),
                 unexplained=round(pnl - sum(moves.values()) - fx_effect, 2),
-                main_price_effects=[dict(market=m, symbol=s, contract=c, usd=round(v, 2))
-                                    for (m, s, c), v in ranked[:5] if abs(v) >= .005])
+                main_price_effects=[dict(market=m, symbol=s, contract=c, usd=round(v, 2),
+                                         price_change_pct=next(iter(prices[m, s, c]))
+                                         if len(prices[m, s, c]) == 1 else None)
+                                    for (m, s, c), v in leaders if abs(v) >= .005])
+
+
+def reference_returns(start, end, markets):
+    result = {}
+    for symbol, market in (("SPY", "USStock"), ("BTC", "Crypto")):
+        before = start.get("references", {}).get(symbol)
+        after = end.get("references", {}).get(symbol)
+        if market in markets and all(type(n) in (int, float) and n > 0 and math.isfinite(n)
+                                     for n in (before, after)):
+            result[symbol] = round((after / before - 1) * 100, 3)
+    return result
+
+
+def weight_at(point, market, symbol):
+    sizes = defaultdict(float)
+    for _, m, s, _, _, _, qty, price, fx in point["legs"]:
+        if m != "Cash":
+            sizes[m, s] += abs(qty * price * fx)
+    gross = sum(sizes.values())
+    if gross and (market, symbol) in sizes:
+        return round(sizes[market, symbol] * 100 / gross, 2)
+
+
+def review_comparison(snap, paper, performance, ranked):
+    """Compare the same valued accounts and time bounds as the selected P&L."""
+    key = "today" if performance.get("today") else "since_first_sample"
+    period = performance.get(key)
+    if not period:
+        return {}
+    points = snap["dailyBases"]["paper" if paper else "live"]
+    samples = {utc(p["at"]): p for p in points}
+    start, end = samples[period["start_utc"]], samples[period["end_utc"]]
+    result = dict(period=key, returns_usd_pct=reference_returns(start, end, {r["market"] for r in ranked}))
+    if period["return_ratio"] is not None:
+        result["portfolio_return_usd_pct"] = round(period["return_ratio"] * 100, 4)
+    if ranked:
+        largest = ranked[0]
+        market, symbol = largest["market"], largest["symbol"]
+        before, after = (weight_at(p, market, symbol) for p in (start, end))
+        if before is not None and after == largest["share_of_observed_gross_pct"]:
+            result["top_weight_pct"] = dict(symbol=symbol, market=market, start=before, end=after)
+    return result
 
 
 def changes(snap, paper):
@@ -129,11 +185,10 @@ def risks(positions):
             net[key] += amount
     ranked = sorted(gross, key=lambda key: -gross[key])
     return [dict(market=m, symbol=s, gross_usd=round(gross[m, s], 2), net_usd=round(net[m, s], 2),
-                 unrealized_usd=None if (m, s) in incomplete else round(pnl[m, s], 2),
-                 minus_10pct_price_effect_usd=round(-net[m, s] * .10, 2)) for m, s in ranked]
+                 unrealized_usd=None if (m, s) in incomplete else round(pnl[m, s], 2)) for m, s in ranked]
 
 
-def review_order(ranked, performance):
+def review_order(ranked, performance, prior_event=None):
     """Reserve news slots for directional risk, price drivers and P&L outliers."""
     if not ranked:
         return []
@@ -146,7 +201,9 @@ def review_order(ranked, performance):
             priority[key] = by_key[key]
 
     include(max(ranked, key=lambda r: abs(r["net_usd"])))
-    for period in ("previous_day", "today"):
+    if prior_event:
+        include(prior_event)
+    for period in ("today", "since_first_sample", "previous_day"):
         moves = (performance.get(period) or {}).get("main_price_effects", [])
         if moves:
             include(moves[0])
@@ -159,27 +216,42 @@ def review_order(ranked, performance):
     return list(priority.values())
 
 
-def adjustment_cases(positions, ordered):
-    """Compare proportional changes for simple spot positions, never a single hedge leg."""
-    spot = defaultdict(list)
-    for row in positions:
-        spot[row["market"], row["symbol"]].append(row)
-    cases = []
-    for risk in ordered:
-        legs = spot[risk["market"], risk["symbol"]]
-        if not legs or not risk["net_usd"] or any(
-            r.get("contract") or r.get("fixed_price") or not r.get("value")
-            or (r["value"] > 0) != (risk["net_usd"] > 0) for r in legs
-        ):
+def financial_evidence(ordered, at):
+    """Only send dated, attributed fields from existing research snapshots."""
+    from app.services.fundamental_data import get_fundamental_data_service
+    day = datetime.fromtimestamp(at, timezone.utc).date()
+    result = []
+    for row in ordered[:6]:
+        if row["market"] not in ("CNStock", "HKStock", "USStock"):
             continue
-        size = abs(risk["net_usd"])
-        cases.append(dict(market=risk["market"], symbol=risk["symbol"],
-                          adverse_move_pct=-10 if risk["net_usd"] > 0 else 10,
-                          current_loss_usd=round(size * .10, 2), trim_pct=25,
-                          trim_exposure_usd=round(size * .25, 2), remaining_loss_usd=round(size * .075, 2)))
-        if len(cases) == 3:
-            break
-    return cases
+        try:
+            data = get_fundamental_data_service().latest_for_analysis(
+                market=row["market"], symbol=row["symbol"], as_of=day)
+            if not data or not data["fresh"]:
+                continue
+            raw = data["payload"]
+            fields = {}
+            for key in ("revenue_growth", "earnings_growth", "profit_margin", "operating_cash_flow",
+                        "free_cash_flow", "roe", "pe_ratio", "revenue", "net_income"):
+                info = raw.get("field_metadata", {}).get(key) or {}
+                if not all(info.get(k) for k in ("period_end", "source", "unit")):
+                    continue
+                if raw.get(key) is None or (info["unit"] == "currency" and not info.get("currency")):
+                    continue
+                try:
+                    if datetime.strptime(str(info["period_end"])[:10], "%Y-%m-%d").date() > day:
+                        continue
+                    value = float(raw[key])
+                except (ValueError, TypeError, OverflowError):
+                    continue
+                if math.isfinite(value):
+                    fields[key] = dict(value=value, **{k: str(info.get(k) or "")[:64] for k in
+                                                      ("source", "unit", "currency", "period_type", "period_end")})
+            if fields:
+                result.append(dict(market=row["market"], symbol=row["symbol"], metrics=fields))
+        except Exception:
+            continue
+    return result
 
 
 def _news_priority(story):
@@ -188,11 +260,60 @@ def _news_priority(story):
         return 0
     title = str(story.get("headline") or "")
     if re.search(r"earnings|revenue|margin|guidance|cash flow|buyback|dividend|regulat|"
-                 r"upgrade|mainnet|testnet|protocol|outage|exploit|token unlock|net flows?|"
+                 r"recall|merger|acquisition|restructur|antitrust|downgrade|approves?|unit growth|"
+                 r"data breach|profit warning|supply deal|investigation|launches|price cuts?|layoffs?|"
+                 r"upgrade|mainnet|testnet|protocol|outage|exploit|token (unlock|burn)|net flows?|"
                  r"财报|财务|业绩|营收|利润|盈利|回购|分红|监管|解锁|主网|测试网|漏洞|升级|"
-                 r"財報|業績|營收|利潤|回購|監管|測試網|升級", title, re.I):
+                 r"財報|業績|營收|利潤|回購|監管|測試網|升級|收購|收购|派息|停牌|复牌|復牌|"
+                 r"架構調整|架构调整|重組|重组|配股|增发|召回|中標|中标|获批|獲批|"
+                 r"股息|签约|簽約|订单|訂單|立案|調查|调查|減持|减持|增持|盈警|预亏|预增", title, re.I):
         return 1
     return 2
+
+
+def _search_names(selected):
+    """Use public catalog names only, in a single lookup. Keep HK ticker queries in local language."""
+    from app.utils.db import get_db_connection
+    names = {}
+    for market, symbol in selected:
+        if market == "Crypto":
+            base = symbol.split("/")[0]
+            names[market, symbol] = {"BTC": "Bitcoin", "ETH": "Ethereum", "DOGE": "Dogecoin"}.get(base, base)
+    codes = [s for m, s in selected if m in ("USStock", "CNStock")]
+    if not codes:
+        return names
+    try:
+        with get_db_connection() as db:
+            cur = db.cursor()
+            cur.execute("""SELECT market, symbol, MIN(name) AS name FROM qd_market_assets
+                           WHERE is_active=1 AND market IN ('USStock','CNStock') AND symbol=ANY(%s)
+                           GROUP BY market, symbol HAVING COUNT(DISTINCT name)=1""", (codes,))
+            for row in cur.fetchall():
+                name = re.split(r"\s+-\s+", row["name"] or "")[0].strip()
+                name = re.sub(r"[,\s]+(?:inc\.?|corp\.?|corporation|ltd\.?|plc)$", "", name, flags=re.I)
+                if name != row["symbol"] and re.fullmatch(r"[\w&' .-]{2,72}", name):
+                    names[row["market"], row["symbol"]] = name
+    except Exception:
+        pass  # A missing public catalog must not suppress ticker-only search.
+    return names
+
+
+def _irrelevant_story(market, title, story):
+    if story.get("event_kind") == "issuer_disclosure":
+        return bool(re.search(r"翌日披露|月报表|月報表|已取消", title))
+    if re.search(r"price (prediction|forecast|target)|prediction:|deadline:|class action|law firm|"
+                 r"interactive stock chart|stock price today|quotes & news|historical data|"
+                 r"option chain|stock quote|\b(?:put|call) \([A-Z]+\d{6}[PC]\d+|"
+                 r"investors with losses|seasonal returns|stock forecast|should you buy|"
+                 r"\bconvert(?:er)?\b|copy trad|USDT-M|perpetual futures|chart of the day|"
+                 r"we asked|if you invested|价格预测|股價預測|技術分析", title, re.I):
+        return True
+    if market == "Crypto":
+        # Short ticker collisions are common. Require an identifiable on-chain or market event.
+        return not re.search(r"token|blockchain|network|mainnet|testnet|protocol|staking|crypto|"
+                             r"ETF|on.chain|stablecoin|wallet|validator|exploit|exchange|hack|"
+                             r"hard fork|layer [12]|deposits?|withdrawals?|liquidations?|airdrop", title, re.I)
+    return False
 
 
 def headlines(ranked, at):
@@ -208,7 +329,9 @@ def headlines(ranked, at):
         selected.append((market, symbol))
         if len(selected) == 6:
             break
-    jobs = {key: _news_workers.submit(collect_asset_events, *key) for key in selected}
+    names = _search_names(selected)
+    jobs = {key: _news_workers.submit(collect_asset_events, *key, names[key]) if key in names
+            else _news_workers.submit(collect_asset_events, *key) for key in selected}
     done, pending = wait(jobs.values(), timeout=14)
     for job in pending:
         job.cancel()
@@ -232,13 +355,11 @@ def headlines(ranked, at):
             subject = title.removesuffix(" - " + story["source"]).strip()
             if len(subject) < 16 and subject.isascii():
                 continue
-            if re.search(r"price prediction|prediction:|deadline:|class action|law firm|"
-                         r"interactive stock chart|stock price today|quotes & news|historical data|"
-                         r"option chain|stock quote|\b(?:put|call) \([A-Z]+\d{6}[PC]\d+|"
-                         r"investors with losses|seasonal returns|stock forecast|should you buy", title, re.I):
+            if _irrelevant_story(market, subject, story):
                 continue
             item = dict(market=market, symbol=symbol, headline=subject, published=stamp,
-                        source=story["source"][:80], kind=story.get("event_kind", "news"))
+                        source=story["source"][:80], kind=story.get("event_kind", "news"),
+                        priority=_news_priority(dict(story, headline=subject)))
             if item["kind"] == "issuer_disclosure" and story.get("evidence_depth") == "document_excerpt":
                 item["excerpt"] = (story.get("summary") or "")[:450]
             items.append(item)

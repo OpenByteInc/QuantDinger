@@ -242,6 +242,23 @@ def _bump_monitor_schedule(
         logger.error(f"_bump_monitor_schedule failed for monitor #{monitor_id}: {e}")
 
 
+def _monitor_equities(rows):
+    from app.services.market.equity_quotes import EQUITIES
+    from app.services.portfolio.pricing import fetch_price_map
+
+    return fetch_price_map((r["market"], r.get("symbol")) for r in rows if r.get("market") in EQUITIES)
+
+
+def _monitor_price(service, prices, market, symbol):
+    from app.services.market.equity_quotes import EQUITIES
+
+    if market in EQUITIES:
+        quote = prices.get(f"{market}:{symbol}") or {}
+    else:
+        quote = service.get_realtime_price(market, symbol)
+    return 0 if quote.get("stale") else float(quote.get("price") or 0)
+
+
 def _get_positions_for_monitor(position_ids: List[int] = None, user_id: int = None) -> List[Dict[str, Any]]:
     """Get positions, optionally filtered by IDs and user_id."""
     try:
@@ -273,6 +290,7 @@ def _get_positions_for_monitor(position_ids: List[int] = None, user_id: int = No
             cur.close()
 
         positions = []
+        prices = _monitor_equities(rows)
         for row in rows:
             market = row.get('market')
             symbol = row.get('symbol')
@@ -281,13 +299,13 @@ def _get_positions_for_monitor(position_ids: List[int] = None, user_id: int = No
             side = row.get('side') or 'long'
             group_name = row.get('group_name')
             
-            # Get current price (use realtime price API)
-            current_price = 0
             try:
-                price_data = kline_service.get_realtime_price(market, symbol)
-                current_price = float(price_data.get('price') or 0)
+                current_price = _monitor_price(kline_service, prices, market, symbol)
             except Exception:
-                pass
+                current_price = 0
+            if not current_price > 0:
+                logger.warning("Skipping unpriced position in monitor (%s)", market)
+                continue
             
             # Calculate PnL
             if side == 'long':
@@ -1577,7 +1595,24 @@ def _check_position_alerts():
                 MAX_ALERTS_PER_MONITOR_TICK,
             )
         
+        eligible = []
         for alert in alerts:
+            try:
+                if alert.get("is_triggered"):
+                    interval = int(alert.get("repeat_interval") or 0)
+                    last = alert.get("last_triggered_at")
+                    if interval <= 0 or not last:
+                        continue
+                    if last.tzinfo is None:
+                        last = last.replace(tzinfo=timezone.utc)
+                    if (now - last).total_seconds() < interval:
+                        continue
+                eligible.append(alert)
+            except (AttributeError, TypeError, ValueError):
+                logger.warning("Invalid position alert schedule for %s", alert.get("id"))
+
+        prices = _monitor_equities(eligible)
+        for alert in eligible:
             try:
                 alert_id = alert.get('id')
                 alert_user_id = int(alert.get('user_id') or 1)
@@ -1585,24 +1620,8 @@ def _check_position_alerts():
                 threshold = float(alert.get('threshold') or 0)
                 market = alert.get('market')
                 symbol = alert.get('symbol')
-                is_triggered = bool(alert.get('is_triggered'))
-                last_triggered_at = alert.get('last_triggered_at')  # datetime or None
-                repeat_interval = int(alert.get('repeat_interval') or 0)
                 notification_config = safe_json_loads(alert.get('notification_config'), {})
-                
-                # Check if we can trigger (not triggered yet, or repeat interval passed)
-                can_trigger = not is_triggered
-                if is_triggered and repeat_interval > 0 and last_triggered_at:
-                    # Convert last_triggered_at to timezone-aware if needed
-                    if last_triggered_at.tzinfo is None:
-                        last_triggered_at = last_triggered_at.replace(tzinfo=timezone.utc)
-                    elapsed_seconds = (now - last_triggered_at).total_seconds()
-                    if elapsed_seconds >= repeat_interval:
-                        can_trigger = True
-                
-                if not can_trigger:
-                    continue
-                
+
                 # Get current price (use realtime price API)
                 current_price = 0
                 try:
@@ -1610,8 +1629,7 @@ def _check_position_alerts():
                     if price_key in price_cache:
                         current_price = price_cache[price_key]
                     else:
-                        price_data = kline_service.get_realtime_price(market, symbol)
-                        current_price = float(price_data.get('price') or 0)
+                        current_price = _monitor_price(kline_service, prices, market, symbol)
                         price_cache[price_key] = current_price
                 except Exception:
                     price_cache[price_key] = 0

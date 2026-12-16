@@ -11,7 +11,10 @@ import threading
 import time
 
 from app.data_sources.base import BaseDataSource
-from app.data_sources.tencent import normalize_hk_code, fetch_quote, fetch_quotes, parse_quote_to_ticker, fetch_kline, tencent_kline_rows_to_dicts
+from app.data_sources.tencent import (
+    QUOTE_BATCH_SIZE, quote_batch_wait_seconds, normalize_hk_code, fetch_quote, fetch_quotes,
+    parse_quote_to_ticker, fetch_kline, tencent_kline_rows_to_dicts,
+)
 from app.data_sources.asia_stock_kline import (
     normalize_chart_timeframe,
     fetch_twelvedata_klines,
@@ -28,39 +31,68 @@ class HKStockDataSource(BaseDataSource):
     """Fetch quotes and bars for Hong Kong equities."""
 
     name = "HKStock/multi-source"
+    batch_wait_seconds = staticmethod(quote_batch_wait_seconds)
     _tencent_backoff_lock = threading.Lock()
     _tencent_blocked_until = 0.0
     _quote_lock = threading.Lock()
+    _cache_lock = threading.Lock()
     _quote_cache: Dict[str, tuple[float, Dict[str, Any]]] = {}
+
+    @classmethod
+    def _cached_quotes(cls, codes):
+        with cls._cache_lock:
+            now = time.monotonic()
+            return {
+                code: cached[1] for code in codes
+                if (cached := cls._quote_cache.get(code)) and cached[0] > now
+            }
 
     def get_tickers(self, symbols: List[str]) -> Dict[str, Dict[str, Any]]:
         """Reuse short-lived batches without changing provider observation times."""
         codes = {symbol: normalize_hk_code(symbol) for symbol in symbols if symbol}
+        requested = dict.fromkeys(codes.values())
+        quotes = self._cached_quotes(requested)
+        if len(quotes) < len(requested):
+            quotes = self._fill_quotes(requested)
+        return {
+            symbol: dict(quotes.get(code) or {"last": 0, "symbol": code})
+            for symbol, code in codes.items()
+        }
+
+    def _fill_quotes(self, requested):
+        # Serialize misses only. A long universe scan must not block already priced symbols.
         with self._quote_lock:
-            now = time.monotonic()
-            for code, (expires, _) in list(self._quote_cache.items()):
-                if expires <= now:
-                    del self._quote_cache[code]
-            quotes = {code: dict(value[1]) for code, value in self._quote_cache.items()}
-            missing = list(dict.fromkeys(code for code in codes.values() if code not in quotes))
-            for offset in range(0, len(missing), 100):
-                batch = missing[offset:offset + 100]
+            quotes = self._cached_quotes(requested)
+            missing = [code for code in requested if code not in quotes]
+            absent = []
+            for offset in range(0, len(missing), QUOTE_BATCH_SIZE):
+                batch = missing[offset:offset + QUOTE_BATCH_SIZE]
                 try:
                     raw = fetch_quotes(batch)
                 except Exception as exc:
                     logger.warning("HK quote batch failed (%s); retrying on next cycle", type(exc).__name__)
                     break
+                fresh = {}
                 for code in batch:
                     if not raw.get(code):
+                        if raw:
+                            absent.append(code)
                         continue
                     ticker = self._quote_from_parts(code, raw[code])
                     quotes[code] = ticker
                     if ticker.get("last", 0) > 0 and ticker.get("quote_time", 0) > 0:
-                        self._quote_cache[code] = (time.monotonic() + 15.0, dict(ticker))
-            return {
-                symbol: dict(quotes.get(code) or {"last": 0, "symbol": code})
-                for symbol, code in codes.items()
-            }
+                        fresh[code] = (time.monotonic() + 15.0, ticker)
+                with self._cache_lock:
+                    self._quote_cache.update(fresh)
+            with self._cache_lock:
+                now = time.monotonic()
+                for code, (expires, _) in list(self._quote_cache.items()):
+                    if expires <= now:
+                        del self._quote_cache[code]
+                # Debounce missing rows only after a partial success, never an exception or unknown timestamp.
+                for code in absent:
+                    self._quote_cache[code] = (now + 2.0, {})
+            return quotes
 
     def get_ticker(self, symbol: str) -> Dict[str, Any]:
         code = normalize_hk_code(symbol)

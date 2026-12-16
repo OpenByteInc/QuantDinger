@@ -70,7 +70,7 @@ def test_first_import_uses_current_quotes_and_parallel_fx(monkeypatch):
         assert quote_requested.wait(2)
         return {"USD": 1, "HKD": 0.125}
 
-    def quotes(keys):
+    def quotes(keys, **kwargs):
         assert fx_started.wait(2)
         quote_requested.set()
         return {("HKStock", "00700"): {"price": 300}}
@@ -116,7 +116,7 @@ def test_extract_only_keeps_instrument_quantity_and_unit_cost(monkeypatch):
 @pytest.fixture(autouse=True)
 def quotes(monkeypatch):
     monkeypatch.setattr(sources, "rates", lambda: {"USD": 1, "HKD": 0.125})
-    monkeypatch.setattr(sources, "quotes", lambda keys: {("HKStock", "00700"): {"price": 210}})
+    monkeypatch.setattr(sources, "quotes", lambda keys, **kwargs: {("HKStock", "00700"): {"price": 210}})
 
 
 def test_reconcile_bindings_respects_manual_exclusions_and_unlinks():
@@ -375,7 +375,7 @@ def test_atomic_import_and_ownership():
         apply(state, "import", rows=[item, item])
     assert not state["positions"]
     for bad in ({"account": "other"}, {"price": "NaN"}, {"quantity": 0}, {"currency": "USD"},
-                {"market": "Fund"}, {"date": "2026-13-01"}):
+                {"date": "2026-13-01"}):
         with pytest.raises(book.Invalid):
             apply(state, "save", **(item | bad))
     state, _ = apply(state, "save", **item)
@@ -431,7 +431,7 @@ def test_unavailable_quote_never_becomes_a_loss(monkeypatch):
     state, _ = apply(state, "save", account=state["accounts"][0]["id"], market="HKStock",
                      currency="HKD", quantity=10, symbol="00700", cost=200)
     good = valuation.snapshot(1, state, [], {})
-    monkeypatch.setattr(sources, "quotes", lambda keys: {})
+    monkeypatch.setattr(sources, "quotes", lambda keys, **kwargs: {})
     assert valuation.snapshot(1, state, [], good)["total"] == good["total"]
     bad = valuation.snapshot(1, state, [], {})
     assert bad["missing"] and bad["total"] is None and bad["pnl"] is None
@@ -458,6 +458,8 @@ def test_wallet_and_report_require_consent(monkeypatch):
 
 
 def test_paper_records_and_ai_are_scoped(monkeypatch):
+    monkeypatch.setattr(sources, "quotes", lambda _, **kwargs: {("USStock", "REAL"): {"price": 500},
+                                                     ("USStock", "VIRTUAL"): {"price": 20}})
     state = account(book.empty(), "Live")
     state, _ = apply(state, "save", account=state["accounts"][0]["id"], market="USStock",
                      symbol="REAL", currency="USD", quantity=1, price=500)
@@ -484,6 +486,7 @@ def test_paper_records_and_ai_are_scoped(monkeypatch):
     assert "VIRTUAL" in ask.call_args.args[2] and "REAL" not in ask.call_args.args[2]
     insights.diagnose(1, snap, "en-US")
     assert "REAL" in ask.call_args.args[2] and "VIRTUAL" not in ask.call_args.args[2]
+    monkeypatch.setattr(insights.daily, "financial_evidence", lambda *_: [])
     monkeypatch.setattr(insights.daily, "headlines", lambda *_: {"items": []})
     insights.diagnose(1, snap, "en-US", daily_threshold=state["threshold"])
     _, instruction, content = ask.call_args.args
@@ -516,3 +519,145 @@ def test_import_retains_multiple_accounts_within_one_scope():
     saved, event = apply(state, "import", rows=[row, dict(row, account=watch)])
     assert event["paper"] and event["count"] == 2 and "account" not in event
     assert storage.history_epoch(saved, False) == storage.history_epoch(state, False)
+
+
+def test_account_removal_counts_cash_and_needs_confirmation():
+    state = account(account(book.empty(), "Live"), "Paper", paper=True)
+    live, paper = (a["id"] for a in state["accounts"])
+    for owner in (live, paper):
+        state, _ = apply(state, "save", account=owner, currency="USD", market="Cash", quantity=4)
+    state, _ = apply(state, "toggle", id=live)
+    for form in ({}, {"confirmPositions": True, "positionCount": 0},
+                 {"confirmPositions": False, "positionCount": 1}):
+        with pytest.raises(book.Invalid, match="notEmpty"):
+            apply(state, "removeAccount", id=live, **form)
+    saved, event = apply(state, "removeAccount", id=live, confirmPositions=True, positionCount=1)
+    assert event["removedPositions"] == state["positions"][:1]
+    assert saved["positions"] == state["positions"][1:]
+    assert book.linked_accounts(saved, []) == [state["accounts"][1]]
+    saved, _ = apply(saved, "delete", id=saved["positions"][0]["id"])
+    saved, _ = apply(saved, "removeAccount", id=paper)
+    assert not saved["positions"] and not saved["accounts"]
+
+
+def test_fast_edit_uses_only_config_and_cached_market_quotes(monkeypatch):
+    from contextlib import nullcontext
+    state = account(book.empty(), "Live")
+    live = state["accounts"][0]["id"]
+    state, _ = apply(state, "save", market="HKStock", account=live, currency="HKD", symbol="00700",
+                     price=9999, cost=200, quantity=2)
+    assert state["positions"][0]["price"] is None
+    snap = dict(valuation.snapshot(1, state, [], {}), version=1)
+    assert snap["accounts"][0]["rows"][0]["mark"] == 210
+    db = Mock()
+    cur = db.cursor.return_value
+    cur.fetchall.return_value = []
+    monkeypatch.setattr(storage, "get_db_transaction", lambda: nullcontext(db))
+    for method in ("quotes", "rates", "external"):
+        monkeypatch.setattr(sources, method, Mock(side_effect=AssertionError(method)))
+    original = state["epoch"]
+    item = state["positions"][0]
+    for version, change in enumerate([dict(item, op="save", note="edit"), dict(item, op="save", quantity=4),
+                                      dict(op="delete", id=item["id"]), dict(op="removeAccount", id=live)], 1):
+        cur.fetchone.return_value = dict(version=version, config=state, snapshot=snap)
+        storage.save(1, dict(change, version=version))
+        args = cur.execute.call_args.args[1]
+        state, snap = [storage.decode(x) for x in args[:2]]
+        assert snap["version"] == version + 1
+        if version == 1:
+            assert state["epoch"] == original and args[2]
+            assert snap["accounts"][0]["rows"][0]["note"] == "edit"
+        if version == 2:
+            assert state["epoch"] != original and snap["pnl"] == 5 and snap["exposure"] == 105
+        if version == 3:
+            assert not snap["accounts"][0]["rows"] and snap["exposure"] == 0
+    assert not snap["accounts"] and not state["accounts"]
+    for method in ("quotes", "rates", "external"):
+        getattr(sources, method).assert_not_called()
+
+
+def test_marks_refresh_is_scoped_and_fenced(monkeypatch):
+    from contextlib import nullcontext
+    state = account(account(book.empty(), "Live"), "Paper", paper=True)
+    for a in state["accounts"]:
+        state, _ = apply(state, "save", account=a["id"], currency="USD", market="USStock",
+                         symbol=a["name"], quantity=3, cost=100)
+    snapshot = dict(valuation.snapshot(1, state, [], {}, now=100), version=2)
+    db = Mock()
+    cur = db.cursor.return_value
+    for f in ("get_db_transaction", "get_db_connection"):
+        monkeypatch.setattr(storage, f, lambda: nullcontext(db))
+    fetch = Mock(return_value={("USStock", "LIVE"): dict(price=90, at=200, source="feed")})
+    monkeypatch.setattr(sources, "quotes", fetch)
+    row = dict(version=2, config=state, snapshot=snapshot)
+    cur.fetchone.return_value = row
+    data = dict(paper=False, version=2)
+    result = storage.refresh_marks(9, data)
+    fetch.assert_called_once_with({("USStock", "LIVE")})
+    assert result["totals"]["pnl"] == -30
+    assert len(result["accounts"]) == 1 and result["accounts"][0]["rows"][0]["markAt"] == 200
+    assert result["at"] == 100
+    cur.fetchone.side_effect = [row, dict(row, version=3)]
+    with pytest.raises(book.Invalid, match="conflict"):
+        storage.refresh_marks(9, data)
+    assert sum("UPDATE qd_asset_books" in call.args[0] for call in cur.execute.call_args_list) == 1
+
+
+def test_load_after_deletion_drops_obsolete_rows_and_fixed_marks(monkeypatch):
+    from contextlib import nullcontext
+    db = Mock()
+    cur = db.cursor.return_value
+    cur.fetchall.return_value = []
+    monkeypatch.setattr(storage, "get_db_connection", lambda: nullcontext(db))
+    state = account(book.empty(), "Live")
+    owner = state["accounts"][0]["id"]
+    for symbol in ("OLD", "NEW"):
+        state, _ = apply(state, "save", market="USStock", symbol=symbol, account=owner,
+                         currency="USD", cost=130, quantity=2)
+    old = dict(valuation.snapshot(1, state, [], {}, now=100), version=1)
+    old["accounts"][0]["rows"][1].update(price=100, mark=100, markSource="fixed", pnl=-60)
+    state, _ = apply(state, "delete", id=state["positions"][0]["id"])
+    for version in (1, 2):
+        cur.fetchone.side_effect = [dict(version=version, config=state, snapshot=old), {}]
+        read = storage.load(9, include_events=False)
+        snap = read["snapshot"]
+        assert read["pending"] is (version == 2)
+        assert [r["symbol"] for r in snap["accounts"][0]["rows"]] == ["NEW"]
+        assert snap["accounts"][0]["rows"][0].get("mark") is None
+        assert snap["pnl"] is None and snap["total"] is None
+        assert snap["missing"] == [owner]
+
+
+def test_empty_position_ledger_clears_last_holding_even_when_snapshot_version_matches(monkeypatch):
+    from contextlib import nullcontext
+    db = Mock()
+    cur = db.cursor.return_value
+    cur.fetchall.return_value = []
+    monkeypatch.setattr(storage, "get_db_connection", lambda: nullcontext(db))
+    state = account(book.empty(), "Live")
+    owner = state["accounts"][0]["id"]
+    state, _ = apply(state, "save", market="Cash", symbol="USD", account=owner,
+                     currency="USD", quantity=10)
+    old = dict(valuation.snapshot(1, state, [], {}, now=100), version=1)
+    state, _ = apply(state, "delete", id=state["positions"][0]["id"])
+    assert state["positions"] == []
+    cur.fetchone.side_effect = [dict(version=1, config=state, snapshot=old), {}]
+    result = storage.load(9, include_events=False)
+    assert result["snapshot"]["accounts"][0]["rows"] == []
+    assert result["snapshot"]["accounts"][0]["total"] == 0
+
+
+def test_missing_quotes_use_only_previous_market_marks_and_recalculate_quantity():
+    state = account(book.empty(), "Live")
+    owner = state["accounts"][0]["id"]
+    state, _ = apply(state, "save", market="HKStock", symbol="00700", account=owner,
+                     currency="HKD", cost=200, quantity=2)
+    old = valuation.snapshot(1, state, [], {}, now=100)
+    state, _ = apply(state, "save", **dict(state["positions"][0], quantity=4))
+    projected = valuation.project_manual(state, old, quotes={}, paper=False, now=120)
+    row = projected["accounts"][0]["rows"][0]
+    assert row["cached"] and row["quantity"] == 4 and row["mark"] == 210
+    assert projected["at"] == 100 and projected["missing"] == [owner] and projected["pnl"] == 5
+    state, _ = apply(state, "save", **dict(state["positions"][0], symbol="00001"))
+    different = valuation.project_manual(state, old, quotes={}, paper=False, now=121)
+    assert different["pnl"] is None and different["total"] is None

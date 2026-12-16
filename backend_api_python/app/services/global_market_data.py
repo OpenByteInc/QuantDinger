@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import threading
 import time
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import ThreadPoolExecutor, as_completed, wait
 from typing import Any, Dict, List
 
-from app.data_providers import set_cached
+from app.data_providers import cached_or_compute, get_cached, section_quotes, set_cached
+from app.services.market_data_service import market_data
 from app.data_providers.commodities import fetch_commodities
 from app.data_providers.crypto import fetch_crypto_prices
 from app.data_providers.forex import fetch_forex_pairs
@@ -32,41 +34,61 @@ from app.utils.market_visibility import is_market_visible
 logger = get_logger(__name__)
 
 
-def compute_market_overview() -> Dict[str, Any]:
-    """Fetch major market overview sections in parallel."""
-    result: Dict[str, Any] = {
-        "indices": [],
-        "forex": [],
-        "crypto": [],
-        "commodities": [],
-        "timestamp": int(time.time()),
-    }
-    with ThreadPoolExecutor(max_workers=4) as executor:
-        futures = {
-            executor.submit(fetch_stock_indices): "indices",
-            executor.submit(fetch_forex_pairs): "forex",
-            executor.submit(fetch_crypto_prices): "crypto",
-            executor.submit(fetch_commodities): "commodities",
-        }
-        for future in as_completed(futures):
-            key = futures[future]
-            try:
-                data = future.result()
-                result[key] = data if data else []
-            except Exception as exc:
-                logger.error("Failed to fetch %s: %s", key, exc, exc_info=True)
-                result[key] = []
+_overview_pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix="global_market")
+_overview_jobs = {}
+_overview_lock = threading.Lock()
+_OVERVIEW_WAIT = 4.0
 
-    logger.info(
-        "Market overview compute: indices=%d, forex=%d, crypto=%d, commodities=%d",
-        len(result["indices"]),
-        len(result["forex"]),
-        len(result["crypto"]),
-        len(result["commodities"]),
-    )
-    set_cached("stock_indices", result["indices"])
-    set_cached("forex_pairs", result["forex"])
-    set_cached("crypto_prices", result["crypto"])
+
+def _overview_section(name, key, fetch):
+    rows = section_quotes(name, fetch)
+    if not rows or not any(row.get("price") for row in rows):
+        raise ValueError(f"No market quotes for {key}")
+    set_cached(key, rows, 120)
+    return {"rows": rows, "timestamp": int(time.time())}
+
+
+def _read_section(name, cache_id, key, fetch, force):
+    data = cached_or_compute(cache_id, lambda: _overview_section(name, key, fetch), ttl=120, force=force)
+    if not data:
+        set_cached(cache_id + ":retry", True, 60)
+    return data
+
+
+def compute_market_overview(*, force=False) -> Dict[str, Any]:
+    """Bound the cold read and let late sections populate their own caches."""
+    sections = {
+        "indices": ("stock_indices", fetch_stock_indices),
+        "forex": ("forex_pairs", fetch_forex_pairs),
+        "crypto": ("crypto_prices", fetch_crypto_prices),
+        "commodities": ("commodities", fetch_commodities),
+    }
+    ready, pending = {}, {}
+    for name, (key, fetch) in sections.items():
+        cache_id = "market_overview:" + name
+        cached = None if force else get_cached(cache_id)
+        if cached:
+            ready[name] = cached
+            continue
+        if not force and get_cached(cache_id + ":retry"):
+            continue
+        job_key = market_data.prefix("Overview") + name
+        with _overview_lock:
+            job = _overview_jobs.get(job_key)
+            if job is None or job.done():
+                job = _overview_pool.submit(_read_section, name, cache_id, key, fetch, force)
+                _overview_jobs[job_key] = job
+            pending[job] = name
+    done, _ = wait(pending, timeout=min(0.15, _OVERVIEW_WAIT) if ready else _OVERVIEW_WAIT)
+    for job in done:
+        try:
+            data = job.result()
+            if data:
+                ready[pending[job]] = data
+        except Exception:
+            logger.warning("Market overview section failed: %s", pending[job], exc_info=True)
+    result = {name: ready[name]["rows"] if name in ready else [] for name in sections}
+    result["timestamp"] = min((part["timestamp"] for part in ready.values()), default=0)
     return result
 
 

@@ -119,7 +119,7 @@ def _ticker(
     percentage_value = (
         _float(percentage)
         if percentage is not None
-        else ((change_value / open_value) * 100 if open_value else 0.0)
+        else ((change_value / open_value) * 100 if open_value else None)
     )
     return {
         "symbol": symbol,
@@ -408,32 +408,14 @@ class NativeCryptoPublicClient:
             host = "https://fapi.binance.com" if self.market_type == "swap" else "https://api.binance.com"
             path = "/fapi/v1/ticker/24hr" if self.market_type == "swap" else "/api/v3/ticker/24hr"
             row = self._get(host + path, {"symbol": native})
-            return _ticker(
-                symbol=canonical,
-                last=row.get("lastPrice"),
-                open_price=row.get("openPrice"),
-                high=row.get("highPrice"),
-                low=row.get("lowPrice"),
-                change=row.get("priceChange"),
-                percentage=row.get("priceChangePercent"),
-                quote_volume=row.get("quoteVolume"),
-                timestamp=row.get("closeTime"),
-            )
+            return self._decode_ticker(canonical, row)
         if self.id == "okx":
             payload = self._get(f"https://{self._okx_host}/api/v5/market/ticker", {"instId": native})
             rows = payload.get("data") or []
             if not rows:
                 raise NativeCryptoAPIError(f"symbol not found: {native}")
             row = rows[0]
-            return _ticker(
-                symbol=canonical,
-                last=row.get("last"),
-                open_price=row.get("open24h"),
-                high=row.get("high24h"),
-                low=row.get("low24h"),
-                quote_volume=row.get("volCcy24h"),
-                timestamp=row.get("ts"),
-            )
+            return self._decode_ticker(canonical, row)
         if self.id == "bybit":
             payload = self._get(
                 "https://api.bybit.com/v5/market/tickers",
@@ -443,17 +425,7 @@ class NativeCryptoPublicClient:
             if not rows:
                 raise NativeCryptoAPIError(f"symbol not found: {native}")
             row = rows[0]
-            pct = _float(row.get("price24hPcnt")) * 100
-            return _ticker(
-                symbol=canonical,
-                last=row.get("lastPrice"),
-                open_price=row.get("prevPrice24h"),
-                high=row.get("highPrice24h"),
-                low=row.get("lowPrice24h"),
-                percentage=pct,
-                quote_volume=row.get("turnover24h"),
-                timestamp=payload.get("time"),
-            )
+            return self._decode_ticker(canonical, row, payload.get("time"))
         if self.id == "bitget":
             payload = self._get(
                 "https://api.bitget.com/api/v3/market/tickers",
@@ -466,17 +438,7 @@ class NativeCryptoPublicClient:
             row = rows[0] if isinstance(rows, list) and rows else rows
             if not isinstance(row, dict):
                 raise NativeCryptoAPIError(f"symbol not found: {native}")
-            change_24h = row.get("price24hPcnt")
-            return _ticker(
-                symbol=canonical,
-                last=row.get("lastPrice"),
-                open_price=row.get("openPrice24h"),
-                high=row.get("highPrice24h"),
-                low=row.get("lowPrice24h"),
-                percentage=_float(change_24h) * 100 if change_24h is not None else None,
-                quote_volume=row.get("turnover24h"),
-                timestamp=row.get("ts") or payload.get("requestTime"),
-            )
+            return self._decode_ticker(canonical, row, payload.get("requestTime"))
         if self.id == "gate":
             if self.market_type == "swap":
                 rows = self._get(
@@ -491,15 +453,7 @@ class NativeCryptoPublicClient:
             if not rows:
                 raise NativeCryptoAPIError(f"symbol not found: {native}")
             row = rows[0]
-            return _ticker(
-                symbol=canonical,
-                last=row.get("last"),
-                open_price=row.get("open"),
-                high=row.get("high_24h") or row.get("high_24h_usd"),
-                low=row.get("low_24h") or row.get("low_24h_usd"),
-                percentage=row.get("change_percentage"),
-                quote_volume=row.get("quote_volume") or row.get("volume_24h_quote"),
-            )
+            return self._decode_ticker(canonical, row)
         if self.id == "htx":
             if self.market_type == "swap":
                 payload = self._get(
@@ -514,6 +468,120 @@ class NativeCryptoPublicClient:
             row = payload.get("tick") or {}
             if not row:
                 raise NativeCryptoAPIError(f"symbol not found: {native}")
+            return self._decode_ticker(canonical, row, payload.get("ts"))
+        raise ValueError(f"Unsupported crypto exchange: {self.id}")
+
+    def fetch_tickers(self, symbols: Iterable[str]) -> Dict[str, Dict[str, Any]]:
+        """Only match the requested pairs on this venue and product."""
+        wanted = {}
+        for symbol in symbols:
+            wanted.setdefault(self._native_symbol(symbol), []).append(symbol)
+        if not wanted:
+            return {}
+        swap = self.market_type == "swap"
+        stamp = None
+        if self.id == "binance":
+            url = ("https://fapi.binance.com/fapi/v1/ticker/24hr" if swap
+                   else "https://api.binance.com/api/v3/ticker/24hr")
+            rows, key = self._get(url, {}), "symbol"
+        elif self.id == "okx":
+            payload = self._get(f"https://{self._okx_host}/api/v5/market/tickers",
+                                {"instType": "SWAP" if swap else "SPOT"})
+            rows, key = payload.get("data"), "instId"
+        elif self.id == "bybit":
+            payload = self._get("https://api.bybit.com/v5/market/tickers",
+                                {"category": "linear" if swap else "spot"})
+            rows, key = (payload.get("result") or {}).get("list"), "symbol"
+            stamp = payload.get("time")
+        elif self.id == "bitget":
+            payload = self._get("https://api.bitget.com/api/v3/market/tickers",
+                                {"category": "USDT-FUTURES" if swap else "SPOT"})
+            rows, key = payload.get("data"), "symbol"
+            stamp = payload.get("requestTime")
+        elif self.id == "gate":
+            path = "futures/usdt" if swap else "spot"
+            rows = self._get(f"https://api.gateio.ws/api/v4/{path}/tickers", {})
+            key = "contract" if swap else "currency_pair"
+        elif self.id == "htx":
+            url = ("https://api.hbdm.com/linear-swap-ex/market/detail/batch_merged" if swap
+                   else "https://api.huobi.pro/market/tickers")
+            payload = self._get(url, {})
+            rows, key = payload.get("ticks" if swap else "data"), "contract_code" if swap else "symbol"
+            stamp = payload.get("ts")
+        else:
+            raise NotImplementedError
+        result = {}
+        for row in rows or []:
+            if not isinstance(row, dict):
+                continue
+            for symbol in wanted.get(row.get(key), ()):
+                canonical = _canonical_symbol(*_symbol_parts(symbol), self.market_type)
+                tick = self._decode_ticker(canonical, row, stamp)
+                if 0 < tick["last"] < float("inf"):
+                    result[symbol] = tick
+        return result
+
+    @staticmethod
+    def _percentage(row):
+        pct = row.get("price24hPcnt")
+        return _float(pct) * 100 if pct not in (None, "") else None
+
+    def _decode_ticker(self, canonical, row, stamp=None):
+        if self.id == "binance":
+            return _ticker(
+                symbol=canonical,
+                last=row.get("lastPrice"),
+                open_price=row.get("openPrice"),
+                high=row.get("highPrice"),
+                low=row.get("lowPrice"),
+                change=row.get("priceChange"),
+                percentage=row.get("priceChangePercent"),
+                quote_volume=row.get("quoteVolume"),
+                timestamp=row.get("closeTime"),
+            )
+        if self.id == "okx":
+            return _ticker(
+                symbol=canonical,
+                last=row.get("last"),
+                open_price=row.get("open24h"),
+                high=row.get("high24h"),
+                low=row.get("low24h"),
+                quote_volume=row.get("volCcy24h"),
+                timestamp=row.get("ts"),
+            )
+        if self.id == "bybit":
+            return _ticker(
+                symbol=canonical,
+                last=row.get("lastPrice"),
+                open_price=row.get("prevPrice24h"),
+                high=row.get("highPrice24h"),
+                low=row.get("lowPrice24h"),
+                percentage=self._percentage(row),
+                quote_volume=row.get("turnover24h"),
+                timestamp=stamp,
+            )
+        if self.id == "bitget":
+            return _ticker(
+                symbol=canonical,
+                last=row.get("lastPrice"),
+                open_price=row.get("openPrice24h"),
+                high=row.get("highPrice24h"),
+                low=row.get("lowPrice24h"),
+                percentage=self._percentage(row),
+                quote_volume=row.get("turnover24h"),
+                timestamp=row.get("ts") or stamp,
+            )
+        if self.id == "gate":
+            return _ticker(
+                symbol=canonical,
+                last=row.get("last"),
+                open_price=row.get("open"),
+                high=row.get("high_24h") or row.get("high_24h_usd"),
+                low=row.get("low_24h") or row.get("low_24h_usd"),
+                percentage=row.get("change_percentage"),
+                quote_volume=row.get("quote_volume") or row.get("volume_24h_quote"),
+            )
+        if self.id == "htx":
             return _ticker(
                 symbol=canonical,
                 last=row.get("close"),
@@ -521,7 +589,7 @@ class NativeCryptoPublicClient:
                 high=row.get("high"),
                 low=row.get("low"),
                 quote_volume=row.get("vol"),
-                timestamp=payload.get("ts"),
+                timestamp=stamp,
             )
         raise ValueError(f"Unsupported crypto exchange: {self.id}")
 

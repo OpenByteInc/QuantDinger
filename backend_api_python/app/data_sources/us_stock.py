@@ -300,7 +300,11 @@ class USStockDataSource(BaseDataSource):
             except Exception as exc:
                 logger.warning("US quote fallback failed for %s (%s)", symbol, type(exc).__name__)
 
-    def _fetch_yfinance_batch_quotes(self, symbols: List[str]) -> Dict[str, Dict[str, Any]]:
+    def get_regular_tickers(self, symbols):
+        """Request only regular-session marks, independently of extended-hours ticks."""
+        return self._fetch_yfinance_batch_quotes(symbols, prepost=False)
+
+    def _fetch_yfinance_batch_quotes(self, symbols: List[str], *, prepost=True) -> Dict[str, Dict[str, Any]]:
         """Fetch the latest minute for several US symbols through one batch API."""
         if not symbols:
             return {}
@@ -316,7 +320,7 @@ class USStockDataSource(BaseDataSource):
                 interval="1m",
                 group_by="ticker",
                 auto_adjust=False,
-                prepost=True,
+                prepost=prepost,
                 progress=False,
                 threads=True,
                 timeout=8,

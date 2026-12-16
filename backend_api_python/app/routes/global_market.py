@@ -64,9 +64,7 @@ def market_overview():
     """Get global market overview including indices, forex, crypto, and commodities."""
     try:
         force = request.args.get("force", "").lower() in ("true", "1")
-        data = cached_or_compute(
-            "market_overview", compute_market_overview, force=force
-        )
+        data = compute_market_overview(force=force)
         return jsonify({"code": 1, "msg": "success", "data": data})
     except Exception as e:
         logger.error("market_overview failed: %s", e, exc_info=True)

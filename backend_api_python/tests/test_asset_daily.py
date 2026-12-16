@@ -46,21 +46,39 @@ def test_marks_are_not_shared_between_sessions(monkeypatch):
     assert sources.portfolio_quote("USStock", "A")["price"] == 123
 
 
-def test_automatic_marks_preserve_user_and_broker_prices(monkeypatch):
+def test_automatic_marks_override_legacy_prices_but_preserve_broker_marks(monkeypatch):
     account = dict(id="manual", name="manual", paper=False, kind="manual", enabled=True)
     state = dict(empty(), accounts=[account, dict(account, id="api", kind="api")])
     row = dict(market="USStock", symbol="TEST", quantity=1, cost=20, currency="USD", account="manual")
     state["positions"] = [row, dict(row, symbol="FIX", price=33)]
     monkeypatch.setattr(sources, "rates", lambda: {"USD": 1})
     monkeypatch.setattr(sources, "external", lambda *_: ([dict(row, price=22)], 22, "USD", True))
-    monkeypatch.setattr(sources, "quotes", lambda keys: {k: dict(price=21, source="regular", at=100) for k in keys})
+    monkeypatch.setattr(sources, "quotes", lambda keys, **kwargs: {k: dict(price=21, source="regular", at=100) for k in keys})
     snap = valuation.snapshot(1, state, [], {})
     assert [(r["mark"], r["markSource"]) for a in snap["accounts"] for r in a["rows"]] == [
-        (21, "regular"), (33, "fixed"), (22, "broker")]
+        (21, "regular"), (21, "regular"), (22, "broker")]
     assert snap["accounts"][0]["rows"][0]["markAt"] == 100
-    monkeypatch.setattr(sources, "quotes", lambda _: {})
+    monkeypatch.setattr(sources, "quotes", lambda _, **kwargs: {})
     stale = valuation.snapshot(1, state, [], snap)
-    assert stale["missing"] == ["manual"] and stale["total"] == 54
+    assert stale["missing"] == ["manual"] and stale["total"] == 42
+
+
+def test_financial_evidence_discards_undated_stale_and_incomplete_sources(monkeypatch):
+    from types import SimpleNamespace
+    from app.services import fundamental_data
+
+    metric = dict(period_end="2026-09-30", unit="percent", source="disclosure")
+    payload = dict(roe=8.3, revenue_growth=4, net_income=900, pe_ratio=14,
+                   field_metadata=dict(roe=metric, revenue_growth=dict(metric, period_end=None),
+                                       net_income=dict(metric, unit="currency"),
+                                       pe_ratio=dict(metric, period_end="2027-01-01")))
+    service = SimpleNamespace(latest_for_analysis=lambda **kw: dict(fresh=kw["symbol"] == "A", payload=payload))
+    monkeypatch.setattr(fundamental_data, "get_fundamental_data_service", lambda: service)
+    data = daily.financial_evidence([dict(market="USStock", symbol=s) for s in ("A", "B")],
+                                    dt("2026-12-13").timestamp())
+    assert len(data) == 1 and data[0]["symbol"] == "A"
+    assert list(data[0]["metrics"]) == ["roe"]
+    assert data[0]["metrics"]["roe"]["value"] == 8.3
 
 
 def sample(at, price, fx=1, total=100, quantity=2, *, paper=False):
@@ -115,8 +133,70 @@ def test_first_day_and_changed_scope():
     assert not daily.changes(missing, True)["today"]
 
 
+@pytest.mark.parametrize("direction", [-1, 1])
+def test_review_keeps_both_sides_of_a_lopsided_day(direction):
+    point = dict(legs=[["id", "USStock", str(i), "USD", False, "long", 1, 100, 1] for i in range(7)],
+                 at=1, scope=["id"], flows=0, epoch=1, total=700)
+    end = dict(point, at=2, legs=[leg[:7] + [100 + delta * direction, 1]
+                                  for leg, delta in zip(point["legs"], [7, 6, 5, 4, 3, 2, -1])])
+    result = daily.attribution(point, end, "intraday_only")
+    leaders = result["main_price_effects"]
+    assert len(leaders) == 5 and leaders[0]["price_change_pct"] == 7 * direction
+    assert leaders[-1]["usd"] == -direction
+    assert result["price_effect"] == 26 * direction
+
+
+def test_report_freezes_metrics_and_only_compares_relevant_markets(monkeypatch):
+    from app.services.asset_overview import storage
+    state = dict(empty(), locale="zh-CN", reportCurrency="CNY")
+    start = sample(86399, 10, paper=True)
+    end = sample(90000, 12, total=104, paper=True)
+    for snap, btc in ((start, 100), (end, 96)):
+        snap.update(BTC=btc, SPY=300, fxTime=snap["at"])
+        snap["rates"]["CNY"] = 0.125
+        snap["accounts"][0]["rows"][0].update(market="Crypto", symbol="X/USDT")
+    daily.roll_days(start, state, {})
+    daily.roll_days(end, state, start)
+    monkeypatch.setattr(daily, "headlines", lambda *_: {"items": []})
+    monkeypatch.setattr(daily, "financial_evidence", lambda *_: [])
+    seen = []
+    monkeypatch.setattr(insights, "ask", lambda uid, prompt, content: seen.append(json.loads(content)) or "Review")
+    summary = {}
+    storage.generate_report(8, state, end, True, summary=summary)
+    assert summary["pnl"] == 32 and summary["currency"] == "CNY"
+    assert summary["returnPct"] == 4 and summary["references"] == {"BTC": -4}
+    assert summary["drivers"] == [dict(symbol="X/USDT", amount=32)]
+    assert summary["included"] == summary["accounts"] == 1
+    assert len(seen) == 1 and "internal" not in json.dumps(seen)
+    assert seen[0]["comparison"]["reporting_window"][0].endswith("+08:00")
+    assert seen[0]["comparison"]["top_weight_pct"]["start"] == 100
+    start["dailyBases"]["paper"][0]["references"]["BTC"] = 0
+    daily.roll_days(end, state, start)
+    storage.generate_report(8, state, end, True, summary=summary)
+    assert summary["references"] == {}
+
+
+def test_legacy_reference_read_is_tenant_scoped_and_requires_exact_samples(monkeypatch):
+    from contextlib import nullcontext
+    from unittest.mock import Mock
+    from app.services.asset_overview import storage
+    db = Mock()
+    cur = db.cursor.return_value
+    monkeypatch.setattr(storage, "get_db_connection", lambda: nullcontext(db))
+    points = [dict(at=t, scope=["a"]) for t in (10, 4000, 8000, 13000)]
+    fresh = dict(at=13000, dailyBases={"paper": points}, BTC=15)
+    cur.fetchall.return_value = [dict(totals=dict(at=10, scope=["b"], BTC=11)),
+                                 dict(totals=dict(at=4001, scope=["a"], BTC=12)),
+                                 dict(totals=dict(at=8000, scope=["a"], BTC=13))]
+    result = storage.with_report_references(8, empty(), fresh, True)
+    assert cur.execute.call_args.args[1][:2] == (8, -1)
+    assert [r.get("references", {}).get("BTC") for r in result["dailyBases"]["paper"]] == [None, None, 13, 15]
+    assert all("references" not in p for p in points)
+
+
 def test_news_filters_and_budget(monkeypatch):
     from app.data_providers import asset_events
+    monkeypatch.setattr(daily, "_search_names", lambda *_: {})
     def events(market, symbol):
         if symbol == "S1":
             raise RuntimeError()
@@ -139,7 +219,7 @@ def test_hedge_scenario():
     legs = [dict(market="Crypto", symbol="BTC/USDT", value=200),
             dict(market="Crypto", symbol="BTC/USDT", contract=True, notional=150, side="short")]
     risk = daily.risks(legs)[0]
-    assert risk["gross_usd"] == 350 and risk["minus_10pct_price_effect_usd"] == -5
+    assert risk["gross_usd"] == 350 and risk["net_usd"] == 50
 
 
 def test_report_omits_coverage_and_discards_cached_values(monkeypatch):
@@ -148,13 +228,15 @@ def test_report_omits_coverage_and_discards_cached_values(monkeypatch):
                                  rows=[dict(market="USStock", symbol="STALE", value=900)]))
     snap["paper"] = valuation.summarize(snap["accounts"], 30, True)
     monkeypatch.setattr(daily, "headlines", lambda *_: {"items": []})
+    monkeypatch.setattr(daily, "financial_evidence", lambda *_: [])
     monkeypatch.setattr(insights, "ask", lambda uid, prompt, content: content)
     header, data = insights.daily_review(1, snap, "en-US", 30, paper=True).split("\n", 1)
     assert header == f"Simulation · {daily.utc(1000)}"
     context = json.loads(data)
     assert context["incomplete"] and "account_coverage" not in context
     assert "total" not in context and "STALE" not in data
-    assert context["adjustment_cases"][0]["trim_exposure_usd"] == 6
+    assert "adjustment_cases" not in context
+    assert context["largest_exposures"][0]["share_of_observed_gross_pct"] == 100
     snap["paper"]["missing"].append("internal")
     with pytest.raises(Invalid):
         insights.daily_review(1, snap, "en-US", 30, paper=True)
@@ -166,6 +248,7 @@ def test_simulation_preview_isolated_and_redacted(monkeypatch):
     snap["paper"]["missing"] = ["hidden-id"]
     daily.roll_days(snap, empty(), {})
     monkeypatch.setattr(daily, "headlines", lambda *_: {"items": []})
+    monkeypatch.setattr(daily, "financial_evidence", lambda *_: [])
     monkeypatch.setattr(insights, "ask", lambda uid, prompt, content: content)
     content = insights.daily_review(6, snap, "en-US", 30, paper=True)
     assert not any(word in content for word in ("private", "internal", "hidden", "SECRET"))
@@ -179,6 +262,7 @@ def test_report_distinguishes_close_from_snapshot_and_summarizes_local_news(monk
     row = snap["accounts"][0]["rows"][0]
     row.update(market="USStock", symbol="TEST", currency="USD", markSource="yahoo:chart", markAt=1000)
     monkeypatch.setattr(daily, "headlines", lambda *_: {"items": []})
+    monkeypatch.setattr(daily, "financial_evidence", lambda *_: [])
     def inspect(uid, prompt, content):
         assert "never copy titles" in prompt
         return content
@@ -205,19 +289,19 @@ def test_review_order_includes_price_drivers_and_outliers_beyond_top_six():
     assert daily.review_order([], {}) == []
 
 
-def test_adjustment_cases_compare_same_shock_and_exclude_hedges():
-    def leg(symbol, value, **kwargs):
-        return dict(market="USStock", symbol=symbol, value=value, **kwargs)
-
-    positions = [leg("L", 600), leg("L", 400), leg("S", -200, side="short"),
-                 leg("F", 500, fixed_price=True), leg("H", 800),
-                 leg("H", None, contract=True, notional=300, side="short"),
-                 leg("B", 120), leg("B", -60, side="short"), leg("U", None, contract=True)]
-    cases = daily.adjustment_cases(positions, daily.risks(positions))
-    assert [c["symbol"] for c in cases] == ["L", "S"]
-    assert cases[0] == dict(market="USStock", symbol="L", adverse_move_pct=-10, current_loss_usd=100,
-                            trim_pct=25, trim_exposure_usd=250, remaining_loss_usd=75)
-    assert cases[1]["adverse_move_pct"] == 10 and cases[1]["remaining_loss_usd"] == 15
+def test_report_converts_amounts_but_preserves_native_costs(monkeypatch):
+    snap = sample(1000, 12)
+    snap["rates"]["CNY"] = .125
+    snap["fxTime"] = snap["at"]
+    monkeypatch.setattr(daily, "headlines", lambda *_: {"items": []})
+    monkeypatch.setattr(daily, "financial_evidence", lambda *_: [])
+    monkeypatch.setattr(insights, "ask", lambda uid, prompt, content: content)
+    raw = insights.daily_review(1, snap, "zh-CN", 30, currency="CNY")
+    data = json.loads(raw.split("\n", 1)[1])
+    assert data["currency"] == "CNY" and data["pnl"] == 16
+    assert data["positions"][0]["mark"] == 12 and data["positions"][0]["currency"] == "HKD"
+    assert data["largest_exposures"][0]["gross"] == 192
+    assert "adjustment_cases" not in data and "trim_pct" not in raw
 
 
 def test_disclosure_excerpt_is_bounded_and_keeps_market(monkeypatch):
@@ -230,3 +314,116 @@ def test_disclosure_excerpt_is_bounded_and_keeps_market(monkeypatch):
     news = daily.headlines([dict(market="HKStock", symbol="00001.HK")], dt("2026-12-13").timestamp())
     assert news["items"][0]["market"] == "HKStock"
     assert news["items"][0]["excerpt"] == "x" * 450
+
+
+def test_news_uses_public_names_filters_collisions_and_preserves_issuer_events(monkeypatch):
+    from app.data_providers import asset_events
+    calls = []
+    def fetch(market, symbol, name=""):
+        calls.append((market, symbol, name))
+        titles = {
+            "TST/USDT": ["TST charity announces donation", "TST launches new token testnet"],
+            "DOGE/USDT": ["Convert 1 DOGE to MXN", "Dogecoin Price Forecast for network upgrade"],
+            "EXMP": ["Copy Trade now supports EXMP USDT-M Futures", "Example Motors reports operating margin growth"],
+        }
+        return {"news": [dict(headline=t, datetime="2025-03-10T12:00:00Z", source="Wire",
+                              asset_relevance="direct") for t in titles[symbol]],
+                "collection": {"status": "available"}}
+    from contextlib import nullcontext
+    from unittest.mock import Mock
+    db = Mock()
+    cur = db.cursor.return_value
+    cur.fetchall.return_value = [dict(market="USStock", symbol="EXMP", name="Example Motors, Inc. - Common Stock")]
+    monkeypatch.setattr("app.utils.db.get_db_connection", lambda: nullcontext(db))
+    monkeypatch.setattr(asset_events, "collect_asset_events", fetch)
+    rows = [dict(market="Crypto", symbol="TST/USDT"), dict(market="Crypto", symbol="DOGE/USDT"),
+            dict(market="USStock", symbol="EXMP", account="private")]
+    result = daily.headlines(rows, dt("2025-03-11").timestamp())
+    assert cur.execute.call_count == 1
+    assert sorted(calls) == [("Crypto", "DOGE/USDT", "Dogecoin"), ("Crypto", "TST/USDT", "TST"),
+                             ("USStock", "EXMP", "Example Motors")]
+    assert [i["symbol"] for i in result["items"]] == ["TST/USDT", "EXMP"]
+
+
+def test_holding_event_follow_up_same_scope_only(monkeypatch):
+    state = empty()
+    first = sample(86400, 10.11, paper=True)
+    end = sample(172800, 14, paper=True)
+    daily.roll_days(first, state, {})
+    daily.roll_days(end, state, first)
+    def news(_, at):
+        return dict(items=[dict(market="HKStock", symbol="00001.HK", priority=1,
+                                headline="Issuer announces buyback" if at == 86400 else "Issuer doubles buyback",
+                                source="issuer", published=daily.utc(at - 5), kind="issuer_disclosure")])
+    monkeypatch.setattr(daily, "headlines", news)
+    monkeypatch.setattr(daily, "financial_evidence", lambda *_: [])
+    contexts = []
+    def model(uid, prompt, content):
+        assert "NEVER a loss" in prompt
+        contexts.append(json.loads(content))
+        return "report"
+    monkeypatch.setattr(insights, "ask", model)
+    previous = dict(at=first["at"], summary={}, text="untrusted private draft")
+    for snap in (first, end):
+        snap["rates"]["CNY"] = .125
+        snap["fxTime"] = snap["at"]
+    insights.daily_review(1, first, "zh-CN", 30, paper=True, currency="CNY", summary=previous["summary"])
+    assert contexts[0]["news"]["items"][0]["exposure"]["if_up_1pct"] == 1.62
+    assert "follow_up" not in contexts[0]["sensitivity"]
+    assert previous["summary"]["watch"]["risk"]["net"] == 20.22
+    insights.daily_review(1, end, "zh-CN", 30, paper=True, currency="CNY", previous=previous)
+    event = contexts[-1]["news"]["items"][0]
+    assert event["within_period"] and event["previous_context"]["headline"] == "Issuer announces buyback"
+    assert event["exposure"]["if_down_5pct"] == -11.2
+    follow = contexts[-1]["sensitivity"]["follow_up"]
+    assert follow["previous"]["if_up_1pct"] == 1.62 and follow["current"]["if_up_1pct"] == 2.24
+    assert "private" not in json.dumps(contexts) and "internal" not in json.dumps(contexts)
+    assert previous["summary"]["watch"]["scope"] not in json.dumps(contexts)
+    previous["summary"]["watch"]["event"]["headline"] = "Issuer doubles buyback"
+    insights.daily_review(1, end, "zh-CN", 30, paper=True, previous=previous)
+    assert contexts[-1]["news"]["items"] == []
+    assert contexts[-1]["news"]["prior_check"]["status"] == "unavailable"
+    original = news([], end["at"])
+    original.update(checked=["00001.HK"], failed=[])
+    monkeypatch.setattr(daily, "headlines", lambda *_: dict(original))
+    insights.daily_review(1, end, "zh-CN", 30, paper=True, previous=previous)
+    assert contexts[-1]["news"]["prior_check"]["status"] == "no_new_evidence"
+    assert contexts[-1]["news"]["items"] == []
+    for bad in (dict(previous, failed=True), dict(previous, at=end["at"]), dict(previous, at=-400000)):
+        insights.daily_review(1, end, "zh-CN", 30, paper=True, previous=bad)
+        assert "follow_up" not in contexts[-1]["sensitivity"]
+    end["dailyBases"]["paper"][-1]["epoch"] += 1
+    insights.daily_review(1, end, "zh-CN", 30, paper=True, previous=previous)
+    assert "follow_up" not in contexts[-1]["sensitivity"]
+    assert "previous_context" not in contexts[-1]["news"]["items"][0]
+
+
+@pytest.mark.parametrize("short,up,down", [(150, .5, -2.5), (250, -.5, 2.5), (200, 0, 0)])
+def test_news_sensitivity_nets_hedges_and_excludes_other_markets(short, up, down):
+    from app.services.asset_overview import briefing
+    items = [dict(market=m, symbol="S", priority=1, published=daily.utc(1)) for m in ("Crypto", "USStock")]
+    legs = [dict(market="Crypto", symbol="S", value=200),
+            dict(market="Crypto", symbol="S", contract=True, notional=short, side="short")]
+    payload = dict(positions=legs, comparison={}, performance={}, news=dict(items=items))
+    briefing.enrich(payload, daily.risks(legs), {}, None, 2)
+    briefing.price_scenarios(payload, 1)
+    assert len(payload["news"]["items"]) == 1
+    risk = payload["news"]["items"][0]["exposure"]
+    assert risk["if_up_1pct"] == up and risk["if_down_5pct"] == down
+    legs.append(dict(market="Crypto", symbol="S", value=None))
+    briefing.enrich(payload, daily.risks(legs), {}, None, 2)
+    assert payload["sensitivity"] == {} and payload["news"]["items"] == []
+
+
+def test_follow_up_never_crosses_ledger_or_account_boundaries():
+    from app.services.asset_overview import briefing
+    point = dict(at=100, epoch=3, scope=["account-1"])
+    snap = dict(at=100, dailyBases=dict(paper=[point], live=[point]))
+    scope = briefing.watch_scope(snap, True)
+    old = dict(at=50, summary=dict(watch=dict(scope=scope, as_of=daily.utc(50))))
+    assert briefing.prior_watch(old, scope, 100)
+    assert not briefing.prior_watch(old, briefing.watch_scope(snap, False), 100)
+    point["scope"] = ["account-2"]
+    assert not briefing.prior_watch(old, briefing.watch_scope(snap, True), 100)
+    point["at"] = 99
+    assert briefing.watch_scope(snap, True) is None
