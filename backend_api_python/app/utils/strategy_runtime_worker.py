@@ -147,6 +147,7 @@ def _handle_live_request(session, resolver: _UniverseResolver, request: dict[str
     elif op == "synchronize_positions":
         session.synchronize_positions(
             request.get("positions") or {},
+            observed_at=request.get("observed_at"),
             available_cash=request.get("available_cash"),
             total_value=request.get("total_value"),
         )

@@ -376,12 +376,14 @@ class IsolatedStrategyV2LiveSession:
         self,
         positions: Mapping[str, Mapping[str, Any]],
         *,
+        observed_at: object = None,
         available_cash: float | None = None,
         total_value: float | None = None,
     ) -> None:
         self._request(
             "synchronize_positions",
             positions=dict(positions or {}),
+            observed_at=observed_at,
             available_cash=available_cash,
             total_value=total_value,
         )

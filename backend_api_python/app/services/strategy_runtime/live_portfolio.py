@@ -96,6 +96,12 @@ def positions_by_symbol(executor, strategy_id, candidates, strategy):
                 avg_cost=float(row.get('entry_price') or 0.0),
                 last_price=float(row.get('current_price') or 0.0),
             )
+            if row.get("id"):
+                output[key].update(
+                    ledger_id=int(row["id"]),
+                    ledger_run=int(row.get("strategy_run_id") or 0),
+                    ledger_credential=int(row.get("credential_id") or 0),
+                )
     return output
 
 

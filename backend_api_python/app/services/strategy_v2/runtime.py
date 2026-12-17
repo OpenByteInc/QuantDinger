@@ -36,7 +36,10 @@ from app.services.instrument_rules import (
     default_rules_for_symbol,
 )
 from app.services.market_schedule import is_equity_market_open
-from .contract import PLATFORM_MAX_LEVERAGE, CompiledStrategyV2, StrategyV2ContractError, compile_strategy_v2
+from .contract import (
+    PLATFORM_MAX_LEVERAGE, CompiledStrategyV2, StrategyV2ContractError,
+    compile_strategy_v2, validate_protection_keys,
+)
 from .data import MultiAssetDataPortal
 from .equity import fees as equity_fees, session_date, market_of
 from .frequencies import frequency_seconds, normalize_frequency, periods_per_year
@@ -322,6 +325,7 @@ class StrategyRuntimeContext:
         self.data = StrategyDataView(portal)
 
     def set_default_protection(self, **values: Any) -> None:
+        validate_protection_keys(values, "set_default_protection")
         self._default_protection = ProtectionSpec.from_value(values)
 
     def order(self, symbol: object, amount: object, **kwargs: Any) -> str | None:
@@ -670,6 +674,8 @@ class StrategyRuntimeContext:
         if not math.isfinite(number):
             raise StrategyV2ContractError("strategyV2.orderValueInvalid")
         protection_values = kwargs.get("protection")
+        if protection_values is not None:
+            validate_protection_keys(protection_values, kind)
         inline_values = {
             name: kwargs.get(name)
             for name in (
@@ -1255,25 +1261,25 @@ class MultiAssetSimulationBroker:
                 self.portfolio.positions[position_key] = current
                 new_side = "long" if current.amount > 0 else "short"
                 existing = self._protections.get(position_key)
-                side_changed = existing is not None and existing.side != new_side
-                if order.protection is not None or side_changed:
-                    spec = order.protection or (existing.spec if existing else None)
-                    if spec is not None:
-                        if existing is not None and not side_changed:
-                            existing.apply_scale_in(
-                                entry_price=current.avg_cost,
-                                fill_price=fill_price,
-                                spec=spec,
-                                scaled_at=timestamp,
-                            )
-                        else:
-                            self._protections[position_key] = ProtectionState.open(
-                                symbol=order.symbol,
-                                side=new_side,
-                                entry_price=current.avg_cost,
-                                spec=spec,
-                                opened_at=timestamp,
-                            )
+                if existing is not None and existing.side != new_side:
+                    self._protections.pop(position_key)
+                    existing = None
+                if order.protection is not None:
+                    if existing is not None:
+                        existing.apply_scale_in(
+                            entry_price=current.avg_cost,
+                            fill_price=fill_price,
+                            spec=order.protection,
+                            scaled_at=timestamp,
+                        )
+                    else:
+                        self._protections[position_key] = ProtectionState.open(
+                            symbol=order.symbol,
+                            side=new_side,
+                            entry_price=current.avg_cost,
+                            spec=order.protection,
+                            opened_at=timestamp,
+                        )
             self.portfolio.total_value = self.portfolio.available_cash + self.dividend_receivable + sum(
                 position.market_value for position in self.portfolio.positions.values()
             )
@@ -2778,6 +2784,7 @@ class StrategyV2LiveSession:
         self.protection_engine = ProtectionEngine()
         self.protection_specs: dict[str, ProtectionSpec] = {}
         self.protection_states: dict[str, ProtectionState] = {}
+        self._bound_protections: dict[str, ProtectionState] = {}
         self._protection_exit_pending: set[str] = set()
         self._protection_exit_targets: dict[str, float] = {}
         self._protection_exit_reasons: dict[str, str] = {}
@@ -2879,10 +2886,23 @@ class StrategyV2LiveSession:
             return current.tz_localize(self.schedule_timezone)
         return current.tz_convert(self.schedule_timezone)
 
+    def _restore_bound_protections(self) -> None:
+        # Keep references only for the last synchronized ledger. Mutations like
+        # a new trailing peak or disabled exit reason are visible immediately.
+        for key, state in self._bound_protections.items():
+            position = self.portfolio.positions.get(key)
+            if position is None or abs(position.amount) <= 1e-12:
+                continue
+            if (position.amount > 0) != (state.side == "long"):
+                continue
+            current = self.protection_states.setdefault(key, state)
+            self.protection_specs.setdefault(key, current.spec)
+
     def synchronize_positions(
         self,
         positions: Mapping[str, Mapping[str, Any]],
         *,
+        observed_at: object = None,
         available_cash: float | None = None,
         total_value: float | None = None,
     ) -> None:
@@ -2913,6 +2933,19 @@ class StrategyV2LiveSession:
                 position_side=position_side,
             )
         self.portfolio.positions = synced
+        self._restore_bound_protections()
+        # A filled leg owns its protection. An unfilled entry can have a spec
+        # but no state yet, so do not drop unbound specs on a flat poll.
+        for key, state in list(self.protection_states.items()):
+            position = synced.get(key)
+            flat = position is None or abs(position.amount) <= 1e-12
+            if flat or (position.amount > 0) != (state.side == "long"):
+                self.protection_states.pop(key)
+                self.protection_specs.pop(key, None)
+                self._protection_exit_pending.discard(key)
+                self._protection_exit_orders.pop(key, None)
+                self._protection_exit_targets.pop(key, None)
+                self._protection_exit_reasons.pop(key, None)
         for symbol, position in synced.items():
             spec = self.protection_specs.get(symbol)
             if spec is None or abs(position.amount) <= 1e-12 or position.avg_cost <= 0:
@@ -2925,7 +2958,7 @@ class StrategyV2LiveSession:
                     side=side,
                     entry_price=position.avg_cost,
                     spec=spec,
-                    opened_at=self.context.current_dt or pd.Timestamp.utcnow(),
+                    opened_at=observed_at or self.context.current_dt or pd.Timestamp.now(tz="UTC"),
                 )
             else:
                 new_average = float(position.avg_cost)
@@ -2938,7 +2971,7 @@ class StrategyV2LiveSession:
                         entry_price=new_average,
                         fill_price=float(position.last_price or new_average),
                         spec=spec,
-                        scaled_at=self.context.current_dt,
+                        scaled_at=observed_at or self.context.current_dt,
                     )
         for symbol in list(self._protection_exit_pending):
             position = synced.get(symbol)
@@ -2981,6 +3014,7 @@ class StrategyV2LiveSession:
             elif tracked and terminal in {"filled", "rejected", "failed", "cancelled", "canceled", "expired"}:
                 if filled == 0 or reconciled:
                     self.release_protection_exit(position.symbol, position_side=position.position_side)
+        self._bound_protections = self.protection_states.copy()
         if available_cash is not None:
             self.portfolio.available_cash = float(available_cash)
         if total_value is not None:
@@ -2992,8 +3026,9 @@ class StrategyV2LiveSession:
         *,
         timestamp: object = None,
     ) -> list[OrderIntent]:
-        ts = pd.Timestamp(timestamp or pd.Timestamp.utcnow())
+        ts = pd.Timestamp(timestamp or pd.Timestamp.now(tz="UTC"))
         exits: list[OrderIntent] = []
+        self._restore_bound_protections()
         for position_key, state in list(self.protection_states.items()):
             # A protection exit is dispatched asynchronously.  Do not enqueue
             # another close on every risk tick while the first one is still
@@ -3062,7 +3097,7 @@ class StrategyV2LiveSession:
         callback = self.program.namespace.get("_equity_risk_exit")
         if not callable(callback):
             return [], [], ""
-        self.context.current_dt = pd.Timestamp(timestamp or pd.Timestamp.utcnow())
+        self.context.current_dt = pd.Timestamp(timestamp or pd.Timestamp.now(tz="UTC"))
         callback(self.context)
         orders = self.context.flush_orders()
         self._capture_protection_intents(orders)
@@ -3159,7 +3194,7 @@ class StrategyV2LiveSession:
                 normalized[symbol] = price
         if not normalized:
             return [], []
-        tick_time = pd.Timestamp(timestamp or pd.Timestamp.utcnow())
+        tick_time = pd.Timestamp(timestamp or pd.Timestamp.now(tz="UTC"))
         self.context.current_dt = tick_time
         callback(self.context, normalized)
         orders = self.context.flush_orders()
@@ -3289,8 +3324,10 @@ class StrategyV2LiveSession:
             state = ProtectionState.from_metadata(item)
             if state is not None:
                 states[str(symbol)] = state
+                specs.setdefault(str(symbol), state.spec)
         self.protection_specs = specs
         self.protection_states = states
+        self._bound_protections = states.copy()
         # Older snapshots treated every zero-target strategy order as a
         # protection exit.  A rejected ordinary close could therefore leave an
         # orphaned latch that suppressed all future orders for the symbol, even

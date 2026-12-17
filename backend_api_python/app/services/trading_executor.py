@@ -45,6 +45,7 @@ from app.services.strategy_runtime.identity import (
     finish_strategy_run,
 )
 from app.services.strategy_runtime.order_intents import OrderIntentService
+from app.services.strategy_runtime.protection_recovery import ProtectionContinuity
 from app.services.strategy_runtime.scheduler import CooperativeRuntimeScheduler
 from app.services.strategy_runtime.state import RuntimeStateStore
 from app.services.strategy_runtime.cooldown import exchange_cooldown_seconds
@@ -1051,6 +1052,7 @@ class TradingExecutor:
                     state_key="protection",
                 )
                 session.restore_protection_snapshot(legacy_protection_store.load())
+            continuity = ProtectionContinuity(strategy_id, run_id, execution_mode, restored_state)
             order_intent_service = OrderIntentService(
                 strategy_id=strategy_id,
                 strategy_run_id=run_id,
@@ -1295,8 +1297,16 @@ class TradingExecutor:
                         current_prices=active_prices,
                         strategy_run_id=run_id,
                     )
+                    missing = continuity.prepare(session, positions)
+                    if missing:
+                        append_strategy_log(
+                            strategy_id, "warning",
+                            f"strategyV2.noRuntimeProtection count={len(missing)} legs={','.join(missing[:10])}",
+                        )
+                    continuity.reconcile(session)
                     session.synchronize_positions(
                         positions,
+                        observed_at=risk_timestamp,
                         total_value=current_equity,
                         available_cash=available_strategy_cash(current_equity, positions, candidates, leverage, active_prices),
                     )
@@ -1708,10 +1718,7 @@ class TradingExecutor:
                     if stop_event.is_set() or (self.runtime_guard and not self.runtime_guard(strategy_id)):
                         break
                     save_started = time.monotonic()
-                    state_store.save(
-                        session.session_snapshot(),
-                        min_interval_seconds=state_write_interval,
-                    )
+                    continuity.checkpoint(session.session_snapshot(), state_store, state_write_interval)
                     saved_at = time.monotonic()
                     self._heartbeat(
                         strategy_id,
@@ -3284,7 +3291,7 @@ class TradingExecutor:
                 """
                 SELECT id, symbol, side, size, entry_price, current_price,
                        highest_price, lowest_price, position_state,
-                       tradable_size, residual_reason, updated_at
+                       tradable_size, residual_reason, updated_at, strategy_run_id, credential_id
                 FROM qd_strategy_positions
                 WHERE strategy_id = %s
                   AND COALESCE(position_state, 'open') <> 'exit_residual'
