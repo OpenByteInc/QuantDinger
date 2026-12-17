@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import os
+import threading
 from typing import Mapping, Optional, Set
 
 
@@ -33,12 +35,34 @@ def normalize_trading_venue_id(value: object) -> str:
     return _ALIASES.get(venue, venue)
 
 
+_venue_lock = threading.Lock()
+_venue_cache = (None, frozenset())
+
+
+def _configured_venues():
+    from app.services.settings.env_file import ENV_FILE_PATH, read_env_file
+
+    global _venue_cache
+    with _venue_lock:
+        try:
+            stat = os.stat(ENV_FILE_PATH)
+            revision = (ENV_FILE_PATH, stat.st_ino, stat.st_mtime_ns, stat.st_ctime_ns, stat.st_size)
+        except OSError:
+            _venue_cache = (None, frozenset())
+            return enabled_trading_venues(read_env_file())
+        if revision != _venue_cache[0]:
+            values = read_env_file()
+            venues = enabled_trading_venues(values)
+            if values:
+                _venue_cache = (revision, frozenset(venues))
+            return venues
+        return set(_venue_cache[1])
+
+
 def enabled_trading_venues(env: Optional[Mapping[str, str]] = None) -> Set[str]:
     """Return enabled venues, defaulting to all only when the key is absent."""
     if env is None:
-        from app.services.settings.env_file import read_env_file
-
-        env = read_env_file()
+        return _configured_venues()
 
     if "ENABLED_TRADING_VENUES" not in env:
         return set(TRADING_VENUE_IDS)

@@ -43,7 +43,7 @@ class KlineService:
         normalized_market = DataSourceFactory.normalize_market(market or "")
         if normalized_market == "Futures":
             from app.services.market.dated_futures import dated_future_feed, is_dated_future
-            if is_dated_future(symbol):
+            if is_dated_future(symbol) and not market_data.prefix(normalized_market).startswith("fd:"):
                 try:
                     dated_future_feed(symbol, required=True, allow_default=True)
                 except ValueError as exc:
@@ -189,6 +189,10 @@ class KlineService:
         native_key = (instrument_id or "").strip()
         normalized_market = DataSourceFactory.normalize_market(market)
         prefix = market_data.prefix(normalized_market, ex_key, mt_key)
+        if normalized_market == "Futures" and prefix.startswith("fd:"):
+            from app.services.market.dated_futures import expired_contract
+            if expired_contract(symbol):
+                return {"price": 0, "stale": True, "source": "expired"}
         shared_equity = normalized_market in EQUITIES and not (ex_key or mt_key or native_key or force_refresh)
         cache_key = prefix + f"realtime_price:{market}:{ex_key}:{mt_key}:{native_key}:{symbol}"
         

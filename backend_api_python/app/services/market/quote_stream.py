@@ -67,6 +67,8 @@ class QuoteSnapshotStore:
                                           socket_timeout=0.5, socket_connect_timeout=0.5)
         self.client = client
         self.prefix = cache_key("watchlist-stream:v1:")
+        self._offset = 0
+        self._demand = {}
 
     def acquire_stream(self, user_id):
         token = uuid.uuid4().hex
@@ -117,18 +119,31 @@ class QuoteSnapshotStore:
     def active(self):
         now = time.time()
         self.client.zremrangebyscore(self.prefix + "active", "-inf", now)
-        keys = self.client.zrangebyscore(self.prefix + "active", now, "+inf", start=0, num=2000)
-        if not keys:
-            return {}
-        values = self.client.mget([self.prefix + "demand:" + key for key in keys])
-        return {
-            key: row for key, value in zip(keys, values)
-            if (row := _read_record(value)) and row.get("market") and row.get("symbol")
-            and "asset_id" in row and "preferred_exchange_id" in row
-        }
+        page = self.client.zrangebyscore(self.prefix + "active", now, "+inf",
+                                        start=self._offset, num=2000, withscores=True)
+        self._offset = self._offset + len(page) if len(page) == 2000 else 0
+        # Keep live pages together so rotating a page never drops pending work or sockets.
+        if page:
+            values = self.client.mget([self.prefix + "demand:" + key for key, _ in page])
+            for (key, expires), value in zip(page, values):
+                row = _read_record(value)
+                if (row and row.get("market") and row.get("symbol") and "asset_id" in row
+                        and "preferred_exchange_id" in row):
+                    self._demand[key] = (expires, row)
+        self._demand = {k: v for k, v in self._demand.items() if v[0] > now}
+        return {key: value[1] for key, value in self._demand.items()}
 
     def write(self, key, value):
         self.client.setex(self.prefix + "quote:" + key, 120, json.dumps(value, allow_nan=False))
+
+    def write_many(self, updates):
+        pipe = self.client.pipeline(transaction=False)
+        for index, (key, value) in enumerate(updates.items(), 1):
+            pipe.setex(self.prefix + "quote:" + key, 120, json.dumps(value, allow_nan=False))
+            if index % 500 == 0:
+                pipe.execute()
+        if len(updates) % 500:
+            pipe.execute()
 
     def read(self, rows):
         if not rows:
@@ -157,6 +172,33 @@ def update_snapshot_age(quote, now):
     event = int(quote.get("event_at_ms") or received)
     quote["age_ms"] = max(0, int(now - min(received, event)))
     quote["stale"] = bool(quote.get("stale") or quote["age_ms"] > 15000 or max(received, event) > now + 5000)
+
+
+class AccountSnapshots:
+    """Keep privileged reads out of the shared collector and public Redis stream."""
+    def __init__(self, store, uid):
+        self.store = store
+        self.uid = uid
+        self.next_read = 0
+        self.quotes = []
+        self.public = []
+
+    def touch(self, rows):
+        self.store.touch(self.public)
+
+    def read(self, rows):
+        from .entitlements import market_owner, binding
+        from .quotes import get_price_map
+        with market_owner(self.uid):
+            if time.monotonic() >= self.next_read:
+                scoped = [row for row in rows if binding(row.get("market"))]
+                public = [row for row in rows if not binding(row.get("market"))]
+                if public != self.public:
+                    self.store.touch(public)
+                    self.public = public
+                self.quotes = get_price_map(scoped, timeout_sec=7) if scoped else []
+                self.next_read = time.monotonic() + 5
+            return self.store.read(self.public) + self.quotes
 
 
 def stream_watchlist_quotes(rows, store, *, lifetime=25, interval=0.5, registered=False):

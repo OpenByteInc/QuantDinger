@@ -1,6 +1,7 @@
 """Admission and coalescing for outbound public market reads. No account or order data."""
 
 import time
+from app.services.market.entitlements import submit_market
 from concurrent.futures import Future, ThreadPoolExecutor, wait
 from contextvars import ContextVar
 from copy import deepcopy
@@ -119,7 +120,7 @@ class MarketScheduler:
                     pending[symbol] = inflight[symbol] = Future()
                 jobs[symbol] = inflight[symbol]
             if start and jobs:
-                self._pool.submit(self._drain, lane, load)
+                submit_market(self._pool, self._drain, lane, load)
         done, late = wait(jobs.values(), timeout=timeout)
         if late:
             SCHEDULED.labels("display", "late").inc(len(late))

@@ -855,6 +855,9 @@ class TradingExecutor:
             ready_universe_symbols: set[str] = set()
             frame_warning_state = LiveFrameWarningState()
 
+            from app.services.market.entitlements import market_owner
+
+            @market_owner(user_id)
             def fetch_runtime_frames() -> dict[str, dict[str, pd.DataFrame]]:
                 refresh_members(
                     service,
@@ -934,6 +937,7 @@ class TradingExecutor:
             equity_quotes: dict[str, dict[str, Any]] = {}
 
             positions = {}
+            @market_owner(user_id)
             def load_rest_prices() -> dict[str, float]:
                 priced = pricing_members(candidates, positions)
                 if execution_mode != "live":
@@ -1544,16 +1548,17 @@ class TradingExecutor:
                                 in ready_universe_symbols
                             ]
                             if daily_policy:
-                                daily_prices = self._execution_account_prices(
-                                    pricing_members(
-                                        daily_members,
-                                        positions,
-                                        require_complete=True,
-                                    ),
-                                    exchange_config,
-                                    runtime_price_client,
-                                    equity_quotes=equity_quotes,
-                                )
+                                with market_owner(user_id):
+                                    daily_prices = self._execution_account_prices(
+                                        pricing_members(
+                                            daily_members,
+                                            positions,
+                                            require_complete=True,
+                                        ),
+                                        exchange_config,
+                                        runtime_price_client,
+                                        equity_quotes=equity_quotes,
+                                    )
                                 daily_price_clock = time.monotonic()
                                 active_prices = prices.update(
                                     daily_prices, now=daily_price_clock, max_age=price_stale_after,

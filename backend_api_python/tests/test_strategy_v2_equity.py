@@ -1,3 +1,5 @@
+import sys
+
 import pandas as pd
 import pytest
 from types import SimpleNamespace
@@ -205,6 +207,7 @@ def test_snapshots_preserve_actions_and_trading_rules(tmp_path):
     pd.testing.assert_frame_equal(restored, expected, check_freq=False)
 
 
+@pytest.mark.skipif(sys.platform != "linux", reason="Strategy execution requires Linux network isolation")
 def test_end_to_end_split_dividend_trade_and_audit():
     symbol = "USStock:AAPL"
     data = frame(symbol, [10, 5, 4.5], split_ratio=[1, 2, 1], cash_dividend=[0, 0, 0.5])
@@ -224,13 +227,17 @@ def before_trading_start(context, data):
 def handle_data(context, data):
     pass
 '''
-    runner = StrategyV2BacktestRunner(code=code, frames={symbol: data}, initial_capital=1000, commission=0, slippage=0)
-    result = runner.run()
+    from app.services.strategy_v2.sandbox import run_strategy_backtest_isolated
+
+    result = run_strategy_backtest_isolated(
+        code=code, frames={symbol: data}, frequency_frames=None, initial_capital=1000,
+        params=None, leverage_enabled=False, leverage=1, commission=0, slippage=0,
+    )
     assert result["finalEquity"] == 1000
     assert result["dividendReceivable"] == 100
     assert [e["quantity"] for e in result["executions"]] == [100, 200]
     assert result["maxDrawdown"] == 0
-    assert runner._reconcile()["passed"]
+    assert result["audit"]["passed"]
     assert result["attribution"]["symbols"][0]["dividendIncome"] == 100
 
 

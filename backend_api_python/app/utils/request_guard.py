@@ -135,7 +135,11 @@ def guarded_cached(
                         pass
 
             pool = _account_executor if namespace in {"quick_trade_balance", "quick_trade_position"} else _executor
-            fut = pool.submit(_run)
+            if public or namespace == "watchlist_prices":
+                from app.services.market.entitlements import submit_market
+                fut = submit_market(pool, _run)
+            else:
+                fut = pool.submit(_run)
             _inflight[work_key] = fut
             created = True
 

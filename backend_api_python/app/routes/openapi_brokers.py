@@ -55,8 +55,10 @@ def _public_error(exc: BaseException, fallback: str) -> str:
     if not isinstance(value, str):
         return fallback
     if value in {"brokerAccounts.forthright." + key for key in (
+        "tradeDenied", "quoteDenied", "queryDenied",
         "invalidAccountType", "invalidEnvironment", "invalidPrivateKey", "gatewayRequired",
         "closeOrdersPending", "positionChanged", "secondAuthRequired", "unlockRequired", "ipForbidden", "invalidSnapshot",
+        "passwordRejected", "smsRejected", "unlockLimited",
         "executionUnknown", "serviceUnavailable", "marketSessionClosed", "lotUnavailable", "belowBoardLot", "wholeBoardLot",
         "unsupportedMarket", "contractRequired", "referencePriceRequired", "contractMetadataRequired", "protectionUnsupported", "canonicalSymbolRequired",
     )}:
@@ -364,6 +366,8 @@ def connect(broker: str):
         credential_id = _save(int(g.user_id), broker, config, str(data.get("name") or ""))
         _sessions[broker].set(client, credential_id)
         status_data = client.get_connection_status()
+        if broker == "forthright":
+            status_data["restrictions"] = client.restriction_summary()
         status_data.update({"saved": True, "credential_id": credential_id})
         return jsonify({"success": True, "message": "brokerAccounts.connectSuccess", "data": status_data})
     except (ValueError, RuntimeError) as exc:
@@ -393,7 +397,10 @@ def _connect_forthright_accounts(config: dict, name: str):
             saved.append({**client.get_connection_status(), "saved": True, "credential_id": credential_id})
             clients.append((credential_id, client))
         db.commit()
-    for credential_id, client in clients:
+    from app.services.market.entitlements import invalidate_bindings
+    invalidate_bindings(g.user_id)
+    for record, (credential_id, client) in zip(saved, clients):
+        record["restrictions"] = client.restriction_summary()
         _sessions["forthright"].set(client, credential_id)
     return jsonify({"success": True, "message": "brokerAccounts.connectSuccess",
                     "data": {**saved[0], "accounts": saved}})
@@ -438,16 +445,26 @@ def forthright_authorization():
 def forthright_unlock():
     started_at = datetime.now(timezone.utc)
     try:
+        data = request.get_json(silent=True) or {}
+        if not isinstance(data, dict) or _credential_id() is None:
+            raise ValueError("brokerAccounts.accountSelectionRequired")
+        sms_code = data.get("smsCode", "")
+        password = data.get("tradePassword")
+        if (not isinstance(sms_code, str) or len(sms_code) > 12
+                or (sms_code and not sms_code.strip())
+                or ("tradePassword" in data and (sms_code or not isinstance(password, str)
+                                                or not password.strip() or len(password) > 256))):
+            raise ValueError("brokerAccounts.invalidOrder")
         client, error = _connected_client(_broker_id("forthright"))
         if error:
             return error
-        data = request.get_json(silent=True) or {}
-        client.unlock(str(data.get("smsCode") or ""))
+        if password is None:
+            client.unlock(sms_code.strip())
+        else:
+            client.unlock(trade_password=password)
         observed = _record_forthright_authorization(client, "verified", started_at=started_at)
-        return jsonify({"success": True, "data": {"unlocked": True, "authorization": observed}})
+        return jsonify({"success": True, "data": {"unlocked": observed["state"] == "verified", "authorization": observed}})
     except Exception as exc:
-        if str(exc) in {"brokerAccounts.forthright.secondAuthRequired", "brokerAccounts.forthright.unlockRequired"}:
-            _record_forthright_authorization(client, "needs_sms" if str(exc).endswith("secondAuthRequired") else "unknown", started_at=started_at)
         return jsonify({"success": False, "error": _public_error(exc, "brokerAccounts.orderFailed")}), 400
 
 
@@ -527,7 +544,7 @@ def fills(broker: str):
         if error:
             return error
         data = None
-        if hasattr(client, "get_transactions") and not (broker == "forthright" and client.is_futures):
+        if hasattr(client, "get_transactions"):
             try:
                 data = client.get_transactions(
                     symbol=str(request.args.get("symbol") or ""),
@@ -606,6 +623,11 @@ def place_order(broker: str):
         price = order_number(price, allow_zero=order_type != "limit")
         extra = dict(protection) if any(protection.values()) else {}
         if broker == "forthright":
+            if "stockOptions" in data:
+                if not isinstance(data["stockOptions"], dict) or not request.headers.get("Idempotency-Key"):
+                    raise ValueError("brokerAccounts.invalidOrder")
+                extra["stock_options"] = data["stockOptions"]
+                extra["client_order_id"] = request.headers["Idempotency-Key"][:64]
             extra["reference_price"] = (
                 order_number(data.get("referencePrice"), allow_zero=True)
                 or order_number(data.get("reference_price"), allow_zero=True)
@@ -686,6 +708,105 @@ def close_forthright_position():
     except Exception as exc:
         return jsonify({"success": False, "error": _public_error(exc, "brokerAccounts.orderFailed"),
                         "broker_details": getattr(exc, "broker_details", None)}), 400 if isinstance(exc, ValueError) else 502
+
+
+def _forthright_action(action):
+    try:
+        _broker_id("forthright")
+        if _credential_id() is None:
+            raise ValueError("brokerAccounts.accountSelectionRequired")
+        client, error = _connected_client("forthright")
+        if error:
+            return error
+        return jsonify(success=True, data=action(client))
+    except ValueError as exc:
+        return jsonify(success=False, error=_public_error(exc, "brokerAccounts.invalidOrder")), 400
+    except Exception as exc:
+        logger.warning("Forthright request failed: %s", type(exc).__name__)
+        return jsonify(success=False, error=_public_error(exc, "brokerAccounts.forthright.serviceUnavailable")), 502
+
+
+@openapi_brokers_blp.route("/forthright/market-data", methods=["GET"])
+@login_required
+def forthright_market_data():
+    from app.services.market.forthright_feed import market_detail, FUTURE_MARKETS
+    from app.services.market_scheduler import market_scheduler
+    try:
+        _broker_id("forthright")
+        query = request.args.to_dict()
+        market = "Futures" if int(query.get("market_id", -1)) in FUTURE_MARKETS else "USStock"
+        data = market_scheduler.read(market, "detail", tuple(sorted(query.items())), lambda: market_detail(query))
+        return jsonify(success=True, data=data)
+    except (ValueError, KeyError) as exc:
+        return jsonify(success=False, error=_public_error(exc, "brokerAccounts.invalidOrder")), 400
+    except Exception as exc:
+        return jsonify(success=False, error=_public_error(exc, "brokerAccounts.forthright.unavailable")), 502
+
+
+@openapi_brokers_blp.route("/forthright/order-book", methods=["GET"])
+@login_required
+def forthright_order_book():
+    from app.services.market.forthright_feed import order_book
+    try:
+        _broker_id("forthright")
+        data = order_book(request.args.get("market"), request.args.get("symbol"), _credential_id())
+        return jsonify(success=True, data=data)
+    except ValueError as exc:
+        return jsonify(success=False, error=_public_error(exc, "brokerAccounts.invalidOrder")), 400
+    except Exception as exc:
+        logger.debug("Forthright depth unavailable (%s)", type(exc).__name__)
+        return jsonify(success=False, error="brokerAccounts.forthright.feedUnavailable"), 502
+
+
+@openapi_brokers_blp.route("/forthright/restrictions", methods=["GET"])
+@login_required
+def forthright_restrictions():
+    return _forthright_action(lambda client: client.restrictions())
+
+
+@openapi_brokers_blp.route("/forthright/preview", methods=["POST"])
+@login_required
+def forthright_preview():
+    data = request.get_json(silent=True) or {}
+    return _forthright_action(lambda client: client.preview(
+        symbol=data.get("symbol"), side=data.get("side"), quantity=data.get("quantity"),
+        market_type=data.get("marketType"), order_type=data.get("orderType"),
+        price=data.get("price") or data.get("limitPrice"),
+        reference_price=data.get("referencePrice") or data.get("reference_price"),
+        stock_options=data.get("stockOptions"),
+    ))
+
+
+@openapi_brokers_blp.route("/forthright/strategy-orders", methods=["GET"])
+@login_required
+def forthright_strategy_orders():
+    return _forthright_action(lambda client: client.strategy_orders(request.args))
+
+
+@openapi_brokers_blp.route("/forthright/strategy-orders/cancel", methods=["POST"])
+@login_required
+@trading_required
+@manual_order_idempotency
+@trade_service.command()
+def forthright_cancel_strategy():
+    data = request.get_json(silent=True) or {}
+    if not request.headers.get("Idempotency-Key"):
+        return jsonify(success=False, error="brokerAccounts.invalidOrder"), 400
+    return _forthright_action(lambda client: client.cancel_strategy_order(
+        data.get("strategy_relation_id"), data.get("trade_date")))
+
+
+@openapi_brokers_blp.route("/forthright/amend", methods=["POST"])
+@login_required
+@trading_required
+@manual_order_idempotency
+@trade_service.command()
+def forthright_amend():
+    data = request.get_json(silent=True) or {}
+    if not request.headers.get("Idempotency-Key"):
+        return jsonify(success=False, error="brokerAccounts.invalidOrder"), 400
+    return _forthright_action(lambda client: client.amend_order(
+        data.get("order_id"), data.get("quantity"), data.get("price")))
 
 
 @openapi_brokers_blp.after_request

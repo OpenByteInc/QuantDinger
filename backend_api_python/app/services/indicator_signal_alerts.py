@@ -300,7 +300,11 @@ class IndicatorSignalAlertService:
             exchange_id=str(payload.get("exchange_id") or "").strip() or None,
             market_type=str(payload.get("market_type") or "").strip() or None,
         )
-        df = self._bars_to_df(bars)
+        from app.services.market_data_service import market_data
+        from app.services.market.public_stream import chart_rows, public_chart
+        prefix = market_data.prefix(market, payload.get("exchange_id"), payload.get("market_type"))
+        public = public_chart(market, symbol, timeframe, prefix, payload.get("instrument_id"))
+        df = self._bars_to_df(chart_rows(bars, market, timeframe) if public else bars)
         if df.empty:
             raise ValueError("No K-line data")
 
@@ -326,8 +330,6 @@ class IndicatorSignalAlertService:
             output.get("backgroundColors", output.get("backgrounds", [])),
         )
         latest_signal = self._latest_chart_signal(signals, df)
-        from app.services.market_data_service import market_data
-
         return _json_safe({
             "indicator": {
                 "id": indicator_id,
@@ -337,7 +339,8 @@ class IndicatorSignalAlertService:
             "symbol": symbol,
             "timeframe": timeframe,
             "candles": df.to_dict(orient="records"),
-            "server_feed": bool(market_data.prefix(market, payload.get("exchange_id"), payload.get("market_type"))),
+            "server_feed": bool(prefix),
+            "chart_stream": prefix.startswith("fd:") or public,
             "plots": plots,
             "layers": layers,
             "signals": signals,
@@ -524,24 +527,26 @@ class IndicatorSignalAlertService:
             if not code.strip():
                 raise ValueError("Indicator code is empty")
 
-            bars = self.kline.get_kline(
-                market=task["market"],
-                symbol=task["symbol"],
-                timeframe=task["timeframe"],
-                limit=360,
-            )
-            df = self._bars_to_df(bars)
-            if df.empty:
-                raise ValueError("No K-line data")
+            from app.services.market.entitlements import market_owner
+            with market_owner(task["user_id"]):
+                bars = self.kline.get_kline(
+                    market=task["market"],
+                    symbol=task["symbol"],
+                    timeframe=task["timeframe"],
+                    limit=360,
+                )
+                df = self._bars_to_df(bars)
+                if df.empty:
+                    raise ValueError("No K-line data")
 
-            context = self._build_indicator_context(
-                code=code,
-                market=task["market"],
-                symbol=task["symbol"],
-                timeframe=task["timeframe"],
-                base_count=len(df),
-                params=task.get("params") or {},
-            )
+                context = self._build_indicator_context(
+                    code=code,
+                    market=task["market"],
+                    symbol=task["symbol"],
+                    timeframe=task["timeframe"],
+                    base_count=len(df),
+                    params=task.get("params") or {},
+                )
             output = self._execute_indicator(
                 code,
                 df,

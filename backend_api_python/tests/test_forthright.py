@@ -291,6 +291,7 @@ def test_invalid_products_or_quantities_never_submit(client, monkeypatch, market
 
 
 def test_hk_identity_and_client_order_id(client, monkeypatch):
+    monkeypatch.setattr(client, "require_allowed", lambda payload: None)
     calls = []
     monkeypatch.setattr(client, "_trade", lambda method, **body: calls.append(body) or {"order_id": "order-1"})
     result = client.place_limit_order(symbol="700.HK", market_type="HKStock", side="buy", quantity=100, price=250,
@@ -316,6 +317,7 @@ def test_strategy_symbol_aliases_cannot_fragment_position_ownership(client):
 
 
 def test_timeout_is_not_retried(client, monkeypatch):
+    monkeypatch.setattr(client, "require_allowed", lambda payload: None)
     calls = []
     def query(*args, **kwargs):
         calls.append(args)
@@ -327,6 +329,7 @@ def test_timeout_is_not_retried(client, monkeypatch):
 
 
 def test_unlock_retries_only_proven_nonacceptance(client, monkeypatch):
+    monkeypatch.setattr(client, "require_allowed", lambda payload: None)
     calls = []
     def query(method, **body):
         calls.append(body)
@@ -473,6 +476,7 @@ def test_malformed_order_snapshot_is_not_empty(client, monkeypatch):
 def test_ambiguous_gateway_response_enters_reconciliation_without_retry(client, monkeypatch, http_status, business_status):
     from app.services.pending_orders.broker_support import submit_broker_order
     from app.services.pending_orders.submission_recovery import SubmissionRecoveryMixin
+    monkeypatch.setattr(client, "require_allowed", lambda payload: None)
     calls = []
     def post(*args, **kwargs):
         calls.append(kwargs)
@@ -489,6 +493,7 @@ def test_ambiguous_gateway_response_enters_reconciliation_without_retry(client, 
 
 
 def test_market_order_outside_session_is_localized_and_not_retried(client, monkeypatch):
+    monkeypatch.setattr(client, "require_allowed", lambda payload: None)
     calls = []
     def post(*args, **kwargs):
         calls.append(kwargs)
@@ -681,6 +686,9 @@ def test_discovered_accounts_save_atomically_and_publish_sessions_after_commit(a
         connected = False
         def __init__(self, cfg): self.cfg = cfg
         def discover_accounts(self): return [{"account_type": "securities", "account_id": "S"}, {"account_type": "futures", "account_id": "F"}]
+        def restriction_summary(self):
+            assert "commit" in events
+            return {"available": True} if self.cfg["account_type"] == "securities" else None
         def get_connection_status(self): return {"account_id": self.cfg["account_id"], "account_type": self.cfg["account_type"]}
     def save(user_id, broker, cfg, name, *, connection):
         assert user_id == 101 and connection is db
@@ -1042,3 +1050,260 @@ def test_strategy_signal_adapter_submits_futures_lots_with_stable_id(futures,mon
     assert calls[0]['order_qty']==2
     assert calls[0]['side']==side
     assert calls[0]['clOrderId']==futures._client_id('stable-request')
+
+
+def _access(client, **extra):
+    return dict(trade_account=client.account_id, client_status="A", en_exchange_code="US, HK",
+                not_allow_buy=0, not_allow_sell=0) | extra
+
+
+@pytest.mark.parametrize("side,method,field", [("buy", "max_buy", "enable_buy_qty"),
+                                               ("sell", "max_sell", "enable_qty")])
+def test_quote_preview_reads_capacity_and_fee_without_trade(client, monkeypatch, side, method, field):
+    reads = []
+    def query(api, **kwargs):
+        reads.append(api)
+        return {"account_status": _access(client), method: {field: 12},
+                "fee_estimation": {"ccy": "USD", "commission": .1, "market_charge": .2}}[api]
+    monkeypatch.setattr(client, "_query", query)
+    monkeypatch.setattr(client, "_trade", lambda *a, **kw: pytest.fail("unexpected order"))
+    quote = client.preview(symbol="AAPL", side=side, quantity=2, reference_price=199)
+    assert quote["maximum"] == 12
+    assert quote["fee"]["total"] == .3
+    assert reads == ["account_status", method, "fee_estimation"]
+
+
+def test_no_estimate_is_not_zero_and_missing_account_fails_closed(client, monkeypatch):
+    monkeypatch.setattr(client, "_query", lambda method, **kw: _access(client) if method == "account_status" else {})
+    preview = client.preview(symbol="AAPL", side="buy", quantity=1, reference_price=140)
+    assert preview["fee"] is None and preview["maximum"] is None
+    monkeypatch.setattr(client, "_query", lambda method, **kw: _access(client, trade_account="other"))
+    with pytest.raises(BrokerApiError, match="invalidSnapshot"):
+        client.place_limit_order(symbol="AAPL", side="buy", quantity=1, price=100)
+
+
+@pytest.mark.parametrize("flags", [dict(client_status="F"), dict(en_exchange_code="HK"),
+                                  dict(not_allow_sell=1), dict(not_allow_sell=None), dict(not_allow_sell=False)])
+def test_order_guard_before_any_securities_write(client, monkeypatch, flags):
+    reads = []
+    def query(api, **kwargs):
+        reads.append(api)
+        return _access(client, **flags)
+    monkeypatch.setattr(client, "_query", query)
+    with pytest.raises(BrokerApiError, match="tradeDenied"):
+        client.place_limit_order(symbol="AAPL", side="sell", quantity=1, price=100)
+    assert reads == ["account_status"]
+
+
+@pytest.mark.parametrize("kind,fields", [
+    ("1", dict(slo_trigger_price=190, slo_order_price=189)),
+    ("2", dict(spo_trigger_price=220, spo_order_price=219)),
+    ("3", dict(slo_trigger_price=190, slo_order_price=189, spo_trigger_price=220, spo_order_price=219)),
+    ("4", dict(slo_trigger_price=190, slo_order_price=189, spo_trigger_price=220, spo_order_price=219)),
+    ("5", dict(end_time="15:30:00")),
+    ("6", dict(to_type="1", trailing_price=2)),
+    ("7", dict(algo_start_time="09:40", algo_end_time="10:40", algo_interval=10)),
+    ("8", dict(algo_start_time="09:40", algo_end_time="10:40", algo_max_ratio=.1)),
+    ("9", dict(market_price=200, init_base_price=200, ud_type="0", grid_up_value=.01,
+               grid_down_value=.02, buy_type="1", sell_type="2", up_price=250, down_price=160,
+               up_qty=10, down_qty=0, qty=1)),
+])
+def test_native_strategy_orders_use_own_endpoint_and_reference(client, monkeypatch, kind, fields):
+    calls = []
+    def query(method, **body):
+        if method == "account_status":
+            return _access(client)
+        calls.append((method, body))
+        return {"strategy_relation_id": "strategy-1"}
+    monkeypatch.setattr(client, "_query", query)
+    order = client.place_limit_order(symbol="AAPL", side="sell", price=200, quantity=1,
+                                     stock_options=dict(strategy_type=kind, fields=fields))
+    assert order.order_id == "strategy-1"
+    assert calls[0][0] == "place_strategy_order" and calls[0][1]["strategy_type"] == kind
+    assert fields.items() <= calls[0][1].items()
+    client.cancel_strategy_order(order.order_id, 20261216)
+    assert calls[1] == ("cancel_strategy_order", {"strategy_relation_id": "strategy-1", "trade_date": 20261216})
+
+
+@pytest.mark.parametrize("options", [
+    {"order_qty": 1000}, {"trade_account": "other"}, {"trade_type": "2"},
+    {"strategy_type": "1", "fields": {"slo_trigger_price": 10, "slo_order_price": 9, "side": "B"}},
+    {"strategy_type": "3", "fields": {}}, {"strategy_type": "10", "fields": {}},
+    {"order_valid_type": "1", "order_valid_begindate": 20260229, "order_valid_enddate": 20260302},
+])
+def test_invalid_strategy_terms_never_reach_gateway(client, monkeypatch, options):
+    monkeypatch.setattr(client, "_query", lambda *a, **kw: pytest.fail("unexpected call"))
+    with pytest.raises(ValueError):
+        client.place_limit_order(symbol="AAPL", side="buy", price=200, quantity=1, stock_options=options)
+
+
+@pytest.mark.parametrize("market,symbol,session,qty", [
+    ("USStock", "NVDA", "3", 0.7265),
+    ("HKStock", "00700.HK", "2", 100),
+])
+def test_special_session_regular_orders_require_day_limits(client, monkeypatch, market, symbol, session, qty):
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+
+    today = datetime.now(ZoneInfo("Asia/Hong_Kong" if market == "HKStock" else "America/New_York"))
+    date = int(today.strftime("%Y%m%d"))
+    body = dict(symbol=symbol, side="buy", market_type=market, quantity=qty)
+    options = {"trade_type": session}
+    monkeypatch.setattr(client, "_query", lambda *a, **kw: pytest.fail("unexpected gateway request"))
+    with pytest.raises(ValueError, match="brokerAccounts.invalidOrder"):
+        client.preview(**body, reference_price=130, stock_options=options)
+    with pytest.raises(ValueError, match="brokerAccounts.invalidOrder"):
+        client.place_market_order(**body, reference_price=130, stock_options=options)
+    for validity in ("1", "2"):
+        with pytest.raises(ValueError, match="brokerAccounts.invalidOrder"):
+            client.place_limit_order(**body, price=130, stock_options=dict(
+                options, order_valid_type=validity, order_valid_begindate=date, order_valid_enddate=date))
+    calls = []
+    monkeypatch.setattr(client, "_trade", lambda name, **data: calls.append((name, data)) or {"order_id": "example"})
+    client.place_limit_order(**body, price=130, stock_options=options)
+    method, payload = calls[0]
+    assert method == "place_order" and payload["order_type"] == "LO"
+    assert payload["trade_type"] == session and payload["order_valid_type"] == "0"
+
+
+@pytest.mark.parametrize("side,direction", [("buy", "B"), ("sell", "S")])
+def test_regular_us_market_wire_preserves_the_ordinary_order_contract(client, monkeypatch, side, direction):
+    import json
+
+    monkeypatch.setattr(forthright._RequestPacer, "wait", lambda self: None)
+    sent = []
+
+    def gateway(url, data, **kwargs):
+        if url.endswith("/stock/trade/account_status"):
+            reply = _access(client)
+        else:
+            assert url.endswith("/stock/trade/place_order")
+            sent.append(json.loads(data))
+            reply = {"order_id": "example-1"}
+        return SimpleNamespace(ok=True, json=lambda: {"status": 0, "data": reply})
+
+    monkeypatch.setattr(client.session, "post", gateway)
+    result = client.place_market_order(symbol="NVDA", side=side, quantity=0.7265, reference_price=137.64,
+                                       client_order_id="test-market", stock_options={"trade_type": "0"})
+    assert result.status == "submitted" and result.order_id == "example-1"
+    assert sent == [dict(trade_account=client.account_id, exchange_code="US", product_code="NVDA",
+                         side=direction, order_qty=0.7265, order_price=137.64, order_type="MO",
+                         trade_type="0", order_valid_type="0", external_serial_no="test-market")]
+
+
+def test_strategy_list_flag_history_and_sanitization(client, monkeypatch):
+    calls = []
+    def query(method, **body):
+        calls.append((method, body))
+        return [{"strategy_relation_id": "S", "trade_account": "private"}]
+    monkeypatch.setattr(client, "_query", query)
+    assert all("trade_account" not in row for row in client.strategy_orders({}))
+    client.strategy_orders({"history": "1", "trade_date_from": "20251212", "trade_date_to": "20251213"})
+    assert [row[1].get("algo_flag") for row in calls] == [0, 1, None]
+    assert calls[-1][0] == "history_strategy_order"
+    assert calls[-1][1]["trade_date_from"] == 20251212
+
+
+def test_amend_uses_current_stock_order_and_blocks_filled_quantity(client, monkeypatch):
+    calls = []
+    def query(method, **body):
+        if method == "today_order":
+            return [dict(order_id="O1", order_type="LO", order_status="7", product_code="AAPL",
+                         exchange_code="US", order_qty=10, last_qty=3, last_amt=330, side="B", order_price=110)]
+        if method == "account_status":
+            return _access(client)
+        calls.append((method, body))
+    monkeypatch.setattr(client, "_query", query)
+    with pytest.raises(BrokerApiError):
+        client.amend_order("missing", 4, 120)
+    with pytest.raises(ValueError):
+        client.amend_order("O1", 3, 120)
+    client.amend_order("O1", 4, 120)
+    assert calls == [("modify_order", dict(order_id="O1", order_qty=4, order_price=120))]
+
+
+def test_amend_futures_cannot_increase_lots(futures, monkeypatch):
+    calls = []
+    monkeypatch.setattr(futures, "_pages", lambda *a, **kw: [
+        dict(extOrderId="F1", accOrderNo=1, prodCode="MESZ99", totalQty=2, buySell="B",
+             status=1, orderType=0, orderPrice=5000)])
+    monkeypatch.setattr(futures, "_trade", lambda op, **body: calls.append((op, body)) or {"returnCode": 0})
+    with pytest.raises(ValueError):
+        futures.amend_order("F1", 3, 4999)
+    futures.amend_order("F1", 1, 4999)
+    assert calls == [("modify_order", dict(external_order_id="F1", accOrderNo=1, product_code="MESZ99",
+                                           side="B", order_qty=1, order_price=4999))]
+
+
+def test_futures_done_trade_is_not_an_order_or_a_notional(futures, monkeypatch):
+    row = dict(prodCode="MESZ99", extOrderId="O1", tradeNo=3, recNo=1, tradeQty=2, buySell="B",
+               avgTradedPrc=5000.25, tradePrice=500025, tradeDateStr="2026-12-01", tradeTimeStr="16:00:00")
+    def pages(method, **query):
+        assert method == "done_trade" and query["product_code"] == "MESZ99"
+        return [row, row, dict(row, recNo=2, tradeQty=1, avgTradedPrc=5000.5)]
+    monkeypatch.setattr(futures, "_pages", pages)
+    fills = futures.get_transactions("MESZ99")
+    assert len(fills) == 2 and sum(r["filled_qty"] for r in fills) == 3
+    assert {r["filled_avg_price"] for r in fills} == {5000.25, 5000.5}
+    assert all("amount" not in r and r["fee_status"] == "pending" for r in fills)
+    row["avgTradedPrc"] = 0
+    with pytest.raises(BrokerApiError):
+        futures.get_transactions("MESZ99")
+
+
+def test_us_quick_trade_round_trip_preview_placement_and_fill_fee_reconciliation(app, client, monkeypatch):
+    import inspect
+    import json
+    from app.routes import openapi_brokers as routes
+
+    orders = []
+    monkeypatch.setattr(routes, "_connected_client", lambda broker: (client, None))
+    monkeypatch.setattr(forthright._RequestPacer, "wait", lambda self: None)
+
+    def gateway(url, data, headers, **kwargs):
+        method = url.rsplit("/", 1)[-1]
+        body = json.loads(data)
+        assert headers["Signature"] and body["trade_account"] == client.account_id
+        if method == "account_status":
+            reply = _access(client)
+        elif method == "fee_estimation":
+            reply = dict(ccy="USD", commission=0, market_charge=3.01)
+        elif method in ("max_buy", "max_sell"):
+            reply = dict(enable_buy_qty=10, enable_qty=1)
+        elif method == "place_order":
+            assert body["product_code"] == "NVDA" and body["exchange_code"] == "US"
+            assert body["order_qty"] == 1 and body["order_type"] == "LO"
+            assert body["side"] == ("B" if not orders else "S")
+            oid = "test-" + body["side"]
+            orders.append(dict(body, order_id=oid, order_status="8", last_qty=1,
+                               last_amt=body["order_price"], ccy="USD", fare_amt=3.02))
+            reply = {"order_id": oid}
+        elif method == "today_order":
+            reply = orders
+        elif method == "today_match":
+            reply = [dict(row, serial_no=i, trade_date=20261217, last_px=row["last_amt"])
+                     for i, row in enumerate(orders)]
+        elif method in ("history_match", "history_order"):
+            reply = []
+        else:
+            pytest.fail(method)
+        return SimpleNamespace(ok=True, json=lambda: {"status": 0, "data": reply})
+
+    monkeypatch.setattr(client.session, "post", gateway)
+    for index, side in enumerate(("buy", "sell")):
+        payload = dict(credential_id=9, marketType="USStock", symbol="NVDA", price=133.7, quantity=1,
+                       orderType="limit", side=side, stockOptions={"trade_type": "0"})
+        key = f"test-quick-trade-{side}"
+        with app.test_request_context("/api/forthright/preview", method="POST", json=payload):
+            preview = inspect.unwrap(routes.forthright_preview)().get_json()["data"]
+            assert preview["fee"]["total"] == 3.01 and len(orders) == index
+        with app.test_request_context("/api/forthright/order", method="POST", json=payload,
+                                      headers={"Idempotency-Key": key}):
+            response = inspect.unwrap(routes.place_order)("forthright").get_json()
+            assert response["success"] and response["data"]["status"] == "submitted"
+        order = client.get_order_status_by_client_id(key)
+        assert order.status == "filled" and order.filled == 1 and order.avg_price == 133.7
+        assert order.order_id == response["data"]["orderId"]
+    matches = client.get_transactions("NVDA")
+    assert len(matches) == 2 and not client.get_orders(status="open")
+    assert {(row["side"], row["fee_amount"]) for row in matches} == {("buy", 3.02), ("sell", 3.02)}

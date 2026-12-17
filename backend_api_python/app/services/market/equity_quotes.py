@@ -47,6 +47,10 @@ def _cached(market, symbols, purpose):
             if isinstance(v, dict) and v.get("price") and not v.get("stale")}
 
 
+def cached_display_prices(market, symbols):
+    return _cached(market, symbols, "display")
+
+
 def _fetch(market, provider, symbols, purpose):
     from app.services.kline import KlineService
 
@@ -77,7 +81,12 @@ def _fetch(market, provider, symbols, purpose):
         missing = [s for s in symbols if s not in prices]
         if not missing:
             return prices
-        if purpose.startswith("regular"):
+        if purpose.startswith("regular") and provider.startswith("fd:"):
+            source = DataSourceFactory._resolve_source(market)
+            ticks = market_scheduler.read(
+                market, "regular", tuple(missing), lambda: source.get_tickers(missing, regular=True),
+            )
+        elif purpose.startswith("regular"):
             ticks = market_scheduler.read(
                 market, "regular", tuple(missing),
                 lambda: DataSourceFactory.get_source(market).get_regular_tickers(missing),
@@ -110,6 +119,8 @@ def _fetch(market, provider, symbols, purpose):
 
 
 def display_wait(market, default=2.0):
+    if market_data.prefix(market).startswith("fd:"):
+        return max(default, 6.0)
     # The shared native CN/HK limiter alone can wait up to 2.5s before dispatch.
     if market in {"CNStock", "HKStock"} and not market_data.prefix(market):
         return 5.0
@@ -124,7 +135,7 @@ def display_equity_prices(market, symbols, *, timeout=None, regular=False, refre
     provider = market_data.prefix(market)
     if timeout is None:
         timeout = display_wait(market)
-    purpose = "regular" if regular and market == "USStock" and not provider else "display"
+    purpose = "regular" if regular and market == "USStock" and (not provider or provider.startswith("fd:")) else "display"
     if refresh:
         purpose += "_refresh"
     result = {} if refresh else _cached(market, symbols, purpose)

@@ -3,6 +3,7 @@
 import json
 import os
 import re
+from functools import lru_cache
 
 
 _YAHOO_EXCHANGES = {
@@ -97,6 +98,19 @@ def preset_contracts():
     from pathlib import Path
     path = Path(__file__).resolve().parents[2] / 'data' / 'forthright_futures_catalog.json'
     return json.loads(path.read_text(encoding='utf-8'))['contracts']
+
+
+@lru_cache(maxsize=1)
+def _last_trade_dates():
+    return {row["prodCode"]: str(row.get("lastTradeDate") or row.get("expiryYmd") or "").replace("-", "")
+            for row in preset_contracts()}
+
+
+def expired_contract(symbol):
+    """Only suppress live marks for a positively identified expired delivery."""
+    from datetime import datetime, timezone
+    last = _last_trade_dates().get(str(symbol).upper())
+    return bool(last and last < datetime.now(timezone.utc).strftime("%Y%m%d"))
 
 
 def futures_products():

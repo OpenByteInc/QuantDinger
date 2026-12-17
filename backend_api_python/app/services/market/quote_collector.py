@@ -54,17 +54,29 @@ class WatchlistQuoteCollector:
             self._thread.join(timeout=5)
 
     def _run(self):
+        from .forthright_stream import SubscriptionPool
+        from .public_stream import PublicBarCollector
+        private = SubscriptionPool()
+        bars = PublicBarCollector(self.store.client)
         try:
             while not self._stop.is_set():
                 try:
                     if self.lease_guard and not self.lease_guard():
                         break
+                    try:
+                        private.tick()
+                    except Exception as exc:
+                        private.stop()
+                        logger.warning("Forthright demand unavailable (%s)", type(exc).__name__)
                     self.tick()
+                    bars.tick()
                 except Exception:
                     logger.warning("Shared watchlist quotes unavailable; HTTP fallback remains active", exc_info=True)
                     self._stop.wait(3)
                 self._stop.wait(0.5)
         finally:
+            bars.close()
+            private.stop()
             for _, feed in self._feeds.values():
                 feed.stop(timeout=0.5)
             self._feeds.clear()
@@ -106,6 +118,8 @@ class WatchlistQuoteCollector:
         for mapping in (self._products, self._quotes, self._next_fetch, self._written):
             for key in set(mapping) - set(active):
                 mapping.pop(key, None)
+        # Oldest completed work goes first even if a full pass exceeds the refresh interval.
+        active = dict(sorted(active.items(), key=lambda pair: self._next_fetch.get(pair[0], 0)))
         self._reconcile_feeds(active)
         streaming = {}
         for _, feed in self._feeds.values():
@@ -114,6 +128,7 @@ class WatchlistQuoteCollector:
         if "other" in pending_counts:
             pending_counts["other"] = self._schedule_equities(active, now, pending_counts["other"])
         crypto_batch = {}
+        updates = {}
         for key, row in active.items():
             streamed = streaming.get(key)
             if (streamed and not streamed.get("stale")
@@ -141,8 +156,15 @@ class WatchlistQuoteCollector:
                         row["market"], product.get("exchange_id"), product.get("market_type"),
                         product.get("symbol") or row["symbol"], product.get("instrument_id"), quote,
                     )
-                self.store.write(key, quote)
-                self._written[key] = dict(quote)
+                updates[key] = dict(quote)
+
+        if updates:
+            if hasattr(self.store, "write_many"):
+                self.store.write_many(updates)
+            else:
+                for key, quote in updates.items():
+                    self.store.write(key, quote)
+            self._written.update(updates)
 
         if crypto_batch:
             future = self._pools["Crypto"].submit(load_crypto_batch, crypto_batch)
@@ -150,20 +172,29 @@ class WatchlistQuoteCollector:
                 self._pending[key] = ("Crypto", future)
 
     def _schedule_equities(self, active, now, count):
-        # Reserve capacity for non-batched instruments. Submit at most one chunk per market per tick.
+        # Give each market a turn before filling idle slots with further chunks.
         batches = {}
+        available = 4
         for key, row in active.items():
-            if key not in self._pending and now >= self._next_fetch.get(key, 0) and batch_equity(row):
-                batch = batches.setdefault(row["market"], {})
-                if len(batch) < 100:
-                    batch[key] = dict(row)
-        for market, batch in batches.items():
-            if count >= 4:
-                break
-            future = self._pools["other"].submit(load_equity_batch, market, batch)
-            for key in batch:
-                self._pending[key] = ("other", future)
-            count += 1
+            if row["market"] == "Crypto" or key in self._pending or now < self._next_fetch.get(key, 0):
+                continue
+            if not batch_equity(row):
+                available = 3
+                continue
+            batch = batches.setdefault(row["market"], [])
+            if len(batch) < 400:
+                batch.append((key, row))
+        for offset in range(0, 400, 100):
+            for market, entries in batches.items():
+                if count >= available:
+                    return count
+                if offset >= len(entries):
+                    continue
+                batch = {key: dict(row) for key, row in entries[offset:offset + 100]}
+                future = self._pools["other"].submit(load_equity_batch, market, batch)
+                for key in batch:
+                    self._pending[key] = ("other", future)
+                count += 1
         return count
 
     def _reconcile_feeds(self, active):

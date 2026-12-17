@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import math
 import os
+from app.services.market.entitlements import owned_reads, submit_market
 from time import perf_counter
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timedelta
@@ -98,6 +99,7 @@ class StrategyV2BacktestService:
     def compile(self, code: str) -> dict[str, Any]:
         return inspect_strategy_v2(code).manifest.metadata()
 
+    @owned_reads
     def research_factor(
         self,
         *,
@@ -196,6 +198,7 @@ class StrategyV2BacktestService:
         })
         return result
 
+    @owned_reads
     def research_universe_factor(
         self,
         *,
@@ -342,6 +345,7 @@ class StrategyV2BacktestService:
         })
         return result
 
+    @owned_reads
     def benchmark_universe_factors(
         self,
         *,
@@ -609,6 +613,7 @@ class StrategyV2BacktestService:
         benchmark["summary"]["rankedFirstFactorId"] = benchmark["rankings"][0]["factorId"]
         return benchmark
 
+    @owned_reads
     def run(
         self,
         *,
@@ -1110,7 +1115,7 @@ class StrategyV2BacktestService:
         workers = min(8, max(1, len(candidates)))
         with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="strategy-v2-data") as executor:
             futures = {
-                executor.submit(fetch, member): member for member in candidates
+                submit_market(executor, fetch, member): member for member in candidates
             }
             for future in as_completed(futures):
                 member = futures[future]
@@ -1170,7 +1175,7 @@ class StrategyV2BacktestService:
             thread_name_prefix="strategy-v2-timeframes",
         ) as executor:
             futures = {
-                executor.submit(fetch, member, frequency): (member, frequency)
+                submit_market(executor, fetch, member, frequency): (member, frequency)
                 for member, frequency in requests
             }
             for future in as_completed(futures):
