@@ -82,6 +82,21 @@ def _shell(title, content, language):
 </td></tr></table></body></html>'''
 
 
+def render_portfolio_email(title, stamp, blocks, language="en-US"):
+    content = [_paragraph(stamp, muted=True)] if stamp else []
+    for index, (heading, text) in enumerate(blocks):
+        if heading:
+            content.append('<h2 style="margin:24px 0 8px;padding-top:16px;border-top:1px solid #eeeeee;'
+                           'color:#1759ac;font-size:16px;line-height:1.5;overflow-wrap:anywhere;">'
+                           f'{_esc(heading)}</h2>')
+        if not index and not heading:
+            content.append('<p style="margin:0 0 20px;padding:16px;background-color:#eff6ff;color:#153456;'
+                           f'font-weight:600;font-size:16px;line-height:1.7;overflow-wrap:anywhere;">{_esc(text)}</p>')
+        else:
+            content.append(_paragraph(text))
+    return _shell(title, "".join(content), language)
+
+
 def render_verification_email(code, code_type, expire_minutes, language="en-US"):
     messages = email_messages(language)["verification"]
     purpose = messages["types"].get(code_type, messages["types"]["default"])

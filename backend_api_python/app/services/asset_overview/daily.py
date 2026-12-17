@@ -1,12 +1,15 @@
 """Scoped daily attribution and public evidence for portfolio reports."""
 import math
 import re
+import unicodedata
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor, wait
 from datetime import datetime, timezone
 
 DAY = 86400
-_news_workers = ThreadPoolExecutor(max_workers=3, thread_name_prefix="portfolio_news")
+NEWS_WINDOW = 7 * DAY
+NEWS_TIMEOUT = 40
+_news_workers = ThreadPoolExecutor(max_workers=6, thread_name_prefix="portfolio_news")
 
 
 def utc(stamp):
@@ -126,14 +129,16 @@ def weight_at(point, market, symbol):
         return round(sizes[market, symbol] * 100 / gross, 2)
 
 
-def review_comparison(snap, paper, performance, ranked):
+def review_comparison(snap, paper, performance, ranked, baseline=None):
     """Compare the same valued accounts and time bounds as the selected P&L."""
-    key = "today" if performance.get("today") else "since_first_sample"
+    key = next((name for name, value in performance.items() if value), None)
     period = performance.get(key)
     if not period:
         return {}
     points = snap["dailyBases"]["paper" if paper else "live"]
     samples = {utc(p["at"]): p for p in points}
+    if baseline:
+        samples[utc(baseline["at"])] = baseline
     start, end = samples[period["start_utc"]], samples[period["end_utc"]]
     result = dict(period=key, returns_usd_pct=reference_returns(start, end, {r["market"] for r in ranked}))
     if period["return_ratio"] is not None:
@@ -160,6 +165,30 @@ def changes(snap, paper):
     first = next(p for p in points if p["at"] // DAY == today)
     return dict(previous_day=previous_day, today=provisional,
                 since_first_sample=None if provisional else attribution(first, current, "intraday_only"))
+
+
+def report_performance(snap, paper, baseline=None):
+    """Prefer successive reports. On first use, choose a comparable sample near 24 hours ago."""
+    points = snap.get("dailyBases", {}).get("paper" if paper else "live", [])
+    now = snap["at"]
+    if not points or points[-1]["at"] != now:
+        return {}
+    current = points[-1]
+    choices = sorted(points[:-1], key=lambda p: abs(now - p["at"] - DAY))
+    if baseline:
+        choices.insert(0, baseline)
+    for start in choices:
+        if not 1800 <= now - start["at"] <= DAY * 1.5:
+            continue
+        name = "since_report" if start is baseline else "since_sample"
+        period = attribution(start, current, name)
+        if not period:
+            continue
+        if period["main_price_effects"] or any(period[k] for k in (
+                "net_deposits", "pnl", "price_effect", "fx_effect", "unexplained")):
+            return {name: period}
+        return {}
+    return {}
 
 
 def risks(positions):
@@ -203,8 +232,8 @@ def review_order(ranked, performance, prior_event=None):
     include(max(ranked, key=lambda r: abs(r["net_usd"])))
     if prior_event:
         include(prior_event)
-    for period in ("today", "since_first_sample", "previous_day"):
-        moves = (performance.get(period) or {}).get("main_price_effects", [])
+    for period in performance.values():
+        moves = (period or {}).get("main_price_effects", [])
         if moves:
             include(moves[0])
     for sign in (-1, 1):
@@ -290,6 +319,8 @@ def _search_names(selected):
                            GROUP BY market, symbol HAVING COUNT(DISTINCT name)=1""", (codes,))
             for row in cur.fetchall():
                 name = re.split(r"\s+-\s+", row["name"] or "")[0].strip()
+                if row["market"] == "CNStock":
+                    name = "".join(unicodedata.normalize("NFKC", name).split())
                 name = re.sub(r"[,\s]+(?:inc\.?|corp\.?|corporation|ltd\.?|plc)$", "", name, flags=re.I)
                 if name != row["symbol"] and re.fullmatch(r"[\w&' .-]{2,72}", name):
                     names[row["market"], row["symbol"]] = name
@@ -306,7 +337,7 @@ def _irrelevant_story(market, title, story):
                  r"option chain|stock quote|\b(?:put|call) \([A-Z]+\d{6}[PC]\d+|"
                  r"investors with losses|seasonal returns|stock forecast|should you buy|"
                  r"\bconvert(?:er)?\b|copy trad|USDT-M|perpetual futures|chart of the day|"
-                 r"we asked|if you invested|价格预测|股價預測|技術分析", title, re.I):
+                 r"personal opinion|we asked|if you invested|价格预测|股價預測|技術分析", title, re.I):
         return True
     if market == "Crypto":
         # Short ticker collisions are common. Require an identifiable on-chain or market event.
@@ -316,53 +347,113 @@ def _irrelevant_story(market, title, story):
     return False
 
 
+def _disclosure_excerpt(summary):
+    """Keep the sentence around disclosed figures even after a long legal preamble."""
+    body = " ".join((summary or "").split())
+    match = re.search(r"(?:合同金额|中标金额|交易金额|占比|营业收入|净利润|同比|"
+                      r"contract value|revenue|net income|guidance)[^。\n]{0,60}?\d", body, re.I)
+    start = max(0, match.start() - 100) if match else 0
+    return body[start:start + 450]
+
+
+def _issuer_background(result, at, headline):
+    """Offer dated context from an already fetched filing, without treating it as event confirmation."""
+    from app.data_providers.asset_events import published_at
+    for row in result.get("disclosures", ()):
+        if row.get("event_kind") != "issuer_disclosure" or row.get("evidence_depth") != "document_excerpt":
+            continue
+        stamp = published_at(row.get("datetime"))
+        title = str(row.get("headline") or "").strip()[:200]
+        if not stamp or not title or title == headline or not row.get("source"):
+            continue
+        age = at - datetime.fromisoformat(stamp.replace("Z", "+00:00")).timestamp()
+        if not 0 <= age <= 30 * DAY or _news_priority({"headline": title}) > 1:
+            continue
+        excerpt = _disclosure_excerpt(row.get("summary"))
+        if re.search(r"\d[\d,.]*\s*(?:%|亿元|万元|元|億|萬|million|billion)", excerpt, re.I):
+            return dict(published=stamp, headline=title, source=row["source"][:80], excerpt=excerpt)
+    return None
+
+
+def _holding_stories(market, symbol, result, at):
+    from app.data_providers.asset_events import published_at
+
+    items = []
+    seen = set()
+    stories = [*result["news"], *result.get("disclosures", [])]
+    for story in sorted(stories, key=_news_priority):
+        if story.get("asset_relevance") not in ("direct", "material"):
+            continue
+        stamp = published_at(story.get("datetime"))
+        source = str(story.get("source") or "").strip()
+        if not stamp or not source:
+            continue
+        age = at - datetime.fromisoformat(stamp.replace("Z", "+00:00")).timestamp()
+        if not 0 <= age <= NEWS_WINDOW:
+            continue
+        title = str(story.get("headline") or "").removesuffix(" - " + source)
+        subject = " ".join(title.split())[:200]
+        if not subject or subject.casefold() in seen or _irrelevant_story(market, subject, story):
+            continue
+        priority = _news_priority(dict(story, headline=subject))
+        if priority > 1 and subject.isascii() and len(subject) < 16:
+            continue
+        seen.add(subject.casefold())
+        item = dict(market=market, symbol=symbol, headline=subject, published=stamp,
+                    source=source[:80], kind=story.get("event_kind", "news"), priority=priority)
+        if item["kind"] == "issuer_disclosure" and story.get("evidence_depth") == "document_excerpt":
+            item["excerpt"] = _disclosure_excerpt(story.get("summary"))
+        item["evidence"] = "document_excerpt" if item.get("excerpt") else "headline_only"
+        items.append(item)
+    if items:
+        background = _issuer_background(result, at, items[0]["headline"])
+        if background and background["headline"].casefold() not in seen:
+            items[0]["separate_issuer_background"] = background
+    return items
+
+
+def _holding_news(market, symbol, name, at):
+    from app.data_providers.asset_events import collect_asset_events
+
+    result = collect_asset_events(market, symbol, name) if name else collect_asset_events(market, symbol)
+    collection = result["collection"]
+    providers = collection.get("providers", {})
+    if collection["status"] == "fetch_failed":
+        timed_out = providers and all("timeout" in str(p.get("error", "")).lower() for p in providers.values())
+        return ("timeout" if timed_out else "failed"), []
+    partial = any(p.get("status") == "fetch_failed" for p in providers.values())
+    return "partial" if partial else "complete", _holding_stories(market, symbol, result, at)
+
+
 def headlines(ranked, at):
-    """Look up public symbols only. Never send account data to news providers."""
-    from app.data_providers.asset_events import collect_asset_events, published_at
+    """Look up each public instrument once. A failed search is not an empty search."""
+    coverage = {}
     selected = []
     for row in ranked:
         market, symbol = row["market"], row["symbol"]
-        if market not in {"USStock", "HKStock", "CNStock", "Crypto"}:
+        key = market, symbol
+        if market == "Cash" or key in coverage:
             continue
-        if not re.fullmatch(r"[A-Z0-9][A-Z0-9./:-]{0,24}", symbol):
-            continue
-        selected.append((market, symbol))
-        if len(selected) == 6:
-            break
+        coverage[key] = dict(market=market, symbol=symbol, status="unsupported")
+        if (market in {"USStock", "HKStock", "CNStock", "Crypto"}
+                and re.fullmatch(r"[A-Z0-9][A-Z0-9./:-]{0,24}", symbol)):
+            selected.append(key)
     names = _search_names(selected)
-    jobs = {key: _news_workers.submit(collect_asset_events, *key, names[key]) if key in names
-            else _news_workers.submit(collect_asset_events, *key) for key in selected}
-    done, pending = wait(jobs.values(), timeout=14)
+    jobs = {key: _news_workers.submit(_holding_news, *key, names.get(key), at) for key in selected}
+    done, pending = wait(jobs.values(), timeout=NEWS_TIMEOUT)
     for job in pending:
         job.cancel()
-    items, failed, seen = [], [], set()
-    for (market, symbol), job in jobs.items():
-        if job not in done or job.cancelled() or job.exception():
-            failed.append(symbol)
-            continue
-        result = job.result()
-        if result["collection"]["status"] == "fetch_failed":
-            failed.append(symbol)
-        for story in sorted(result["news"], key=_news_priority):
-            stamp = published_at(story.get("datetime"))
-            title = str(story.get("headline") or "").strip()[:200]
-            if not stamp or not title or title.casefold() in seen or not story.get("source"):
-                continue
-            if not 0 <= at - datetime.fromisoformat(stamp.replace("Z", "+00:00")).timestamp() <= 3 * DAY:
-                continue
-            if story.get("asset_relevance") not in ("direct", "material"):
-                continue
-            subject = title.removesuffix(" - " + story["source"]).strip()
-            if len(subject) < 16 and subject.isascii():
-                continue
-            if _irrelevant_story(market, subject, story):
-                continue
-            item = dict(market=market, symbol=symbol, headline=subject, published=stamp,
-                        source=story["source"][:80], kind=story.get("event_kind", "news"),
-                        priority=_news_priority(dict(story, headline=subject)))
-            if item["kind"] == "issuer_disclosure" and story.get("evidence_depth") == "document_excerpt":
-                item["excerpt"] = (story.get("summary") or "")[:450]
-            items.append(item)
-            seen.add(title.casefold())
-            break
-    return dict(checked=[s for _, s in selected], failed=failed, items=items)
+    items, checked, failed = [], [], []
+    for key, job in jobs.items():
+        if job not in done or job.cancelled():
+            status = "timeout"
+        elif job.exception():
+            status = "timeout" if isinstance(job.exception(), TimeoutError) else "failed"
+        else:
+            status, stories = job.result()
+            items.extend(stories)
+        coverage[key]["status"] = status
+        (checked if status in ("complete", "partial") else failed).append(key[1])
+    issuers = [dict(market=m, symbol=s, name=names[m, s]) for m, s in selected if (m, s) in names]
+    return dict(checked=checked, failed=failed, items=items, instruments=issuers,
+                coverage=list(coverage.values()))

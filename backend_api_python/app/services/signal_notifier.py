@@ -920,6 +920,13 @@ class SignalNotifier:
         if not str(urlsplit(validated_url).path or "").startswith("/api/webhooks/"):
             return False, "invalid_discord_webhook_url"
 
+        if payload.get("event") == "qd.portfolio_daily":
+            return self._post_discord_embed(
+                url=validated_url,
+                embed={"title": payload["title"][:256], "description": payload["message"][:3800], "color": 0x3498DB},
+                fallback_text=fallback_text,
+            )
+
         if payload.get("event") in {"qd.strategy.stopped", "qd.strategy.rebalance"}:
             return self._post_discord_embed(
                 url=validated_url,
