@@ -416,6 +416,10 @@ def test_password_change_preserves_saved_credentials_and_broker_requests(passwor
             "/account/list": {"securities_accounts": ["test-account"]},
             "/account/unlock": {},
             "/account/second_auth": {},
+            "/stock/trade/account_status": {
+                "trade_account": "test-account", "client_status": "A", "en_exchange_code": "US",
+                "not_allow_buy": 0, "not_allow_sell": 0,
+            },
             "/stock/trade/place_order": {"order_id": "synthetic-order"},
         }
         assert path in responses
@@ -460,9 +464,13 @@ def test_password_change_preserves_saved_credentials_and_broker_requests(passwor
         assert broker.unlock(sms_code="012345")
         order = broker.place_limit_order(symbol="AAPL", side="buy", quantity=2, price=100, client_order_id="test-order")
         assert order.success and order.order_id == "synthetic-order"
-    assert requests_sent[-3:] == requests_sent[-6:-3]
-    assert requests_sent[-3][1]["password"] == configurations[0]["trade_password"]
-    assert requests_sent[-2][1]["sms_code"] == "012345"
+    assert requests_sent[-4:] == requests_sent[-8:-4]
+    assert [path for path, _ in requests_sent[-4:]] == [
+        "/account/unlock", "/account/second_auth", "/stock/trade/account_status", "/stock/trade/place_order",
+    ]
+    assert requests_sent[-4][1]["password"] == configurations[0]["trade_password"]
+    assert requests_sent[-3][1]["sms_code"] == "012345"
+    assert requests_sent[-2][1] == {"trade_account": "test-account"}
     assert requests_sent[-1][1] == {
         "trade_account": "test-account", "product_code": "AAPL", "side": "B", "order_qty": 2,
         "order_price": 100, "exchange_code": "US", "order_type": "LO", "order_valid_type": "0",
