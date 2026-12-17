@@ -1,6 +1,12 @@
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack, closing
 from decimal import Decimal
+import os
+from pathlib import Path
+import signal
+import subprocess
 import sys
 import time
 
@@ -10,6 +16,7 @@ import pytest
 from app.services.strategy_v2.contract import compile_strategy_v2, inspect_strategy_v2
 from app.services.strategy_v2.sandbox import (
     IsolatedStrategyV2LiveSession,
+    StrategySandboxError,
     StrategySandboxTerminatedError,
     run_strategy_backtest_isolated,
 )
@@ -154,7 +161,10 @@ def rebalance(context, data):
 
 
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="kernel sandbox requires Linux")
-def test_backtest_callbacks_execute_through_isolated_process():
+def test_backtest_callbacks_execute_through_isolated_process(monkeypatch):
+    from app.utils.strategy_runtime_forkserver import launcher
+
+    monkeypatch.setattr(launcher, "spawn", lambda *args: pytest.fail("backtest used the live launcher"))
     frame = _frame()
     symbol = "Crypto:BTC/USDT@spot"
 
@@ -237,3 +247,110 @@ def test_live_request_deadline_still_kills_child_and_preserves_cause():
         assert str(first.value) == str(repeated.value)
     finally:
         session.close()
+
+
+@pytest.fixture
+def live_launcher(monkeypatch):
+    if not sys.platform.startswith("linux") or not hasattr(os, "pidfd_open") or not hasattr(signal, "pidfd_send_signal"):
+        pytest.skip("Linux pidfd support required")
+    from app.utils import strategy_runtime_forkserver
+
+    launcher = strategy_runtime_forkserver._Launcher()
+    monkeypatch.setattr(strategy_runtime_forkserver, "launcher", launcher)
+    monkeypatch.setenv("QD_SANDBOX_TEST_SECRET", "parent-only")
+    with closing(launcher):
+        yield launcher
+
+
+def _open_session(program):
+    return IsolatedStrategyV2LiveSession(
+        code=SOURCE, frames={"Crypto:BTC/USDT@spot": _frame()}, initial_capital=10_000, program=program,
+    )
+
+
+def test_concurrent_live_sandboxes_share_only_preloaded_modules(live_launcher):
+    from app.utils.strategy_runtime_forkserver import ForkedProcess
+
+    program = inspect_strategy_v2(SOURCE)
+    frames = {"Crypto:BTC/USDT@spot": _frame()}
+    with ExitStack() as stack:
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            sessions = [stack.enter_context(closing(s)) for s in pool.map(_open_session, [program] * 4)]
+        workers = [s._process._process for s in sessions]
+        assert all(isinstance(worker, ForkedProcess) for worker in workers)
+        assert len({worker.pid for worker in workers}) == 4
+        server = Path("/proc", str(live_launcher.process.pid))
+        assert b"QD_SANDBOX_TEST_SECRET" not in (server / "environ").read_bytes()
+        assert len(list((server / "task").iterdir())) == 1
+        directories = set()
+        for worker in workers:
+            proc = Path("/proc", str(worker.pid))
+            status = dict(line.split(":", 1) for line in (proc / "status").read_text().splitlines())
+            assert int(status["PPid"]) == live_launcher.process.pid
+            assert int(status["NoNewPrivs"]) == 1
+            assert int(status["Seccomp"]) == 2
+            assert not any(os.readlink(fd).startswith("socket:") for fd in (proc / "fd").iterdir())
+            directories.add(os.readlink(proc / "cwd"))
+        assert len(directories) == len(workers)
+        for session in sessions:
+            assert len(session.process(frames)[0]) == 1
+            assert session.process(frames)[0] == []
+        workers[0].kill()
+        workers[0].wait(timeout=2)
+        with pytest.raises(StrategySandboxTerminatedError):
+            sessions[0].session_snapshot()
+        assert all(s.session_snapshot()["strategyState"]["emitted"] for s in sessions[1:])
+    assert all(worker.poll() is not None for worker in workers)
+    assert all(stream.closed for worker in workers for stream in (worker.stdin, worker.stdout, worker.stderr))
+
+
+def test_launcher_restart_does_not_interrupt_or_reuse_existing_session(live_launcher):
+    program = inspect_strategy_v2(SOURCE)
+    frames = {"Crypto:BTC/USDT@spot": _frame()}
+    with closing(_open_session(program)) as first:
+        assert len(first.process(frames)[0]) == 1
+        original = live_launcher.process
+        original.kill()
+        original.wait(timeout=2)
+        with closing(_open_session(program)) as second:
+            assert live_launcher.process is not None and live_launcher.process is not original
+            assert len(second.process(frames)[0]) == 1
+            assert first.process(frames)[0] == []
+
+
+def test_launcher_failure_stops_start_without_replaying_or_switching_processes(live_launcher, monkeypatch):
+    program = inspect_strategy_v2(SOURCE)
+    with monkeypatch.context() as patch:
+        patch.delattr(os, "pidfd_open")
+        patch.setattr(subprocess, "Popen", lambda *args, **kwargs: pytest.fail("unexpected exec"))
+        with pytest.raises(StrategySandboxError, match="pidfd support"):
+            _open_session(program)
+    with closing(_open_session(program)) as session:
+        assert live_launcher.process is not None
+        assert len(session.process({"Crypto:BTC/USDT@spot": _frame()})[0]) == 1
+
+
+def test_failed_forked_request_is_terminal_and_never_replayed(live_launcher, monkeypatch):
+    with closing(_open_session(inspect_strategy_v2(SOURCE))) as session:
+        worker = session._process._process
+        assert live_launcher.process is not None
+        monkeypatch.setattr(live_launcher, "spawn", lambda *args: pytest.fail("unexpected respawn"))
+        monkeypatch.setattr(subprocess, "Popen", lambda *args, **kwargs: pytest.fail("unexpected exec"))
+        with pytest.raises(StrategySandboxTerminatedError, match="not allowed"):
+            session._request("invalid_operation")
+        with pytest.raises(StrategySandboxTerminatedError, match="not allowed"):
+            session.session_snapshot()
+        assert worker.poll() is not None
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="kernel sandbox requires Linux")
+def test_backtest_worker_rejects_live_initialization(tmp_path):
+    import json
+    from app.services.strategy_v2 import sandbox
+
+    worker = Path(sandbox.__file__).parents[2] / "utils" / "strategy_runtime_worker.py"
+    process = sandbox._start_worker(worker, str(tmp_path), "run_backtest")
+    with process:
+        output, _ = process.communicate(b'{"op":"init_live"}\n', timeout=20)
+    assert process.returncode != 0
+    assert "initialization mode is not allowed" in json.loads(output)["error"]

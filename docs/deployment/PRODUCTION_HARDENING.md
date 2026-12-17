@@ -38,9 +38,12 @@ transport before user handlers run.
   in-process fallback.
 - Do not pass the project `.env`, Docker socket, cloud credential directories,
   database sockets, or exchange credential files to sandbox children.
-- Keep the strategy timeout and memory settings in `.env` bounded. Account for
-  one persistent child per active live Strategy API V2 deployment and one
-  disposable child per backtest.
+- Keep the strategy timeout and memory settings in `.env` bounded. Allow one
+  shared launcher per worker hosting live Strategy API V2 sessions, one isolated
+  process per session and one disposable process per backtest. Live workers
+  require Linux `pidfd_open` and `pidfd_send_signal`, private Unix socket pairs
+  with descriptor passing, and read access to `/proc/self/task`. Verify these
+  permissions under the production container policy before restarting workers.
 - After upgrading the sandbox implementation, recreate the API, trading,
   evaluator, and backtest-worker containers. A frontend-only restart does not
   activate the new boundary.
