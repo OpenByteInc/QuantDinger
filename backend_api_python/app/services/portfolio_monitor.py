@@ -290,7 +290,9 @@ def _get_positions_for_monitor(position_ids: List[int] = None, user_id: int = No
             cur.close()
 
         positions = []
-        prices = _monitor_equities(rows)
+        from app.services.market.entitlements import market_owner
+        with market_owner(effective_user_id):
+            prices = _monitor_equities(rows)
         for row in rows:
             market = row.get('market')
             symbol = row.get('symbol')
@@ -300,7 +302,8 @@ def _get_positions_for_monitor(position_ids: List[int] = None, user_id: int = No
             group_name = row.get('group_name')
             
             try:
-                current_price = _monitor_price(kline_service, prices, market, symbol)
+                with market_owner(effective_user_id):
+                    current_price = _monitor_price(kline_service, prices, market, symbol)
             except Exception:
                 current_price = 0
             if not current_price > 0:
@@ -1611,7 +1614,23 @@ def _check_position_alerts():
             except (AttributeError, TypeError, ValueError):
                 logger.warning("Invalid position alert schedule for %s", alert.get("id"))
 
-        prices = _monitor_equities(eligible)
+        from app.services.market.entitlements import market_owner, binding
+        groups, owners = {}, {}
+        for alert in eligible:
+            owner = int(alert.get("user_id") or 0)
+            groups.setdefault(owner, []).append(alert)
+        batches = {}
+        for owner, rows in groups.items():
+            with market_owner(owner):
+                for row in rows:
+                    key = (owner, row.get("market"))
+                    if key not in owners:
+                        owners[key] = owner if binding(key[1]) else None
+                    batches.setdefault(owners[key], []).append(row)
+        prices_by_owner = {}
+        for owner, rows in batches.items():
+            with market_owner(owner):
+                prices_by_owner[owner] = _monitor_equities(rows)
         for alert in eligible:
             try:
                 alert_id = alert.get('id')
@@ -1625,11 +1644,13 @@ def _check_position_alerts():
                 # Get current price (use realtime price API)
                 current_price = 0
                 try:
-                    price_key = f"{str(market or '').strip().lower()}:{str(symbol or '').strip().upper()}"
+                    scope = owners.get((alert_user_id, market))
+                    price_key = f"{scope}:{str(market or '').strip().lower()}:{str(symbol or '').strip().upper()}"
                     if price_key in price_cache:
                         current_price = price_cache[price_key]
                     else:
-                        current_price = _monitor_price(kline_service, prices, market, symbol)
+                        with market_owner(scope):
+                            current_price = _monitor_price(kline_service, prices_by_owner[scope], market, symbol)
                         price_cache[price_key] = current_price
                 except Exception:
                     price_cache[price_key] = 0

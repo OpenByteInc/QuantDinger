@@ -366,10 +366,14 @@ def stream_watchlist_prices():
 
     rows = get_user_watchlist_pairs(g.user_id)
     store = QuoteSnapshotStore()
+    from app.services.market.entitlements import binding
+    from app.services.market.quote_stream import AccountSnapshots
+    public = [row for row in rows if not binding(row.get("market"))]
+    reader = AccountSnapshots(store, g.user_id) if len(public) != len(rows) else store
     slot = acquire_stream_slot()
     lease = None
     try:
-        store.touch(rows)
+        store.touch(public)
         if slot:
             lease = store.acquire_stream(g.user_id)
     except Exception:
@@ -400,7 +404,7 @@ def stream_watchlist_prices():
 
     def generate():
         try:
-            yield from stream_watchlist_quotes(rows, store, lifetime=25 if slot else 0, registered=True)
+            yield from stream_watchlist_quotes(rows, reader, lifetime=25 if slot else 0, registered=True)
         except Exception:
             logger.debug("Watchlist stream disconnected", exc_info=True)
         finally:
@@ -421,7 +425,8 @@ def get_watchlist_prices():
     """Get realtime prices for the current user's watchlist."""
     try:
         user_id = g.user_id
-        cache_id = cache_key("watchlist_prices", user_id, default_crypto_exchange_id(), market_data.namespace)
+        cache_id = cache_key("watchlist_prices", user_id, default_crypto_exchange_id(), market_data.namespace,
+                             market_data.prefix("USStock"), market_data.prefix("Futures"))
 
         def _compute():
             watchlist = get_user_watchlist_pairs(user_id)

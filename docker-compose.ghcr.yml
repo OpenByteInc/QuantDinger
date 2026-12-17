@@ -289,6 +289,34 @@ services:
       timeout: 10s
       retries: 3
 
+  chart-stream:
+    <<: *backend-runtime
+    image: ${BACKEND_IMAGE:-ghcr.io/openbyteinc/quantdinger-backend}:${BACKEND_TAG:-${IMAGE_TAG:-latest}}
+    pull_policy: always
+    restart: unless-stopped
+    user: "10001:10001"
+    entrypoint: ["python", "-m", "app.services.market.chart_relay"]
+    ulimits:
+      nofile:
+        soft: 65535
+        hard: 65535
+    environment:
+      PUBLIC_STREAM_CONNECTIONS: ${PUBLIC_STREAM_CONNECTIONS:-12000}
+      REDIS_HOST: redis
+      REDIS_PORT: 6379
+      REDIS_PASSWORD: ${REDIS_PASSWORD:-}
+      REDIS_CACHE_NAMESPACE: ${REDIS_CACHE_NAMESPACE:-quantdinger:cache:v1}
+    depends_on:
+      redis:
+        condition: service_healthy
+    networks:
+      - quantdinger-network
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:5010/health', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+
   trading-worker:
     <<: *backend-runtime
     image: ${BACKEND_IMAGE:-ghcr.io/openbyteinc/quantdinger-backend}:${BACKEND_TAG:-${IMAGE_TAG:-latest}}

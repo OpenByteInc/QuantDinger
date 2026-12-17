@@ -73,6 +73,29 @@ def _clean_worker_environment() -> dict[str, str]:
     }
 
 
+def _start_worker(worker: Path, directory: str, operation: str):
+    env = _clean_worker_environment()
+    if operation == "init_live":
+        from app.utils.strategy_runtime_forkserver import launcher
+
+        try:
+            return launcher.spawn(worker, directory, env)
+        except OSError as exc:
+            raise StrategySandboxError(f"could not start isolated live strategy sandbox: {exc}") from exc
+    if operation != "run_backtest":
+        raise StrategySandboxError("unknown strategy sandbox operation")
+    return subprocess.Popen(
+        [sys.executable, "-I", "-B", str(worker)],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        cwd=directory,
+        env=env,
+        close_fds=True,
+        start_new_session=True,
+    )
+
+
 class _JsonSandboxProcess:
     def __init__(self, initial_request: Mapping[str, Any], *, timeout: float) -> None:
         self._lock = threading.Lock()
@@ -82,16 +105,11 @@ class _JsonSandboxProcess:
         self._terminal_error: str | None = None
         self._temporary = tempfile.TemporaryDirectory(prefix="quantdinger-strategy-runtime-")
         worker = Path(__file__).parents[2] / "utils" / "strategy_runtime_worker.py"
-        self._process = subprocess.Popen(
-            [sys.executable, "-I", str(worker)],
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            cwd=self._temporary.name,
-            env=_clean_worker_environment(),
-            close_fds=True,
-            start_new_session=True,
-        )
+        try:
+            self._process = _start_worker(worker, self._temporary.name, initial_request["op"])
+        except Exception:
+            self._temporary.cleanup()
+            raise
         self._reader = threading.Thread(
             target=self._read_responses,
             name="StrategySandboxResponseReader",
@@ -102,13 +120,14 @@ class _JsonSandboxProcess:
             name="StrategySandboxStderrReader",
             daemon=True,
         )
-        self._reader.start()
-        self._stderr_reader.start()
         try:
+            self._reader.start()
+            self._stderr_reader.start()
             self.request(initial_request, timeout=timeout)
         except Exception:
             self._closed = True
             self._terminate()
+            self._close_streams()
             try:
                 self._temporary.cleanup()
             except OSError:
@@ -225,6 +244,14 @@ class _JsonSandboxProcess:
             except subprocess.TimeoutExpired:
                 pass
 
+    def _close_streams(self):
+        for stream in (self._process.stdin, self._process.stdout, self._process.stderr):
+            if stream is not None:
+                try:
+                    stream.close()
+                except OSError:
+                    pass
+
     def close(self) -> None:
         with self._lock:
             if self._closed:
@@ -237,6 +264,7 @@ class _JsonSandboxProcess:
                     self._process.wait(timeout=2)
                 except (BrokenPipeError, OSError, subprocess.TimeoutExpired):
                     self._terminate()
+            self._close_streams()
             self._temporary.cleanup()
 
 
@@ -348,12 +376,14 @@ class IsolatedStrategyV2LiveSession:
         self,
         positions: Mapping[str, Mapping[str, Any]],
         *,
+        observed_at: object = None,
         available_cash: float | None = None,
         total_value: float | None = None,
     ) -> None:
         self._request(
             "synchronize_positions",
             positions=dict(positions or {}),
+            observed_at=observed_at,
             available_cash=available_cash,
             total_value=total_value,
         )

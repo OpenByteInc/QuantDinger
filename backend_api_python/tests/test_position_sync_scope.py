@@ -157,7 +157,7 @@ def test_position_sync_preserves_gate_swap_position(monkeypatch):
     monkeypatch.setattr(
         sync_module,
         "set_position_sync_snapshot",
-        lambda key, sizes, prices, inst_ids: snapshots.append(
+        lambda key, sizes, prices, inst_ids, valuations: snapshots.append(
             (key, sizes, prices, inst_ids)
         ),
     )

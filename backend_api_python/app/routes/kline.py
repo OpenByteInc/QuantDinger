@@ -17,6 +17,7 @@ from app.services.market.watchlist import validate_watchlist_pair
 from app.services.market_context import MarketContext, SUPPORTED_CRYPTO_EXCHANGE_IDS
 from app.utils.request_guard import RequestGuardError, cache_key, guarded_cached
 from app.services.market_data_service import market_data
+from app.services.market.public_stream import chart_rows, public_chart
 
 logger = get_logger(__name__)
 
@@ -153,6 +154,9 @@ def get_kline():
                 'hint': 'tiingo_subscription' if (market == 'Forex' and timeframe == '1m') else None
             })
         
+        public = not before_time and public_chart(market, symbol, timeframe, prefix, instrument_id)
+        if public:
+            klines = chart_rows(klines, market, timeframe)
         if share_tail:
             klines = klines[-limit:]
         return jsonify({
@@ -163,6 +167,7 @@ def get_kline():
                 'market_context': context.as_dict(),
                 'bar_count': len(klines),
                 'server_feed': bool(prefix),
+                'chart_stream': prefix.startswith("fd:") or public,
                 'stale': cache_status.get("stale", False),
                 'cache': cache_status.get("cache", "miss"),
             },
@@ -188,6 +193,35 @@ def get_kline():
             'msg': f'Failed to fetch kline data: {str(e)}',
             'data': None
         }), 500
+
+
+@kline_blp.route('/chart-stream-ticket', methods=['POST'])
+@login_required
+def chart_stream_ticket():
+    """Grant a single-use subscription to one chart or the current user's watchlist."""
+    from flask import g
+    from app.services.market.public_stream import bar_ticket, watchlist_ticket
+    from app.data_sources import DataSourceFactory
+    from app.services.market.forthright_stream import chart_ticket
+
+    payload = request.get_json(silent=True)
+    ticket = None
+    if isinstance(payload, dict):
+        market = (DataSourceFactory.normalize_market(str(payload.get('market') or ''))
+                  if payload.get("kind") != "watchlist" else "")
+        try:
+            symbol = str(payload.get('symbol') or '').strip()
+            timeframe = str(payload.get('timeframe') or '').strip()
+            if payload.get("kind") == "watchlist":
+                ticket = watchlist_ticket(g.user_id)
+            elif public_chart(market, symbol, timeframe, market_data.prefix(market),
+                              payload.get("instrument_id") or payload.get("instrumentId")):
+                ticket = bar_ticket(g.user_id, market, symbol, timeframe)
+            else:
+                ticket = chart_ticket(market, symbol, timeframe)
+        except Exception as exc:
+            logger.warning("Chart subscription unavailable (%s)", type(exc).__name__)
+    return jsonify(code=1, data={"ticket": ticket}), 200, {"Cache-Control": "private, no-store"}
 
 
 @kline_blp.route('/multi-kline', methods=['POST'])

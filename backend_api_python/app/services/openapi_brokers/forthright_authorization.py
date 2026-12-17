@@ -84,6 +84,8 @@ def record_authorization(client, state, *, user_id, credential_id, started_at=No
                 (encrypt_credential_blob(json.dumps(cfg)), int(credential_id), int(user_id), "forthright"),
             )
             db.commit()
+            from app.services.market.entitlements import invalidate_bindings
+            invalidate_bindings(user_id)
             return observed
         finally:
             cur.close()

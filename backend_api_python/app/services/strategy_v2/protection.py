@@ -222,7 +222,7 @@ class ProtectionState:
             side=str(value.get("side") or "long"),
             entry_price=entry_price,
             spec=spec,
-            opened_at=value.get("opened_at") or pd.Timestamp.utcnow(),
+            opened_at=value.get("opened_at") or pd.Timestamp.now(tz="UTC"),
         )
         state.highest_price = max(entry_price, _number(value.get("highest_price"), entry_price))
         lowest = _number(value.get("lowest_price"), entry_price)
@@ -443,7 +443,12 @@ class ProtectionEngine:
     @staticmethod
     def _time_limit_reached(state: ProtectionState, timestamp: pd.Timestamp) -> bool:
         limit = state.spec.time_limit_seconds
-        return limit > 0 and (timestamp - state.opened_at).total_seconds() >= limit
+        if limit <= 0:
+            return False
+        # Market frames store UTC without an offset. Risk ticks carry an offset.
+        now = pd.to_datetime(timestamp, utc=True)
+        opened = pd.to_datetime(state.opened_at, utc=True)
+        return (now - opened).total_seconds() >= limit
 
     def _choose(
         self,

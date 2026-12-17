@@ -7,6 +7,7 @@ from concurrent.futures import ThreadPoolExecutor, wait
 from typing import Dict, Iterable, Tuple
 
 from app.services.kline import KlineService
+from app.services.market.entitlements import submit_market
 from app.utils.logger import get_logger
 
 logger = get_logger(__name__)
@@ -73,9 +74,9 @@ def fetch_price_map(
         if market in EQUITIES:
             groups.setdefault(market, []).append(symbol)
         else:
-            jobs[executor.submit(get_single_price, market, symbol, force_refresh)] = market, symbol
+            jobs[submit_market(executor, get_single_price, market, symbol, force_refresh)] = market, symbol
     for market, symbols in groups.items():
-        jobs[executor.submit(display_equity_prices, market, symbols, refresh=force_refresh)] = market, None
+        jobs[submit_market(executor, display_equity_prices, market, symbols, refresh=force_refresh)] = market, None
 
     price_map = {}
     done, pending = wait(jobs, timeout=timeout)

@@ -1,6 +1,7 @@
 """Quote fetching and cache helpers for watchlist pricing."""
 
 import os
+from app.services.market.entitlements import submit_market
 from concurrent.futures import ThreadPoolExecutor, TimeoutError as FuturesTimeoutError, as_completed
 
 from app.services.kline import KlineService
@@ -264,6 +265,16 @@ def get_single_price(
     resolved_crypto_exchange_id: str = "",
 ) -> dict:
     """Get one quote snapshot with fresh and stale cache fallback."""
+    if market == "Futures" and market_data.prefix(market).startswith("fd:"):
+        from app.services.market.dated_futures import expired_contract
+        if expired_contract(symbol):
+            return dict(empty_price(market, symbol, error="expired"), source="expired", stale=True)
+    if batch_equity(dict(market=market, symbol=symbol, exchange_id=exchange_id,
+                         market_type=market_type, instrument_id=instrument_id)):
+        from .equity_quotes import cached_display_prices
+        display = cached_display_prices(market, [symbol]).get(symbol)
+        if display:
+            return normalize_price_payload(market, symbol, display, cached=True)
     source_exchange_hint = exchange_id
     if str(market or "").strip() == "Crypto" and not source_exchange_hint:
         source_exchange_hint = resolved_crypto_exchange_id
@@ -507,6 +518,7 @@ def _stream_snapshots(watchlist):
     from app.services.market.quote_stream import QuoteSnapshotStore
 
     rows = [row for row in watchlist if row.get("asset_id")
+            and not market_data.prefix(row.get("market")).startswith("fd:")
             and not any(row.get(k) for k in ("exchange_id", "market_type", "instrument_id"))]
     try:
         snapshots = QuoteSnapshotStore(_market_cache.redis_client).read(rows)
@@ -538,17 +550,16 @@ def get_price_map(watchlist: list, timeout_sec: int = 30) -> list:
             singles.append(item)
     for market, rows in grouped.items():
         batch = dict(enumerate(rows))
-        future = (executor.submit(load_crypto_batch, batch) if market == "Crypto"
-                  else executor.submit(load_equity_batch, market, batch))
+        future = (submit_market(executor, load_crypto_batch, batch) if market == "Crypto"
+                  else submit_market(executor, load_equity_batch, market, batch))
         futures[future] = rows, True
     for item in singles:
         market, symbol = item["market"], item["symbol"]
         asset_id = int(item.get("asset_id") or 0)
         if asset_id > 0:
-            future = executor.submit(_get_logical_asset_price, asset_id, market, symbol, resolved_crypto_exchange_id)
+            future = submit_market(executor, _get_logical_asset_price, asset_id, market, symbol, resolved_crypto_exchange_id)
         else:
-            future = executor.submit(
-                get_single_price, market, symbol, item.get("exchange_id", ""), item.get("market_type", ""),
+            future = submit_market(executor, get_single_price, market, symbol, item.get("exchange_id", ""), item.get("market_type", ""),
                 item.get("instrument_id", ""), resolved_crypto_exchange_id=resolved_crypto_exchange_id,
             )
         futures[future] = [item], False

@@ -2235,6 +2235,27 @@ paths:
       - Indicator
       operationId: getApiIndicatorKline
       x-visibility: public
+  /api/indicator/chart-stream-ticket:
+    post:
+      responses:
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HumanErrorEnvelope'
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HumanSuccessEnvelope'
+      summary: Grant a single-use subscription to one chart or the current user's
+        watchlist.
+      tags:
+      - Indicator
+      operationId: postApiIndicatorChartStreamTicket
+      x-visibility: public
   /api/indicator/multi-kline:
     post:
       responses:
@@ -8748,6 +8769,172 @@ paths:
       - Forthright
       operationId: postApiForthrightClosePosition
       summary: Post Api Forthright Close Position
+      x-visibility: internal
+  /api/forthright/market-data:
+    get:
+      responses:
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HumanErrorEnvelope'
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HumanSuccessEnvelope'
+      tags:
+      - Forthright
+      operationId: getApiForthrightMarketData
+      summary: Get Api Forthright Market Data
+      x-visibility: internal
+  /api/forthright/order-book:
+    get:
+      responses:
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HumanErrorEnvelope'
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HumanSuccessEnvelope'
+      tags:
+      - Forthright
+      operationId: getApiForthrightOrderBook
+      summary: Get Api Forthright Order Book
+      x-visibility: internal
+  /api/forthright/restrictions:
+    get:
+      responses:
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HumanErrorEnvelope'
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HumanSuccessEnvelope'
+      tags:
+      - Forthright
+      operationId: getApiForthrightRestrictions
+      summary: Get Api Forthright Restrictions
+      x-visibility: internal
+  /api/forthright/preview:
+    post:
+      responses:
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HumanErrorEnvelope'
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HumanSuccessEnvelope'
+      tags:
+      - Forthright
+      operationId: postApiForthrightPreview
+      summary: Post Api Forthright Preview
+      x-visibility: internal
+  /api/forthright/strategy-orders:
+    get:
+      responses:
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HumanErrorEnvelope'
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HumanSuccessEnvelope'
+      tags:
+      - Forthright
+      operationId: getApiForthrightStrategyOrders
+      summary: Get Api Forthright Strategy Orders
+      x-visibility: internal
+  /api/forthright/strategy-orders/cancel:
+    post:
+      responses:
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HumanErrorEnvelope'
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HumanSuccessEnvelope'
+        '409':
+          description: This intent is pending or its body/query differs from the original
+            request. Do not automatically resubmit.
+      tags:
+      - Forthright
+      parameters:
+      - in: header
+        name: Idempotency-Key
+        required: false
+        schema:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{16,100}$
+        description: One key per intended order. Matching completed requests replay
+          the original response; pending or changed requests return 409. Scoped to
+          the authenticated user and route.
+      operationId: postApiForthrightStrategyOrdersCancel
+      summary: Post Api Forthright Strategy Orders Cancel
+      x-visibility: internal
+  /api/forthright/amend:
+    post:
+      responses:
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HumanErrorEnvelope'
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HumanSuccessEnvelope'
+        '409':
+          description: This intent is pending or its body/query differs from the original
+            request. Do not automatically resubmit.
+      tags:
+      - Forthright
+      parameters:
+      - in: header
+        name: Idempotency-Key
+        required: false
+        schema:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{16,100}$
+        description: One key per intended order. Matching completed requests replay
+          the original response; pending or changed requests return 409. Scoped to
+          the authenticated user and route.
+      operationId: postApiForthrightAmend
+      summary: Post Api Forthright Amend
       x-visibility: internal
   /api/global-market/overview:
     get:

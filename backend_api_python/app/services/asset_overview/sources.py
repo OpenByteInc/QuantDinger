@@ -1,6 +1,7 @@
 """Read-only data sources. No user-provided URLs, trading calls or stored secrets."""
 import math
 import time
+from app.services.market.entitlements import submit_market
 from concurrent.futures import ThreadPoolExecutor, wait
 from threading import Lock
 import requests
@@ -233,7 +234,7 @@ def _benchmark_job(key, provider):
             return job if route == provider else None
         if job is not None and route == provider and time.monotonic() - started < 30:
             return job
-        job = _benchmark_pool.submit(portfolio_quote, *key)
+        job = submit_market(_benchmark_pool, portfolio_quote, *key)
         _benchmark_jobs[key] = provider, time.monotonic(), job
         return job
 
@@ -261,11 +262,11 @@ def research_quotes(accounts):
     for group, symbols in groups.items():
         market, venue, product = group
         if market == "Crypto":
-            job = _research_pool.submit(display_crypto_prices, sorted(symbols), venue, product)
+            job = submit_market(_research_pool, display_crypto_prices, sorted(symbols), venue, product)
         else:
             timeout = display_wait(market, default=3.0)
             wait_sec = max(wait_sec, timeout)
-            job = _research_pool.submit(display_equity_prices, market, sorted(symbols), timeout=timeout)
+            job = submit_market(_research_pool, display_equity_prices, market, sorted(symbols), timeout=timeout)
         tasks[job] = group
     done, pending = wait(tasks, timeout=wait_sec + 0.5)
     for job in pending:
@@ -308,15 +309,15 @@ def quotes(keys, *, benchmark_wait=None):
         if market == "USStock" and not market_data.prefix(market) and len(symbols) == 1:
             continue
         if symbols:
-            jobs[executor.submit(display_equity_prices, market, symbols, regular=True)] = market, None
+            jobs[submit_market(executor, display_equity_prices, market, symbols, regular=True)] = market, None
             singles.difference_update((market, s) for s in symbols)
     crypto = sorted(s for m, s in singles if m == "Crypto")
     if len(crypto) > 1:
         from app.services.market.crypto_quotes import display_crypto_prices
-        jobs[executor.submit(display_crypto_prices, crypto)] = "Crypto", None
+        jobs[submit_market(executor, display_crypto_prices, crypto)] = "Crypto", None
         singles.difference_update(("Crypto", s) for s in crypto)
     for market, symbol in sorted(singles):
-        jobs[executor.submit(portfolio_quote, market, symbol)] = market, symbol
+        jobs[submit_market(executor, portfolio_quote, market, symbol)] = market, symbol
     references = {}
     if benchmark_wait is not None:
         for key in _BENCHMARKS.difference(keys):

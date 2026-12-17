@@ -115,17 +115,22 @@ class MarketDataService:
     def resolve(self, market, venue, product, native):
         route = FeedRoute.of(market, venue, product)
         binding = self._providers.get(route)
+        from app.services.market.entitlements import binding as entitlement
+        linked = entitlement(market)
+        if linked:
+            from app.services.market.forthright_feed import ForthrightFeed
+            return ForthrightFeed(linked, market, lambda: binding.factory() if binding else native(route))
         return binding.factory() if binding else native(route)
 
     def prefix(self, market, venue="", product=""):
-        if not self._providers:
-            return ""
         from app.data_sources import DataSourceFactory
 
         if market != "Overview":
             market = DataSourceFactory.normalize_market(market)
+        from app.services.market.entitlements import binding as entitlement
+        linked = entitlement(market)
         binding = self._providers.get(FeedRoute.of(market, venue, product))
-        return f"feed:{binding.name}:" if binding else ""
+        return (linked.prefix if linked else "") + (f"feed:{binding.name}:" if binding else "")
 
     @staticmethod
     def _stream_key(market, venue, product, symbol, instrument):

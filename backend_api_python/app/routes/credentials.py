@@ -369,6 +369,9 @@ def create_credential(data):
             row = cur.fetchone()
             new_id = (row or {}).get('id')
             db.commit()
+            if exchange_id == 'forthright':
+                from app.services.market.entitlements import invalidate_bindings
+                invalidate_bindings(user_id)
             cur.close()
 
         return jsonify({'code': 1, 'msg': 'success', 'data': {'id': new_id}})
@@ -417,6 +420,9 @@ def update_credential_name():
             cur.close()
 
         item = dict(row or {})
+        if item.get('exchange_id') == 'forthright':
+            from app.services.market.entitlements import invalidate_bindings
+            invalidate_bindings(user_id)
         return jsonify({'code': 1, 'msg': 'success', 'data': item})
     except Exception as e:
         logger.error("update_credential_name failed (%s)", type(e).__name__)
@@ -442,6 +448,8 @@ def delete_credential(query):
             )
             db.commit()
             cur.close()
+        from app.services.market.entitlements import invalidate_bindings
+        invalidate_bindings(user_id)
 
         return jsonify({'code': 1, 'msg': 'success', 'data': None})
     except Exception as e:

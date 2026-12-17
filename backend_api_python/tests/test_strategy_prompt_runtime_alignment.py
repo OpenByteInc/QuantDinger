@@ -73,6 +73,44 @@ def on_rebalance(context, data):
     assert "dictionary mapping canonical instruments" in PORTFOLIO_STRATEGY_SYSTEM_PROMPT
 
 
+@pytest.mark.parametrize("prefix", ["", "context."])
+def test_initialize_cannot_set_entry_defaults(prefix):
+    code = source(extra_initialize=f"    {prefix}set_default_protection(stop_loss_pct=0.03)")
+    for check in (compile_strategy_v2, lambda value: validate_generated_strategy(
+            value, asset_type="script", prompt="Add stop loss")):
+        with pytest.raises(StrategyV2ContractError, match="aiDefaultProtectionInitializeUnsupported"):
+            check(code)
+
+
+def test_default_protection_is_validated_and_applied_before_entry():
+    system, _ = build_strategy_system_prompt(prompt="Add stop loss", asset_type="script")
+    assert "Never call it in `initialize`" in system
+    code = source(body=f'''    set_default_protection(stop_loss_pct=0.03)
+    order_target_percent("{SYMBOL}", 0.2, position_side="long", reason="entry")
+    set_default_protection()''')
+    live = StrategyV2LiveSession(code=code, frames=frames(), initial_capital=10000)
+    assert live.process(frames())[0][0].protection.stop_loss_pct == pytest.approx(0.03)
+    assert live.context._default_protection is None
+    with pytest.raises(StrategyV2ContractError, match="unsupportedArgument:stop_los_pct"):
+        compile_strategy_v2(code.replace("stop_loss_pct", "stop_los_pct"))
+    with pytest.raises(StrategyV2ContractError, match="keywordOnly"):
+        compile_strategy_v2(code.replace("stop_loss_pct=", ""))
+
+
+@pytest.mark.parametrize("rules, field", [
+    ({"stop_los_pct": 0.03}, "stop_los_pct"),
+    ({"trailing": {"activation_pct": 0.1, "stop_pct": 0.02}}, "trailing.stop_pct"),
+])
+def test_invalid_protection_map_cannot_silently_leave_an_entry_unprotected(rules, field):
+    code = source(body=f'    order_target_percent("{SYMBOL}", 0.2, position_side="long", protection={rules!r})')
+    with pytest.raises(StrategyV2ContractError, match=f"unsupportedArgument:{field}"):
+        compile_strategy_v2(code)
+    live = StrategyV2LiveSession(code=source(), frames=frames(), initial_capital=10000)
+    with pytest.raises(StrategyV2ContractError, match=f"unsupportedArgument:{field}"):
+        live.context.order_target_percent(SYMBOL, 0.2, position_side="long", protection=rules)
+    assert live.context.flush_orders() == []
+
+
 def test_default_protection_alone_does_not_pass_swap_entry_leg_validation():
     code = source(body=f'''    set_default_protection(stop_loss_pct=0.03)
     order_target_percent("{SYMBOL}", 0.2, position_side="long", reason="entry")''')

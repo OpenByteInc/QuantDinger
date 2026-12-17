@@ -1912,7 +1912,9 @@ def _public_marks(strategy: Mapping[str, Any], symbols: list[str]) -> dict[str, 
         groups.setdefault(key, []).append(spec.symbol)
     for (market, venue, product), group in groups.items():
         try:
-            quotes = DataSourceFactory.get_tickers(market, group, exchange_id=venue, market_type=product)
+            from app.services.market.entitlements import market_owner
+            with market_owner(strategy.get("user_id")):
+                quotes = DataSourceFactory.get_tickers(market, group, exchange_id=venue, market_type=product)
         except Exception:
             logger.debug("Virtual mark price fetch failed", exc_info=True)
             continue

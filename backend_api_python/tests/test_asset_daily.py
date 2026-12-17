@@ -194,7 +194,7 @@ def test_legacy_reference_read_is_tenant_scoped_and_requires_exact_samples(monke
     assert all("references" not in p for p in points)
 
 
-def test_news_filters_and_budget(monkeypatch):
+def test_news_filters_duplicates_per_holding_and_checks_beyond_six(monkeypatch):
     from app.data_providers import asset_events
     monkeypatch.setattr(daily, "_search_names", lambda *_: {})
     def events(market, symbol):
@@ -211,8 +211,10 @@ def test_news_filters_and_budget(monkeypatch):
     monkeypatch.setattr(asset_events, "collect_asset_events", events)
     ranked = [dict(symbol="S" + str(i), market="USStock") for i in range(10)]
     data = daily.headlines(ranked, dt("2026-12-13").timestamp())
-    assert len(data["checked"]) == 6 and data["failed"] == ["S1"]
-    assert [i["headline"] for i in data["items"]] == ["Issuer announced earnings"]
+    assert data["checked"] == ["S0"] + [f"S{i}" for i in range(2, 10)]
+    assert data["failed"] == ["S1"]
+    assert [i["symbol"] for i in data["items"] if i["headline"] == "Issuer announced earnings"] == data["checked"]
+    assert len(data["items"]) == 9 and all(i["priority"] == 1 for i in data["items"])
 
 
 def test_hedge_scenario():
@@ -333,7 +335,8 @@ def test_news_uses_public_names_filters_collisions_and_preserves_issuer_events(m
     from unittest.mock import Mock
     db = Mock()
     cur = db.cursor.return_value
-    cur.fetchall.return_value = [dict(market="USStock", symbol="EXMP", name="Example Motors, Inc. - Common Stock")]
+    cur.fetchall.return_value = [dict(market="USStock", symbol="EXMP", name="Example Motors, Inc. - Common Stock"),
+                                 dict(market="CNStock", symbol="000002", name="万  科Ａ")]
     monkeypatch.setattr("app.utils.db.get_db_connection", lambda: nullcontext(db))
     monkeypatch.setattr(asset_events, "collect_asset_events", fetch)
     rows = [dict(market="Crypto", symbol="TST/USDT"), dict(market="Crypto", symbol="DOGE/USDT"),
@@ -343,6 +346,7 @@ def test_news_uses_public_names_filters_collisions_and_preserves_issuer_events(m
     assert sorted(calls) == [("Crypto", "DOGE/USDT", "Dogecoin"), ("Crypto", "TST/USDT", "TST"),
                              ("USStock", "EXMP", "Example Motors")]
     assert [i["symbol"] for i in result["items"]] == ["TST/USDT", "EXMP"]
+    assert daily._search_names([("CNStock", "000002")])["CNStock", "000002"] == "万科A"
 
 
 def test_holding_event_follow_up_same_scope_only(monkeypatch):
@@ -359,7 +363,7 @@ def test_holding_event_follow_up_same_scope_only(monkeypatch):
     monkeypatch.setattr(daily, "financial_evidence", lambda *_: [])
     contexts = []
     def model(uid, prompt, content):
-        assert "NEVER a loss" in prompt
+        assert "causation" in prompt
         contexts.append(json.loads(content))
         return "report"
     monkeypatch.setattr(insights, "ask", model)
@@ -368,15 +372,19 @@ def test_holding_event_follow_up_same_scope_only(monkeypatch):
         snap["rates"]["CNY"] = .125
         snap["fxTime"] = snap["at"]
     insights.daily_review(1, first, "zh-CN", 30, paper=True, currency="CNY", summary=previous["summary"])
-    assert contexts[0]["news"]["items"][0]["exposure"]["if_up_1pct"] == 1.62
+    assert contexts[0]["news"]["items"][0]["exposure"]["net"] == 161.76
+    assert "if_up_1pct" not in json.dumps(contexts)
     assert "follow_up" not in contexts[0]["sensitivity"]
     assert previous["summary"]["watch"]["risk"]["net"] == 20.22
     insights.daily_review(1, end, "zh-CN", 30, paper=True, currency="CNY", previous=previous)
     event = contexts[-1]["news"]["items"][0]
     assert event["within_period"] and event["previous_context"]["headline"] == "Issuer announces buyback"
-    assert event["exposure"]["if_down_5pct"] == -11.2
+    assert event["exposure"]["net"] == 224
+    assert event["exposure"]["observed_price_effects"][0]["amount"] == 62.24
+    assert "if_down_5pct" not in json.dumps(contexts)
     follow = contexts[-1]["sensitivity"]["follow_up"]
-    assert follow["previous"]["if_up_1pct"] == 1.62 and follow["current"]["if_up_1pct"] == 2.24
+    assert follow["previous"]["net"] == 161.76 and follow["current"]["net"] == 224
+    assert contexts[1]["comparison"]["period"] == "since_report"
     assert "private" not in json.dumps(contexts) and "internal" not in json.dumps(contexts)
     assert previous["summary"]["watch"]["scope"] not in json.dumps(contexts)
     previous["summary"]["watch"]["event"]["headline"] = "Issuer doubles buyback"
@@ -398,21 +406,22 @@ def test_holding_event_follow_up_same_scope_only(monkeypatch):
     assert "previous_context" not in contexts[-1]["news"]["items"][0]
 
 
-@pytest.mark.parametrize("short,up,down", [(150, .5, -2.5), (250, -.5, 2.5), (200, 0, 0)])
-def test_news_sensitivity_nets_hedges_and_excludes_other_markets(short, up, down):
+@pytest.mark.parametrize("short,net", [(150, 50), (250, -50), (200, 0)])
+def test_news_sensitivity_nets_hedges_and_excludes_other_markets(short, net):
     from app.services.asset_overview import briefing
     items = [dict(market=m, symbol="S", priority=1, published=daily.utc(1)) for m in ("Crypto", "USStock")]
     legs = [dict(market="Crypto", symbol="S", value=200),
             dict(market="Crypto", symbol="S", contract=True, notional=short, side="short")]
     payload = dict(positions=legs, comparison={}, performance={}, news=dict(items=items))
     briefing.enrich(payload, daily.risks(legs), {}, None, 2)
-    briefing.price_scenarios(payload, 1)
+    briefing.convert_exposures(payload, 1)
     assert len(payload["news"]["items"]) == 1
     risk = payload["news"]["items"][0]["exposure"]
-    assert risk["if_up_1pct"] == up and risk["if_down_5pct"] == down
+    assert risk["net"] == net
     legs.append(dict(market="Crypto", symbol="S", value=None))
     briefing.enrich(payload, daily.risks(legs), {}, None, 2)
-    assert payload["sensitivity"] == {} and payload["news"]["items"] == []
+    assert payload["sensitivity"] == {}
+    assert len(payload["news"]["items"]) == 1 and payload["news"]["items"][0]["exposure"] is None
 
 
 def test_follow_up_never_crosses_ledger_or_account_boundaries():
@@ -427,3 +436,62 @@ def test_follow_up_never_crosses_ledger_or_account_boundaries():
     assert not briefing.prior_watch(old, briefing.watch_scope(snap, True), 100)
     point["at"] = 99
     assert briefing.watch_scope(snap, True) is None
+
+
+def test_report_near_midnight_uses_meaningful_sample_or_no_period():
+    state = empty()
+    yesterday = sample(86385, 10, total=100)
+    before = sample(172785, 12, total=104)
+    now = sample(173087, 12, total=104)
+    daily.roll_days(before, state, {})
+    daily.roll_days(now, state, before)
+    assert daily.changes(now, False)["today"]["pnl"] == 0
+    assert daily.report_performance(now, False) == {}
+    daily.roll_days(yesterday, state, {})
+    daily.roll_days(before, state, yesterday)
+    daily.roll_days(now, state, before)
+    period = daily.report_performance(now, False)["since_sample"]
+    assert period["start_utc"] == daily.utc(86385) and period["pnl"] == 4
+    flat = sample(173087 + 3600, 12, total=104)
+    daily.roll_days(before, state, {})
+    daily.roll_days(flat, state, before)
+    assert daily.report_performance(flat, False) == {}
+    offset = sample(173087 + 3600, 13, total=104)
+    daily.roll_days(offset, state, before)
+    assert daily.report_performance(offset, False)["since_sample"]["main_price_effects"]
+
+
+def test_news_compares_actual_risk_without_arbitrary_price_shocks():
+    from app.services.asset_overview import briefing
+    positions = [dict(market="CNStock", symbol=s, value=v, pnl=loss)
+                 for s, v, loss in [("002436", 9141, -80), ("600498", 5912, -20)]]
+    item = dict(market="CNStock", symbol="600498", priority=1, published=daily.utc(1))
+    payload = dict(positions=positions, comparison={}, performance={}, news=dict(items=[item]))
+    briefing.enrich(payload, daily.risks(positions), {}, None, 2)
+    row = payload["news"]["items"][0]["exposure"]
+    assert row["largest_to_this_abs_net_ratio"] == 1.55
+    assert row["share_of_known_unrealized_losses_pct"] == 20
+    assert row["unrealized"] == -20
+    excerpt = daily._disclosure_excerpt("x" * 600 + "contract value USD 52 million" + "y" * 600)
+    assert len(excerpt) <= 450 and "USD 52 million" in excerpt
+
+
+def test_older_filing_can_inform_but_never_replace_fresh_news(monkeypatch):
+    from app.data_providers import asset_events
+    at = dt("2026-12-17").timestamp()
+    release = dict(headline="Example Motors won supply deal", datetime="2026-12-16T08:00:00Z",
+                   source="press", asset_relevance="direct")
+    filing = dict(headline="Example Motors earnings release", datetime="2026-12-01T08:00:00Z",
+                  source="issuer", event_kind="issuer_disclosure", asset_relevance="direct",
+                  evidence_depth="document_excerpt", summary="Operating margin 6.2%")
+    data = dict(news=[filing, release], disclosures=[filing], collection={"status": "available"})
+    monkeypatch.setattr(daily, "_search_names", lambda *_: {})
+    monkeypatch.setattr(asset_events, "collect_asset_events", lambda *_: data)
+    result = daily.headlines([dict(market="HKStock", symbol="00001.HK")], at)
+    item, = result["items"]
+    assert item["evidence"] == "headline_only" and item["headline"] == release["headline"]
+    assert item["separate_issuer_background"]["excerpt"] == "Operating margin 6.2%"
+    assert not daily._issuer_background(data, at, filing["headline"])
+    for change in ({"datetime": "2026-11-01"}, {"datetime": "2026-12-20"},
+                   {"evidence_depth": "headline"}, {"summary": "Chairperson's statement"}):
+        assert not daily._issuer_background(dict(disclosures=[dict(filing, **change)]), at, "other")

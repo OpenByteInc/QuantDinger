@@ -958,10 +958,25 @@ class BybitClient(BaseRestClient):
         sym = to_bybit_symbol(symbol) if (symbol or "").strip() else ""
         if sym:
             params["symbol"] = sym
-        else:
-            sc = (settle_coin or "USDT").strip().upper() or "USDT"
-            params["settleCoin"] = sc
-        return self._signed_request("GET", "/v5/position/list", params=params)
+            return self._signed_request("GET", "/v5/position/list", params=params)
+        params["settleCoin"] = (settle_coin or "USDT").strip().upper() or "USDT"
+        params["limit"] = 200
+        rows = []
+        seen = set()
+        for _ in range(50):
+            response = self._signed_request("GET", "/v5/position/list", params=dict(params))
+            result = response.get("result") if isinstance(response, dict) else None
+            if not isinstance(result, dict) or not isinstance(result.get("list"), list):
+                raise LiveTradingError("positionOwnership.snapshotUnavailable")
+            rows.extend(result["list"])
+            cursor = result.get("nextPageCursor")
+            if not cursor:
+                return {**response, "result": {**result, "list": rows}}
+            if cursor in seen:
+                break
+            seen.add(cursor)
+            params["cursor"] = cursor
+        raise LiveTradingError("positionOwnership.snapshotUnavailable")
 
     def get_fee_rate(self, symbol: str, market_type: str = "swap") -> Optional[Dict[str, float]]:
         cat = "spot" if market_type == "spot" else "linear"

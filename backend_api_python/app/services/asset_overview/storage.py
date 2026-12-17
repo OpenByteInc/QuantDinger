@@ -1,14 +1,13 @@
 """Tenant-scoped snapshots. Never hold a transaction during a network call."""
 import json
 import time
-from datetime import datetime, timezone
 
 from app.utils.db import get_db_connection, get_db_transaction
 from app.utils.json_helpers import json_object
 from .book import REPORT_TARGETS, empty, edit, linked_accounts, notifications, report_channels, require
 from .notification_locales import LABELS
 from .evidence import portfolio_facts
-from . import sources
+from . import report_schedule, sources
 from .valuation import snapshot, project_manual, quote_key
 from .daily import changes, roll_days
 
@@ -217,6 +216,7 @@ def load(uid, *, agent=False, include_events=True, known_epochs=None):
                         bool(row) and row.get("next_refresh", 0) <= now and any(
                             a.get("partial") for a in snap.get("accounts", []) if a["kind"] == "manual")),
                     legacyCount=len(legacy), report=report, paperReport=paper_report,
+                    reportDays=[row.get("last_report"), book.get("paperLastReport")],
                     busy=row.get("lease", 0) > now,
                     pending=bool(row and snap.get("version") != row["version"]))
 
@@ -250,6 +250,8 @@ def save(uid, payload):
         require(payload.get("version") == current["version"], "conflict")
         before = decode(current["config"]) or empty()
         book, event = edit(before, payload, {r["id"] for r in credentials(cur, uid)})
+        if payload["op"] == "settings":
+            report_schedule.on_save(before, book, now)
         if event.get('action'):
             source = next(a for a in book['accounts'] if a['id'] == payload['account'])
             if source['kind'] != 'manual':
@@ -298,7 +300,8 @@ def save(uid, payload):
         cached = reuse_snapshot(current, book, payload)
         if cached is not None:
             enabled = any(notifications(book, p)["daily"] and not notifications(before, p)["daily"]
-                          for p in (False, True))
+                          for p in (False, True)) or any(
+                book.get(k) != before.get(k) for k in ("reportTime", "reportTimeZone"))
             cur.execute("""UPDATE qd_asset_books SET version=version+1, config=%s::jsonb,
                            snapshot=%s::jsonb, next_refresh=CASE WHEN %s THEN 0 ELSE next_refresh END
                            WHERE user_id=%s""", (encode(book), encode(cached), enabled, uid))
@@ -359,12 +362,12 @@ def _finish_refresh(uid, force, lease, current, book, legacy):
     fresh["legacyKey"] = legacy_key
     fresh["version"] = version = current["version"]
     at = fresh["at"]
-    day = datetime.fromtimestamp(at, timezone.utc).date().isoformat()
+    day = report_schedule.due_day(book, at)
     with get_db_transaction() as db:
         cur = db.cursor()
         cur.execute("""UPDATE qd_asset_books SET lease=0, next_refresh=%s, snapshot=%s::jsonb, config=%s::jsonb
                        WHERE user_id=%s AND version=%s AND lease=%s RETURNING last_report""",
-                    (at + 300, encode(fresh), encode(book), uid, version, lease))
+                    (report_schedule.next_refresh(book, at), encode(fresh), encode(book), uid, version, lease))
         result = cur.fetchone()
         if not result:
             cur.execute("UPDATE qd_asset_books SET lease=0 WHERE user_id=%s AND lease=%s", (uid, lease))
@@ -417,8 +420,11 @@ def _finish_refresh(uid, force, lease, current, book, legacy):
 
 def reports_due(book, fresh, day, last_live):
     due = []
+    if not day:
+        return due
     for paper, last in ((False, last_live), (True, book.get("paperLastReport"))):
-        if last == day or not notifications(book, paper)["daily"]:
+        first = book.get("paperReportFrom" if paper else "liveReportFrom", "")
+        if (last or "") >= day or first > day or not notifications(book, paper)["daily"]:
             continue
         missing = (fresh["paper"] if paper else fresh)["missing"]
         if missing and not paper:
@@ -457,4 +463,5 @@ def generate_report(uid, book, fresh, paper, *, summary=None, previous=None):
     from .insights import daily_review
     fresh = with_report_references(uid, book, fresh, paper)
     return daily_review(uid, fresh, book["locale"], notifications(book, paper)["threshold"], paper=paper,
-                        currency=book.get("reportCurrency"), summary=summary, previous=previous)
+                        currency=book.get("reportCurrency"), summary=summary, previous=previous,
+                        zone=report_schedule.zone(book) if book.get("reportTimeZone") else None)

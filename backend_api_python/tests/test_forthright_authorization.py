@@ -53,6 +53,69 @@ def responses(client, *statuses):
     ) for status in statuses])
 
 
+@pytest.mark.parametrize("info,code,expected", [
+    ("Please enter your password again", "passwordRejected", "unknown"),
+    ("SMS verification failed", "smsRejected", "needs_sms"),
+    ("Your account is locked", "unlockLimited", "unknown"),
+])
+def test_unlock_errors_clear_stale_state_without_exposing_inputs(client, storage, info, code, expected):
+    storage["config"]["trade_authorization"] = {"state": "needs_sms"}
+    client.session.post = Mock(return_value=SimpleNamespace(
+        ok=True, status_code=200, json=lambda: {"status": 10000, "info": info + " ephemeral-test"},
+    ))
+    with pytest.raises(BrokerApiError, match=code) as exc:
+        if code == "smsRejected":
+            client.unlock("4521")
+        else:
+            client.unlock(trade_password="ephemeral-test")
+    assert "ephemeral-test" not in str(exc.value) + json.dumps(storage)
+    assert storage["config"]["trade_authorization"]["state"] == expected
+    assert client.session.post.call_count == 1
+
+
+def test_unlock_endpoint_separates_challenge_steps_and_rejects_ambiguous_inputs(app, client, storage, monkeypatch):
+    from inspect import unwrap
+
+    from flask import g
+    from app.routes import openapi_brokers as routes
+
+    monkeypatch.setattr(routes, "_broker_id", lambda name: name)
+    monkeypatch.setattr(routes, "_connected_client", lambda broker: (client, None))
+    responses(client, 10003, 0)
+
+    def submit(body):
+        with app.test_request_context("/api/forthright/unlock", method="POST", json=body):
+            g.user_id = 101
+            result = unwrap(routes.forthright_unlock)()
+            return (result[0] if isinstance(result, tuple) else result).get_json()
+
+    assert not submit({"tradePassword": "temporary"})["success"]
+    assert not submit({"credential_id": 18, "tradePassword": "temporary", "smsCode": "1234"})["success"]
+    assert not submit({"credential_id": 18, "smsCode": "  "})["success"]
+    assert not client.session.post.called
+    challenge = submit({"credential_id": 18, "tradePassword": "temporary", "smsCode": ""})
+    assert challenge["error"] == "brokerAccounts.forthright.secondAuthRequired"
+    assert storage["config"]["trade_authorization"]["state"] == "needs_sms"
+    verified = submit({"credential_id": 18, "smsCode": "1234"})
+    assert verified["data"]["unlocked"] is True
+    assert "temporary" not in json.dumps([challenge, verified, storage])
+    assert client.session.post.call_count == 2
+
+
+def test_explicit_unlock_is_transient_and_verification_never_sends_an_order(client, storage):
+    responses(client, 10003, 0)
+    with pytest.raises(BrokerApiError, match="secondAuthRequired"):
+        client.unlock(trade_password="ephemeral-test")
+    assert client.unlock("4521")
+    calls = client.session.post.call_args_list
+    assert [call.args[0].split("/")[-1] for call in calls] == ["unlock", "second_auth"]
+    assert json.loads(calls[0].kwargs["data"])["password"] == "ephemeral-test"
+    assert "password" not in json.loads(calls[1].kwargs["data"])
+    assert storage["config"]["trade_authorization"]["state"] == "verified"
+    assert storage["config"]["trade_password"] == client.config.trade_password == "test-only"
+    assert "ephemeral-test" not in json.dumps(storage)
+
+
 @pytest.mark.parametrize("account_type", ["securities", "futures"])
 def test_broker_rejection_invalidates_saved_verification_without_resubmission(client, storage, account_type):
     client.config = replace(client.config, account_type=account_type)

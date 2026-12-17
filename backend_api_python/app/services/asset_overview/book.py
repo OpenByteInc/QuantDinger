@@ -2,6 +2,7 @@
 from copy import deepcopy
 from datetime import date
 from decimal import Decimal, InvalidOperation
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 import re
 import uuid
 
@@ -152,6 +153,19 @@ def notification_edit(data, previous, consent):
     return prefs
 
 
+def edit_report_clock(book, data):
+    if "reportTime" not in data and "reportTimeZone" not in data:
+        return
+    clock, zone = data.get("reportTime"), data.get("reportTimeZone")
+    require(isinstance(clock, str) and re.fullmatch(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]", clock))
+    require(isinstance(zone, str) and re.fullmatch(r"[A-Za-z0-9_+/-]{1,64}", zone))
+    try:
+        ZoneInfo(zone)
+    except (ZoneInfoNotFoundError, ValueError):
+        raise Invalid("invalid") from None
+    book.update(reportTime=clock, reportTimeZone=zone)
+
+
 def edit(original, data, credentials):
     require(isinstance(data, dict))
     book = deepcopy(original)
@@ -159,6 +173,7 @@ def edit(original, data, credentials):
     op, key = data.get("op"), data.get("id")
     event = {"op": op}
     if op == "settings":
+        edit_report_clock(book, data)
         if "reportChannels" in data:
             channels = data["reportChannels"]
             require(isinstance(channels, list) and len(channels) <= len(REPORT_TARGETS))

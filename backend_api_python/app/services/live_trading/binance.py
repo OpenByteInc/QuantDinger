@@ -1038,7 +1038,7 @@ class BinanceFuturesClient(BaseRestClient):
         elif isinstance(raw, dict) and isinstance(raw.get("raw"), list):
             rows = raw["raw"]
         else:
-            rows = []
+            raise LiveTradingError("positionOwnership.snapshotUnavailable")
         want = (symbol or "").strip()
         if not want:
             return rows

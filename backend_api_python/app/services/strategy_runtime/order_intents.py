@@ -213,10 +213,11 @@ class OrderIntentService:
                     LEFT JOIN strategy_order_fills sof
                       ON sof.order_intent_id = soi.id
                     WHERE soi.strategy_run_id = %s
+                      AND soi.strategy_id = %s
                       AND soi.client_order_id = ANY(%s)
                     GROUP BY soi.id, soi.client_order_id, soi.status
                     """,
-                    (self.strategy_run_id, refs),
+                    (self.strategy_run_id, self.strategy_id, refs),
                 )
                 rows = cur.fetchall() or []
                 cur.close()

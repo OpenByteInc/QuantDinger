@@ -31,6 +31,7 @@ from .instruments import (
     normalize_pool_reference,
     parse_instrument,
 )
+from .protection import ProtectionSpec
 from .frequencies import (
     FREQUENCY_SECONDS as FREQUENCY_SECONDS,
     SUPPORTED_SUBSCRIPTION_FREQUENCIES,
@@ -816,6 +817,10 @@ def _validate_strategy_api_calls(code: str) -> None:
             )
         if call_name in _ORDER_API_ARGUMENTS and call_owner in {"", "context"}:
             _validate_order_call(node, call_name, static_values)
+        elif call_name == "set_default_protection" and call_owner in {"", "context"}:
+            if node.args:
+                raise StrategyV2ContractError("strategyV2.apiCallInvalid:set_default_protection:keywordOnly")
+            validate_protection_keys(_call_keywords(node), call_name)
         elif call_name in {"get_history", "history"} and call_owner == "":
             _validate_get_history_call(node, call_name, static_values)
         elif call_name == "history" and call_owner == "data":
@@ -888,12 +893,61 @@ def _validate_strategy_api_calls(code: str) -> None:
                     )
 
 
+def handler_calls(function: ast.FunctionDef | ast.AsyncFunctionDef) -> list[ast.Call]:
+    calls: list[ast.Call] = []
+
+    class FunctionBodyVisitor(ast.NodeVisitor):
+        def visit_Call(self, node: ast.Call) -> None:  # noqa: N802
+            calls.append(node)
+            self.generic_visit(node)
+
+        def visit_FunctionDef(self, _node: ast.FunctionDef) -> None:  # noqa: N802
+            return
+
+        def visit_AsyncFunctionDef(self, _node: ast.AsyncFunctionDef) -> None:  # noqa: N802
+            return
+
+        def visit_Lambda(self, _node: ast.Lambda) -> None:  # noqa: N802
+            return
+
+    visitor = FunctionBodyVisitor()
+    for statement in function.body:
+        visitor.visit(statement)
+    return calls
+
+
+def _known_mapping(values: object) -> Mapping:
+    if isinstance(values, ast.Dict):
+        return {
+            key.value: value for key, value in zip(values.keys, values.values)
+            if isinstance(key, ast.Constant)
+        }
+    return values if isinstance(values, Mapping) else {}
+
+
+def validate_protection_keys(values: object, api: str) -> None:
+    """Validate known literal keys during compilation and dynamic keys before queueing."""
+    rules = _known_mapping(values)
+    unknown = set(rules) - set(ProtectionSpec.__dataclass_fields__) - {"trailing"}
+    trailing = _known_mapping(rules.get("trailing"))
+    for key in set(trailing) - {"pct", "points", "activation_pct", "activation_points"}:
+        unknown.add(f"trailing.{key}")
+    if unknown:
+        raise StrategyV2ContractError(
+            f"strategyV2.apiCallInvalid:{api}:unsupportedArgument:{min(map(str, unknown))}"
+        )
+
+
 def _validate_initialize_context_params(tree: ast.AST) -> None:
     for node in tree.body if isinstance(tree, ast.Module) else ():
         if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) or node.name != "initialize":
             continue
         positional = [*node.args.posonlyargs, *node.args.args]
         context_name = positional[0].arg if positional else "context"
+        for call in handler_calls(node):
+            name, owner = _api_call_identity(call)
+            if name == "set_default_protection" and owner in {"", context_name}:
+                raise StrategyV2ContractError("strategyV2.aiDefaultProtectionInitializeUnsupported")
         for child in ast.walk(node):
             if (
                 isinstance(child, ast.Attribute)
@@ -1076,6 +1130,8 @@ def _validate_order_call(
 ) -> None:
     required = _ORDER_API_ARGUMENTS[call_name]
     keywords = _call_keywords(node)
+    if "protection" in keywords:
+        validate_protection_keys(keywords["protection"], call_name)
     unsupported = sorted(set(keywords) - set(required) - _ORDER_API_OPTION_NAMES)
     if unsupported:
         raise StrategyV2ContractError(

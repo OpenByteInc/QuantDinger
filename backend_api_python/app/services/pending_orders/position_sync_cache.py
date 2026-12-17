@@ -13,6 +13,7 @@ PositionSnapshot = Tuple[
     Dict[str, Dict[str, float]],
     Dict[str, Dict[str, float]],
     Dict[str, Dict[str, str]],
+    Dict[Tuple[str, str], Dict[str, Any]],
 ]
 
 _snapshot_cache: Dict[str, Tuple[float, PositionSnapshot]] = {}
@@ -69,8 +70,9 @@ def set_position_sync_snapshot(
     exch_size: Dict[str, Dict[str, float]],
     exch_entry_price: Dict[str, Dict[str, float]],
     inst_id_map: Optional[Dict[str, Dict[str, str]]] = None,
+    valuations: Optional[Dict[Tuple[str, str], Dict[str, Any]]] = None,
 ) -> None:
-    snapshot: PositionSnapshot = (exch_size, exch_entry_price, inst_id_map or {})
+    snapshot: PositionSnapshot = (exch_size, exch_entry_price, inst_id_map or {}, valuations or {})
     with _lock:
         _snapshot_cache[cache_key] = (time.time() + position_sync_cache_ttl_sec(), snapshot)
 

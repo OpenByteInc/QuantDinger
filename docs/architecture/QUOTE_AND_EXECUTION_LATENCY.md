@@ -13,7 +13,7 @@ Binance spot uses its [official market-data-only endpoint](https://github.com/bi
 `data-stream.binance.vision`; no private-account stream is sent there.
 
 ```text
-Exchange ticker → trading-worker → cache Redis → authenticated HTTP stream → watchlist
+Exchange ticker → trading-worker → cache Redis → chart-stream (WebSocket) → watchlist
 Other providers → bounded REST collectors ────┘
 ```
 
@@ -25,12 +25,25 @@ JSON arrays, with the existing quote fields plus `source`, `received_at_ms`,
 receive age are both checked for streamed quotes; older arrivals cannot roll
 back a newer ticker. No API keys or account data enter this public quote cache.
 
-Desktop and mobile fetch the existing REST snapshot concurrently, merge partial
-updates, discard older responses, and reconnect with bounded backoff. Hidden
-pages disconnect; activation obtains fresh data. Without fresh streamed updates,
-the existing `/watchlist/prices` endpoint remains a ten-second fallback.
-Stocks and other unsupported sources retain their provider's refresh cadence;
-they do not become tick-level feeds.
+Desktop and mobile use `POST /api/indicator/chart-stream-ticket` with
+`kind=watchlist` for the authenticated user's saved symbols. They send the
+single-use ticket within five seconds of opening `/api/indicator/chart-stream`.
+Tickets expire after 15 seconds. Clients renew after 35–42 seconds on the same
+socket. The relay closes sockets without reauthorization within 55 seconds.
+It groups identical subscriptions and reads distinct Redis keys in chunks
+of 1,000 every 500 ms. Slow consumers retain only the latest pending frame.
+Hidden pages disconnect. Incomplete snapshots trigger REST recovery after
+2–3 seconds and a ten-second check thereafter. A watchlist containing any
+broker-entitled instrument uses authenticated REST for the entire list.
+
+The leader polls each active ordinary stock chart by market, symbol and
+period (6–60 seconds depending on period and available capacity). A fresh
+matching display quote can accompany the bar. OHLCV always comes from the
+candle provider. The US display chart folds a trailing zero-volume observation
+into its session bucket and preserves the provider's volume. For watchlist
+display only, `yahoo:minute` samples received within 15 seconds and dated
+within 90 seconds carry `snapshot_only`. Samples older than 15 seconds retain
+the `stale` flag. Execution checks and broker feeds keep their own data scopes.
 
 ### Bounds and recovery
 
@@ -39,11 +52,12 @@ they do not become tick-level feeds.
   timestamps are not accepted as fresh streamed quotes. Implausibly future
   events are discarded so they cannot pin the ticker's ordering cursor; invalid
   REST payloads are isolated before publication to avoid blocking other assets.
-- Collection handles at most 2,000 active assets, 500 per viewer, with up to 100
-  instruments per socket. Crypto REST recovery and other markets have separate
+- Each collector pass reads a rotating page of 2,000 demands and retains prior
+  pages until expiry. Each viewer can request up to 500 assets. Each crypto
+  socket carries up to 100 instruments. Crypto REST recovery and other markets have separate
   pools of four requests, without an unbounded pending queue. One slow provider
   cannot hold back an already available quote.
-- HTTP streams end after 25 seconds and revalidate authentication on reconnect.
+- Legacy SSE streams end after 25 seconds and revalidate authentication on reconnect.
   Each user may hold at most three stream leases. Each HTTP process permits
   `WATCHLIST_SSE_CONNECTIONS_PER_WORKER` long streams (default **1**), capped at
   `GUNICORN_THREADS - 2`. Keep the configured thread count consistent with the
@@ -55,10 +69,14 @@ they do not become tick-level feeds.
   and use the REST fallback. Redis is evictable and carries no order authority.
   Proxy buffering must remain disabled for SSE (`X-Accel-Buffering: no`).
 
-This bounded HTTP fallback is suitable for the existing threaded API. A large
-population of continuously streaming viewers needs a separately sized async
-delivery gateway; increasing long streams without increasing HTTP capacity is
-not a scaling strategy.
+Each relay accepts up to `PUBLIC_STREAM_CONNECTIONS` ordinary subscriptions
+(default 12,000), up to three per user per kind, plus 1,024 private slots.
+These limits count sockets. Chart and watchlist subscriptions use separate sockets.
+Run `docker compose exec -T chart-stream python -m scripts.benchmark_public_stream`
+in local development to exercise 1,000, 5,000 and 10,000 loopback sockets. The
+test uses isolated Redis keys, synthetic grants and 50 groups of 30 instruments.
+It measures relay delivery only. Test reverse proxies, authentication, database
+capacity and actual provider limits separately.
 
 ## Order acknowledgement and independent refresh
 

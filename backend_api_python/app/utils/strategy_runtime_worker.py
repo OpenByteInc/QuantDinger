@@ -147,6 +147,7 @@ def _handle_live_request(session, resolver: _UniverseResolver, request: dict[str
     elif op == "synchronize_positions":
         session.synchronize_positions(
             request.get("positions") or {},
+            observed_at=request.get("observed_at"),
             available_cash=request.get("available_cash"),
             total_value=request.get("total_value"),
         )
@@ -215,13 +216,27 @@ def main() -> int:
         "OMP_NUM_THREADS": "1",
         "MKL_NUM_THREADS": "1",
     })
+    app_dir = Path(__file__).resolve().parents[1]
+    _install_app_namespace(app_dir)
+    from app.utils import safe_exec
+    from app.utils.safe_exec_worker import _preload_safe_modules
+
+    _preload_safe_modules(safe_exec)
+    if len(sys.argv) == 3 and sys.argv[1] == "--forkserver":
+        # The launcher imports trusted code only. Children read the strategy and data.
+        from importlib import import_module
+        from app.utils.strategy_runtime_forkserver import serve
+
+        import_module("app.services.strategy_v2.runtime")
+        return serve(int(sys.argv[2]), lambda: _run_session("init_live"))
+    return _run_session("run_backtest")
+
+
+def _run_session(mode: str) -> int:
     protocol = os.fdopen(os.dup(sys.stdout.fileno()), "wb", buffering=0)
     request_stream = sys.stdin.buffer
     sys.stdout = _NullWriter()
     sys.stderr = _NullWriter()
-    app_dir = Path(__file__).resolve().parents[1]
-    _install_app_namespace(app_dir)
-
     import numpy as np
     import pandas as pd
     from app.services.instrument_rules import InstrumentRulesSnapshot
@@ -234,22 +249,23 @@ def main() -> int:
         _decode,
         _deny_network,
         _encode,
-        _preload_safe_modules,
     )
-    from app.utils import safe_exec as safe_exec_module
 
     try:
+        if mode == "init_live":
+            # A fork clones NumPy's legacy global PRNG state.
+            np.random.seed(None)
         initial = _read_request(request_stream, _decode, pd, np)
         if initial is None:
             return 1
+        if initial.get("op") != mode:
+            raise ValueError("strategy sandbox initialization mode is not allowed")
         code = str(initial.get("code") or "")
         discovery_snapshot = initial.get("discovery_snapshot") or {}
-        _preload_safe_modules(safe_exec_module)
         _deny_network()
         _set_resource_limits(initial.get("max_memory_mb"))
         _apply_os_isolation(Path(__file__).resolve().parent)
 
-        mode = str(initial.get("op") or "")
         session = None
         backtest_result = None
         if mode == "init_live":
@@ -265,7 +281,7 @@ def main() -> int:
                 schedule_timezone=str(initial.get("schedule_timezone") or "UTC"),
                 discovery_snapshot=discovery_snapshot,
             )
-        elif mode == "run_backtest":
+        else:
             resolver = _UniverseResolver(
                 initial.get("default_universe_members"),
                 initial.get("universe_members_by_date"),
@@ -299,8 +315,6 @@ def main() -> int:
                 start_date=initial.get("start_date"),
                 end_date=initial.get("end_date"),
             )
-        else:
-            raise ValueError("strategy sandbox initialization mode is not allowed")
         _send(protocol, {"success": True, "error": None, "result": None}, _encode, pd, np)
 
         while True:

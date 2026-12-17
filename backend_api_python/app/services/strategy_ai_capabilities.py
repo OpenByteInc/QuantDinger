@@ -15,7 +15,7 @@ from typing import Any, Iterable
 
 from app.services.factors import list_factor_catalog
 from app.services.strategy_direction import DIRECTION_MODES, normalize_direction_mode
-from app.services.strategy_v2.contract import StrategyV2ContractError
+from app.services.strategy_v2.contract import StrategyV2ContractError, handler_calls
 
 
 ORDER_CALLS = {
@@ -283,7 +283,7 @@ CAPABILITY_PACKS: dict[str, StrategyAICapability] = {
         },
         contract="""
 ## Native position protection
-- Put protection arguments on order calls inside an executable handler/callback, or configure them with `set_default_protection` in `initialize` where per-entry validation does not require inline protection.
+- Put protection arguments directly on entry orders. Where allowed, call `set_default_protection(stop_loss_pct=0.03)` inside an executable handler/callback before an entry. Never call it in `initialize`. Calling it with no arguments clears defaults.
 - Attach protection to an entry order with percentage fields, absolute `stop_loss_price` / `take_profit_price`, point-based `trailing_stop_points` / `trailing_activation_points`, and/or `time_limit_seconds`. Use `exit_fraction` in `(0, 1]` for a one-shot partial or full protection exit. The default is `1.0`. Use `stop_loss_exit_fraction`, `take_profit_exit_fraction`, `trailing_exit_fraction`, or `time_limit_exit_fraction` when one trigger needs a different fraction; unspecified trigger overrides inherit `exit_fraction`.
 - When protection is requested for Crypto swaps, each required entry leg must carry effective protection directly on its order call (inline keywords or a literal `protection` mapping). The AI validator does not accept `set_default_protection` alone as proof that each swap entry leg is protected.
 - Percentage values are decimal ratios: `0.03` means 3%, not 0.03% or 3.
@@ -295,7 +295,7 @@ CAPABILITY_PACKS: dict[str, StrategyAICapability] = {
 - Backtest native protection evaluates each bar's open/high/low and can close at the trigger price or a gap opening price, including on an entry fill bar. It is not a close-only signal exit. The default conservative conflict policy prioritizes stop loss, trailing stop, time limit, then take profit. Live protection uses a separate price clock; do not mutate strategy candles to implement it.
 """,
         repair="""
-- Implement requested stops or take profit with native protection keywords or `set_default_protection`; explanatory comments or parameters alone are insufficient.
+- Move `set_default_protection` out of `initialize` and into the executing callback before entry, or use protection keywords directly on the order. Comments and parameters alone provide no protection.
 - For Crypto swaps, put effective protection directly on every required entry leg; default protection alone does not pass per-leg AI validation.
 - Keep percentage values as bounded decimal ratios.
 - Keep `exit_fraction` within `(0, 1]`, use directionally valid absolute prices, and do not emulate point trailing with candle mutation.
@@ -1006,29 +1006,6 @@ def _assignment_is_true(tree: ast.AST, name: str) -> bool:
     return False
 
 
-def _function_calls(function: ast.FunctionDef | ast.AsyncFunctionDef) -> list[ast.Call]:
-    calls: list[ast.Call] = []
-
-    class FunctionBodyVisitor(ast.NodeVisitor):
-        def visit_Call(self, node: ast.Call) -> None:  # noqa: N802
-            calls.append(node)
-            self.generic_visit(node)
-
-        def visit_FunctionDef(self, _node: ast.FunctionDef) -> None:  # noqa: N802
-            return
-
-        def visit_AsyncFunctionDef(self, _node: ast.AsyncFunctionDef) -> None:  # noqa: N802
-            return
-
-        def visit_Lambda(self, _node: ast.Lambda) -> None:  # noqa: N802
-            return
-
-    visitor = FunctionBodyVisitor()
-    for statement in function.body:
-        visitor.visit(statement)
-    return calls
-
-
 def _metadata_direction_from_call(
     node: ast.Call,
     static_strings: dict[str, str],
@@ -1053,7 +1030,7 @@ def _declared_direction_mode(tree: ast.AST, static_strings: dict[str, str]) -> s
             continue
         positional = [*function.args.posonlyargs, *function.args.args]
         context_name = positional[0].arg if positional else "context"
-        for node in _function_calls(function):
+        for node in handler_calls(function):
             if not (
                 isinstance(node.func, ast.Attribute)
                 and node.func.attr == "set_metadata"
@@ -1128,7 +1105,7 @@ def validate_strategy_ai_semantics(
             continue
         positional = [*node.args.posonlyargs, *node.args.args]
         context_name = positional[0].arg if positional else "context"
-        for child in _function_calls(node):
+        for child in handler_calls(node):
             call_name = ""
             if isinstance(child.func, ast.Name):
                 call_name = child.func.id

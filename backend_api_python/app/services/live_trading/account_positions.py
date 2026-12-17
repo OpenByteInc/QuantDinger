@@ -9,6 +9,7 @@ import math
 from typing import Any, Dict, List, Optional
 
 from app.services.live_trading.records import normalize_strategy_symbol
+from app.services.live_trading.position_valuation import position_pnl, position_valuation
 from app.utils.db import get_db_connection
 from app.utils.logger import get_logger
 
@@ -39,6 +40,8 @@ class AccountLegSnapshot:
     entry_price: float = 0.0
     mark_price: float = 0.0
     inst_id: str = ""
+    unrealized_pnl: Optional[float] = None
+    settlement: str = ""
 
 
 def sync_account_positions(
@@ -58,7 +61,9 @@ def sync_account_positions(
     mt = str(market_type or "swap").strip().lower()
     if mt in ("futures", "future", "perp", "perpetual"):
         mt = "swap"
-    uid = int(user_id or 1)
+    uid = int(user_id or 0)
+    if uid <= 0 or legs is None:
+        return False
     ex = str(exchange_id or "").strip().lower()
 
     active_keys: List[tuple] = []
@@ -80,11 +85,11 @@ def sync_account_positions(
         for leg in legs or []:
             sym = normalize_strategy_symbol(leg.symbol) or str(leg.symbol or "").strip()
             side = str(leg.side or "").strip().lower()
-            try:
-                sz = float(leg.size or 0.0)
-            except Exception:
-                sz = 0.0
-            if not sym or side not in ("long", "short") or sz <= 1e-12:
+            sz = float(leg.size)
+            if (not sym or side not in ("long", "short") or not math.isfinite(sz)
+                    or sz < 0 or not math.isfinite(float(leg.entry_price or 0))):
+                raise ValueError("positionOwnership.snapshotUnavailable")
+            if sz <= 1e-12:
                 continue
             iid = str(leg.inst_id or "").strip()
             if not iid:
@@ -93,12 +98,15 @@ def sync_account_positions(
                 iid = inst_id_for_symbol(sym, mt, ex)
             key = (cred, mt, iid, side)
             active_keys.append(key)
+            valuation = position_valuation(vars(leg))
+            valuation["settlement"] = leg.settlement
+            pnl = position_pnl(sym, mt, side, sz, leg.entry_price, valuation)
             cur.execute(
                 """
                 INSERT INTO qd_account_positions
                 (user_id, credential_id, exchange_id, market_type, inst_id, symbol, side,
-                 size, entry_price, mark_price, synced_at)
-                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, NOW())
+                 size, entry_price, mark_price, unrealized_pnl, synced_at)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, NOW())
                 ON CONFLICT (credential_id, market_type, inst_id, side) DO UPDATE SET
                     user_id = excluded.user_id,
                     exchange_id = excluded.exchange_id,
@@ -106,7 +114,9 @@ def sync_account_positions(
                     size = excluded.size,
                     entry_price = excluded.entry_price,
                     mark_price = excluded.mark_price,
+                    unrealized_pnl = excluded.unrealized_pnl,
                     synced_at = NOW()
+                WHERE qd_account_positions.user_id = excluded.user_id
                 """,
                 (
                     uid,
@@ -118,29 +128,30 @@ def sync_account_positions(
                     side,
                     sz,
                     float(leg.entry_price or 0.0),
-                    float(leg.mark_price or 0.0),
+                    valuation.get("mark"),
+                    pnl,
                 ),
             )
 
         # Drop legs that are flat on exchange for this credential/market bucket.
         if active_keys:
             clauses = []
-            params: List[Any] = [cred, mt]
+            params: List[Any] = [uid, cred, mt]
             for _cred, _mt, iid, side in active_keys:
                 clauses.append("(inst_id = %s AND side = %s)")
                 params.extend([iid, side])
             cur.execute(
                 f"""
                 DELETE FROM qd_account_positions
-                WHERE credential_id = %s AND market_type = %s
+                WHERE user_id = %s AND credential_id = %s AND market_type = %s
                   AND NOT ({' OR '.join(clauses)})
                 """,
                 params,
             )
         else:
             cur.execute(
-                "DELETE FROM qd_account_positions WHERE credential_id = %s AND market_type = %s",
-                (cred, mt),
+                "DELETE FROM qd_account_positions WHERE user_id = %s AND credential_id = %s AND market_type = %s",
+                (uid, cred, mt),
             )
         db.commit()
         cur.close()
@@ -151,6 +162,8 @@ def account_legs_from_exchange_maps(
     exch_size: Dict[str, Dict[str, float]],
     exch_entry_price: Dict[str, Dict[str, float]],
     inst_id_map: Optional[Dict[str, Dict[str, str]]] = None,
+    valuations: Optional[dict] = None,
+    market_type: str = "swap",
 ) -> List[AccountLegSnapshot]:
     legs: List[AccountLegSnapshot] = []
     inst_id_map = inst_id_map or {}
@@ -165,6 +178,7 @@ def account_legs_from_exchange_maps(
                 continue
             ep = float((exch_entry_price.get(sym_key) or {}).get(side) or 0.0)
             iid = str((inst_id_map.get(sym_key) or inst_id_map.get(sym) or {}).get(side) or "")
+            valuation = (valuations or {}).get((sym_key, side), {})
             legs.append(
                 AccountLegSnapshot(
                     symbol=sym,
@@ -172,6 +186,9 @@ def account_legs_from_exchange_maps(
                     size=sz,
                     entry_price=ep,
                     inst_id=iid,
+                    mark_price=valuation.get("mark", 0.0),
+                    unrealized_pnl=position_pnl(sym, market_type, side, sz, ep, valuation),
+                    settlement=valuation.get("settlement", ""),
                 )
             )
     return legs
@@ -199,7 +216,7 @@ def list_account_positions(
         params.append(mt)
     sql = f"""
         SELECT id, credential_id, exchange_id, market_type, inst_id, symbol, side,
-               size, entry_price, mark_price, synced_at
+               size, entry_price, mark_price, unrealized_pnl, synced_at
         FROM qd_account_positions
         WHERE {' AND '.join(clauses)}
         ORDER BY symbol, side
@@ -413,8 +430,9 @@ def snapshot_rows_to_account_legs(rows: List[Dict[str, Any]], *, strict: bool = 
         if mt in ("futures", "future", "perp", "perpetual"):
             mt = "swap"
         entry = float(r.get("entry_price") or 0.0)
-        mark = float(r.get("mark_price") or 0.0)
-        if strict and (not math.isfinite(entry) or not math.isfinite(mark)):
+        valuation = position_valuation(r)
+        mark = valuation.get("mark", 0.0)
+        if strict and (not math.isfinite(entry) or not math.isfinite(float(r.get("mark_price") or 0.0))):
             raise ValueError("positionOwnership.snapshotUnavailable")
         out.append(
             {
@@ -423,6 +441,8 @@ def snapshot_rows_to_account_legs(rows: List[Dict[str, Any]], *, strict: bool = 
                 "size": size,
                 "entry_price": entry,
                 "mark_price": mark,
+                "unrealized_pnl": position_pnl(sym, mt, side, size, entry, valuation),
+                "settlement": valuation.get("settlement", ""),
                 "market_type": mt,
                 "inst_id": str(r.get("inst_id") or ""),
             }

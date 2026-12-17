@@ -4,6 +4,8 @@ import pytest
 
 from app.services import pending_order_position_sync as sync_module
 from app.services import pending_order_worker as worker_module
+from app.services.live_trading.account_positions import snapshot_rows_to_account_legs
+from app.services.live_trading.account_snapshot import _fetch_swap_positions_snapshot
 from app.services.live_trading.binance import BinanceFuturesClient
 from app.services.live_trading.bitget import BitgetMixClient
 from app.services.live_trading.bybit import BybitClient
@@ -62,6 +64,7 @@ class _Binance(BinanceFuturesClient):
                 "symbol": "BTCUSDT",
                 "positionAmt": "0.005",
                 "entryPrice": "84589.1",
+                "markPrice": "85000",
             }
         ]
 
@@ -70,7 +73,8 @@ class _Okx(OkxClient):
     def __init__(self):
         pass
 
-    def get_positions(self):
+    def get_positions(self, *, inst_type="SWAP"):
+        assert inst_type == "SWAP"
         return {
             "data": [
                 {
@@ -78,6 +82,7 @@ class _Okx(OkxClient):
                     "posSide": "long",
                     "pos": "5",
                     "avgPx": "84589.1",
+                    "markPx": "85000",
                 }
             ]
         }
@@ -101,6 +106,7 @@ class _Bitget(BitgetMixClient):
                     "holdSide": "long",
                     "total": "0.005",
                     "openPriceAvg": "84589.1",
+                    "markPrice": "85000",
                 }
             ]
         }
@@ -110,7 +116,7 @@ class _Bybit(BybitClient):
     def __init__(self):
         pass
 
-    def get_positions(self, *, settle_coin):
+    def get_positions(self, *, settle_coin="USDT"):
         assert settle_coin == "USDT"
         return {
             "result": {
@@ -120,6 +126,7 @@ class _Bybit(BybitClient):
                         "side": "Buy",
                         "size": "0.005",
                         "avgPrice": "84589.1",
+                        "markPrice": "85000",
                     }
                 ]
             }
@@ -137,6 +144,7 @@ class _Gate(GateUsdtFuturesClient):
                 "mode": "dual_long",
                 "size": "5",
                 "entry_price": "84589.1",
+                "mark_price": "85000",
             }
         ]
 
@@ -157,6 +165,7 @@ class _Htx(HtxClient):
                     "direction": "buy",
                     "volume": "5",
                     "cost_open": "84589.1",
+                    "mark_price": "85000",
                 }
             ]
         }
@@ -199,8 +208,8 @@ def _run_sync(monkeypatch, client, exchange_id, market_type="swap", symbol="BTC/
     monkeypatch.setattr(
         sync_module,
         "set_position_sync_snapshot",
-        lambda key, sizes, prices, inst_ids: snapshots.append(
-            (key, sizes, prices, inst_ids)
+        lambda key, sizes, prices, inst_ids, valuations: snapshots.append(
+            (key, sizes, prices, inst_ids, valuations)
         ),
     )
     def persist_account(**kwargs):
@@ -276,4 +285,71 @@ def test_derivative_position_sync_preserves_each_exchange_position(
     assert account_legs[0].symbol == "BTC/USDT"
     assert account_legs[0].side == "long"
     assert account_legs[0].size == pytest.approx(0.005)
+    assert account_legs[0].mark_price == 85000
+    assert account_legs[0].unrealized_pnl == pytest.approx(2.0545)
+    assert snapshots[0][4]["BTC/USDT", "long"]["mark"] == 85000
     assert purges[0]["BTC/USDT"]["long"] == pytest.approx(0.005)
+    errors = []
+    rows = _fetch_swap_positions_snapshot(client, exchange_id, errors)
+    assert not errors
+    live, = snapshot_rows_to_account_legs(rows, strict=True)
+    assert live["symbol"] == account_legs[0].symbol
+    for field in ("size", "mark_price", "entry_price", "unrealized_pnl"):
+        assert live[field] == pytest.approx(getattr(account_legs[0], field))
+
+
+def test_bitget_uta_short_keeps_reported_zero_in_both_paths(monkeypatch):
+    client = _Bitget()
+    row = {"symbol": "BTCUSDT", "total": "0.005", "posSide": "short", "avgPrice": "84589.1",
+           "markPrice": "85000", "unrealisedPnl": "0"}
+    monkeypatch.setattr(client, "get_positions", lambda **kw: {"data": [row]})
+    _, legs, _ = _run_sync(monkeypatch, client, "bitget")
+    assert (legs[0].side, legs[0].entry_price, legs[0].unrealized_pnl) == ("short", 84589.1, 0)
+    live, = snapshot_rows_to_account_legs(_fetch_swap_positions_snapshot(client, "bitget", []), strict=True)
+    assert (live["side"], live["entry_price"], live["unrealized_pnl"]) == ("short", 84589.1, 0)
+
+
+def test_bitget_missing_list_is_not_a_confirmed_empty_book(monkeypatch):
+    from app.services.live_trading.base import LiveTradingError
+
+    client = object.__new__(BitgetMixClient)
+    monkeypatch.setattr(client, "_signed_request", lambda *args, **kw: {"data": {}})
+    with pytest.raises(LiveTradingError, match="snapshotUnavailable"):
+        client.get_positions()
+
+
+@pytest.mark.parametrize("response", [None, {"error": "failed"}, [{"symbol": "BTCUSDT", "positionAmt": "NaN"}]])
+def test_invalid_response_never_becomes_flat(monkeypatch, response):
+    client = _Binance()
+    monkeypatch.setattr(client, "get_positions", lambda: response)
+    assert _run_sync(monkeypatch, client, "binance") == ([], [], [])
+    errors = []
+    assert _fetch_swap_positions_snapshot(client, "binance", errors) == []
+    assert errors
+
+
+def test_okx_missing_cost_does_not_use_last_trade(monkeypatch):
+    client = _Okx()
+    payload = client.get_positions()
+    payload["data"][0].update(avgPx="", last="85600", upl="0")
+    monkeypatch.setattr(client, "get_positions", lambda: payload)
+    _, legs, _ = _run_sync(monkeypatch, client, "okx")
+    assert legs[0].entry_price == 0
+    assert legs[0].unrealized_pnl == 0
+    monkeypatch.setattr(client, "get_instrument", lambda **kwargs: {})
+    assert _run_sync(monkeypatch, client, "okx") == ([], [], [])
+
+
+def test_bybit_reconciles_complete_pages_and_refuses_a_loop(monkeypatch):
+    from app.services.live_trading.base import LiveTradingError
+
+    client = object.__new__(BybitClient)
+    client.category = "linear"
+    pages = [{"list": [{"symbol": "BTCUSDT"}], "nextPageCursor": "next"},
+             {"list": [{"symbol": "ETHUSDT"}], "nextPageCursor": ""}]
+    monkeypatch.setattr(client, "_signed_request",
+                        lambda *a, params: {"result": pages[int(params.get("cursor") == "next")]})
+    assert len(client.get_positions()["result"]["list"]) == 2
+    pages[1]["nextPageCursor"] = "next"
+    with pytest.raises(LiveTradingError, match="snapshotUnavailable"):
+        client.get_positions()

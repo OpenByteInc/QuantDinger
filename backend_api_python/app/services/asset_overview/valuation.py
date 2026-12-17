@@ -1,4 +1,5 @@
 """USD reference values. Account equity overrides component totals, never adds to them."""
+from app.services.market.entitlements import owned_reads
 from collections import defaultdict
 import math
 import threading
@@ -141,6 +142,7 @@ def _margin_usd(balances, rates, fresh):
     return total if math.isfinite(total) else None
 
 
+@owned_reads
 def snapshot(uid, book, legacy, previous, now=None, *, interactive=False):
     now = now or int(time.time())
     forthright_lock = threading.Lock()
