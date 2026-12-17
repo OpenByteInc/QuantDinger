@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import os
 import time
 from typing import Any, Dict, List, Optional
@@ -24,6 +25,8 @@ from app.services.live_trading.gate import GateStockClient, GateUsdtFuturesClien
 from app.services.live_trading.htx import HtxClient
 from app.services.live_trading.leg_context import credential_id_from_exchange_config
 from app.services.live_trading.okx import OkxClient
+from app.services.live_trading.position_row_parse import require_position_rows
+from app.services.live_trading.position_valuation import position_valuation
 from app.services.live_trading.position_ownership import (
     refresh_account_ownership_from_snapshot,
 )
@@ -625,10 +628,11 @@ class PendingOrderPositionSyncMixin:
                 exch_size: Dict[str, Dict[str, float]] = {}
                 exch_entry_price: Dict[str, Dict[str, float]] = {}
                 exch_inst_id: Dict[str, Dict[str, str]] = {}
+                valuations = {}
                 client = None
 
                 if cached_snap is not None:
-                    exch_size, exch_entry_price, exch_inst_id = cached_snap
+                    exch_size, exch_entry_price, exch_inst_id, valuations = cached_snap
                 else:
                     snapshot_started_at = time.time()
                     if is_exchange_sync_backoff(cache_key):
@@ -660,7 +664,7 @@ class PendingOrderPositionSyncMixin:
 
                     if isinstance(client, BinanceFuturesClient) and market_type == "swap":
                         try:
-                            all_pos = client.get_positions() or []
+                            all_pos = client.get_positions()
                         except Exception as e:
                             msg = str(e)
                             if is_file_descriptor_exhausted(e):
@@ -686,15 +690,12 @@ class PendingOrderPositionSyncMixin:
                         if isinstance(all_pos, dict) and "raw" in all_pos:
                             all_pos = all_pos["raw"]
 
+                        require_position_rows(all_pos, ("positionAmt",))
                         if isinstance(all_pos, list):
                             for p in all_pos:
                                 sym = str(p.get("symbol") or "").strip().upper()
-                                try:
-                                    amt = float(p.get("positionAmt") or 0.0)
-                                    ep = float(p.get("entryPrice") or 0.0)
-                                except Exception:
-                                    amt = 0.0
-                                    ep = 0.0
+                                amt = float(p["positionAmt"])
+                                ep = float(p.get("entryPrice") or 0.0)
                                 if not sym or abs(amt) <= 0:
                                     continue
                                 hb_sym = sym
@@ -702,6 +703,7 @@ class PendingOrderPositionSyncMixin:
                                     hb_sym = f"{hb_sym[:-4]}/USDT"
                                 side = "long" if amt > 0 else "short"
                                 exch_size.setdefault(hb_sym, {"long": 0.0, "short": 0.0})[side] = abs(float(amt))
+                                valuations[hb_sym, side] = position_valuation(p)
                                 exch_entry_price.setdefault(hb_sym, {"long": 0.0, "short": 0.0})[side] = abs(float(ep))
 
 
@@ -723,7 +725,8 @@ class PendingOrderPositionSyncMixin:
                             # Non-fatal: keep syncing other strategies, but don't crash the worker loop.
                             logger.error(f"[PositionSync] Strategy {sid} get_positions failed: {msg}", exc_info=True)
                             continue
-                        data = (resp.get("data") or []) if isinstance(resp, dict) else []
+                        data = resp.get("data") if isinstance(resp, dict) else None
+                        require_position_rows(data, ("pos",), ("instId",))
                         if isinstance(data, list):
                             for p in data:
                                 inst_id = str(p.get("instId") or "")
@@ -744,53 +747,28 @@ class PendingOrderPositionSyncMixin:
                                     side = "long" if pos > 0 else "short"
                                 else:
                                     side = "long" if pos > 0 else "short"
-                                # IMPORTANT: OKX swap positions `pos` is in contracts, but our system uses base-asset quantity.
-                                # Convert contracts -> base using ctVal when available.
-                                qty_base = abs(float(pos))
-                                try:
+                                ct_val = float(p.get("ctVal") or 0)
+                                if ct_val <= 0:
                                     inst = client.get_instrument(inst_type="SWAP", inst_id=inst_id) or {}
-                                    ct_val = float(inst.get("ctVal") or 0.0)
-                                    if ct_val > 0:
-                                        qty_base = qty_base * ct_val
-                                except Exception:
-                                    pass
-                                exch_size.setdefault(hb_sym, {"long": 0.0, "short": 0.0})[side] = float(qty_base)
+                                    ct_val = float(inst.get("ctVal") or 0)
+                                if not math.isfinite(ct_val) or ct_val <= 0:
+                                    raise ValueError("positionOwnership.snapshotUnavailable")
+                                exch_size.setdefault(hb_sym, {"long": 0.0, "short": 0.0})[side] = abs(pos) * ct_val
+                                valuations[hb_sym, side] = position_valuation(p)
                                 exch_inst_id.setdefault(hb_sym, {"long": "", "short": ""})[side] = inst_id
-
-                                # Extract entry price from OKX position data
-                                # OKX API returns avgPx (average price) or avgPxEp (average price in equity) for positions
-                                try:
-                                    # Try avgPx first (average entry price)
-                                    avg_px = p.get("avgPx")
-                                    if avg_px:
-                                        entry_price = float(avg_px)
-                                    else:
-                                        # Fallback to avgPxEp (average price in equity)
-                                        avg_px_ep = p.get("avgPxEp")
-                                        if avg_px_ep:
-                                            entry_price = float(avg_px_ep)
-                                        else:
-                                            # Fallback to last price if available
-                                            last_px = p.get("last")
-                                            entry_price = float(last_px) if last_px else 0.0
-
-                                    if entry_price > 0:
-                                        exch_entry_price.setdefault(hb_sym, {"long": 0.0, "short": 0.0})[side] = entry_price
-                                        logger.debug(f"[PositionSync] OKX {hb_sym} {side}: entry_price={entry_price} from avgPx={p.get('avgPx')} or avgPxEp={p.get('avgPxEp')}")
-                                    else:
-                                        logger.warning(f"[PositionSync] OKX {hb_sym} {side}: Could not extract entry price from position data: {p}")
-                                except Exception as e:
-                                    logger.warning(f"[PositionSync] Failed to extract entry price for OKX {hb_sym} {side}: {e}")
-                                    # Don't set entry_price, will remain 0.0
+                                entry_price = float(p.get("avgPx") or p.get("avgPxEp") or 0)
+                                if entry_price > 0:
+                                    exch_entry_price.setdefault(hb_sym, {})[side] = entry_price
 
                     elif isinstance(client, BitgetMixClient) and market_type == "swap":
                         product_type = str(exchange_config.get("product_type") or exchange_config.get("productType") or "USDT-FUTURES")
                         resp = client.get_positions(product_type=product_type)
                         data = resp.get("data") if isinstance(resp, dict) else None
+                        require_position_rows(data, ("total",))
                         if isinstance(data, list):
                             for p in data:
                                 sym = str(p.get("symbol") or "")
-                                hold_side = str(p.get("holdSide") or "").lower()
+                                hold_side = str(p.get("posSide") or p.get("holdSide") or "").lower()
                                 try:
                                     total = float(p.get("total") or 0.0)
                                 except Exception:
@@ -800,10 +778,13 @@ class PendingOrderPositionSyncMixin:
                                 hb_sym = sym.upper()
                                 if hb_sym.endswith("USDT") and len(hb_sym) > 4 and "/" not in hb_sym:
                                     hb_sym = f"{hb_sym[:-4]}/USDT"
-                                side = "long" if hold_side == "long" else "short"
+                                if hold_side not in ("long", "short"):
+                                    raise ValueError("positionOwnership.snapshotUnavailable")
+                                side = hold_side
                                 exch_size.setdefault(hb_sym, {"long": 0.0, "short": 0.0})[side] = abs(float(total))
+                                valuations[hb_sym, side] = position_valuation(p)
                                 try:
-                                    ep = float(p.get("openPriceAvg") or p.get("averageOpenPrice") or 0.0)
+                                    ep = float(p.get("avgPrice") or p.get("openPriceAvg") or p.get("averageOpenPrice") or 0.0)
                                     if ep > 0:
                                         exch_entry_price.setdefault(hb_sym, {"long": 0.0, "short": 0.0})[side] = ep
                                 except Exception:
@@ -812,7 +793,11 @@ class PendingOrderPositionSyncMixin:
                     elif isinstance(client, BybitClient) and market_type == "swap":
                         # Bybit v5 requires symbol or settleCoin; use USDT for full linear book.
                         resp = client.get_positions(settle_coin="USDT")
-                        lst = (((resp.get("result") or {}).get("list")) if isinstance(resp, dict) else None) or []
+                        result = resp.get("result") or {}
+                        if result.get("nextPageCursor"):
+                            raise ValueError("positionOwnership.snapshotUnavailable")
+                        lst = result.get("list")
+                        require_position_rows(lst, ("size",))
                         if isinstance(lst, list):
                             for p in lst:
                                 if not isinstance(p, dict):
@@ -830,6 +815,7 @@ class PendingOrderPositionSyncMixin:
                                     hb_sym = f"{hb_sym[:-4]}/USDT"
                                 side = "long" if side0 == "buy" else ("short" if side0 == "sell" else ("long" if sz > 0 else "short"))
                                 exch_size.setdefault(hb_sym, {"long": 0.0, "short": 0.0})[side] = abs(float(sz))
+                                valuations[hb_sym, side] = position_valuation(p)
                                 try:
                                     ep = float(p.get("avgPrice") or p.get("entryPrice") or 0.0)
                                     if ep > 0:
@@ -851,13 +837,15 @@ class PendingOrderPositionSyncMixin:
                                 continue
                             canonical = f"{ticker}/{str(p.get('quote_currency') or 'USD').upper()}"
                             exch_size.setdefault(canonical, {"long": 0.0, "short": 0.0})["long"] = quantity
+                            valuations[canonical, "long"] = position_valuation(p)
                             exch_inst_id.setdefault(canonical, {"long": "", "short": ""})["long"] = ticker
                             if entry_price > 0:
                                 exch_entry_price.setdefault(canonical, {"long": 0.0, "short": 0.0})["long"] = entry_price
 
                     elif isinstance(client, GateUsdtFuturesClient) and market_type == "swap":
                         resp = client.get_positions()
-                        items = resp if isinstance(resp, list) else []
+                        items = resp
+                        require_position_rows(items, ("size",), ("contract",))
                         if isinstance(items, list):
                             for p in items:
                                 if not isinstance(p, dict):
@@ -874,18 +862,12 @@ class PendingOrderPositionSyncMixin:
                                     infer_position_side_from_row,
                                 )
                                 side = infer_position_side_from_row(p)
-                                # Convert contracts -> base using quanto_multiplier.
-                                qty_base = abs(sz_ct)
-                                try:
-                                    meta = client.get_contract(contract=contract) or {}
-                                    qm = float(meta.get("quanto_multiplier") or meta.get("contract_size") or 0.0)
-                                    if qm > 0:
-                                        qty_base = qty_base * qm
-                                except Exception:
-                                    pass
-                                exch_size.setdefault(
-                                    hb_sym, {"long": 0.0, "short": 0.0}
-                                )[side] = float(qty_base)
+                                meta = client.get_contract(contract=contract) or {}
+                                qm = float(meta.get("quanto_multiplier") or meta.get("quantoMultiplier") or meta.get("contract_size") or 0)
+                                if not math.isfinite(qm) or qm <= 0:
+                                    raise ValueError("positionOwnership.snapshotUnavailable")
+                                exch_size.setdefault(hb_sym, {"long": 0.0, "short": 0.0})[side] = abs(sz_ct) * qm
+                                valuations[hb_sym, side] = position_valuation(p)
                                 exch_inst_id.setdefault(
                                     hb_sym, {"long": "", "short": ""}
                                 )[side] = contract
@@ -904,7 +886,8 @@ class PendingOrderPositionSyncMixin:
 
                     elif isinstance(client, HtxClient) and market_type == "swap":
                         resp = client.get_positions()
-                        items = resp.get("data") if isinstance(resp, dict) else []
+                        items = resp.get("data") if isinstance(resp, dict) else None
+                        require_position_rows(items, ("volume", "qty", "position_qty"), ("contract_code", "symbol"))
                         if isinstance(items, list):
                             for p in items:
                                 if not isinstance(p, dict):
@@ -930,21 +913,12 @@ class PendingOrderPositionSyncMixin:
                                 )
                                 side = infer_position_side_from_row(p)
                                 hb_sym = contract.replace("-", "/")
-                                qty_base = contracts
-                                try:
-                                    meta = client.get_contract_info(symbol=hb_sym) or {}
-                                    contract_size = float(
-                                        meta.get("contract_size")
-                                        or meta.get("contractSize")
-                                        or 0.0
-                                    )
-                                    if contract_size > 0:
-                                        qty_base *= contract_size
-                                except Exception:
-                                    pass
-                                exch_size.setdefault(
-                                    hb_sym, {"long": 0.0, "short": 0.0}
-                                )[side] = qty_base
+                                meta = client.get_contract_info(symbol=hb_sym) or {}
+                                contract_size = float(meta.get("contract_size") or meta.get("contractSize") or 0)
+                                if not math.isfinite(contract_size) or contract_size <= 0:
+                                    raise ValueError("positionOwnership.snapshotUnavailable")
+                                exch_size.setdefault(hb_sym, {"long": 0.0, "short": 0.0})[side] = contracts * contract_size
+                                valuations[hb_sym, side] = position_valuation(p)
                                 exch_inst_id.setdefault(
                                     hb_sym, {"long": "", "short": ""}
                                 )[side] = contract
@@ -983,6 +957,7 @@ class PendingOrderPositionSyncMixin:
                             else:
                                 logger.error(f"[PositionSync] Strategy {sid} IBKR get_positions failed: {e}", exc_info=True)
                             continue
+                        require_position_rows(positions, ("quantity",), ("symbol", "ib_symbol"))
                         if isinstance(positions, list):
                             for p in positions:
                                 if not isinstance(p, dict):
@@ -1000,6 +975,7 @@ class PendingOrderPositionSyncMixin:
                                     continue
                                 side = "long" if qty > 0 else "short"
                                 exch_size.setdefault(sym, {"long": 0.0, "short": 0.0})[side] = abs(qty)
+                                valuations[sym, side] = position_valuation(p)
                                 if avg > 0:
                                     exch_entry_price.setdefault(sym, {"long": 0.0, "short": 0.0})[side] = avg
                         # Continue to reconciliation logic below
@@ -1019,17 +995,18 @@ class PendingOrderPositionSyncMixin:
                                 return
                             logger.error(f"[PositionSync] Strategy {sid} Alpaca get_positions failed: {e}", exc_info=True)
                             continue
+                        require_position_rows(positions, ("quantity", "qty"))
                         if isinstance(positions, list):
                             for p in positions:
                                 if not isinstance(p, dict):
                                     continue
                                 sym = str(p.get("symbol") or "").strip()
                                 try:
-                                    qty = float(p.get("quantity") or 0.0)
+                                    qty = float(p.get("quantity", p.get("qty")) or 0.0)
                                 except Exception:
                                     qty = 0.0
                                 try:
-                                    avg = float(p.get("avgCost") or 0.0)
+                                    avg = float(p.get("avgCost") or p.get("avg_entry_price") or 0.0)
                                 except Exception:
                                     avg = 0.0
                                 if not sym or abs(qty) <= 0:
@@ -1038,6 +1015,7 @@ class PendingOrderPositionSyncMixin:
                                 if side_str not in ("long", "short"):
                                     side_str = "long" if qty > 0 else "short"
                                 exch_size.setdefault(sym, {"long": 0.0, "short": 0.0})[side_str] = abs(qty)
+                                valuations[sym, side_str] = position_valuation(p)
                                 if avg > 0:
                                     exch_entry_price.setdefault(sym, {"long": 0.0, "short": 0.0})[side_str] = avg
                         # Continue to reconciliation logic below
@@ -1048,14 +1026,14 @@ class PendingOrderPositionSyncMixin:
                         if getattr(client, "is_futures", False):
                             raise ValueError("Automated futures position sync is unsupported")
                         exch_size, exch_entry_price, exch_inst_id = broker_position_maps(
-                            client.get_positions(raise_on_error=True)
+                            client.get_positions(raise_on_error=True), valuations=valuations
                         )
 
                     elif market_type == "spot":
                         from app.services.live_trading.spot_wallet_snapshot import list_spot_wallet_positions
 
                         try:
-                            spot_rows = list_spot_wallet_positions(client) or []
+                            spot_rows = require_position_rows(list_spot_wallet_positions(client), ("size",))
                         except Exception as e:
                             if is_file_descriptor_exhausted(e):
                                 set_exchange_sync_backoff(cache_key, seconds=_position_sync_fd_backoff_sec())
@@ -1092,6 +1070,7 @@ class PendingOrderPositionSyncMixin:
                             if not sym or side not in ("long", "short") or sz <= 1e-12:
                                 continue
                             exch_size.setdefault(sym, {"long": 0.0, "short": 0.0})[side] = sz
+                            valuations[sym, side] = position_valuation(row)
                             ep = float(row.get("entry_price") or 0.0)
                             if ep > 0:
                                 exch_entry_price.setdefault(sym, {"long": 0.0, "short": 0.0})[side] = ep
@@ -1103,14 +1082,17 @@ class PendingOrderPositionSyncMixin:
                         logger.debug(f"position sync: skip unsupported market/client: sid={sid}, cfg={safe_cfg}, market_type={market_type}, client={type(client)}")
                         continue
 
-                    set_position_sync_snapshot(cache_key, exch_size, exch_entry_price, exch_inst_id)
+                    if any(not math.isfinite(v) for mapping in (exch_size, exch_entry_price)
+                           for sides in mapping.values() for v in sides.values()):
+                        raise ValueError("positionOwnership.snapshotUnavailable")
+                    set_position_sync_snapshot(cache_key, exch_size, exch_entry_price, exch_inst_id, valuations)
 
                 try:
                     cred_id = credential_id_from_exchange_config(exchange_config)
                     from app.services.live_trading.account_positions import account_position_market_type
                     account_market = account_position_market_type(market_type, exchange_id)
                     legs = account_legs_from_exchange_maps(
-                        exch_size, exch_entry_price, exch_inst_id
+                        exch_size, exch_entry_price, exch_inst_id, valuations, account_market
                     )
                     sync_account_positions(
                         user_id=int(sync_user_id),
@@ -1132,6 +1114,7 @@ class PendingOrderPositionSyncMixin:
                                     "size": leg.size,
                                     "entry_price": leg.entry_price,
                                     "mark_price": leg.mark_price,
+                                    "unrealized_pnl": leg.unrealized_pnl,
                                     "inst_id": leg.inst_id,
                                 }
                                 for leg in legs

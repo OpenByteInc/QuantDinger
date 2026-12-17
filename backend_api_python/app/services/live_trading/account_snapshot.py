@@ -12,6 +12,8 @@ from typing import Any, Dict, List, Tuple
 
 from app.services.exchange_execution import resolve_exchange_config
 from app.services.live_trading.factory import create_client
+from app.services.live_trading.position_row_parse import require_position_rows
+from app.services.live_trading.position_valuation import position_valuation
 from app.services.live_trading.records import normalize_strategy_symbol
 from app.services.live_trading.spot_wallet_snapshot import list_spot_wallet_positions
 from app.utils.logger import get_logger
@@ -24,24 +26,8 @@ _RATE_ERROR = "Rate limit reached. Try again later."
 
 
 def _position_valuation(row):
-    """Keep optional exchange marks separate from normalized execution fields."""
-    fields = {}
-    for key, aliases in (
-        ("mark", ("markPx", "markPrice", "mark_price")),
-        ("upl", ("upl", "unrealizedPL", "unrealised_pnl", "unRealizedProfit", "unrealisedPnl")),
-    ):
-        for alias in aliases:
-            try:
-                value = float(row.get(alias))
-            except (TypeError, ValueError, OverflowError):
-                continue
-            if math.isfinite(value) and (key != "mark" or value > 0):
-                fields[key] = value
-                break
-    if not fields:
-        return {}
-    fields["settlement"] = str(row.get("marginCoin") or row.get("settleCoin") or row.get("ccy") or "").upper()
-    return {"valuation": fields}
+    fields = position_valuation(row)
+    return {"valuation": fields} if fields else {}
 
 
 def _user_facing_exchange_error(exc: Exception, *, context: str) -> str:
@@ -88,15 +74,10 @@ def _parse_okx_positions(
 
     okx_client = client if client is not None and hasattr(client, "get_instrument") else None
     out: List[Dict[str, Any]] = []
-    for p in data or []:
-        if not isinstance(p, dict):
-            continue
+    for p in require_position_rows(data, ("pos",), ("instId",)):
         inst_id = str(p.get("instId") or "")
         pos_side = str(p.get("posSide") or "").lower()
-        try:
-            pos = float(p.get("pos") or 0.0)
-        except Exception:
-            pos = 0.0
+        pos = float(p["pos"])
         if not inst_id or abs(pos) <= 0:
             continue
         hb_sym = inst_id.replace("-SWAP", "").replace("-", "/")
@@ -109,15 +90,15 @@ def _parse_okx_positions(
         else:
             side = "long" if pos > 0 else "short"
         try:
-            entry = float(p.get("avgPx") or 0.0)
+            entry = float(p.get("avgPx") or p.get("avgPxEp") or 0.0)
         except Exception:
             entry = 0.0
         if str(market_type or "").strip().lower() == "swap" and okx_client is not None:
             qty_base = okx_swap_position_base_size(p, client=okx_client)
         else:
             qty_base = abs(float(pos))
-        if qty_base <= 0:
-            continue
+        if not math.isfinite(qty_base) or qty_base <= 0:
+            raise ValueError("positionOwnership.snapshotUnavailable")
         out.append(
             {
                 "symbol": normalize_strategy_symbol(hb_sym) or hb_sym,
@@ -142,9 +123,9 @@ def _parse_okx_spot_balances(balance_resp: Dict[str, Any]) -> List[Dict[str, Any
 def _symbol_from_position_item(item: Dict[str, Any]) -> str:
     sym_raw = str(
         item.get("instId")
+        or item.get("contract_code")
         or item.get("symbol")
         or item.get("contract")
-        or item.get("contract_code")
         or ""
     ).strip()
     if not sym_raw:
@@ -179,12 +160,16 @@ def _parse_swap_position_items(items: List[Dict[str, Any]], *, market_type: str 
                 or item.get("entry_price")
                 or item.get("entryPrice")
                 or item.get("openPriceAvg")
+                or item.get("averageOpenPrice")
                 or item.get("avgEntryPrice")
+                or item.get("cost_open")
+                or item.get("open_price")
+                or item.get("avg_price")
                 or 0.0
             )
         except (TypeError, ValueError):
             entry = 0.0
-        inst_id = str(item.get("instId") or item.get("symbol") or item.get("contract") or sym)
+        inst_id = str(item.get("instId") or item.get("contract_code") or item.get("symbol") or item.get("contract") or sym)
         out.append(
             {
                 "symbol": sym,
@@ -223,34 +208,29 @@ def _fetch_swap_positions_snapshot(client: Any, exchange_id: str, errors: List[s
         from app.services.live_trading.okx import OkxClient
 
         if isinstance(client, OkxClient):
-            resp = client.get_positions(inst_type="SWAP") or {}
-            data = (resp.get("data") or []) if isinstance(resp, dict) else []
-            return _parse_okx_positions(data, market_type="swap", client=client)
+            resp = client.get_positions(inst_type="SWAP")
+            return _parse_okx_positions(resp.get("data"), market_type="swap", client=client)
         if isinstance(client, BinanceFuturesClient):
-            rows = client.get_positions() or []
+            rows = client.get_positions()
             if isinstance(rows, dict) and "raw" in rows:
                 rows = rows["raw"]
-            return _parse_binance_futures_positions(rows if isinstance(rows, list) else [])
+            return _parse_binance_futures_positions(rows)
         if isinstance(client, BybitClient):
-            resp = client.get_positions() or {}
-            items = ((resp.get("result") or {}).get("list") or []) if isinstance(resp, dict) else []
-            return _parse_swap_position_items(items if isinstance(items, list) else [], market_type="swap")
+            result = client.get_positions().get("result") or {}
+            if result.get("nextPageCursor"):
+                raise ValueError("positionOwnership.snapshotUnavailable")
+            items = require_position_rows(result.get("list"), ("size",))
+            return _parse_swap_position_items(items, market_type="swap")
         if isinstance(client, BitgetMixClient):
-            resp = client.get_positions(product_type="USDT-FUTURES") or {}
-            items = (resp.get("data") or []) if isinstance(resp, dict) else []
-            return _parse_swap_position_items(items if isinstance(items, list) else [], market_type="swap")
+            resp = client.get_positions(product_type="USDT-FUTURES")
+            items = require_position_rows(resp.get("data"), ("total",))
+            return _parse_swap_position_items(items, market_type="swap")
         if isinstance(client, GateUsdtFuturesClient):
-            resp = client.get_positions()
-            items = resp if isinstance(resp, list) else []
+            items = require_position_rows(client.get_positions(), ("size",), ("contract",))
             parsed: List[Dict[str, Any]] = []
             for item in items:
-                if not isinstance(item, dict):
-                    continue
                 contract = str(item.get("contract") or "").strip()
-                try:
-                    sz_ct = float(item.get("size") or 0.0)
-                except (TypeError, ValueError):
-                    sz_ct = 0.0
+                sz_ct = float(item["size"])
                 if abs(sz_ct) <= 0:
                     continue
                 row = dict(item)
@@ -263,14 +243,13 @@ def _fetch_swap_positions_snapshot(client: Any, exchange_id: str, errors: List[s
                     parsed.append(leg)
             return parsed
         if isinstance(client, HtxClient):
-            resp = client.get_positions() or {}
-            data = (resp.get("data") or []) if isinstance(resp, dict) else []
+            resp = client.get_positions()
+            data = require_position_rows(resp.get("data"), ("volume", "qty", "position_qty"), ("contract_code", "symbol"))
             from app.services.live_trading.fill_accounting import contract_multiplier
             parsed = []
-            for row in data if isinstance(data, list) else []:
-                symbol = str(row.get('contract_code') or '').replace('-', '/')
-                multiplier = contract_multiplier(client, 'htx', symbol)
+            for row in data:
                 for leg in _parse_swap_position_items([row], market_type='swap'):
+                    multiplier = contract_multiplier(client, 'htx', leg['symbol'])
                     leg['size'] = float(leg.get('size') or 0) * multiplier
                     parsed.append(leg)
             return parsed
@@ -559,16 +538,10 @@ def _fetch_gate_open_orders(
 
 def _parse_binance_futures_positions(rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     out: List[Dict[str, Any]] = []
-    for p in rows or []:
-        if not isinstance(p, dict):
-            continue
+    for p in require_position_rows(rows, ("positionAmt",)):
         sym = str(p.get("symbol") or "").strip().upper()
-        try:
-            amt = float(p.get("positionAmt") or 0.0)
-            ep = float(p.get("entryPrice") or 0.0)
-        except Exception:
-            amt = 0.0
-            ep = 0.0
+        amt = float(p["positionAmt"])
+        ep = float(p.get("entryPrice") or 0.0)
         if not sym or abs(amt) <= 0:
             continue
         hb_sym = sym
@@ -669,12 +642,7 @@ def _fetch_okx_snapshot(
     swap_pos: List[Dict[str, Any]] = []
     spot_pos: List[Dict[str, Any]] = []
     orders: List[Dict[str, Any]] = []
-    try:
-        resp = client.get_positions(inst_type="SWAP")
-        data = (resp.get("data") or []) if isinstance(resp, dict) else []
-        swap_pos = _parse_okx_positions(data, market_type="swap", client=client)
-    except Exception as e:
-        _append_snapshot_error(errors, e, context="OKX swap positions")
+    swap_pos = _fetch_swap_positions_snapshot(client, exchange_id, errors)
     try:
         spot_pos = _fetch_spot_wallet(client, errors, label="OKX spot positions")
     except Exception as e:
@@ -713,13 +681,7 @@ def _fetch_binance_snapshot(
     spot_pos: List[Dict[str, Any]] = []
     orders: List[Dict[str, Any]] = []
     if isinstance(client, BinanceFuturesClient):
-        try:
-            rows = client.get_positions() or []
-            if isinstance(rows, dict) and "raw" in rows:
-                rows = rows["raw"]
-            swap_pos = _parse_binance_futures_positions(rows if isinstance(rows, list) else [])
-        except Exception as e:
-            _append_snapshot_error(errors, e, context="Binance swap positions")
+        swap_pos = _fetch_swap_positions_snapshot(client, "binance", errors)
         try:
             rows = client._signed_request("GET", "/fapi/v1/openOrders", params={})
             orders = _parse_binance_orders(_as_list_payload(rows), market_type="swap")
@@ -758,7 +720,8 @@ def _fetch_alpaca_snapshot(exchange_config: Dict[str, Any], errors: List[str]) -
                 "market": "Crypto" if asset_class == "crypto" else "USStock", "asset_class": asset_class}
 
     try:
-        for item in client.get_positions(raise_on_error=True):
+        items = client.get_positions(raise_on_error=True)
+        for item in require_position_rows(items, ("qty", "quantity")):
             quantity = float(item.get("qty") or item.get("quantity") or 0)
             if not math.isfinite(quantity):
                 raise ValueError("invalid_position_quantity")
@@ -771,7 +734,7 @@ def _fetch_alpaca_snapshot(exchange_config: Dict[str, Any], errors: List[str]) -
                 "entry_price": float(item.get("avg_entry_price") or item.get("avgCost") or 0),
                 "mark_price": float(item.get("current_price") or item.get("currentPrice") or 0),
                 "market_value": float(item.get("market_value") or item.get("marketValue") or 0),
-                "unrealized_pnl": float(item.get("unrealized_pnl") or item.get("unrealizedPnL") or 0),
+                "unrealized_pnl": position_valuation(item).get("upl"),
             })
     except Exception:
         logger.warning("Alpaca snapshot positions failed", exc_info=True)
@@ -807,24 +770,15 @@ def _fetch_equity_broker_snapshot(exchange_config, errors, *, user_id=None):
         return [], positions, orders
     try:
         raw_positions = client.get_positions(raise_on_error=True)
-        sizes, prices, instruments = broker_position_maps(raw_positions)
-        marks = {}
-        for row in raw_positions:
-            symbol = normalize_strategy_symbol(row.get("symbol"))
-            quantity = float(row.get("quantity", row.get("qty")))
-            side = str(row.get("side") or ("short" if quantity < 0 else "long")).lower()
-            try:
-                mark = float(row.get("mark_price") or row.get("current_price") or 0)
-            except (TypeError, ValueError):
-                continue
-            if math.isfinite(mark) and mark > 0:
-                marks[(symbol, side)] = mark
+        quotes = {}
+        sizes, prices, instruments = broker_position_maps(raw_positions, valuations=quotes)
         for symbol, sides in sizes.items():
             for side, size in sides.items():
                 if size > 0:
                     positions.append({"symbol": symbol, "side": side, "size": size,
                                       "entry_price": prices[symbol][side], "inst_id": instruments[symbol][side],
-                                      "mark_price": marks.get((symbol, side), 0.0),
+                                      "mark_price": quotes[symbol, side].get("mark", 0.0),
+                                      "unrealized_pnl": quotes[symbol, side].get("upl"),
                                       "market_type": "spot"})
     except Exception:
         errors.append("brokerAccounts.snapshotPositionsFailed")

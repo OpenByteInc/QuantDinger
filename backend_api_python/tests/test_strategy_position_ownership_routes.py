@@ -76,6 +76,8 @@ def test_fresh_ownership_snapshot_updates_account_mirror(monkeypatch):
             "size": 0.0053,
             "entry_price": 82085.7,
             "mark_price": 82110.7,
+            "unrealized_pnl": 0,
+            "settlement": "USDT",
             "inst_id": "BTC_USDT",
         }],
         user_id=7,
@@ -93,6 +95,8 @@ def test_fresh_ownership_snapshot_updates_account_mirror(monkeypatch):
     assert calls[0]["legs"][0].symbol == "BTC/USDT"
     assert calls[0]["legs"][0].side == "short"
     assert calls[0]["legs"][0].size == pytest.approx(0.0053)
+    assert calls[0]["legs"][0].unrealized_pnl == 0
+    assert calls[0]["legs"][0].settlement == "USDT"
 
 
 @pytest.mark.parametrize(

@@ -704,7 +704,8 @@ class BitgetMixClient(BaseRestClient):
             return resp
         data = resp.get("data")
         rows = data.get("list") if isinstance(data, dict) else data
-        rows = rows if isinstance(rows, list) else []
+        if not isinstance(rows, list):
+            raise LiveTradingError("positionOwnership.snapshotUnavailable")
         want = (symbol or "").strip()
         if want:
             sym_key = to_bitget_um_symbol(want).upper()

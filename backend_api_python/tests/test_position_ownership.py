@@ -95,6 +95,23 @@ def test_account_position_sync_skips_instead_of_waiting_for_busy_bucket(monkeypa
     assert db.committed is False
 
 
+def test_account_mirror_preserves_zero_and_missing_values_in_sql(monkeypatch):
+    cursor = _RecordingCursor()
+    db = _RecordingDb(cursor)
+    monkeypatch.setattr(account_positions, "get_db_connection", lambda: _RecordingContext(db))
+    legs = [
+        account_positions.AccountLegSnapshot("ETH/USDT", "short", 2, 3000, 2780, "ETHUSDT"),
+        account_positions.AccountLegSnapshot("ETH/USDT", "long", 2, 3000, 2780, "ETHUSDT", 0),
+        account_positions.AccountLegSnapshot("SOL/USDT", "long", 1, 100, 0, "SOLUSDT"),
+    ]
+    assert account_positions.sync_account_positions(
+        user_id=7, credential_id=33, exchange_id="binance", market_type="swap", legs=legs,
+    )
+    assert "unrealized_pnl = excluded.unrealized_pnl" in cursor.calls[1][0]
+    assert [params[-2:] for _, params in cursor.calls[1:4]] == [(2780, 440), (2780, 0), (None, None)]
+    assert cursor.calls[-1][1][:3] == [7, 33, "swap"]
+
+
 def test_fresh_snapshot_clears_only_older_recorded_drift(monkeypatch):
     cursor = _RecordingCursor()
     db = _RecordingDb(cursor)

@@ -38,6 +38,8 @@ def _persist_fresh_account_mirror(
             size=float(row.get("size") or 0.0),
             entry_price=float(row.get("entry_price") or 0.0),
             mark_price=float(row.get("mark_price") or 0.0),
+            unrealized_pnl=row.get("unrealized_pnl"),
+            settlement=str(row.get("settlement") or ""),
             inst_id=str(row.get("inst_id") or ""),
         )
         for row in (rows or [])
