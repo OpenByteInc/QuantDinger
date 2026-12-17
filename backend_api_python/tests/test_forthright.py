@@ -1297,6 +1297,10 @@ def test_us_quick_trade_round_trip_preview_placement_and_fill_fee_reconciliation
         with app.test_request_context("/api/forthright/preview", method="POST", json=payload):
             preview = inspect.unwrap(routes.forthright_preview)().get_json()["data"]
             assert preview["fee"]["total"] == 3.01 and len(orders) == index
+        with app.test_request_context("/api/forthright/order", method="POST", json=payload):
+            rejected, status = inspect.unwrap(routes.place_order)("forthright")
+            assert status == 400 and rejected.get_json()["error"] == "brokerAccounts.invalidOrder"
+            assert len(orders) == index
         with app.test_request_context("/api/forthright/order", method="POST", json=payload,
                                       headers={"Idempotency-Key": key}):
             response = inspect.unwrap(routes.place_order)("forthright").get_json()

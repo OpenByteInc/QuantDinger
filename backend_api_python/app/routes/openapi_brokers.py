@@ -624,10 +624,11 @@ def place_order(broker: str):
         extra = dict(protection) if any(protection.values()) else {}
         if broker == "forthright":
             if "stockOptions" in data:
-                if not isinstance(data["stockOptions"], dict) or not request.headers.get("Idempotency-Key"):
+                client_order_id = request.headers.get("Idempotency-Key")
+                if not isinstance(data["stockOptions"], dict) or not client_order_id:
                     raise ValueError("brokerAccounts.invalidOrder")
                 extra["stock_options"] = data["stockOptions"]
-                extra["client_order_id"] = request.headers["Idempotency-Key"][:64]
+                extra["client_order_id"] = client_order_id[:64]
             extra["reference_price"] = (
                 order_number(data.get("referencePrice"), allow_zero=True)
                 or order_number(data.get("reference_price"), allow_zero=True)
