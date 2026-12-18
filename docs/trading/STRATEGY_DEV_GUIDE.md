@@ -1179,7 +1179,12 @@ Allowed import roots are <code>numpy</code>, <code>pandas</code>, <code>math</co
 
 ### System preset strategy templates
 
-The system preset catalog contains eight CTA templates and four portfolio templates. The one-way dual-moving-average template uses <code>system_seed version=12</code>; the other templates remain at version 11. Presets are examples and the executable baseline for the current recommended Strategy API V2 contract.
+The eight CTA and four portfolio examples use <code>system_seed version=15</code>. Changes apply to new copies. Saved strategies keep their own code and parameters.
+
+The examples were tuned using the 2025-12-17 to 2026-12-17 backtest window. Results over that period are in-sample. Try a different period and include fees and slippage before drawing conclusions. A strategy can lose money or generate no trades.
+
+- CTA targets range from 50% to 75% of equity. The BTC dual moving average uses 4-hour bars. MACD + KDJ uses daily bars. Both A-share examples use <code>000001.SZ</code>. Check that the target amount covers a full lot at the current price.
+- The four portfolios rank a fixed ten-stock U.S. sample weekly. The default target per stock is capped at 15%. They skip adjustments smaller than one share on retained positions and still exit names removed from the selection. Fundamental strategies require data available as of each decision date.
 
 Every system preset must satisfy these rules:
 
