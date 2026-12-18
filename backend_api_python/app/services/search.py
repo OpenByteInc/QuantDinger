@@ -74,7 +74,7 @@ class TavilySearchProvider(BaseSearchProvider):
     def _do_search_rest(self, query: str, api_key: str, max_results: int, days: int = 7) -> SearchResponse:
         """Query Tavily through its REST API as a fallback."""
         try:
-            url = "https://api.tavily.com/search"
+            url = self._base_url
             headers = {
                 'Content-Type': 'application/json',
             }
@@ -254,12 +254,16 @@ class SerpAPISearchProvider(BaseSearchProvider):
             )
 
 
+DEFAULT_GOOGLE_SEARCH_BASE_URL = "https://api.tavily.com/search"
+
+
 class GoogleSearchProvider(BaseSearchProvider):
     """Search with Google Custom Search."""
     
-    def __init__(self, api_key: str, cx: str):
+    def __init__(self, api_key: str, cx: str, base_url: str = DEFAULT_GOOGLE_SEARCH_BASE_URL):
         super().__init__([api_key] if api_key else [], "Google")
         self._cx = cx
+        self._base_url = (base_url or "").strip() or DEFAULT_GOOGLE_SEARCH_BASE_URL
     
     def _do_search(self, query: str, api_key: str, max_results: int, days: int = 7) -> SearchResponse:
         """Run a Google search."""
@@ -685,8 +689,9 @@ class SearchService:
 
         google_api_key = self._search_config_value('google', 'api_key', 'SEARCH_GOOGLE_API_KEY')
         google_cx = self._search_config_value('google', 'cx', 'SEARCH_GOOGLE_CX')
+        google_base_url = self._search_config_value('google', 'base_url', 'SEARCH_GOOGLE_BASE_URL') or DEFAULT_GOOGLE_SEARCH_BASE_URL
         if google_api_key and google_cx:
-            provider_map["google"] = GoogleSearchProvider(google_api_key, google_cx)
+            provider_map["google"] = GoogleSearchProvider(google_api_key, google_cx, base_url=google_base_url)
             logger.info("Google CSE search is configured")
 
         provider_map["duckduckgo"] = DuckDuckGoSearchProvider()
