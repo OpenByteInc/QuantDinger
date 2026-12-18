@@ -1,4 +1,4 @@
-<!-- README source: sha256:29d7d4df8986985cd747e0d31ce16206a9ef9c65824a640db15be9e3add91b11 -->
+<!-- README source: sha256:6abb09ae91e13f3cd3e989e41f33b8c313936f397bd6b9b3539e5b91a48c3692 -->
 
 <div align="center">
   <a id="top"></a>
@@ -16,11 +16,11 @@
   <a href="README_VI.md">Tiếng Việt</a>
   </p>
   <a href="https://github.com/OpenByteInc/QuantDinger">
-    <img src="docs/screenshots/platform.svg" alt="QuantDinger — แพลตฟอร์มวิจัยเชิงปริมาณด้วย AI แบบโอเพนซอร์ส" width="100%">
+    <img src="docs/screenshots/platform.png" alt="QuantDinger — ระบบปฏิบัติการสำหรับการเทรดเชิงปริมาณที่ขับเคลื่อนด้วย AI" width="100%">
   </a>
-  <p><strong>แพลตฟอร์มวิจัยเชิงปริมาณด้วย AI แบบโอเพนซอร์ส</strong> · Open Byte Inc.</p>
+  <p><strong>ระบบปฏิบัติการสำหรับการเทรดเชิงปริมาณที่ขับเคลื่อนด้วย AI</strong> · Open Byte Inc.</p>
   <p>วิจัยด้วย AI → กลยุทธ์ Python → ทดสอบย้อนหลัง → ซื้อขายจำลอง → ซื้อขายจริง</p>
-  <p><strong><a href="https://ai.quantdinger.com">ลองใช้ออนไลน์</a> &nbsp;·&nbsp; <a href="https://youtu.be/fI_88sF-MNc">ดูการสาธิต</a> &nbsp;·&nbsp; <a href="#quick-start">ติดตั้งอย่างรวดเร็ว</a></strong></p>
+  <p><strong><a href="https://ai.quantdinger.com">ลองใช้ออนไลน์</a> &nbsp;·&nbsp; <a href="docs/screenshots/quantdinger-tour.webp">ดูการสาธิต</a> &nbsp;·&nbsp; <a href="#quick-start">ติดตั้งอย่างรวดเร็ว</a></strong></p>
   <p>
     <a href="https://github.com/OpenByteInc/QuantDinger/releases/latest"><img src="docs/badges/latest-release.svg" alt="Latest release"></a>
     <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache%202.0-blue.svg?style=flat-square" alt="Apache 2.0"></a>
@@ -36,10 +36,10 @@
   </p>
   <p><a href="https://github.com/OpenByteInc/QuantDinger-Vue">ซอร์สโค้ดส่วนหน้าเดสก์ท็อป</a> &nbsp;·&nbsp; <a href="https://github.com/OpenByteInc/QuantDinger-Mobile">ซอร์สโค้ดส่วนหน้ามือถือ</a> &nbsp;·&nbsp; <a href="https://github.com/OpenByteInc/QuantDinger_Codex_Plugin">ซอร์สโค้ดปลั๊กอิน Codex</a></p>
   <a id="watch-quantdinger-in-action"></a>
-  <a href="https://youtu.be/fI_88sF-MNc">
+  <a href="docs/screenshots/quantdinger-tour.webp">
     <picture>
-      <source media="(prefers-reduced-motion: reduce)" srcset="docs/screenshots/quantdinger-youtube-overview.png">
-      <img src="docs/screenshots/quantdinger-tour.webp" alt="ดูวิดีโอสาธิต QuantDinger บน YouTube" width="960">
+      <source media="(prefers-reduced-motion: reduce)" srcset="docs/screenshots/quantdinger-tour-poster.webp">
+      <img src="docs/screenshots/quantdinger-tour.webp" alt="สาธิตการวิเคราะห์การลงทุนด้วย AI การสร้างกลยุทธ์ และการทดสอบย้อนหลังใน QuantDinger" width="960">
     </picture>
   </a>
 </div>
