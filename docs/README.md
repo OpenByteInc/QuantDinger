@@ -28,7 +28,7 @@ AI-agent access. This documentation describes the current v5 release.
 | Upgrade or move an instance | [Upgrade and rollback](deployment/UPGRADE_ROLLBACK.md) | [Backup, restore, and migration](deployment/BACKUP_RESTORE_MIGRATION.md) |
 | Diagnose a problem | [Error knowledge base](deployment/ERROR_KNOWLEDGE_BASE.md) | [Installation troubleshooting](deployment/INSTALL_TROUBLESHOOTING.md) |
 | Deploy from AWS Marketplace | [English](deployment/AWS_MARKETPLACE_DEPLOYMENT.md) | [简体中文](deployment/AWS_MARKETPLACE_DEPLOYMENT_CN.md) |
-| Release or scale runtime workers | [Distributed runtime scaling](deployment/DISTRIBUTED_RUNTIME_SCALING.md) | [V6 capacity plan](architecture/V6_HYPERSCALE_ARCHITECTURE_PLAN.md) |
+| Release or scale runtime workers | [Distributed runtime scaling](deployment/DISTRIBUTED_RUNTIME_SCALING.md) | [Process and task ownership](architecture/PROCESS_ROLES_AND_TASKS.md) |
 | Connect an AI agent | [MCP setup](agent/MCP_SETUP.md) | [Agent Gateway quickstart](agent/AGENT_QUICKSTART.md) |
 | Integrate over HTTP | [Human OpenAPI](api/README.md) | [API conventions](architecture/API_CONVENTIONS.md) |
 | Contribute from your editor | [First pull request](getting-started/FIRST_PR.md) | [手动提交第一个 PR](getting-started/FIRST_PR_CN.md) |
@@ -145,7 +145,7 @@ ownership or shared state.
 - [Architecture overview](architecture/README.md)
 - [Concurrency model](architecture/CONCURRENCY_MODEL.md)
 - [Process and task ownership](architecture/PROCESS_ROLES_AND_TASKS.md)
-- [V6 hyperscale architecture plan](architecture/V6_HYPERSCALE_ARCHITECTURE_PLAN.md)
+- [Distributed runtime scaling](deployment/DISTRIBUTED_RUNTIME_SCALING.md)
 - [Documentation maintenance standard](architecture/DOCUMENTATION_MAINTENANCE.md)
 
 ### Trading and research

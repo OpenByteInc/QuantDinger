@@ -212,8 +212,8 @@ docker compose -f docker-compose.ghcr.yml up -d --force-recreate \
 ```
 
 默认 Compose 不是多机集群定义。增加应用服务器前，应先把 PostgreSQL、两类 Redis 和 Kafka
-迁移为共享的外部服务，并使用编排系统或等价部署层。发布顺序、所有权模型、回滚边界与十万策略
-前置条件见[分布式运行时部署与扩容](DISTRIBUTED_RUNTIME_SCALING_CN.md)。
+迁移为共享的外部服务，并使用编排系统或等价部署层。发布顺序、所有权模型、回滚边界和
+容量评估方法见[分布式运行时部署与扩容](DISTRIBUTED_RUNTIME_SCALING_CN.md)。
 
 ## 6. 配置 Nginx
 

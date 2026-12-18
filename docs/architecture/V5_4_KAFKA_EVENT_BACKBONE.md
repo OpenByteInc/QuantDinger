@@ -50,7 +50,7 @@ This is a correctness boundary, not only a scaling key. Prices for the same symb
 | `qd.order.event.v1` | 12 | 30 days | Accepted, rejected, filled, and reconciliation events |
 | `qd.runtime.dlq.v1` | 3 | 30 days | Quarantined messages after bounded retries |
 
-The defaults target a single 8-core/16-GiB host. Partition counts can be increased online before adding more consumer replicas, but should not be reduced or changed casually after production traffic starts because repartitioning changes key placement and replay behavior. The 100k-strategy cluster profile should be benchmarked with 96 or 128 strategy-event partitions, at least three brokers, and `KAFKA_REPLICATION_FACTOR=3`; the one-click stack uses one combined KRaft broker and replication factor one.
+The defaults target a single 8-core/16-GiB host. Partition counts can be increased online before adding more consumer replicas, but should not be reduced or changed casually after production traffic starts because repartitioning changes key placement and replay behavior. The one-click stack uses one combined KRaft broker with a replication factor of one. Size partitions and replication for the workload and failover requirements of each deployment.
 
 ## Delivery guarantees
 

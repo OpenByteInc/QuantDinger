@@ -1,8 +1,7 @@
 # Distributed Runtime Deployment and Scaling
 
-This guide is the operational source of truth for the current event-driven
-runtime. It describes what the repository runs today, how to release it safely,
-and which boundaries must change before a multi-host 100,000-strategy cluster.
+This guide describes the current event-driven runtime, how to release it safely
+and how to assess capacity before scaling across hosts.
 
 ## Current production topology
 
@@ -169,33 +168,19 @@ Only stateless or lease-owned worker roles should be scaled horizontally. Move
 PostgreSQL, Redis, and Kafka out of the application Compose stack before adding
 application hosts.
 
-## Is adding servers enough for 100,000 strategies?
+## Assess capacity before adding workers
 
-No. The current ownership, event, inbox, fencing, and actor boundaries make
-horizontal expansion possible, but 100,000 live strategies is a capacity target,
-not a configured guarantee. Additional servers increase evaluator and realtime
-compute only after shared bottlenecks are removed.
+Measure each strategy type and timeframe separately. Increase synthetic load
+gradually and include bursts at minute boundaries. Track both bar-to-decision
+and intent-to-order latency.
 
-Before claiming 100,000-strategy capacity, complete and benchmark at least:
-
-1. independent shared market ingestion and bar-clock services;
-2. account/credential-partitioned execution gateways with endpoint-aware rate
-   limits and backpressure;
-3. production Kafka replication, partition sizing, retention, and replay drills;
-4. PostgreSQL partitioning/retention for high-volume event, log, and trade data,
-   plus read-path isolation and connection pooling;
-5. strategy resource classes, tenant quotas, sandbox budgets, and admission
-   control;
-6. 10,000, then 30,000, then 100,000 synthetic strategy load tests with minute
-   boundary burst measurements;
-7. restart, broker disconnect, rebalance, database failover, duplicate-event,
-   stale-owner, and disaster-recovery tests;
-8. production dashboards and alerts for end-to-end bar-to-decision and
-   intent-to-order latency.
-
-Capacity must be published as a measured envelope for each strategy class and
-timeframe. A lightweight one-minute moving-average strategy, a multi-symbol
-portfolio, and a tick-driven grid do not consume equivalent resources.
+- Check market data ingestion, account-level rate limits, execution queues,
+  tenant quotas and sandbox memory use.
+- Monitor Kafka consumer lag, replication and retention alongside PostgreSQL
+  connection pool usage, write throughput and Redis latency.
+- Exercise restarts, broker disconnects, rebalances, database failover and
+  event replay. Verify that duplicate events and stale owners cannot submit
+  duplicate orders.
 
 ## Rollback boundary
 

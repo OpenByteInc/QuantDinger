@@ -67,14 +67,7 @@ workers before changing the mode, and verify there are no processing inbox rows
 or uncommitted order intents. The rollback switch does not change the ownership
 of grid, martingale, DCA, tick-driven, or session-driven strategies.
 
-## Remaining work toward 100,000
+## Deployment checks
 
-This completes most of the ordinary bar-strategy execution spine. The remaining major systems are:
-
-1. Extract shared market ingestion and the bar clock into independently replicated services.
-2. Continue extracting martingale, DCA, stop-loss, and price-level protection
-   into explicitly owned realtime actors. Durable grid actors are already
-   implemented in the trading-worker ownership domain.
-3. Replace the database pending-order poller with an account-partitioned execution consumer while preserving its reconciliation logic.
-4. Add PgBouncer, read replicas, event retention/partitioning, and dedicated PostgreSQL deployment controls.
-5. Build workload generators and pass 10k, 25k, 50k, and 100k capacity and failure tests.
+Check consumer lag, bar processing latency and order reconciliation during
+worker restarts. See the [distributed runtime scaling guide](../deployment/DISTRIBUTED_RUNTIME_SCALING.md).

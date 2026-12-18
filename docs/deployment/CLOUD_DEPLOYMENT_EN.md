@@ -231,8 +231,7 @@ The default Compose file is not a multi-host cluster definition. Before adding
 application servers, move PostgreSQL, both Redis roles, and Kafka to shared
 external services and use an orchestrator or an equivalent deployment layer.
 See [distributed runtime deployment and scaling](DISTRIBUTED_RUNTIME_SCALING.md)
-for the release sequence, ownership model, rollback boundary, and 100,000-
-strategy prerequisites.
+for the release sequence, ownership model, rollback boundary and capacity checks.
 
 ## 6. Configure Nginx
 
