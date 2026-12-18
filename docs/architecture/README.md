@@ -48,7 +48,6 @@ reliability requirements.
 | Deliver shared quotes and reduce execution waits | [Quote and execution latency](QUOTE_AND_EXECUTION_LATENCY.md) |
 | Decide which process owns work | [Process roles](PROCESS_ROLES_AND_TASKS.md) |
 | Deploy or scale the event runtime | [Distributed runtime scaling](../deployment/DISTRIBUTED_RUNTIME_SCALING.md) |
-| Review the proposed V6 100K-strategy architecture | [V6 hyperscale architecture plan](V6_HYPERSCALE_ARCHITECTURE_PLAN.md) |
 | Add routes, adapters, tasks, or services | [Extension guide](EXTENSION_GUIDE.md) |
 | Change an HTTP contract | [API conventions](API_CONVENTIONS.md) |
 | Maintain conversational research tasks and approval boundaries | [Copilot research](COPILOT_RESEARCH.md) |

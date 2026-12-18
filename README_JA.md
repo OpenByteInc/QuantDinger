@@ -1,4 +1,4 @@
-<!-- README source: sha256:29d7d4df8986985cd747e0d31ce16206a9ef9c65824a640db15be9e3add91b11 -->
+<!-- README source: sha256:6abb09ae91e13f3cd3e989e41f33b8c313936f397bd6b9b3539e5b91a48c3692 -->
 
 <div align="center">
   <a id="top"></a>
@@ -16,11 +16,11 @@
   <a href="README_VI.md">Tiếng Việt</a>
   </p>
   <a href="https://github.com/OpenByteInc/QuantDinger">
-    <img src="docs/screenshots/platform.svg" alt="QuantDinger — オープンソース AI クオンツリサーチ基盤" width="100%">
+    <img src="docs/screenshots/platform.png" alt="QuantDinger — AI 駆動のクオンツ取引 OS" width="100%">
   </a>
-  <p><strong>オープンソース AI クオンツリサーチ基盤</strong> · Open Byte Inc.</p>
+  <p><strong>AI 駆動のクオンツ取引 OS</strong> · Open Byte Inc.</p>
   <p>AI リサーチ → Python 戦略 → バックテスト → ペーパー取引 → 実取引</p>
-  <p><strong><a href="https://ai.quantdinger.com">オンラインで試す</a> &nbsp;·&nbsp; <a href="https://youtu.be/fI_88sF-MNc">デモを見る</a> &nbsp;·&nbsp; <a href="#quick-start">クイックインストール</a></strong></p>
+  <p><strong><a href="https://ai.quantdinger.com">オンラインで試す</a> &nbsp;·&nbsp; <a href="docs/screenshots/quantdinger-tour.webp">デモを見る</a> &nbsp;·&nbsp; <a href="#quick-start">クイックインストール</a></strong></p>
   <p>
     <a href="https://github.com/OpenByteInc/QuantDinger/releases/latest"><img src="docs/badges/latest-release.svg" alt="Latest release"></a>
     <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache%202.0-blue.svg?style=flat-square" alt="Apache 2.0"></a>
@@ -36,10 +36,10 @@
   </p>
   <p><a href="https://github.com/OpenByteInc/QuantDinger-Vue">デスクトップ版のソースコード</a> &nbsp;·&nbsp; <a href="https://github.com/OpenByteInc/QuantDinger-Mobile">モバイル版のソースコード</a> &nbsp;·&nbsp; <a href="https://github.com/OpenByteInc/QuantDinger_Codex_Plugin">Codex プラグインのソースコード</a></p>
   <a id="watch-quantdinger-in-action"></a>
-  <a href="https://youtu.be/fI_88sF-MNc">
+  <a href="docs/screenshots/quantdinger-tour.webp">
     <picture>
-      <source media="(prefers-reduced-motion: reduce)" srcset="docs/screenshots/quantdinger-youtube-overview.png">
-      <img src="docs/screenshots/quantdinger-tour.webp" alt="QuantDinger の製品デモを YouTube で見る" width="960">
+      <source media="(prefers-reduced-motion: reduce)" srcset="docs/screenshots/quantdinger-tour-poster.webp">
+      <img src="docs/screenshots/quantdinger-tour.webp" alt="QuantDinger の AI リサーチ、戦略作成、バックテストのデモ" width="960">
     </picture>
   </a>
 </div>

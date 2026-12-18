@@ -1,4 +1,4 @@
-<!-- README source: sha256:29d7d4df8986985cd747e0d31ce16206a9ef9c65824a640db15be9e3add91b11 -->
+<!-- README source: sha256:6abb09ae91e13f3cd3e989e41f33b8c313936f397bd6b9b3539e5b91a48c3692 -->
 
 <div align="center">
   <a id="top"></a>
@@ -16,11 +16,11 @@
   <a href="README_VI.md">Tiếng Việt</a>
   </p>
   <a href="https://github.com/OpenByteInc/QuantDinger">
-    <img src="docs/screenshots/platform.svg" alt="QuantDinger — 開源 AI 量化投研平臺" width="100%">
+    <img src="docs/screenshots/platform.png" alt="QuantDinger — AI 驅動的量化交易作業系統" width="100%">
   </a>
-  <p><strong>開源 AI 量化投研平臺</strong> · Open Byte Inc.</p>
+  <p><strong>AI 驅動的量化交易作業系統</strong> · Open Byte Inc.</p>
   <p>AI 投研 → Python 策略 → 回測驗證 → 模擬交易 → 實盤執行</p>
-  <p><strong><a href="https://ai.quantdinger.com">線上體驗</a> &nbsp;·&nbsp; <a href="https://youtu.be/fI_88sF-MNc">觀看演示</a> &nbsp;·&nbsp; <a href="#quick-start">快速安裝</a></strong></p>
+  <p><strong><a href="https://ai.quantdinger.com">線上體驗</a> &nbsp;·&nbsp; <a href="docs/screenshots/quantdinger-tour.webp">觀看演示</a> &nbsp;·&nbsp; <a href="#quick-start">快速安裝</a></strong></p>
   <p>
     <a href="https://github.com/OpenByteInc/QuantDinger/releases/latest"><img src="docs/badges/latest-release.svg" alt="Latest release"></a>
     <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache%202.0-blue.svg?style=flat-square" alt="Apache 2.0"></a>
@@ -36,10 +36,10 @@
   </p>
   <p><a href="https://github.com/OpenByteInc/QuantDinger-Vue">PC 桌面版原始碼</a> &nbsp;·&nbsp; <a href="https://github.com/OpenByteInc/QuantDinger-Mobile">手機版原始碼</a> &nbsp;·&nbsp; <a href="https://github.com/OpenByteInc/QuantDinger_Codex_Plugin">Codex 外掛原始碼</a></p>
   <a id="watch-quantdinger-in-action"></a>
-  <a href="https://youtu.be/fI_88sF-MNc">
+  <a href="docs/screenshots/quantdinger-tour.webp">
     <picture>
-      <source media="(prefers-reduced-motion: reduce)" srcset="docs/screenshots/quantdinger-youtube-overview.png">
-      <img src="docs/screenshots/quantdinger-tour.webp" alt="在 YouTube 觀看 QuantDinger 產品示範" width="960">
+      <source media="(prefers-reduced-motion: reduce)" srcset="docs/screenshots/quantdinger-tour-poster.webp">
+      <img src="docs/screenshots/quantdinger-tour.webp" alt="QuantDinger 示範，涵蓋 AI 投資研究、策略生成與回測" width="960">
     </picture>
   </a>
 </div>

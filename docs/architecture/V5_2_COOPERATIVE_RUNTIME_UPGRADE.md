@@ -48,18 +48,8 @@ Public feed reuse remains scoped by exchange, normalized market type, API
 family, exchange instrument ID, canonical symbol key, and complete subscription
 set. Equal symbols on different exchanges never share a price cache.
 
-## Remaining hyperscale work
+## Capacity considerations
 
-The evaluator pool removes the OS-thread multiplier but does not by itself prove
-100,000-strategy capacity. The next constraints are:
-
-1. per-strategy position and order reads;
-2. duplicated in-memory session and Pandas frame state;
-3. process-local rather than cluster-wide market-data sharing;
-4. direct order execution without account-partitioned gateways;
-5. lack of a durable partitioned event backbone;
-6. realtime protection scans for active positions.
-
-The next release should extract immutable compiled artifacts, shared candle
-windows, and partition-owned hot state before distributing evaluator partitions
-across multiple processes.
+When sizing the evaluator pool, measure position and order reads, per-session
+memory use and peak load at bar boundaries. See the
+[distributed runtime scaling guide](../deployment/DISTRIBUTED_RUNTIME_SCALING.md).

@@ -135,12 +135,6 @@ Both clients show the last successful position/balance sync time and retain the
 previous data with an error state when a read fails. The separate Forthright
 futures panels now use the same minute/action cadence.
 
-Local desktop/mobile visual acceptance on 2026-12-11 used real cache notifications
-and authenticated read endpoints, without placing orders. A notification published
-at 14:49:52.658 Asia/Shanghai updated both position timestamps at 14:49:55 (about
-three seconds). The mobile layout was also checked at 390 px. This is a single
-notification-to-view sample, not order ACK/fill latency or an all-venue guarantee.
-
 Authenticated Quick Trade order, close, cancellation and protection commands
 use a request-local manual scope. Internal REST read budgets, soft weight pressure
 and cached cooldowns do not block these commands or their required fresh reads.
@@ -227,99 +221,6 @@ returns the original response, while a pending request or a changed body/query
 returns 409. Unknown outcomes keep the reservation; they are never automatically
 replayed. A deliberately new order needs a new key. This does not deduplicate
 unrelated new keys, legacy clients without the header, or all close/cancel routes.
-
-## Local paper-account acceptance (2026-12-11)
-
-The local desktop and mobile pages submitted and closed actual paper/demo orders with
-Alpaca Paper and OKX. These small samples are neither a latency SLA nor final fill latency.
-
-| Path | Buy / open acknowledgement | Sell / close acknowledgement |
-| --- | ---: | ---: |
-| Desktop Alpaca AAPL, final prepared version | 260 ms | 538 ms |
-| Mobile Alpaca AAPL, final prepared version | 380 ms | 831 ms |
-| Desktop OKX BTC spot | 1,247 ms | 1,257 ms |
-| Mobile OKX BTC perpetual | 2,117 ms | 869 ms |
-
-Alpaca measurements cover server order handling through the persisted idempotency response.
-OKX measurements cover route entry through exchange acknowledgement, before persisting that
-response. Desktop Alpaca positions appeared about 950 ms after the automation click and cleared
-about 1,319 ms after selling. UI observations include automation scheduling overhead and are
-not precise network measurements.
-
-Double-clicked opening intents produced one order each, checked against order logs and quantities.
-All positions added by these tests were closed; pre-existing holdings and BTC dust were retained.
-Isolated PostgreSQL coverage also checks concurrent duplicates, response replay, tenant isolation,
-and retention of unknown outcomes without resubmission. No local TWS/Gateway was available:
-IBKR connection ownership, event replies, timeout and commission paths passed regression checks,
-but this acceptance does not include actual IBKR order latency.
-
-### Bitget and Gate.io visual acceptance (2026-12-11)
-
-Desktop and mobile each placed and closed an ETH/USDT perpetual market order on
-Bitget Demo and Gate Testnet. Each opening was 0.01 ETH; rapid repeated clicks
-were checked against the resulting orders and position quantities. A further
-Gate mobile roundtrip verified the corrected 5x cross-margin label. Every test
-position was closed, with no remaining ETH open orders. Existing BTC and XAUT
-holdings were retained. Forthright was excluded at the user's request.
-
-| Manual path | Route entry to open ACK | Route entry to close ACK |
-| --- | ---: | ---: |
-| Desktop Bitget | 909 ms | 908 ms |
-| Mobile Bitget | 967 ms | 921 ms |
-| Desktop Gate Testnet | 2,062 ms | 1,252 ms |
-| Mobile Gate Testnet | 1,937 ms | 1,329 ms |
-
-These ACK measurements exclude persistence of the final idempotency response
-and are not final-fill or browser-render latency. Desktop Bitget showed the
-opened position approximately 1,777 ms after the automation click; its mobile
-close cleared approximately 2,790 ms after confirmation. Desktop Gate's close
-cleared in approximately 1,753 ms. Cross-call stopwatch samples were discarded.
-
-Two independent temporary Strategy API V2 runtimes each targeted a 0.01 ETH long
-and then closed it through the normal intent, queue, dispatcher and fill ledger.
-Both runtimes were stopped through the UI afterward. All four orders were filled
-on their first attempt, and both strategy position ledgers were empty.
-
-| Strategy path | Queue creation to claim | Worker dispatch duration | Position preflight within dispatch |
-| --- | ---: | ---: | ---: |
-| Bitget open | 437 ms | 2,342 ms | 788 ms |
-| Bitget close | 14 ms | 1,717 ms | 386 ms |
-| Gate open | 13 ms | 3,567 ms | 1,185 ms |
-| Gate close | 14 ms | 2,578 ms | 852 ms |
-
-Worker dispatch includes preparation and post-submission processing; it is not
-an exchange ACK metric. Bitget private fill events were projected about 116–117 ms
-after receipt. Gate fills and fees were reconciled through the REST fallback;
-this run did not establish a working Gate private WebSocket fill path. The
-exchange-provided Bitget fill timestamp and Gate's local fallback timestamp must
-not be compared as if they were the same clock or timing boundary. These are
-single roundtrip samples, not throughput, tail-latency or concurrent-account
-benchmarks. Strategy execution has not achieved a universal sub-second target.
-
-Visual checks found and corrected two display issues: Gate returns string `"0"`
-for cross margin, so its positive `cross_leverage_limit` must supply the leverage
-label; desktop strategy equity must refresh along with the strategy list, retain
-the previous chart during transient failures, and reject late responses after a
-selection change. Desktop win-rate cards also now use `trade_stats` from the
-trade ledger endpoint: net exit-fill outcomes before grouping/pagination, matching
-mobile trade details instead of counting a gross profit wiped out by fees as a win.
-This adds one bounded-response trade query for the selected desktop strategy;
-it does not change order execution or rewrite historical trades.
-
-### Forthright authorization retest (2026-12-11)
-
-A follow-up desktop test used the previously identified simulated securities
-account and a one-share AAPL market ticket. The first request required renewed
-authorization. Manual SMS verification then succeeded, but the next order was
-explicitly rejected with `10005`: the broker reported that the outbound IP had
-changed since authorization. The permitted unlock attempt returned `10003`,
-requiring SMS verification again. The two failed route responses took 4,403 ms
-and 2,027 ms; these are rejection timings, not order ACK or fill timings.
-
-Read-only order and position checks showed no new AAPL position or working
-order, and existing holdings were preserved. A stable outbound IP and renewed
-authorization are required before repeating the open/close acceptance. This
-retest does not certify Forthright execution latency.
 
 ## Rollout, checks and rollback
 

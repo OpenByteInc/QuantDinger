@@ -14,11 +14,11 @@
   <a href="README_VI.md">Tiếng Việt</a>
   </p>
   <a href="https://github.com/OpenByteInc/QuantDinger">
-    <img src="docs/screenshots/platform.svg" alt="QuantDinger — Open-Source AI Quant Research Platform" width="100%">
+    <img src="docs/screenshots/platform.png" alt="QuantDinger — AI-Powered Quant Trading OS" width="100%">
   </a>
-  <p><strong>Open-Source AI Quant Research Platform</strong> · Open Byte Inc.</p>
+  <p><strong>AI-Powered Quant Trading OS</strong> · Open Byte Inc.</p>
   <p>Research with AI → Build in Python → Backtest → Paper trade → Go live</p>
-  <p><strong><a href="https://ai.quantdinger.com">Try QuantDinger</a> &nbsp;·&nbsp; <a href="https://youtu.be/fI_88sF-MNc">Watch the demo</a> &nbsp;·&nbsp; <a href="#quick-start">Quick install</a></strong></p>
+  <p><strong><a href="https://ai.quantdinger.com">Try QuantDinger</a> &nbsp;·&nbsp; <a href="docs/screenshots/quantdinger-tour.webp">Watch the demo</a> &nbsp;·&nbsp; <a href="#quick-start">Quick install</a></strong></p>
   <p>
     <a href="https://github.com/OpenByteInc/QuantDinger/releases/latest"><img src="docs/badges/latest-release.svg" alt="Latest release"></a>
     <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache%202.0-blue.svg?style=flat-square" alt="Apache 2.0"></a>
@@ -34,10 +34,10 @@
   </p>
   <p><a href="https://github.com/OpenByteInc/QuantDinger-Vue">Desktop frontend</a> &nbsp;·&nbsp; <a href="https://github.com/OpenByteInc/QuantDinger-Mobile">Mobile frontend</a> &nbsp;·&nbsp; <a href="https://github.com/OpenByteInc/QuantDinger_Codex_Plugin">Codex plugin</a></p>
   <a id="watch-quantdinger-in-action"></a>
-  <a href="https://youtu.be/fI_88sF-MNc">
+  <a href="docs/screenshots/quantdinger-tour.webp">
     <picture>
-      <source media="(prefers-reduced-motion: reduce)" srcset="docs/screenshots/quantdinger-youtube-overview.png">
-      <img src="docs/screenshots/quantdinger-tour.webp" alt="Watch the QuantDinger product demo on YouTube" width="960">
+      <source media="(prefers-reduced-motion: reduce)" srcset="docs/screenshots/quantdinger-tour-poster.webp">
+      <img src="docs/screenshots/quantdinger-tour.webp" alt="QuantDinger demo of AI research, strategy creation and backtesting" width="960">
     </picture>
   </a>
 </div>
