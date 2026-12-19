@@ -138,6 +138,23 @@ def test_disabled_entries_and_api_auth(monkeypatch, enabled):
     assert api.test_client().post("/research/v1/context", json={}).status_code == 403
 
 
+def test_internal_reader_requires_bearer_even_with_cookies(enabled, monkeypatch):
+    from app.research import equity_store
+
+    monkeypatch.setattr(equity_store, "query", lambda **kwargs: {"status": "pending"})
+    reader = api.test_client()
+    reader.set_cookie("session", os.environ["RESEARCH_TOKEN"])
+    endpoint = "/research/v1/context"
+    payload = {"market": "USStock", "symbol": "AAPL"}
+    assert reader.post(endpoint, json=payload).status_code == 403
+    assert reader.post(endpoint, json=payload, headers={"Authorization": "Bearer invalid"}).status_code == 403
+    headers = {"Authorization": "Bearer " + os.environ["RESEARCH_TOKEN"]}
+    assert reader.post(endpoint, json=payload, headers=headers).get_json() == {"status": "pending"}
+    monkeypatch.setenv("RESEARCH_TOKEN", "")
+    monkeypatch.setattr("app.research.equity_service.credential", lambda name: "")
+    assert reader.post(endpoint, json=payload, headers=headers).status_code == 403
+
+
 def test_reader_failure_does_not_contact_broker_or_shared_factory(monkeypatch, enabled):
     monkeypatch.setattr(ai_chat, "KlineService", pytest.fail)
     def offline(*args, **kwargs):
@@ -331,14 +348,17 @@ def test_legacy_and_intraday_do_not_depend_on_daily_research(enabled, monkeypatc
 def test_research_credentials_are_independent_and_stable(tmp_path, monkeypatch):
     from app.research import equity_secrets as keys
     monkeypatch.setattr(keys, "ROOT", tmp_path)
-    for name, role in keys._ROLES.items():
+    names = ("RESEARCH_TOKEN", "RESEARCH_READ_PASSWORD", "RESEARCH_DB_PASSWORD")
+    for name in names:
         monkeypatch.delenv(name, raising=False)
+    for role in ("token", "reader", "writer"):
         (tmp_path / role).mkdir()
     keys.initialize()
-    values = {name: keys.credential(name) for name in keys._ROLES}
-    assert len(set(values.values())) == 3 and all(len(value) == 64 for value in values.values())
+    values = [keys.credential(name) for name in names]
+    assert len(set(values)) == 3 and all(len(value) == 64 for value in values)
+    assert values == [(tmp_path / role / "key").read_text() for role in ("token", "reader", "writer")]
     keys.initialize()
-    assert values == {name: keys.credential(name) for name in keys._ROLES}
+    assert values == [keys.credential(name) for name in names]
     path = tmp_path / "writer" / "key"
     path.chmod(0o600)
     path.write_bytes(b"")

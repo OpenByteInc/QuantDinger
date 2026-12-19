@@ -6,6 +6,7 @@ import math
 import os
 from datetime import date, datetime
 from pathlib import Path
+from urllib.parse import quote, urlsplit
 
 try:
     from dotenv import load_dotenv
@@ -21,16 +22,23 @@ try:
 except Exception:
     pass
 
-# A pristine Compose project resolves its environment before the first-start
-# helper creates .env. This also runs for health probes outside the entrypoint.
-if (os.getenv("QD_COMPOSE_INLINE_DB") == "" and os.getenv("POSTGRES_PASSWORD")
-        and ":@postgres:5432/" in os.getenv("DATABASE_URL", "")):
-    _user = os.getenv("POSTGRES_USER", "quantdinger")
-    _database = os.getenv("POSTGRES_DB", "quantdinger")
-    if os.environ["DATABASE_URL"] == f"postgresql://{_user}:@postgres:5432/{_database}":
-        os.environ["DATABASE_URL"] = (
-            f"postgresql://{_user}:{os.environ['POSTGRES_PASSWORD']}@postgres:5432/{_database}"
-        )
+
+def _configure_first_start_database(env):
+    """Resolve only the local Compose placeholder after the first .env is loaded."""
+    if env.get("QD_COMPOSE_INLINE_DB") != "" or not env.get("POSTGRES_PASSWORD"):
+        return
+    user = env.get("POSTGRES_USER", "quantdinger")
+    database = env.get("POSTGRES_DB", "quantdinger")
+    url = urlsplit(env.get("DATABASE_URL", ""))
+    if (url.scheme == "postgresql" and url.netloc == f"{user}:@postgres:5432"
+            and url.username == user and url.password == "" and url.hostname == "postgres"
+            and url.path == f"/{database}" and not url.query and not url.fragment):
+        password = quote(env["POSTGRES_PASSWORD"], safe="")
+        env["DATABASE_URL"] = url._replace(netloc=f"{user}:{password}@postgres:5432").geturl()
+
+
+# Health probes also load the application outside the container entrypoint.
+_configure_first_start_database(os.environ)
 
 from flask import Flask
 from flask.json.provider import DefaultJSONProvider

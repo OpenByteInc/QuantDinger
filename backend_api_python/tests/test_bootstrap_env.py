@@ -25,6 +25,27 @@ def test_postgres_health_requires_tcp_before_migrations(filename: str) -> None:
     assert "pg_isready -h 127.0.0.1" in probe
 
 
+def test_first_start_only_populates_the_local_compose_url():
+    from app import _configure_first_start_database
+    from urllib.parse import unquote, urlsplit
+
+    base = {"POSTGRES_USER": "custom", "POSTGRES_DB": "existing", "POSTGRES_PASSWORD": "x#/?@%"}
+    placeholder = "postgresql://custom:@postgres:5432/existing"
+    env = dict(base, DATABASE_URL=placeholder)
+    _configure_first_start_database(env)
+    assert env["DATABASE_URL"] == placeholder
+    env["QD_COMPOSE_INLINE_DB"] = ""
+    _configure_first_start_database(env)
+    resolved = urlsplit(env["DATABASE_URL"])
+    assert unquote(resolved.password) == base["POSTGRES_PASSWORD"]
+    assert resolved.hostname == "postgres" and resolved.path == "/existing"
+    for url in (resolved.geturl(), placeholder.replace("@postgres", "@remote"),
+                placeholder + "?host=other", placeholder + "-other", ""):
+        env["DATABASE_URL"] = url
+        _configure_first_start_database(env)
+        assert env["DATABASE_URL"] == url
+
+
 def _template(path: Path) -> Path:
     path.write_text(
         "POSTGRES_PASSWORD=\nSECRET_KEY=\nCREDENTIAL_ENCRYPTION_KEY=\nDATABASE_URL=\n",
