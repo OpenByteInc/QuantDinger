@@ -1,22 +1,54 @@
 """Initialize only a pristine source checkout before PostgreSQL starts."""
 
+import hashlib
+import hmac
 import os
-from pathlib import Path
+import secrets
 import sys
 import tempfile
+from base64 import b64decode, b64encode
+from pathlib import Path
 
 from bootstrap_env import BootstrapError, _read_values, bootstrap_environment
 
+# PostgreSQL 18 default for SCRAM-SHA-256. Only used for random, ASCII bootstrap credentials.
+_ITERATIONS = 4096
+_PREFIX = f"SCRAM-SHA-256${_ITERATIONS}:"
 
-def write_password(secret: Path, password: str) -> None:
-    if secret.is_file():
-        if secret.read_text(encoding="ascii") != password:
-            raise BootstrapError("Database password mismatch. Restore the original .env and database volume.")
-        return
-    with secret.open("x", encoding="ascii") as output:
-        output.write(password)
-    if os.name != "nt":
-        secret.chmod(0o444)
+
+def _scram_verifier(password: str, salt: bytes) -> str:
+    """Produce the pg_authid verifier accepted by initdb before a libpq connection exists."""
+    salted = hashlib.pbkdf2_hmac("sha256", password.encode("ascii"), salt, _ITERATIONS)
+    stored = hashlib.sha256(hmac.digest(salted, b"Client Key", "sha256")).digest()
+    server = hmac.digest(salted, b"Server Key", "sha256")
+    encoded_salt, stored_key, server_key = (b64encode(part).decode("ascii") for part in (salt, stored, server))
+    return f"{_PREFIX}{encoded_salt}${stored_key}:{server_key}"
+
+
+def prepare_verifier(secret: Path, password: str) -> None:
+    mismatch = "Database password mismatch. Restore the original .env and database volume."
+    if secret.is_symlink() or not password or not password.isascii():
+        raise BootstrapError(mismatch)
+    if secret.exists():
+        try:
+            previous = secret.read_text(encoding="ascii")
+            if previous.startswith(_PREFIX):
+                salt = b64decode(previous[len(_PREFIX):].split("$", 1)[0], validate=True)
+                if len(salt) != 16 or not hmac.compare_digest(previous, _scram_verifier(password, salt)):
+                    raise BootstrapError(mismatch)
+                return
+        except ValueError as exc:
+            raise BootstrapError(mismatch) from exc
+        # Replace a legacy handoff only when it matches the existing .env.
+        if not hmac.compare_digest(previous, password):
+            raise BootstrapError(mismatch)
+    verifier = _scram_verifier(password, secrets.token_bytes(16))
+    with tempfile.TemporaryDirectory(dir=secret.parent) as temp:
+        candidate = Path(temp) / "verifier"
+        candidate.write_text(verifier, encoding="ascii")
+        if os.name != "nt":
+            candidate.chmod(0o400)
+        candidate.replace(secret)
 
 
 def first_start(workspace: Path, database: Path, handoff: Path) -> None:
@@ -47,7 +79,7 @@ def first_start(workspace: Path, database: Path, handoff: Path) -> None:
             elif owner.st_uid:
                 os.chown(candidate, owner.st_uid, owner.st_gid)
         candidate.rename(env)
-        write_password(handoff / "password", _read_values(env)["POSTGRES_PASSWORD"])
+        prepare_verifier(handoff / "password", _read_values(env)["POSTGRES_PASSWORD"])
 
 
 def prepare(workspace: Path, database: Path, handoff: Path) -> None:
@@ -55,7 +87,7 @@ def prepare(workspace: Path, database: Path, handoff: Path) -> None:
     if not env.is_symlink() and env.is_file():
         values = _read_values(env)
         if values.get("QD_COMPOSE_INLINE_DB") == "" and values.get("POSTGRES_PASSWORD"):
-            write_password(handoff / "password", values["POSTGRES_PASSWORD"])
+            prepare_verifier(handoff / "password", values["POSTGRES_PASSWORD"])
             return
     first_start(workspace, database, handoff)
 

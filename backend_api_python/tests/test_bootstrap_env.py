@@ -192,7 +192,9 @@ def test_direct_compose_first_start_uses_one_password(tmp_path, monkeypatch):
     first_start.first_start(tmp_path, database, handoff)
     original = env.read_bytes()
     values = bootstrap_env._read_values(env)
-    assert values["POSTGRES_PASSWORD"] == (handoff / "password").read_text()
+    verifier = (handoff / "password").read_text()
+    assert verifier.startswith("SCRAM-SHA-256$")
+    assert values["POSTGRES_PASSWORD"] not in verifier
     assert len(values["ADMIN_PASSWORD"]) >= 24
     with pytest.raises(first_start.BootstrapError):
         first_start.first_start(tmp_path, database, handoff)
@@ -203,7 +205,31 @@ def test_direct_compose_first_start_uses_one_password(tmp_path, monkeypatch):
     env.write_bytes(original.replace(values["POSTGRES_PASSWORD"].encode(), b"changed"))
     with pytest.raises(first_start.BootstrapError, match="mismatch"):
         first_start.prepare(tmp_path, database, handoff)
-    assert (handoff / "password").read_text() == values["POSTGRES_PASSWORD"]
+    assert (handoff / "password").read_text() == verifier
+
+
+def test_first_start_converts_only_matching_legacy_handoff(tmp_path, monkeypatch):
+    import secrets
+
+    monkeypatch.syspath_prepend(str(SCRIPT.parent))
+    import first_start
+
+    path = tmp_path / "password"
+    original = secrets.token_hex(18)
+    path.write_text(original, encoding="ascii")
+    with pytest.raises(first_start.BootstrapError, match="mismatch"):
+        first_start.prepare_verifier(path, secrets.token_hex(18))
+    assert path.read_text() == original
+    first_start.prepare_verifier(path, original)
+    verifier = path.read_text()
+    assert verifier.startswith("SCRAM-SHA-256$") and original not in verifier
+    first_start.prepare_verifier(path, original)
+    assert path.read_text() == verifier
+    path.chmod(0o600)
+    path.write_text(verifier.replace(":", ":!", 1))
+    with pytest.raises(first_start.BootstrapError, match="mismatch"):
+        first_start.prepare_verifier(path, original)
+    assert path.read_text() == verifier.replace(":", ":!", 1)
 
 
 @pytest.mark.parametrize("existing", ["db/PG_VERSION", "backend.env", "backend_api_python/.env", ".env"])
