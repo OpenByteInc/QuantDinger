@@ -1,35 +1,45 @@
 """Internal authenticated snapshot reader and an independent collector entry point."""
 
+import json
 import logging
 import os
 import secrets
 import signal
 
-from flask import Flask, request
+from werkzeug.wrappers import Request, Response
 
 from . import equity_store as store
 from .equity_context import allowed
 from .equity_secrets import credential
 
-api = Flask(__name__, static_folder=None)
-api.config["MAX_CONTENT_LENGTH"] = 2048
+
+def _reply(data, status=200):
+    return Response(json.dumps(data), status=status, mimetype="application/json")
 
 
-@api.post("/research/v1/context")
-def context():
+@Request.application
+def api(request):
+    """Serve the internal reader without browser sessions or cookie authentication."""
+    if request.path != "/research/v1/context":
+        return _reply({"status": "not_found"}, 404)
+    if request.method != "POST":
+        return Response(status=405, headers={"Allow": "POST"})
+    if any(header in request.headers for header in ("Origin", "Cookie", "Sec-Fetch-Site")):
+        return _reply({"status": "forbidden"}, 403)
     token = credential("RESEARCH_TOKEN")
     if not token or not secrets.compare_digest(request.headers.get("Authorization", "").encode(),
                                               ("Bearer " + token).encode()):
-        return {"status": "forbidden"}, 403
+        return _reply({"status": "forbidden"}, 403)
+    request.max_content_length = 2048
     params = request.get_json(silent=True)
     if not isinstance(params, dict) or not all(isinstance(v, str) for v in params.values()):
-        return {"status": "invalid"}, 400
+        return _reply({"status": "invalid"}, 400)
     try:
-        return store.query(**params)
+        return _reply(store.query(**params))
     except (ValueError, TypeError, OverflowError):
-        return {"status": "invalid"}, 400
+        return _reply({"status": "invalid"}, 400)
     except store.psycopg2.Error:
-        return {"status": "unavailable"}, 503
+        return _reply({"status": "unavailable"}, 503)
 
 
 def run():

@@ -10,6 +10,7 @@ import pytest
 import requests
 import yaml
 from flask import Flask
+from werkzeug.test import Client
 
 from app.data_providers import company_research, economic_calendar, sentiment
 from app.professional_report.builder import build_professional_report
@@ -135,24 +136,29 @@ def test_disabled_entries_and_api_auth(monkeypatch, enabled):
     monkeypatch.setattr(requests.Session, "post", pytest.fail)
     assert client.read("USStock", "AAPL", "chat")["status"] == "disabled"
     assert client.read("CNStock", "600000", "stock")["status"] == "disabled"
-    assert api.test_client().post("/research/v1/context", json={}).status_code == 403
+    assert Client(api).post("/research/v1/context", json={}).status_code == 403
 
 
-def test_internal_reader_requires_bearer_even_with_cookies(enabled, monkeypatch):
+def test_internal_reader_accepts_only_authenticated_service_requests(enabled, monkeypatch):
     from app.research import equity_store
 
-    monkeypatch.setattr(equity_store, "query", lambda **kwargs: {"status": "pending"})
-    reader = api.test_client()
-    reader.set_cookie("session", os.environ["RESEARCH_TOKEN"])
+    monkeypatch.setattr(equity_store, "query", pytest.fail)
+    reader = Client(api, use_cookies=False)
     endpoint = "/research/v1/context"
     payload = {"market": "USStock", "symbol": "AAPL"}
-    assert reader.post(endpoint, json=payload).status_code == 403
-    assert reader.post(endpoint, json=payload, headers={"Authorization": "Bearer invalid"}).status_code == 403
     headers = {"Authorization": "Bearer " + os.environ["RESEARCH_TOKEN"]}
+    for browser in ({"Origin": "https://example.com"}, {"Sec-Fetch-Site": "cross-site"}, {"Cookie": "session=x"}):
+        assert reader.post(endpoint, json=payload, headers={**headers, **browser}).status_code == 403
+    assert reader.post(endpoint, json=payload, headers={"Authorization": "Bearer invalid"}).status_code == 403
+    assert reader.post(endpoint, json={"symbol": "x" * 2048}, headers=headers).status_code == 413
+    assert reader.post(endpoint, data=payload, headers=headers).status_code == 400
+    assert reader.get(endpoint, headers=headers).status_code == 405
+    assert reader.post("/other", json=payload, headers=headers).status_code == 404
+    with monkeypatch.context() as patch:
+        patch.setattr("app.research.equity_service.credential", lambda name: "")
+        assert reader.post(endpoint, json=payload, headers=headers).status_code == 403
+    monkeypatch.setattr(equity_store, "query", lambda **kwargs: {"status": "pending"})
     assert reader.post(endpoint, json=payload, headers=headers).get_json() == {"status": "pending"}
-    monkeypatch.setenv("RESEARCH_TOKEN", "")
-    monkeypatch.setattr("app.research.equity_service.credential", lambda name: "")
-    assert reader.post(endpoint, json=payload, headers=headers).status_code == 403
 
 
 def test_reader_failure_does_not_contact_broker_or_shared_factory(monkeypatch, enabled):
