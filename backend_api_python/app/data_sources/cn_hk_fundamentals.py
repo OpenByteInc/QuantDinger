@@ -16,7 +16,7 @@ import math
 import os
 import threading
 import time
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from typing import Any, Dict, Generator, Optional
 
 import requests
@@ -72,7 +72,7 @@ def _float_clean(x: Any) -> Optional[float]:
         return None
 
 
-def _hk_financial_indicator_frame(hk5: str):
+def _hk_financial_indicator_frame(hk5: str, *, use_env_proxy: bool = False):
     now = time.monotonic()
     with _HK_INDICATOR_CACHE_LOCK:
         cached = _HK_INDICATOR_CACHE.get(hk5)
@@ -81,7 +81,7 @@ def _hk_financial_indicator_frame(hk5: str):
     try:
         import akshare as ak  # type: ignore
 
-        with _bypass_proxy():
+        with nullcontext() if use_env_proxy else _bypass_proxy():
             frame = ak.stock_hk_financial_indicator_em(symbol=hk5)
     except Exception as exc:
         logger.debug("stock_hk_financial_indicator_em failed %s: %s", hk5, exc)
@@ -476,12 +476,50 @@ def fetch_cn_fundamental_akshare(tencent_code: str) -> Dict[str, Any]:
     return result
 
 
-def fetch_hk_fundamental_akshare(tencent_code: str) -> Dict[str, Any]:
+def fetch_hk_research_indicators(tencent_code: str) -> Dict[str, Any]:
+    """Keep only explicitly denominated indicators from the isolated HK request."""
+    hk5 = ak_hk_code_from_tencent(tencent_code)
+    if not hk5:
+        return {}
+    frame = _hk_financial_indicator_frame(hk5, use_env_proxy=True)
+    if frame is None or frame.empty:
+        return {}
+    row = frame.iloc[0].to_dict()
+    values, metadata = {}, {}
+    for key, column, unit, basis in (
+        ("market_cap", "总市值(港元)", "currency", None),
+        ("hk_market_cap", "港股市值(港元)", "currency", None),
+        ("pe_ratio", "市盈率", "multiple", "ttm"),
+        ("pb_ratio", "市净率", "multiple", "ttm"),
+        ("dividend_yield", "股息率TTM(%)", "percent", "ttm"),
+        ("gross_margin", "销售毛利率(%)", "percent", None),
+        ("profit_margin", "销售净利率(%)", "percent", None),
+        ("roe", "股东权益回报率(%)", "percent", None),
+        ("roa", "总资产回报率(%)", "percent", None),
+        ("revenue_growth_rolling_qoq", "营业总收入滚动环比增长(%)", "percent", "rolling_qoq"),
+        ("earnings_growth_rolling_qoq", "净利润滚动环比增长(%)", "percent", "rolling_qoq"),
+    ):
+        raw = row.get(column)
+        if not isinstance(raw, (str, float, int)) or isinstance(raw, bool):
+            continue
+        value = _float_clean(raw)
+        if value is None or (unit == "currency" and value <= 0):
+            continue
+        values[key] = value
+        metadata[key] = {"source": "eastmoney", "unit": unit}
+        if unit == "currency":
+            metadata[key]["currency"] = "HKD"
+        if basis:
+            metadata[key]["period_type"] = basis
+    return {**values, "source": "eastmoney", "field_metadata": metadata} if values else {}
+
+
+def fetch_hk_fundamental_akshare(tencent_code: str, *, use_env_proxy: bool = False) -> Dict[str, Any]:
     hk5 = ak_hk_code_from_tencent(tencent_code)
     if not hk5:
         return {}
     result: Dict[str, Any] = {"source": "akshare_em"}
-    df = _hk_financial_indicator_frame(hk5)
+    df = _hk_financial_indicator_frame(hk5, use_env_proxy=use_env_proxy)
     if df is None or df.empty:
         return result
     r = df.iloc[0]
@@ -520,14 +558,14 @@ def fetch_cn_company_extras(tencent_code: str) -> Dict[str, Any]:
     return out
 
 
-def fetch_hk_company_extras(tencent_code: str) -> Dict[str, Any]:
+def fetch_hk_company_extras(tencent_code: str, *, use_env_proxy: bool = False) -> Dict[str, Any]:
     hk5 = ak_hk_code_from_tencent(tencent_code)
     if not hk5:
         return {}
     out: Dict[str, Any] = {}
     try:
         import akshare as ak  # type: ignore
-        with _bypass_proxy():
+        with nullcontext() if use_env_proxy else _bypass_proxy():
             df = ak.stock_hk_company_profile_em(symbol=hk5)
     except Exception as e:
         logger.debug("stock_hk_company_profile_em failed %s: %s", hk5, e)
@@ -537,7 +575,7 @@ def fetch_hk_company_extras(tencent_code: str) -> Dict[str, Any]:
     r = df.iloc[0]
     for key, col in (
         ("industry", "所属行业"),
-        ("ipo_date", "公司成立日期"),
+        ("founded_date", "公司成立日期"),
         ("website", "公司网址"),
         ("full_name", "公司名称"),
     ):

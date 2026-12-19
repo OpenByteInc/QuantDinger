@@ -568,7 +568,7 @@ def _normalize_finnhub_event(row: Dict[str, Any], idx: int) -> Optional[Dict[str
     if event_id is None:
         event_id = int(hashlib.md5(dedupe_key.encode(), usedforsecurity=False).hexdigest()[:8], 16)
 
-    display_forecast = forecast or previous or "-"
+    display_forecast = forecast or "-"
     has_figures = any(v is not None for v in (forecast, previous, actual))
     if is_released:
         expected_impact = actual_impact or "neutral"
@@ -674,7 +674,7 @@ def _normalize_tradingeconomics_event(row: Dict[str, Any], idx: int) -> Optional
         "time": time_str,
         "importance": importance,
         "actual": actual,
-        "forecast": forecast or previous or "-",
+        "forecast": forecast or "-",
         "previous": previous or "-",
         "impact_if_above": impact_if_above,
         "impact_if_below": impact_if_below,
@@ -736,7 +736,7 @@ def _normalize_akshare_event(row: Dict[str, Any], idx: int) -> Optional[Dict[str
         "name_en": event_name,
         "importance": importance,
         "actual": actual,
-        "forecast": forecast or previous or "-",
+        "forecast": forecast or "-",
         "previous": previous or "-",
         "impact_if_above": impact_if_above,
         "impact_if_below": impact_if_below,
@@ -770,6 +770,10 @@ def _build_ai_calendar_insight(event: Dict[str, Any]) -> Dict[str, Any]:
     title, title_en = _event_outlook_title(impact, released)
     pre_note, pre_note_en = _event_pre_release_note(event_type, importance, window["label"])
     post_note, post_note_en = _event_post_release_note(event, impact)
+    if released and event.get("forecast") in (None, "", "-"):
+        title = title_en = post_note = post_note_en = ""
+        impact = "neutral"
+        affected_assets = _affected_asset_payload(assets, event_type, impact)
     summary = post_note if released else pre_note
     summary_en = post_note_en if released else pre_note_en
 

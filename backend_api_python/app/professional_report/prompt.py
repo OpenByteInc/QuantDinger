@@ -96,7 +96,7 @@ def _evidence_manifest(snapshot: Mapping[str, Any]) -> str:
             " | ".join((
                 str(item.get("evidence_id") or ""),
                 f"metric={item.get('metric')}",
-                f"value={_json(item.get('value'), limit=7000 if item.get('category') == 'news' else 240)}",
+                f"value={_json(item.get('value'), limit=7000 if item.get('category') == 'news' or item.get('unit') == 'document_excerpt' else 240)}",
                 f"unit={item.get('unit') or 'unspecified'}",
                 f"currency={item.get('currency') or 'unspecified'}",
                 f"source={item.get('source') or 'unknown'}",
@@ -170,6 +170,9 @@ MARKET CONTRACT
 RESEARCH WORKFLOW
 - mode={research_mode}
 - {_MODE_RULES.get(research_mode, _MODE_RULES['research'])}
+- For equity research cite the matching evidence IDs, period, currency and source. A filing index or headline is not document text. An excerpt covers only the quoted pages. Never treat payroll levels as job gains or historical rates as live. Explicitly disclose gaps. Use daily evidence only for daily horizons.
+- Use standalone quarterly figures only when explicitly present. Keep each statement's reporting currency separate from the trading currency. Identify the reporting period and growth basis; never label rolling growth as YoY or annualize a quarter. Do not infer market capitalization from book assets.
+- Equity research: {_json(snapshot.get('collection', {}).get('equity', {}), limit=12500)}
 - News collection status: {_json(snapshot.get('collection', {}).get('news', {}), limit=1800)}
 
 RESEARCH AND VALUATION DISCIPLINE

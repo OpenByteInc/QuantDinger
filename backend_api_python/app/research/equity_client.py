@@ -1,0 +1,109 @@
+"""The only bridge from interactive analysis to the private snapshot reader."""
+
+import os
+import re
+from copy import deepcopy
+from datetime import datetime
+
+import requests
+from flask import g, has_request_context
+
+from .equity_context import allowed, canonical, card, professional_bars, utc
+from .equity_secrets import credential
+
+
+def enabled(market, entry):
+    return (bool(os.getenv("EQUITY_RESEARCH_URL"))
+            and os.getenv("RESEARCH_ENABLED", "true").lower() == "true"
+            and os.getenv("RESEARCH_EGRESS_APPROVED", "true").lower() == "true"
+            and market in ("USStock", "HKStock") and allowed("MARKETS", market)
+            and allowed("ENTRIES", entry))
+
+
+def read(market, symbol, entry, snapshot_id=None):
+    if not enabled(market, entry):
+        return {"status": "disabled"}
+    token = credential("RESEARCH_TOKEN")
+    url = os.getenv("EQUITY_RESEARCH_URL")
+    if not token or not url:
+        return {"status": "unavailable"}
+    try:
+        code = canonical(market, symbol)
+        cache = g.setdefault("_equity_research", {}) if has_request_context() else {}
+        key = (market, code, snapshot_id)
+        if key in cache:
+            return deepcopy(cache[key])
+        params = {"market": market, "symbol": code}
+        if snapshot_id:
+            if not isinstance(snapshot_id, str) or not re.fullmatch("[a-f0-9]{64}", snapshot_id):
+                return {"status": "invalid"}
+            params["snapshot_id"] = snapshot_id
+        with requests.Session() as session:
+            session.trust_env = False
+            response = session.post(url.rstrip("/") + "/research/v1/context", json=params,
+                                    headers={"Authorization": "Bearer " + token},
+                                    timeout=(0.5, 1.8), allow_redirects=False)
+            if response.status_code != 200:
+                return {"status": "unavailable"}
+            result = response.json()
+        if result.get("status") in ("ready", "partial", "stale"):
+            data = result["data"]
+            summary = data["research_evidence"]
+            if (data["symbol"] != code or data["market"] != market or summary["status"] != result["status"]
+                    or (snapshot_id and summary["id"] != snapshot_id)):
+                return {"status": "invalid"}
+            cache[(market, code, summary["id"])] = result
+        elif result.get("status") not in ("pending", "disabled", "unavailable"):
+            return {"status": "invalid"}
+        cache[key] = result
+        return deepcopy(result)
+    except (requests.RequestException, ValueError, AttributeError, TypeError, KeyError):
+        return {"status": "unavailable"}
+
+
+def ready_for_analysis(result):
+    """Require fresh evidence at submission, keeping pinned history replayable."""
+    if result.get("status") != "ready":
+        return False
+    data = result["data"]
+    summary = data["research_evidence"]
+    available = summary.get("available_at") or summary.get("as_of")
+    try:
+        age = (utc() - datetime.fromisoformat(available)).total_seconds()
+    except (TypeError, ValueError, OverflowError):
+        return False
+    if not -5 <= age <= 1200:
+        return False
+    return bool(professional_bars(data))
+
+
+def projection(result):
+    if result.get("data"):
+        return card(result["data"])
+    return {"status": result["status"]}
+
+
+def lookup(data, domain, years):
+    if domain == "filings":
+        rows = data.get("sec_filings") or data.get("hkex_announcements")
+        if rows:
+            return {"filings": rows, "source": rows[0]["source"]}
+    if domain == "fundamentals":
+        annual = data.get("annual_revenue") or {}
+        fundamental = data.get("fundamental") or {}
+        if annual.get("points"):
+            points = annual["points"][-years:]
+            return {**annual, **fundamental, "points": points, "requested_years": years, "complete": len(points) >= years}
+        if fundamental:
+            return {"source": "eastmoney", **fundamental}
+    if domain == "company_profile":
+        return data.get("company") or {}
+    return {}
+
+
+def pin(market, symbol, snapshot_id):
+    if not has_request_context():
+        return
+    result = read(market, symbol, "chat", snapshot_id)
+    if result["status"] == "ready":
+        g._equity_research[(market, canonical(market, symbol), None)] = result

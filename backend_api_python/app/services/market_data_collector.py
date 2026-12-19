@@ -371,6 +371,8 @@ class MarketDataCollector:
                     "low": safe_float(price_data.get('low'), price),
                     "open": safe_float(price_data.get('open'), price),
                     "previousClose": safe_float(price_data.get('previousClose'), price),
+                    "timestamp": price_data.get("timestamp"),
+                    "stale": bool(price_data.get("stale")),
                     "source": price_data.get('source', 'unknown')
                 }
         except Exception as e:
@@ -395,7 +397,7 @@ class MarketDataCollector:
                         "low": float(latest.get('low', price)),
                         "open": float(latest.get('open', price)),
                         "previousClose": prev_close,
-                        "source": "kline_fallback"
+                        "timestamp": latest.get("time"), "source": "kline_fallback"
                     }
         except Exception as e:
             logger.warning(f"K-line fallback price fetch also failed for {market}:{symbol}: {e}")
@@ -2360,7 +2362,7 @@ class MarketDataCollector:
                         row["source"] = "tencent_quote+akshare_em"
                     else:
                         row["source"] += "+akshare_em"
-                    for k in ("industry", "ipo_date", "website", "full_name"):
+                    for k in ("industry", "ipo_date", "founded_date", "website", "full_name"):
                         if ex.get(k) and not row.get(k):
                             row[k] = ex[k]
 
@@ -2372,138 +2374,51 @@ class MarketDataCollector:
     
     
     def _get_macro_data(self, market: str, timeout: int = 10) -> Dict[str, Any]:
-        """Reuse cached macroeconomic indicators and interpretations from the global market view."""
-        try:
-            from app.data_providers import get_cached as _get_cached
-            from app.data_providers.sentiment import (
-                fetch_vix as _fetch_vix,
-                fetch_dollar_index as _fetch_dollar_index,
-                fetch_yield_curve as _fetch_yield_curve,
-                fetch_fear_greed_index as _fetch_fear_greed_index,
-            )
-            
-            result = {}
-            
-            MACRO_CACHE_TTL = 21600  # 6 hours
-            cached_sentiment = _get_cached("market_sentiment", MACRO_CACHE_TTL)
-            if cached_sentiment:
-                logger.info("Using cached sentiment data from global_market (6h cache)")
-                if cached_sentiment.get('vix'):
-                    vix = cached_sentiment['vix']
-                    result['VIX'] = {
-                        'name': 'CBOE Volatility Index',
-                        'description': vix.get('interpretation', ''),
-                        'price': vix.get('value', 0),
-                        'change': vix.get('change', 0),
-                        'changePercent': vix.get('change', 0),
-                        'level': vix.get('level', 'unknown'),
-                    }
-                
-                if cached_sentiment.get('dxy'):
-                    dxy = cached_sentiment['dxy']
-                    result['DXY'] = {
-                        'name': 'US Dollar Index',
-                        'description': dxy.get('interpretation', ''),
-                        'price': dxy.get('value', 0),
-                        'change': dxy.get('change', 0),
-                        'changePercent': dxy.get('change', 0),
-                        'level': dxy.get('level', 'unknown'),
-                    }
-                
-                if cached_sentiment.get('yield_curve'):
-                    yc = cached_sentiment['yield_curve']
-                    result['TNX'] = {
-                        'name': 'US 10-Year Treasury Yield',
-                        'description': yc.get('interpretation', ''),
-                        'price': yc.get('yield_10y', 0),
-                        'change': yc.get('change', 0),
-                        'changePercent': 0,
-                        'spread': yc.get('spread', 0),
-                        'level': yc.get('level', 'unknown'),
-                    }
-                
-                if cached_sentiment.get('fear_greed'):
-                    fg = cached_sentiment['fear_greed']
-                    result['FEAR_GREED'] = {
-                        'name': 'Fear and Greed Index',
-                        'description': fg.get('classification', 'Neutral'),
-                        'price': fg.get('value', 50),
-                        'change': 0,
-                        'changePercent': 0,
-                    }
-                
-                if result:
-                    return result
-            
-            logger.info("Fetching macro data from global_market functions")
-            
-            with NonBlockingThreadPoolExecutor(max_workers=4) as executor:
-                futures = {
-                    executor.submit(_fetch_vix): "VIX",
-                    executor.submit(_fetch_dollar_index): "DXY",
-                    executor.submit(_fetch_yield_curve): "TNX",
-                    executor.submit(_fetch_fear_greed_index): "FEAR_GREED",
-                }
-                
-                try:
-                    for future in as_completed(futures, timeout=timeout):
-                        key = futures[future]
-                        try:
-                            data = future.result(timeout=5)
-                            if data:
-                                if key == 'VIX':
-                                    result[key] = {
-                                        'name': 'CBOE Volatility Index',
-                                        'description': data.get('interpretation', ''),
-                                        'price': data.get('value', 0),
-                                        'change': data.get('change', 0),
-                                        'changePercent': data.get('change', 0),
-                                        'level': data.get('level', 'unknown'),
-                                    }
-                                elif key == 'DXY':
-                                    result[key] = {
-                                        'name': 'US Dollar Index',
-                                        'description': data.get('interpretation', ''),
-                                        'price': data.get('value', 0),
-                                        'change': data.get('change', 0),
-                                        'changePercent': data.get('change', 0),
-                                        'level': data.get('level', 'unknown'),
-                                    }
-                                elif key == 'TNX':
-                                    result[key] = {
-                                        'name': 'US 10-Year Treasury Yield',
-                                        'description': data.get('interpretation', ''),
-                                        'price': data.get('yield_10y', 0),
-                                        'change': data.get('change', 0),
-                                        'changePercent': 0,
-                                        'spread': data.get('spread', 0),
-                                        'level': data.get('level', 'unknown'),
-                                    }
-                                elif key == 'FEAR_GREED':
-                                    result[key] = {
-                                        'name': 'Fear and Greed Index',
-                                        'description': data.get('classification', 'Neutral'),
-                                        'price': data.get('value', 50),
-                                        'change': 0,
-                                        'changePercent': 0,
-                                    }
-                        except Exception as e:
-                            logger.debug(f"Macro indicator {key} fetch failed: {e}")
-                except TimeoutError:
-                    logger.warning("Macro data fetch timed out")
-            
-            pass
-            
-            return result
-            
-        except ImportError as e:
-            logger.warning(f"Could not import from global_market: {e}")
-            return {}
-        except Exception as e:
-            logger.error(f"_get_macro_data failed: {e}")
-            return {}
-    
-    
+        from app.data_providers import get_cached
+        from app.data_providers import sentiment
+
+        providers = {
+            "vix": ("VIX", "CBOE Volatility Index", sentiment.fetch_vix),
+            "dxy": ("DXY", "US Dollar Index", sentiment.fetch_dollar_index),
+            "yield_curve": ("TNX", "US 10-Year Treasury Yield", sentiment.fetch_yield_curve),
+        }
+        if market == "Crypto":
+            providers["fear_greed"] = ("FEAR_GREED", "Fear and Greed Index", sentiment.fetch_fear_greed_index)
+        cached = get_cached("market_sentiment", 21600) or {}
+        result = {}
+
+        def add(key, item):
+            if not item or not item.get("source") or item.get("source") == "N/A":
+                return
+            stamp = item.get("as_of") or item.get("timestamp")
+            value = item.get("yield_10y" if key == "yield_curve" else "value")
+            if not stamp or value is None:
+                return
+            code, name, _ = providers[key]
+            result[code] = {
+                "name": name, "price": value, "source": item["source"], "as_of": stamp,
+                **{k: item[k] for k in ("change", "level", "spread", "yield_2y") if item.get(k) is not None},
+            }
+            if item.get("change") is not None and key != "yield_curve":
+                result[code]["changePercent"] = item["change"]
+
+        with NonBlockingThreadPoolExecutor(max_workers=4) as executor:
+            pending = {}
+            for key, (code, _, fetch) in providers.items():
+                add(key, cached.get(key))
+                if code not in result:
+                    pending[executor.submit(fetch)] = key
+            try:
+                for future in as_completed(pending, timeout=timeout):
+                    try:
+                        add(pending[future], future.result())
+                    except Exception:
+                        logger.debug("Macro source unavailable: %s", pending[future])
+            except TimeoutError:
+                for future in pending:
+                    future.cancel()
+        return result
+
     def _get_news(
         self, market: str, symbol: str, company_name: str = None, timeout: int = 8
     ) -> Dict[str, Any]:

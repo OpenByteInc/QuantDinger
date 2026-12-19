@@ -235,6 +235,34 @@ def _apply_hk_proxy_guard(
     return guarded
 
 
+def _hibor_fact(macro: Mapping[str, Any]) -> dict[str, Any] | None:
+    rates = macro.get("HKMA") or {}
+    for tenor, field in (("1m", "one_month_pct"), ("overnight", "overnight_pct"),
+                         ("3m", "three_month_pct"), ("12m", "twelve_month_pct")):
+        value = _plain_number(rates.get(field), 3)
+        if value is not None:
+            return {"metric": "hibor_" + tenor, "value": value, "unit": "%",
+                    "period": rates.get("end_of_day") or rates.get("as_of")}
+    return None
+
+
+def _bls_facts(payload: Mapping[str, Any]) -> list[dict[str, Any]]:
+    facts = []
+    for item in payload.get("macro_series") or []:
+        if not isinstance(item, Mapping):
+            continue
+        series, period = item.get("series"), item.get("period")
+        if series not in {"CUUR0000SA0", "CES0000000001"} or not period:
+            continue
+        cpi = series == "CUUR0000SA0"
+        value = _plain_number(item.get("value"), 3 if cpi else 0)
+        if value is not None:
+            facts.append({"metric": "cpi_u" if cpi else "nonfarm_payroll_level", "period": period,
+                          "value": value.rstrip("0").rstrip(".") if cpi else value,
+                          "unit": item.get("unit"), "series": series, "source": "bls"})
+    return facts
+
+
 def _macro_dimension_narrative(
     payload: Mapping[str, Any], language: str, market: str = ""
 ) -> str:
@@ -245,7 +273,7 @@ def _macro_dimension_narrative(
     dxy = macro.get("DXY") or {}
     tnx = macro.get("TNX") or {}
     fear_greed = macro.get("FEAR_GREED") or {}
-    hkma = macro.get("HKMA") or {}
+    hibor = _hibor_fact(macro)
     if (value := _plain_number(vix.get("price"))) is not None:
         facts.append((f"VIX为{value}" if zh else f"VIX is {value}"))
     if (value := _plain_number(dxy.get("price"))) is not None:
@@ -254,8 +282,13 @@ def _macro_dimension_narrative(
         facts.append((f"美国10年期收益率为{value}%" if zh else f"the US 10-year yield is {value}%"))
     if (value := _plain_number(fear_greed.get("price"), 0)) is not None:
         facts.append((f"风险情绪指数为{value}" if zh else f"the risk-sentiment index is {value}"))
-    if (value := _plain_number(hkma.get("one_month_pct"), 3)) is not None:
-        facts.append((f"1个月HIBOR为{value}%" if zh else f"one-month HIBOR is {value}%"))
+    if hibor:
+        tenor = hibor["metric"].removeprefix("hibor_")
+        label = "O/N" if tenor == "overnight" else tenor.upper()
+        facts.append(f"HKMA {hibor['period'] or ''} HIBOR {label} {hibor['value']}%".replace("  ", " "))
+    for fact in _bls_facts(payload):
+        label = "CPI-U" if fact["metric"] == "cpi_u" else "CES (SA, x1000)"
+        facts.append(f"BLS {fact['period']} {label} {fact['value']}")
     if not facts:
         return (
             "本次宏观数据未在采集时限内返回，因此该维度不参与方向判断。"
@@ -282,12 +315,14 @@ def _macro_dimension_code(payload: Mapping[str, Any], market: str = "") -> dict[
         ("dxy", macro.get("DXY") or {}, "price", None),
         ("us10y", macro.get("TNX") or {}, "price", "%"),
         ("risk_sentiment", macro.get("FEAR_GREED") or {}, "price", None),
-        ("hibor_1m", macro.get("HKMA") or {}, "one_month_pct", "%"),
     )
     for metric, source, field, unit in sources:
         value = _plain_number(source.get(field), 3 if unit == "%" else 2)
         if value is not None:
             facts.append({"metric": metric, "value": value, "unit": unit})
+    if hibor := _hibor_fact(macro):
+        facts.append(hibor)
+    facts.extend(_bls_facts(payload))
     context = {
         "HKStock": "hk_funding",
         "USStock": "us_risk_assets",
@@ -773,6 +808,12 @@ def build_professional_report(
         macro_dimension,
     ]
 
+    if (market == "USStock" and collector_payload.get("research_evidence")
+            and not collector_payload.get("fundamental")
+            and not (collector_payload.get("annual_revenue") or {}).get("points")):
+        dimensions[1]["status"] = "partial" if dimensions[1]["evidence_refs"] else "insufficient_data"
+        dimensions[1]["missing_data"] = ["financial_statements"]
+
     news_dimension = dimensions[2]
     news_observations = [item for item in observations if item["evidence_id"] in news_dimension["evidence_refs"]]
     sentiment_refs = _metric_refs(
@@ -968,7 +1009,11 @@ def build_professional_report(
         report["contract_validation"] = {"valid": False, "error": str(exc)}
     else:
         report["contract_validation"] = {"valid": True, "error": None}
-    return normalize_report_text(report)
+    normalized = normalize_report_text(report)
+    if collector_payload.get("research_evidence"):
+        # Formatting the narrative must not rewrite the pinned evidence or its URLs.
+        normalized["evidence_snapshot"] = report["evidence_snapshot"]
+    return normalized
 
 
 __all__ = ["build_professional_report"]

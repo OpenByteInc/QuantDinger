@@ -22,6 +22,10 @@ VOLUMES = (
     "backend_data",
     "celery_redis_data",
     "kafka_data",
+    "research_db",
+    "research_token",
+    "research_reader",
+    "research_writer",
 )
 FILES = (".env", ".env.example", "compose.yml", "images.yml")
 MOUNTS = Path("/volumes")

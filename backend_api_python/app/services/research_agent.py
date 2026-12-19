@@ -24,7 +24,7 @@ _SLOTS = BoundedSemaphore(8)
 TOOLS = {
     "company.documents": {"description": "Discover primary annual reports and proxies for a US issuer. Read returned URLs for leadership, competition, financial metrics or ownership, especially when web search fails.",
                           "arguments": {"domain": sorted(DOMAINS)}},
-    "company.lookup": {"description": "Read one structured company capability. US equities only. Fundamentals currently returns annual revenue only; other financial metrics require web sources.",
+    "company.lookup": {"description": "Read structured company evidence for US equities or the selected Hong Kong listing. Check returned fields, periods and currencies. Annual revenue points, standalone quarterly statements and valuation ratios have different coverage.",
                        "arguments": {"domain": sorted(DOMAINS), "years": "1..10"}},
     "web.search": {"description": "Search public sources for the resolved entity and unmet question.",
                    "arguments": {"domain": sorted(DOMAINS), "query": "focused search query"}},
@@ -58,7 +58,7 @@ dates, units, scope and source relevance. A company profile without the requeste
 Share counts without float do not answer short percentage. Filing counts do not prove insider buy/sell.
 Four annual values do not fulfill five years; never mix quarterly and annual values or currencies.
 Search snippets are leads: read authoritative pages for ambiguous claims, financial series or unclear dates.
-For leadership, competition or financial metrics use company.documents and read annual/proxy filings.
+Use company.documents for primary US annual/proxy filings when available. Use relevant issuer disclosures for Hong Kong.
 Document indexes alone are not answers. web.read accepts English query terms for relevant excerpts in long reports.
 If a source fails, choose another query/source. Do not repeat attempted calls. Stop when evidence suffices.
 Use at most two calls per round. Bind queries to the provided entity; do not change tickers.
@@ -113,13 +113,24 @@ def requirements(domains: list, specification: dict | None) -> list[dict]:
     for domain in dict.fromkeys(d for d in domains if isinstance(d, str) and d in DOMAINS):
         raw = next((item for item in given if isinstance(item, dict) and item.get("domain") == domain), {})
         fields = raw.get("fields") if isinstance(raw.get("fields"), list) else DEFAULT_FIELDS.get(domain, [])
-        result.append({"domain": domain, "fields": [str(f)[:64] for f in fields[:8]],
+        result.append({"domain": domain, "fields": [str(f)[:96] for f in fields[:8]],
                        "question": str(raw.get("question") or specification.get("question") or "")[:600]})
     return result
 
 
 def _present(value) -> bool:
     return value is not None and value != "" and value != [] and value != {}
+
+
+def _field_value(data: dict, field: str):
+    if field in data:
+        return data[field]
+    value = data
+    for key in field.split("."):
+        if not isinstance(value, dict):
+            return None
+        value = value.get(key)
+    return value
 
 
 def _coverage(req: dict, evidence: list, years: int) -> dict:
@@ -129,10 +140,11 @@ def _coverage(req: dict, evidence: list, years: int) -> dict:
         if e["kind"] != "structured":
             continue
         data = e["data"]
-        missing = [field for field in missing if not _present(data.get(field))]
+        missing = [field for field in missing if not _present(_field_value(data, field))]
     complete = bool(relevant) and not missing and any(e["kind"] == "structured" for e in relevant)
-    if req["domain"] == "fundamentals":
-        complete = complete and any(len(e["data"].get("points") or []) >= years for e in relevant)
+    if req["domain"] == "fundamentals" and ("points" in req["fields"] or not req["fields"]):
+        complete = complete and any(e["kind"] == "structured" and len(e["data"].get("points") or []) >= years
+                                    for e in relevant)
     if req["domain"] in {"company_profile", "competitors", "web_research"} and not req["fields"]:
         complete = False
     return {"domain": req["domain"], "status": "supported" if complete else "partial" if relevant else "missing",
@@ -150,8 +162,24 @@ def _urls(value) -> set[str]:
     return set()
 
 
+def _snapshot_domains(market, reqs, years):
+    """Route by supported capability, never by whether a snapshot request succeeded."""
+    if market == "HKStock":
+        return {req["domain"] for req in reqs}
+    domains = {"filings"}
+    for req in reqs:
+        fields = set(req["fields"])
+        if req["domain"] == "company_profile" and fields and fields <= {"name", "cik", "source", "source_url"}:
+            domains.add("company_profile")
+        long_revenue = years > 5 and (not fields or "points" in fields)
+        if req["domain"] == "fundamentals" and not long_revenue:
+            domains.add("fundamentals")
+    return domains
+
+
 def execute_research(
     entity: dict, message: str, domains: list, specification: dict | None = None, *,
+    equity: dict | None = None,
     planner: Callable | None = None, lookup: Callable = lookup_company,
     search: Callable = _search, reader: Callable = read_public_document, documents: Callable = company_documents,
     budget_seconds: float = 55, max_calls: int = 10, max_rounds: int = 3,
@@ -180,6 +208,7 @@ def execute_research(
     evidence, trace, attempted = [], [], set()
     allowed_domains = {req["domain"] for req in reqs}
     symbol, market = str(entity.get("symbol") or ""), entity.get("market")
+    snapshot_domains = _snapshot_domains(market, reqs, years) if equity is not None else set()
     subject = " ".join(str(entity.get(key) or "") for key in ("name", "symbol")).strip()
     question = str(specification.get("question") or message)[:1200]
     assessment = []
@@ -195,7 +224,8 @@ def execute_research(
         if not isinstance(domain, str) or domain not in allowed_domains:
             return None
         if tool in {"company.lookup", "company.documents"}:
-            if market != "USStock" or not re.fullmatch(r"[A-Z0-9][A-Z0-9.\-]{0,14}", symbol):
+            hk_snapshot = market == "HKStock" and domain in snapshot_domains and tool == "company.lookup"
+            if not hk_snapshot and (market != "USStock" or not re.fullmatch(r"[A-Z0-9][A-Z0-9.\-]{0,14}", symbol)):
                 return None
             args = {"domain": domain, "years": years}
         elif tool == "web.search":
@@ -228,6 +258,10 @@ def execute_research(
             remaining = max(1, min(8, deadline - monotonic()))
             def invoke(tool=tool, args=args, remaining=remaining):
                 if tool == "company.lookup":
+                    if args["domain"] in snapshot_domains:
+                        from app.research.equity_client import lookup as lookup_snapshot
+                        data = equity.get("data") if equity["status"] in ("ready", "partial") else {}
+                        return {"data": lookup_snapshot(data, args["domain"], years)}
                     return lookup(symbol, args["domain"], years=years, timeout=remaining)
                 if tool == "company.documents":
                     return documents(symbol, timeout=remaining)
@@ -270,7 +304,7 @@ def execute_research(
             trace.append(record)
 
     initial = [{"tool": "company.lookup", "arguments": {"domain": r["domain"]}} for r in reqs
-               if market == "USStock" and r["domain"] not in {"competitors", "web_research"}]
+               if (market == "USStock" or equity is not None) and r["domain"] not in {"competitors", "web_research"}]
     batch(initial)
     stop_reason = "round_limit"
     for round_index in range(max_rounds):

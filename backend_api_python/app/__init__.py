@@ -6,6 +6,7 @@ import math
 import os
 from datetime import date, datetime
 from pathlib import Path
+from urllib.parse import quote, urlsplit
 
 try:
     from dotenv import load_dotenv
@@ -20,6 +21,24 @@ try:
         load_dotenv(_backend_dir / ".env", override=False)
 except Exception:
     pass
+
+
+def _configure_first_start_database(env):
+    """Resolve only the local Compose placeholder after the first .env is loaded."""
+    if env.get("QD_COMPOSE_INLINE_DB") != "" or not env.get("POSTGRES_PASSWORD"):
+        return
+    user = env.get("POSTGRES_USER", "quantdinger")
+    database = env.get("POSTGRES_DB", "quantdinger")
+    url = urlsplit(env.get("DATABASE_URL", ""))
+    if (url.scheme == "postgresql" and url.netloc == f"{user}:@postgres:5432"
+            and url.username == user and url.password == "" and url.hostname == "postgres"
+            and url.path == f"/{database}" and not url.query and not url.fragment):
+        password = quote(env["POSTGRES_PASSWORD"], safe="")
+        env["DATABASE_URL"] = url._replace(netloc=f"{user}:{password}@postgres:5432").geturl()
+
+
+# Health probes also load the application outside the container entrypoint.
+_configure_first_start_database(os.environ)
 
 from flask import Flask
 from flask.json.provider import DefaultJSONProvider

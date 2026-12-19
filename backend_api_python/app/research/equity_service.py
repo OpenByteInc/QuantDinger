@@ -1,0 +1,69 @@
+"""Internal authenticated snapshot reader and an independent collector entry point."""
+
+import json
+import logging
+import os
+import secrets
+import signal
+
+from werkzeug.wrappers import Request, Response
+
+from . import equity_store as store
+from .equity_context import allowed
+from .equity_secrets import credential
+
+
+def _reply(data, status=200):
+    return Response(json.dumps(data), status=status, mimetype="application/json")
+
+
+@Request.application
+def api(request):
+    """Serve the internal reader without browser sessions or cookie authentication."""
+    if request.path != "/research/v1/context":
+        return _reply({"status": "not_found"}, 404)
+    if request.method != "POST":
+        return Response(status=405, headers={"Allow": "POST"})
+    if any(header in request.headers for header in ("Origin", "Cookie", "Sec-Fetch-Site")):
+        return _reply({"status": "forbidden"}, 403)
+    token = credential("RESEARCH_TOKEN")
+    if not token or not secrets.compare_digest(request.headers.get("Authorization", "").encode(),
+                                              ("Bearer " + token).encode()):
+        return _reply({"status": "forbidden"}, 403)
+    request.max_content_length = 2048
+    params = request.get_json(silent=True)
+    if not isinstance(params, dict) or not all(isinstance(v, str) for v in params.values()):
+        return _reply({"status": "invalid"}, 400)
+    try:
+        return _reply(store.query(**params))
+    except (ValueError, TypeError, OverflowError):
+        return _reply({"status": "invalid"}, 400)
+    except store.psycopg2.Error:
+        return _reply({"status": "unavailable"}, 503)
+
+
+def run():
+    store.initialize()
+    if os.getenv("RESEARCH_ENABLED", "true").lower() != "true" or os.getenv("RESEARCH_EGRESS_APPROVED", "").lower() != "true":
+        # Keep the disabled service idle even with an automatic restart policy.
+        signal.pause()
+        return
+    from .equity_collector import Sources, collect_equity
+    sources = Sources()
+    for job in store.jobs():
+        payload = None
+        try:
+            if allowed("MARKETS", job[0]):
+                # Leave an expired lease to be reclaimed if a provider SDK hangs.
+                signal.alarm(180)
+                try:
+                    payload = collect_equity(*job[:2], sources)
+                finally:
+                    signal.alarm(0)
+        except Exception as exc:
+            logging.warning("Research collection failed: %s", type(exc).__name__)
+        store.complete(job, payload)
+
+
+if __name__ == "__main__":
+    run()

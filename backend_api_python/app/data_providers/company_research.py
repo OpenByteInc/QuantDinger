@@ -6,6 +6,7 @@ evidence. Retrieval time is never represented as a filing or settlement date.
 from __future__ import annotations
 
 from datetime import date
+import re
 from typing import Any
 
 import requests
@@ -119,6 +120,10 @@ def normalize_annual_revenue(payload: dict, cik: str, years: int = 5) -> dict:
                 if old is None or (str(point["filed"] or ""), -priority) > (str(old["filed"] or ""), -old["priority"]):
                     by_period[key] = point
     points = sorted(by_period.values(), key=lambda point: point["period_end"])[-years:]
+    return _annual_result(points, cik, years)
+
+
+def _annual_result(points: list[dict], cik: str, years: int) -> dict:
     if not points:
         return {}
     for point in points:
@@ -127,9 +132,135 @@ def normalize_annual_revenue(payload: dict, cik: str, years: int = 5) -> dict:
         point["source_url"] = f"https://www.sec.gov/Archives/edgar/data/{int(cik)}/{acc}/"
     return {**_meta("sec_edgar", f"https://data.sec.gov/api/xbrl/companyfacts/CIK{cik}.json",
                     "annual_consolidated_revenue_latest_reported_comparatives", points[-1]["period_end"]),
-            "metric": "revenue", "unit": "USD", "period_type": "annual",
+            "metric": "revenue", "unit": points[-1]["unit"], "period_type": "annual",
             "requested_years": years, "points": points,
             "complete": len(points) >= years}
+
+
+_ANNUAL_FORMS = {"10-K", "20-F", "40-F"}
+_INTERIM_FORMS = {"10-Q", "6-K"}
+_INCOME_TAGS = {
+    "us-gaap": {
+        "total_revenue": ("Revenues", *[tag for tag in REVENUE_TAGS if tag != "Revenues"]),
+        "net_income": ("NetIncomeLoss",),
+        "operating_income": ("OperatingIncomeLoss",),
+        "gross_profit": ("GrossProfit",),
+    },
+    "ifrs-full": {
+        "total_revenue": ("Revenue", "RevenueFromContractsWithCustomers"),
+        "net_income": ("ProfitLoss",),
+        "operating_income": ("ProfitLossFromOperatingActivities",),
+        "gross_profit": ("GrossProfit",),
+    },
+}
+_BALANCE_TAGS = {
+    "total_assets": ("Assets",), "total_liabilities": ("Liabilities",),
+    "cash_and_equivalents": ("CashAndCashEquivalentsAtCarryingValue", "CashAndCashEquivalents"),
+    "current_assets": ("AssetsCurrent", "CurrentAssets"),
+    "current_liabilities": ("LiabilitiesCurrent", "CurrentLiabilities"),
+}
+
+
+def _statement_rows(payload: dict):
+    facts = payload.get("facts") or {}
+    for taxonomy, income_tags in _INCOME_TAGS.items():
+        concepts = facts.get(taxonomy) or {}
+        for metric, tags in {**income_tags, **_BALANCE_TAGS}.items():
+            for tag in tags:
+                for unit, rows in ((concepts.get(tag) or {}).get("units") or {}).items():
+                    if not re.fullmatch(r"[A-Z]{3}", unit) or not isinstance(rows, list):
+                        continue
+                    for row in rows:
+                        if isinstance(row, dict):
+                            yield taxonomy, unit, metric, tag, row
+
+
+def _statement_facts(payload: dict, cutoff: date):
+    """Filter before ranking revisions so a later filing cannot hide earlier evidence."""
+    forms = _ANNUAL_FORMS | _INTERIM_FORMS
+    for taxonomy, unit, metric, tag, row in _statement_rows(payload):
+        form = str(row.get("form") or "")
+        acc = str(row.get("accn") or "")
+        if form.removesuffix("/A") not in forms or not re.fullmatch(r"\d{10}-\d{2}-\d{6}", acc):
+            continue
+        try:
+            end = date.fromisoformat(row["end"])
+            filed = date.fromisoformat(row["filed"])
+            start = date.fromisoformat(row["start"]) if metric not in _BALANCE_TAGS else None
+        except (KeyError, TypeError, ValueError):
+            continue
+        value = us._number(row.get("val"))
+        if not end <= filed <= cutoff or value is None or (metric == "total_revenue" and value < 0):
+            continue
+        yield (filed, acc, form, taxonomy, unit), end, start, metric, tag, value
+
+
+def _sec_periods(payload: dict, cik: str, cutoff: date) -> dict:
+    annual, quarters, balances, reporting_ends = {}, {}, {}, {}
+    for filing, end, start, metric, tag, value in _statement_facts(payload, cutoff):
+        filed, acc, form, taxonomy, unit = filing
+        reporting_ends[acc] = max(end, reporting_ends.get(acc, end))
+        if start is None:
+            balances.setdefault((filing, end), {}).setdefault(metric, value)
+        elif 75 <= (end - start).days <= 105:
+            quarters.setdefault((filing, end, start), {}).setdefault(metric, (tag, value))
+        elif (metric == "total_revenue" and form.removesuffix("/A") in _ANNUAL_FORMS
+              and 330 <= (end - start).days <= 380):
+            by_end = annual.setdefault((taxonomy, unit), {})
+            old = by_end.get(end)
+            if not old or (filed.isoformat(), acc) > (old["filed"], old["accession"]):
+                by_end[end] = {"period_start": start.isoformat(), "period_end": end.isoformat(),
+                               "value": value, "unit": unit, "filed": filed.isoformat(),
+                               "accession": acc, "concept": tag, "form": form}
+
+    result = {}
+    if annual:
+        # An issuer may report in a local currency and include a convenience USD translation.
+        series = max(annual.values(), key=lambda rows: (max(rows), len(rows), rows[max(rows)]["unit"] == "USD"))
+        result = _annual_result([series[end] for end in sorted(series)[-5:]], cik, 5)
+
+    # A comparative quarter or a Q3 footnote in an annual filing is not the current quarter.
+    eligible = [(key, end, start) for key, end, start in quarters if end == reporting_ends[key[1]]]
+    if not eligible:
+        return result
+
+    def rank(key):
+        filing, end, _ = key
+        filed, acc, _, _, unit = filing
+        metrics = quarters[key]
+        return end, filed, acc, "total_revenue" in metrics, "net_income" in metrics, len(metrics), unit == result.get("unit"), unit == "USD"
+
+    filing, end, start = max(eligible, key=rank)
+    filed, acc, form, _, unit = filing
+    income = quarters[filing, end, start]
+    period = {
+        "source": "sec_edgar", "currency": unit, "period_type": "quarterly", "form": form,
+        "period_start": start.isoformat(), "period_end": end.isoformat(), "filed": filed.isoformat(),
+        "accession": acc, "source_url": f"https://www.sec.gov/Archives/edgar/data/{int(cik)}/{acc.replace('-', '')}/",
+        "income_statement": {name: value for name, (_, value) in income.items()},
+        "balance_sheet": balances.get((filing, end), {}),
+    }
+    revenue = income.get("total_revenue")
+    if revenue:
+        for (previous_filing, prior_end, prior_start), previous in quarters.items():
+            prior = previous.get("total_revenue")
+            if (previous_filing == filing and prior and prior[0] == revenue[0] and prior[1] > 0
+                    and 357 <= (end - prior_end).days <= 373 and 357 <= (start - prior_start).days <= 373):
+                period["prior_year_quarter"] = {"period_end": prior_end.isoformat(), "total_revenue": prior[1]}
+                period["derived"] = {"revenue_growth": (revenue[1] / prior[1] - 1) * 100}
+                break
+    return {**result, "latest_quarter": period}
+
+
+def sec_financials(cik: str, cutoff: date, *, http_get=requests.get) -> dict:
+    if not re.fullmatch(r"[0-9]{1,10}", str(cik)) or not int(cik):
+        return {}
+    cik = str(cik).zfill(10)
+    payload = us._request_json(f"https://data.sec.gov/api/xbrl/companyfacts/CIK{cik}.json",
+                               http_get=http_get, timeout=10)
+    if not isinstance(payload, dict) or str(payload.get("cik", "")).zfill(10) != cik:
+        return {}
+    return _sec_periods(payload, cik, cutoff)
 
 
 def _sec(symbol: str, domain: str, years: int, timeout: float, http_get=requests.get) -> dict:

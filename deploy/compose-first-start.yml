@@ -1,0 +1,21 @@
+# Only the source checkout uses these templates. Existing password-based
+# deployments keep their original mounts, startup order and credential source.
+services:
+  configured-sync:
+    entrypoint: ["python", "-m", "app.commands.sync_env", "--workspace", "/workspace"]
+  configured-postgres:
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-}
+  sync:
+    entrypoint: ["python", "-B", "/workspace/scripts/first_start.py"]
+    volumes:
+      - ${POSTGRES_DATA_SOURCE:-postgres_data}:/existing-db:ro
+      - first_start:/first-start
+  postgres:
+    depends_on:
+      env-sync:
+        condition: service_completed_successfully
+    environment:
+      POSTGRES_PASSWORD_FILE: /first-start/password
+    volumes:
+      - first_start:/first-start:ro

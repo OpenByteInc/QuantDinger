@@ -42,6 +42,8 @@ _OVERVIEW_WAIT = 4.0
 
 def _overview_section(name, key, fetch):
     rows = section_quotes(name, fetch)
+    if name == "indices":
+        rows = [row for row in rows or [] if (row.get("price") or 0) > 0]
     if not rows or not any(row.get("price") for row in rows):
         raise ValueError(f"No market quotes for {key}")
     set_cached(key, rows, 120)
@@ -93,7 +95,7 @@ def compute_market_overview(*, force=False) -> Dict[str, Any]:
 
 
 def compute_market_sentiment() -> Dict[str, Any]:
-    """Fetch macro sentiment indicators in parallel with neutral fallbacks."""
+    """Fetch macro sentiment indicators in parallel without inventing observations."""
     with ThreadPoolExecutor(max_workers=7) as executor:
         futures = {
             executor.submit(fetch_fear_greed_index): "fear_greed",
@@ -120,13 +122,13 @@ def compute_market_sentiment() -> Dict[str, Any]:
         (results.get("dxy") or {}).get("value"),
     )
     return {
-        "fear_greed": results.get("fear_greed") or {"value": 50, "classification": "Neutral"},
-        "vix": results.get("vix") or {"value": 0, "level": "unknown"},
-        "dxy": results.get("dxy") or {"value": 0, "level": "unknown"},
-        "yield_curve": results.get("yield_curve") or {"spread": 0, "level": "unknown"},
-        "vxn": results.get("vxn") or {"value": 0, "level": "unknown"},
-        "gvz": results.get("gvz") or {"value": 0, "level": "unknown"},
-        "vix_term": results.get("vix_term") or {"value": 1.0, "level": "unknown"},
+        "fear_greed": results.get("fear_greed") or {"status": "unavailable", "level": "unknown"},
+        "vix": results.get("vix") or {"status": "unavailable", "level": "unknown"},
+        "dxy": results.get("dxy") or {"status": "unavailable", "level": "unknown"},
+        "yield_curve": results.get("yield_curve") or {"status": "unavailable", "level": "unknown"},
+        "vxn": results.get("vxn") or {"status": "unavailable", "level": "unknown"},
+        "gvz": results.get("gvz") or {"status": "unavailable", "level": "unknown"},
+        "vix_term": results.get("vix_term") or {"status": "unavailable", "level": "unknown"},
         "timestamp": int(time.time()),
     }
 
