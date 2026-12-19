@@ -87,6 +87,23 @@ class DesktopTests(unittest.TestCase):
         self.assertEqual((self.base / "current").read_text().strip(), CANDIDATE)
         self.assertEqual(original, _read_values(self.first / ".env"))
 
+    def test_upgrade_from_backup_without_research_volumes(self):
+        original = _read_values(self.first / ".env")
+        record = self.mounts / "postgres_data" / "record"
+        record.write_bytes(b"legacy")
+        with patch.object(state, "VOLUMES", state.VOLUMES[:5]):
+            state.write_storage(self.first)
+            state.main("backup", ORIGINAL, BACKUP)
+        record.unlink()
+        state.main("restore", CANDIDATE, BACKUP)
+        state.main("prepare", CANDIDATE, "6.1.5")
+        candidate = self.base / CANDIDATE
+        self.assertEqual(record.read_bytes(), b"legacy")
+        self.assertEqual(_read_values(candidate / ".env"), dict(original, BACKEND_TAG="6.1.5"))
+        for volume in state.VOLUMES[5:]:
+            self.assertIn(f"{CANDIDATE}_{volume}", (candidate / "storage.yml").read_text())
+            self.assertFalse(any((self.mounts / volume).iterdir()))
+
     def test_refuse_corrupt_or_partial_backups(self):
         state.main("backup", ORIGINAL, BACKUP)
         (self.base / "backups" / BACKUP / "data.tar").write_bytes(b"broken")

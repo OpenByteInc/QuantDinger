@@ -9851,6 +9851,27 @@ paths:
       schema:
         type: integer
         minimum: 0
+  /api/fast-analysis/equity-context:
+    post:
+      responses:
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HumanErrorEnvelope'
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HumanSuccessEnvelope'
+      summary: Return the signed-in user's US or HK stock evidence, or its collection
+        status.
+      tags:
+      - FastAnalysis
+      operationId: postApiFastAnalysisEquityContext
+      x-visibility: public
   /api/fast-analysis/analyze:
     post:
       responses:

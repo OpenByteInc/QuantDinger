@@ -478,9 +478,14 @@ def compute_technical_evidence(
     now_ts: float | None = None,
     parameters: dict | None = None,
     market: str = "",
+    completed_sessions: bool = False,
 ) -> dict:
     all_rows = clean_ohlcv(klines)
-    closed_rows, forming_excluded = closed_ohlcv(klines, timeframe, now_ts=now_ts)
+    if completed_sessions and market in ("USStock", "HKStock") and normalize_timeframe(timeframe) == "1D":
+        # The research calendar already removed unfinished sessions, including on half-days.
+        closed_rows, forming_excluded = all_rows, False
+    else:
+        closed_rows, forming_excluded = closed_ohlcv(klines, timeframe, now_ts=now_ts)
     rows = closed_rows if closed_candle_only else all_rows
     requested = [metric for metric in (metrics or []) if metric in ALLOWED_METRICS]
     parameters = parameters if isinstance(parameters, dict) else {}

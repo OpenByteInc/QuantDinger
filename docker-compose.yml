@@ -1,10 +1,9 @@
 # QuantDinger Docker Compose - One-Click Deployment
 # Usage:
-#   1. Create the unified environment file and random local credentials
-#      python scripts/bootstrap_env.py
-#   2. Set the administrator credentials and any optional integrations in .env
-#   3. docker compose up -d --build
-#   4. Open http://localhost:8888 (web) or http://localhost:8889 (mobile H5)
+#   1. docker compose up -d
+#   2. Read the generated ADMIN_PASSWORD from the local .env on a fresh install.
+#   3. Open http://localhost:8888 (web) or http://localhost:8889 (mobile H5)
+# Keep the existing .env and database volumes on upgrade.
 #
 # Backend is built from local source. Frontend and mobile H5 are pulled from
 # GHCR. Override tags or image paths via FRONTEND_IMAGE / MOBILE_IMAGE /
@@ -47,10 +46,12 @@ x-backend-runtime: &backend-runtime
       max-size: ${CONTAINER_LOG_MAX_SIZE:-20m}
       max-file: ${CONTAINER_LOG_MAX_FILES:-5}
 
+# Older installs interpolate the password as before. Auto-created .env files
+# set QD_COMPOSE_INLINE_DB empty to keep the file-based configuration stable.
 x-worker-environment: &worker-environment
   TZ: ${TZ:-Asia/Shanghai}
   LOG_FORMAT: ${LOG_FORMAT:-json}
-  DATABASE_URL: postgresql://${POSTGRES_USER:-quantdinger}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required; run the QuantDinger installer or scripts/bootstrap_env.py before docker compose}@postgres:5432/${POSTGRES_DB:-quantdinger}
+  DATABASE_URL: postgresql://${POSTGRES_USER:-quantdinger}:${QD_COMPOSE_INLINE_DB-${POSTGRES_PASSWORD:-}}@postgres:5432/${POSTGRES_DB:-quantdinger}
   DB_TYPE: postgresql
   REDIS_HOST: redis
   REDIS_PORT: 6379
@@ -88,13 +89,52 @@ x-worker-environment: &worker-environment
   LIVE_TRADING_ORDER_RETRY_BACKOFF_SEC: ${LIVE_TRADING_ORDER_RETRY_BACKOFF_SEC:-0.5}
   LIVE_TRADING_ORDER_RETRY_JITTER_RATIO: ${LIVE_TRADING_ORDER_RETRY_JITTER_RATIO:-0.2}
 
+# Research has no application DB, broker credentials or trading-network access.
+x-research-image: &research-image
+  image: ${RESEARCH_LOCAL_IMAGE:-${BACKEND_LOCAL_IMAGE:-quantdinger-backend:local}}
+  build: *backend-build
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  logging:
+    driver: json-file
+    options:
+      max-size: "5m"
+      max-file: "2"
+
+x-research-runtime: &research-runtime
+  <<: *research-image
+  user: "10001:10001"
+  restart: unless-stopped
+  tmpfs:
+    - /tmp:size=128m,mode=1777
+    - /app/logs:size=16m,uid=10001,gid=10001
+  mem_limit: 768m
+  cpus: 0.5
+  pids_limit: 64
+  depends_on:
+    research-db:
+      condition: service_healthy
+
+x-research-env: &research-env
+  QUANTDINGER_ENV_FILE: /dev/null
+  DATABASE_URL: postgresql://127.0.0.1:1/qd_offline
+  CACHE_ENABLED: "false"
+  SKIP_STARTUP_HOOKS: "1"
+  HOME: /tmp
+  OPENBLAS_NUM_THREADS: "1"
+  RESEARCH_ENABLED: ${RESEARCH_ENABLED:-true}
+  RESEARCH_MARKETS: ${RESEARCH_MARKETS-USStock,HKStock}
+
 services:
   env-sync:
     build: *backend-build
     image: ${BACKEND_LOCAL_IMAGE:-quantdinger-backend:local}
     container_name: quantdinger-env-sync
     restart: "no"
-    entrypoint: ["python", "-m", "app.commands.sync_env", "--workspace", "/workspace"]
+    extends:
+      file: deploy/compose-first-start.yml
+      service: "${QD_COMPOSE_INLINE_DB-${POSTGRES_PASSWORD:+configured-}}sync"
     volumes:
       - ./:/workspace
     networks:
@@ -104,13 +144,15 @@ services:
   # PostgreSQL Database
   # ========================
   postgres:
+    extends:
+      file: deploy/compose-first-start.yml
+      service: "${QD_COMPOSE_INLINE_DB-${POSTGRES_PASSWORD:+configured-}}postgres"
     image: ${POSTGRES_IMAGE:-${IMAGE_PREFIX:-}postgres:18.3-alpine}
     container_name: quantdinger-db
     restart: unless-stopped
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-quantdinger}
       POSTGRES_USER: ${POSTGRES_USER:-quantdinger}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required; run the QuantDinger installer or scripts/bootstrap_env.py before docker compose}
       PGDATA: ${POSTGRES_PGDATA:-/var/lib/postgresql/18/docker}
       TZ: ${TZ:-Asia/Shanghai}
     # Raise PostgreSQL's max_connections so API and worker pools plus
@@ -129,10 +171,11 @@ services:
     networks:
       - quantdinger-network
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-quantdinger} -d ${POSTGRES_DB:-quantdinger}"]
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U ${POSTGRES_USER:-quantdinger} -d ${POSTGRES_DB:-quantdinger}"]
       interval: 10s
       timeout: 5s
       retries: 5
+      start_period: 60s
 
   # ========================
   # Redis (optional cache layer)
@@ -256,7 +299,7 @@ services:
       - backend_data:/app/data
       - ./.env:/app/.env
     environment:
-      DATABASE_URL: postgresql://${POSTGRES_USER:-quantdinger}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required; run the QuantDinger installer or scripts/bootstrap_env.py before docker compose}@postgres:5432/${POSTGRES_DB:-quantdinger}
+      DATABASE_URL: postgresql://${POSTGRES_USER:-quantdinger}:${QD_COMPOSE_INLINE_DB-${POSTGRES_PASSWORD:-}}@postgres:5432/${POSTGRES_DB:-quantdinger}
       DB_TYPE: postgresql
       DB_POOL_MIN: 1
       DB_POOL_MAX: 2
@@ -289,17 +332,22 @@ services:
     ports:
       - "${BACKEND_PORT:-127.0.0.1:5000}:5000"
     volumes:
+      - research_token:/run/research/token:ro
       - backend_logs:/app/logs
       - backend_data:/app/data
       # Mount .env for runtime config and admin-panel updates
       - ./.env:/app/.env
     environment:
+      - EQUITY_RESEARCH_URL=http://research-api:8080
+      - RESEARCH_ENABLED=${RESEARCH_ENABLED:-true}
+      - RESEARCH_MARKETS=${RESEARCH_MARKETS-USStock,HKStock}
+      - RESEARCH_ENTRIES=${RESEARCH_ENTRIES-stock,chat,professional}
       - PYTHON_API_HOST=0.0.0.0
       - PYTHON_API_PORT=5000
       - INDICATOR_PREVIEW_DIR=${INDICATOR_PREVIEW_DIR:-/app/data/indicator_previews}
       - GIT_TAG=${GIT_TAG:-${IMAGE_TAG:-}}
       - TZ=${TZ:-Asia/Shanghai}
-      - DATABASE_URL=postgresql://${POSTGRES_USER:-quantdinger}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required; run the QuantDinger installer or scripts/bootstrap_env.py before docker compose}@postgres:5432/${POSTGRES_DB:-quantdinger}
+      - DATABASE_URL=postgresql://${POSTGRES_USER:-quantdinger}:${QD_COMPOSE_INLINE_DB-${POSTGRES_PASSWORD:-}}@postgres:5432/${POSTGRES_DB:-quantdinger}
       - DB_TYPE=postgresql
       - REDIS_HOST=redis
       - REDIS_PORT=6379
@@ -351,6 +399,7 @@ services:
       - FRONTEND_URL=${FRONTEND_URL:-http://localhost:8888,http://localhost:8889,http://localhost:8000}
     networks:
       - quantdinger-network
+      - research-read
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost:5000/api/health"]
       interval: 30s
@@ -606,15 +655,21 @@ services:
       migration:
         condition: service_completed_successfully
     volumes:
+      - research_token:/run/research/token:ro
       - backend_logs:/app/logs
       - backend_data:/app/data
       - ./.env:/app/.env
     environment:
+      EQUITY_RESEARCH_URL: http://research-api:8080
+      RESEARCH_ENABLED: ${RESEARCH_ENABLED:-true}
+      RESEARCH_MARKETS: ${RESEARCH_MARKETS-USStock,HKStock}
+      RESEARCH_ENTRIES: ${RESEARCH_ENTRIES-stock,chat,professional}
       <<: *worker-environment
       QD_PROCESS_ROLE: celery
       DB_APPLICATION_NAME: quantdinger-celery-worker
     networks:
       - quantdinger-network
+      - research-read
     healthcheck:
       test: ["CMD", "python", "-m", "app.commands.worker_health", "celery"]
       interval: 15s
@@ -750,7 +805,68 @@ services:
       timeout: 10s
       retries: 3
 
+  # Only this offline initializer can write the three credential volumes.
+  research-init:
+    <<: *research-image
+    network_mode: none
+    restart: "no"
+    entrypoint: ["python", "-B", "/app/app/research/equity_secrets.py"]
+    mem_limit: 64m
+    cpus: 0.25
+    volumes:
+      - research_token:/run/research/token
+      - research_reader:/run/research/reader
+      - research_writer:/run/research/writer
+
+  research-db:
+    image: ${RESEARCH_POSTGRES_IMAGE:-${IMAGE_PREFIX:-}postgres:18.3-alpine}
+    restart: unless-stopped
+    networks: [research-store]
+    depends_on:
+      research-init:
+        condition: service_completed_successfully
+    environment:
+      POSTGRES_USER: research_writer
+      POSTGRES_PASSWORD_FILE: /run/research/writer/key
+      POSTGRES_DB: equity_research
+    volumes:
+      - research_db:/var/lib/postgresql
+      - research_writer:/run/research/writer:ro
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "research_writer", "-d", "equity_research"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+    mem_limit: 512m
+    cpus: 0.5
+
+  research-api:
+    <<: *research-runtime
+    entrypoint: ["gunicorn", "--bind=0.0.0.0:8080", "--threads=4", "app.research.equity_service:api"]
+    networks: [research-read, research-store]
+    environment: *research-env
+    volumes:
+      - research_reader:/run/research/reader:ro
+      - research_token:/run/research/token:ro
+
+  research-collector:
+    <<: *research-runtime
+    entrypoint: ["python", "-B", "-m", "app.research.equity_service"]
+    networks: [research-store, research-egress]
+    environment:
+      <<: *research-env
+      RESEARCH_SOURCES: ${RESEARCH_SOURCES-yahoo,tencent,sec,cninfo,cninfo_pdf,eastmoney,hkex,bls,hkma,rss}
+      RESEARCH_EGRESS_APPROVED: ${RESEARCH_EGRESS_APPROVED:-true}
+      HTTP_PROXY: ${RESEARCH_HTTP_PROXY:-}
+      HTTPS_PROXY: ${RESEARCH_HTTPS_PROXY:-${RESEARCH_HTTP_PROXY:-}}
+      NO_PROXY: localhost,127.0.0.1,research-db,research-api
+    volumes:
+      - research_reader:/run/research/reader:ro
+      - research_writer:/run/research/writer:ro
+
 volumes:
+  first_start:
+    driver: local
   postgres_data:
     driver: local
   backend_logs:
@@ -761,7 +877,21 @@ volumes:
     driver: local
   kafka_data:
     driver: local
+  research_db:
+    driver: local
+  research_token:
+    driver: local
+  research_reader:
+    driver: local
+  research_writer:
+    driver: local
 
 networks:
+  research-read:
+    internal: true
+  research-store:
+    internal: true
+  research-egress:
+    driver: bridge
   quantdinger-network:
     driver: bridge

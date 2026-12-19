@@ -7,6 +7,7 @@ STATE="$HOME/.quantdinger/desktop"
 PROJECT=quantdinger-desktop
 HELPER=python:3.12-slim-bookworm
 volumes=(postgres_data backend_data backend_logs celery_redis_data kafka_data)
+research_volumes=(research_db research_token research_reader research_writer)
 ports=(FRONTEND_PORT MOBILE_PORT BACKEND_PORT DB_PORT REDIS_BIND KAFKA_PORT)
 action="${1:-menu}"
 language="${QD_LAUNCHER_LANG:-$(defaults read -g AppleLocale 2>/dev/null || echo en)}"
@@ -34,7 +35,7 @@ state_task() {
         --mount "type=bind,source=$ROOT/docker-compose.ghcr.yml,target=/kit/docker-compose.ghcr.yml,readonly")
     case "$task" in
         init|backup|restore)
-            for name in "${volumes[@]}"; do
+            for name in "${volumes[@]}" "${research_volumes[@]}"; do
                 spec="type=volume,source=${id}_$name,target=/volumes/$name"
                 if [[ "$task" = backup ]]; then spec="$spec,readonly"; fi
                 opts+=(--mount "$spec")
@@ -202,6 +203,9 @@ if [[ -n "$slot" ]]; then
     if [[ "$action" != stop && "$action" != restore ]]; then
         names=()
         for name in "${volumes[@]}"; do names+=("${slot}_$name"); done
+        if grep -q '^  research_db:' "$STATE/$slot/storage.yml"; then
+            for name in "${research_volumes[@]}"; do names+=("${slot}_$name"); done
+        fi
         docker volume inspect --format '{{.Name}}' "${names[@]}" >/dev/null
     fi
 fi

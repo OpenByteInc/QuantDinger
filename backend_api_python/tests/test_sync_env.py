@@ -1,9 +1,13 @@
 from __future__ import annotations
 
 import importlib.util
+import os
+import stat
 import subprocess
 import sys
 from pathlib import Path
+
+import pytest
 
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -20,6 +24,44 @@ def _load_module():
 
 
 sync_env_module = _load_module()
+
+
+@pytest.mark.skipif(not hasattr(os, "fchown"), reason="POSIX file ownership")
+@pytest.mark.parametrize("mode,expected", [(0o600, 0o600), (0o400, 0o400), (0o640, 0o640), (0o777, 0o640)])
+def test_upgrade_preserves_runtime_access_without_broadening_permissions(tmp_path, mode, expected):
+    env = tmp_path / ".env"
+    template = tmp_path / ".env.example"
+    env.write_text("USER_SETTING=keep\n")
+    template.write_text("RESEARCH_ENABLED=true\n")
+    if os.geteuid() == 0:
+        os.chown(env, 10001, 10001)
+    env.chmod(mode)
+    before = env.stat()
+
+    sync_env_module.sync_env(env, template)
+
+    after = env.stat()
+    assert (after.st_uid, after.st_gid) == (before.st_uid, before.st_gid)
+    assert stat.S_IMODE(after.st_mode) == expected
+    assert "USER_SETTING=keep" in env.read_text()
+    assert "RESEARCH_ENABLED=true" in env.read_text()
+
+
+@pytest.mark.skipif(not hasattr(os, "fchown"), reason="POSIX file ownership")
+def test_failed_permission_restore_keeps_original_file(tmp_path, monkeypatch):
+    env = tmp_path / ".env"
+    template = tmp_path / ".env.example"
+    env.write_bytes(b"USER_SETTING=keep\n")
+    template.write_text("RESEARCH_ENABLED=true\n")
+
+    def deny(*args):
+        raise PermissionError("Cannot preserve permissions")
+
+    monkeypatch.setattr(os, "fchmod", deny)
+    with pytest.raises(PermissionError):
+        sync_env_module.sync_env(env, template)
+    assert env.read_bytes() == b"USER_SETTING=keep\n"
+    assert not list(tmp_path.glob("*.tmp"))
 
 
 def test_sync_preserves_existing_content_and_appends_missing_keys(tmp_path):

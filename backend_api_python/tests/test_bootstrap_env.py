@@ -5,6 +5,7 @@ import re
 from pathlib import Path
 
 import pytest
+import yaml
 
 
 SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "bootstrap_env.py"
@@ -12,6 +13,16 @@ SPEC = importlib.util.spec_from_file_location("bootstrap_env", SCRIPT)
 assert SPEC and SPEC.loader
 bootstrap_env = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(bootstrap_env)
+
+
+@pytest.mark.parametrize("filename", ["docker-compose.yml", "docker-compose.ghcr.yml"])
+def test_postgres_health_requires_tcp_before_migrations(filename: str) -> None:
+    compose = yaml.safe_load((SCRIPT.parents[1] / filename).read_text(encoding="utf-8"))
+    services = compose["services"]
+    assert services["migration"]["depends_on"]["postgres"]["condition"] == "service_healthy"
+    # The temporary server used by initdb only accepts local socket connections.
+    probe = " ".join(services["postgres"]["healthcheck"]["test"])
+    assert "pg_isready -h 127.0.0.1" in probe
 
 
 def _template(path: Path) -> Path:
@@ -145,3 +156,47 @@ def test_bootstrap_allows_verified_new_database_with_existing_env(tmp_path: Path
 
     assert result == {"postgres_password_source": "generated", "created": "false"}
     assert re.fullmatch(r"[0-9a-f]{36}", bootstrap_env._read_values(env_file)["POSTGRES_PASSWORD"])
+
+
+def test_direct_compose_first_start_uses_one_password(tmp_path, monkeypatch):
+    monkeypatch.syspath_prepend(str(SCRIPT.parent))
+    import first_start
+
+    database = tmp_path / "db"
+    handoff = tmp_path / "handoff"
+    env = tmp_path / ".env"
+    for folder in (database, handoff, env):
+        folder.mkdir()
+    _template(tmp_path / ".env.example")
+    first_start.first_start(tmp_path, database, handoff)
+    original = env.read_bytes()
+    values = bootstrap_env._read_values(env)
+    assert values["POSTGRES_PASSWORD"] == (handoff / "password").read_text()
+    assert len(values["ADMIN_PASSWORD"]) >= 24
+    with pytest.raises(first_start.BootstrapError):
+        first_start.first_start(tmp_path, database, handoff)
+    assert env.read_bytes() == original
+    (database / "PG_VERSION").write_bytes(b"18")
+    first_start.prepare(tmp_path, database, handoff)
+    assert env.read_bytes() == original
+    env.write_bytes(original.replace(values["POSTGRES_PASSWORD"].encode(), b"changed"))
+    with pytest.raises(first_start.BootstrapError, match="mismatch"):
+        first_start.prepare(tmp_path, database, handoff)
+    assert (handoff / "password").read_text() == values["POSTGRES_PASSWORD"]
+
+
+@pytest.mark.parametrize("existing", ["db/PG_VERSION", "backend.env", "backend_api_python/.env", ".env"])
+def test_direct_compose_cannot_replace_missing_legacy_password(tmp_path, monkeypatch, existing):
+    monkeypatch.syspath_prepend(str(SCRIPT.parent))
+    import first_start
+
+    (tmp_path / "db").mkdir()
+    marker = tmp_path / existing
+    marker.parent.mkdir(exist_ok=True)
+    marker.write_bytes(b"existing")
+    _template(tmp_path / ".env.example")
+    with pytest.raises(first_start.BootstrapError):
+        first_start.first_start(tmp_path, tmp_path / "db", tmp_path)
+    assert marker.read_bytes() == b"existing"
+    assert not (tmp_path / "password").exists()
+    assert (tmp_path / ".env").exists() == (existing == ".env")

@@ -618,10 +618,24 @@ class FastAnalysisService(FastAnalysisScoringMixin):
         data["crypto_factors"] = crypto_factors
         return data
 
+    def _primary_analysis_data(self, market, symbol, timeframe, snapshot_id):
+        if not snapshot_id:
+            return self._collect_market_data(market, symbol, timeframe, include_macro=True, include_news=True)
+        from app.research.equity_client import read
+        from app.research.equity_context import professional_bars
+
+        pinned = read(market, symbol, "professional", snapshot_id)
+        if pinned["status"] != "ready" or timeframe != "1D":
+            return None
+        bars = professional_bars(pinned["data"])
+        if not bars:
+            return None
+        return {**pinned["data"], "kline": bars, "indicators": self.data_collector._calculate_indicators(bars)}
+
     @billable_task('ai_analysis')
     def analyze(self, market: str, symbol: str, language: str = 'en-US',
                 model: str = None, timeframe: str = "1D", user_id: int = None,
-                research_mode: str = "research") -> Dict[str, Any]:
+                research_mode: str = "research", equity_snapshot_id: str = None) -> Dict[str, Any]:
         """
         Run fast single-call analysis.
         
@@ -689,14 +703,11 @@ class FastAnalysisService(FastAnalysisScoringMixin):
                 # De-dup keep order
                 seen = set()
                 consensus_timeframes = [x for x in consensus_timeframes if not (x in seen or seen.add(x))]
-            # Collect primary data (macro + news) for prompt quality
-            primary_data = self._collect_market_data(
-                market,
-                symbol,
-                primary_tf,
-                include_macro=True,
-                include_news=True,
-            )
+            primary_data = self._primary_analysis_data(market, symbol, primary_tf, equity_snapshot_id)
+            if equity_snapshot_id:
+                if primary_data is None:
+                    return {"error": "equityResearch.notReady"}
+                consensus_timeframes = [primary_tf]
             primary_data["research_mode"] = research_mode
 
             # Collect extra timeframes for objective consensus (technical-only for cost)
@@ -779,7 +790,7 @@ class FastAnalysisService(FastAnalysisScoringMixin):
 
             # Extra horizon score (not used in consensus override):
             # add 1W objective score for short/medium trend outlook.
-            if "1W" not in objective_by_tf:
+            if not equity_snapshot_id and "1W" not in objective_by_tf:
                 try:
                     d_1w = self._collect_market_data(
                         market,
@@ -802,7 +813,7 @@ class FastAnalysisService(FastAnalysisScoringMixin):
                     logger.debug(f"1W outlook score skipped: {e}")
 
             # Short-horizon outlook: 1H bar (24h-style), not 1D close
-            if "1H" not in objective_by_tf:
+            if not equity_snapshot_id and "1H" not in objective_by_tf:
                 try:
                     d_1h = self._collect_market_data(
                         market,
@@ -989,7 +1000,9 @@ class FastAnalysisService(FastAnalysisScoringMixin):
                     "strength": _trend_strength(score_1m),
                 },
             }
-            trend_outlook_summary = build_trend_outlook_summary(trend_outlook, language)
+            if equity_snapshot_id:
+                trend_outlook = {}
+            trend_outlook_summary = build_trend_outlook_summary(trend_outlook, language) if trend_outlook else ""
             self._replace_failed_llm_narrative(
                 analysis,
                 trend_outlook_summary,
@@ -1017,7 +1030,7 @@ class FastAnalysisService(FastAnalysisScoringMixin):
             ):
                 min_abs_override = max(min_abs_override, 55.0 if risk_context.get("panic_breakdown") else 40.0)
 
-            if should_override_with_consensus(consensus_decision, consensus_abs, min_abs_override):
+            if not equity_snapshot_id and should_override_with_consensus(consensus_decision, consensus_abs, min_abs_override):
                 final_decision = consensus_decision
                 if llm_decision != final_decision:
                     logger.warning(
@@ -1063,7 +1076,7 @@ class FastAnalysisService(FastAnalysisScoringMixin):
                 }
                 for k, v in objective_by_tf.items()
             }
-            analysis["consensus"] = {
+            analysis["consensus"] = {} if equity_snapshot_id else {
                 "consensus_score": consensus_score,
                 "consensus_decision": consensus_decision,
                 "consensus_abs": consensus_abs,

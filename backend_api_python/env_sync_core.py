@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import re
 import shutil
+import stat
 import tempfile
 from collections.abc import Iterable
 from dataclasses import dataclass
@@ -76,6 +77,22 @@ def append_entries(current_text: str, new_entries: list[EnvEntry]) -> str:
     return "\n".join(chunks) + "\n"
 
 
+def _preserve_access(path: Path, fd: int) -> None:
+    if not hasattr(os, "fchown"):
+        return
+    try:
+        original = path.lstat()
+    except FileNotFoundError:
+        return
+    if not stat.S_ISREG(original.st_mode):
+        return
+    # A root env-sync process must leave the file readable by the original runtime user.
+    current = os.fstat(fd)
+    if (current.st_uid, current.st_gid) != (original.st_uid, original.st_gid):
+        os.fchown(fd, original.st_uid, original.st_gid)
+    os.fchmod(fd, original.st_mode & 0o640)
+
+
 def atomic_write(path: Path, text: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     descriptor, temporary_name = tempfile.mkstemp(
@@ -84,6 +101,8 @@ def atomic_write(path: Path, text: str) -> None:
     try:
         with os.fdopen(descriptor, "w", encoding="utf-8", newline="\n") as handle:
             handle.write(text)
+            handle.flush()
+            _preserve_access(path, handle.fileno())
         os.replace(temporary_name, path)
     except Exception:
         try:

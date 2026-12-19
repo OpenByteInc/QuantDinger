@@ -21,6 +21,17 @@ try:
 except Exception:
     pass
 
+# A pristine Compose project resolves its environment before the first-start
+# helper creates .env. This also runs for health probes outside the entrypoint.
+if (os.getenv("QD_COMPOSE_INLINE_DB") == "" and os.getenv("POSTGRES_PASSWORD")
+        and ":@postgres:5432/" in os.getenv("DATABASE_URL", "")):
+    _user = os.getenv("POSTGRES_USER", "quantdinger")
+    _database = os.getenv("POSTGRES_DB", "quantdinger")
+    if os.environ["DATABASE_URL"] == f"postgresql://{_user}:@postgres:5432/{_database}":
+        os.environ["DATABASE_URL"] = (
+            f"postgresql://{_user}:{os.environ['POSTGRES_PASSWORD']}@postgres:5432/{_database}"
+        )
+
 from flask import Flask
 from flask.json.provider import DefaultJSONProvider
 from flask_cors import CORS

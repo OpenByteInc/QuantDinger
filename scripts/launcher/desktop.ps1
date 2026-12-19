@@ -7,6 +7,7 @@ $State = Join-Path $HOME '.quantdinger/desktop'
 $Project = 'quantdinger-desktop'
 $Helper = 'python:3.12-slim-bookworm'
 $Volumes = 'postgres_data','backend_data','backend_logs','celery_redis_data','kafka_data'
+$ResearchVolumes = 'research_db','research_token','research_reader','research_writer'
 $Ports = 'FRONTEND_PORT','MOBILE_PORT','BACKEND_PORT','DB_PORT','REDIS_BIND','KAFKA_PORT'
 $Messages = @{}
 $column = if (($env:QD_LAUNCHER_LANG -eq 'zh') -or (!$env:QD_LAUNCHER_LANG -and (Get-UICulture).Name -like 'zh*')) {2} else {1}
@@ -103,7 +104,7 @@ function Invoke-StateTask {
         '--mount',"type=bind,source=$Root/.env.example,target=/kit/.env.example,readonly",
         '--mount',"type=bind,source=$Root/docker-compose.ghcr.yml,target=/kit/docker-compose.ghcr.yml,readonly")
     if ($Task -in 'restore','backup','init') {
-        foreach ($volume in $Volumes) {
+        foreach ($volume in ($Volumes + $ResearchVolumes)) {
             $spec = "type=volume,source=$($Slot)_$volume,target=/volumes/$volume"
             if ($Task -eq 'backup') {$spec += ',readonly'}
             $opts += @('--mount',$spec)
@@ -246,6 +247,9 @@ function Invoke-Launcher {
             Invoke-Stack $slot -Command @('config','--quiet')
             if ($Action -notin @('stop','restore')) {
                 $names = @($Volumes | ForEach-Object {"$($slot)_$_"})
+                if (Select-String -LiteralPath (Join-Path $State "$slot/storage.yml") -Pattern '^  research_db:' -Quiet) {
+                    $names += @($ResearchVolumes | ForEach-Object {"$($slot)_$_"})
+                }
                 Invoke-Engine volume inspect --format '{{.Name}}' @names | Out-Null
             }
         }

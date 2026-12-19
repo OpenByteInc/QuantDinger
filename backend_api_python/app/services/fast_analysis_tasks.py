@@ -74,6 +74,7 @@ def run_async_analysis_task(
     user_id: int,
     inflight_key: str,
     research_mode: str = "research",
+    equity_snapshot_id: str | None = None,
 ) -> None:
     """Execute analysis in a background worker and finalize pending history."""
     try:
@@ -92,6 +93,7 @@ def run_async_analysis_task(
                 timeframe=timeframe,
                 user_id=user_id,
                 research_mode=research_mode,
+                **({"equity_snapshot_id": equity_snapshot_id} if equity_snapshot_id else {}),
             )
         memory.finalize_pending_task(task_memory_id, result)
 

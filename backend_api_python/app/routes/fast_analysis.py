@@ -6,6 +6,7 @@ New high-performance analysis endpoints that replace the slow multi-agent system
 from flask import g, jsonify, request
 from app.openapi.blueprint import HumanBlueprint as Blueprint
 
+from app.research import equity_client
 from app.utils.auth import login_required
 from app.utils.logger import get_logger
 from app.services.fast_analysis_tasks import (
@@ -69,6 +70,20 @@ def _professional_response_payload(result, remaining_credits=None):
     }
 
 
+@fast_analysis_blp.route('/equity-context', methods=['POST'])
+@login_required
+def equity_context():
+    """Return the signed-in user's US or HK stock evidence, or its collection status."""
+    data = request.get_json(silent=True) or {}
+    if not isinstance(data, dict):
+        return jsonify({'code': 0, 'data': None}), 400
+    market, symbol = data.get("market"), data.get("symbol")
+    if not isinstance(symbol, str) or not isinstance(market, str):
+        return jsonify({'code': 0, 'data': None}), 400
+    result = equity_client.read(market, symbol, "stock")
+    return jsonify({"code": 1, "data": equity_client.projection(result)})
+
+
 @fast_analysis_blp.route('/analyze', methods=['POST'])
 @login_required
 def analyze():
@@ -125,6 +140,20 @@ def analyze():
         if not user_id:
             return jsonify({'code': 0, 'msg': 'Unauthorized', 'data': None}), 401
 
+        research_args = {}
+        requested_snapshot = data.get("equity_snapshot_id")
+        daily = str(timeframe or "1D").strip().upper() == "1D"
+        # Older clients have no evidence panel and cannot wait for a cold snapshot.
+        use_equity = (data.get("use_equity_context") is True and daily
+                      and response_contract == "professional_report_v1"
+                      and equity_client.enabled(market, "professional"))
+        if requested_snapshot or use_equity:
+            snapshot = equity_client.read(market, symbol, "professional", requested_snapshot)
+            if not daily or not equity_client.ready_for_analysis(snapshot):
+                return jsonify({"code": 0, "msg": "equityResearch.notReady",
+                                "data": equity_client.projection(snapshot)})
+            research_args["equity_snapshot_id"] = snapshot["data"]["research_evidence"]["id"]
+
         inflight_key = build_inflight_key(user_id, market, symbol, timeframe)
         # The client timeout is five minutes; keep the de-duplication lease
         # alive slightly longer so a slow professional report cannot be charged
@@ -156,7 +185,7 @@ def analyze():
 
             start_async_analysis_task(
                 int(pending_id), market, symbol, language, model, timeframe,
-                int(user_id), inflight_key, research_mode,
+                int(user_id), inflight_key, research_mode, **research_args,
             )
             # worker owns inflight release
             inflight_key = None
@@ -183,7 +212,7 @@ def analyze():
             model=model,
             timeframe=timeframe,
             user_id=user_id,
-            research_mode=research_mode,
+            research_mode=research_mode, **research_args,
         )
 
         if response_contract == 'professional_report_v1':

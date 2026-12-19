@@ -1,4 +1,8 @@
 services:
+  env-sync:
+    environment:
+      QD_FIRST_START_HARDENED: "true"
+
   migration: &locked-backend
     user: "10001:10001"
     read_only: true
