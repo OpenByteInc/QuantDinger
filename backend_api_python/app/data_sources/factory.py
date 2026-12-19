@@ -406,6 +406,8 @@ class DataSourceFactory:
         symbols: List[str],
         exchange_id: Optional[str] = None,
         market_type: Optional[str] = None,
+        *,
+        prices_only: bool = False,
     ) -> Dict[str, Dict[str, Any]]:
         """Fetch a quote batch through the market's shared coordinator."""
         normalized_symbols = list(dict.fromkeys(
@@ -422,14 +424,22 @@ class DataSourceFactory:
             batch_fetch = getattr(source, "get_tickers", None)
             if callable(batch_fetch):
                 try:
+                    from app.data_sources.crypto import CryptoDataSource
+
+                    lean = prices_only and isinstance(source, CryptoDataSource)
+                    identity = tuple(sorted(normalized_symbols))
+                    if lean:
+                        identity = ("prices_only", identity)
                     timeout = 15.0
                     budget = getattr(type(source), "batch_wait_seconds", None)
                     if current_priority() == Priority.LIVE_DATA and callable(budget):
                         timeout = min(30.0, max(timeout, budget(len(normalized_symbols))))
                     return market_scheduler.read(
-                        m, "batch", tuple(sorted(normalized_symbols)),
+                        m, "batch", identity,
                         lambda: market_read(
-                            exchange_id or m, "batch", lambda: dict(batch_fetch(normalized_symbols) or {}),
+                            exchange_id or m, "batch", lambda: dict(batch_fetch(
+                                normalized_symbols, **({"prices_only": True} if lean else {})
+                            ) or {}),
                             expected=len(normalized_symbols),
                         ),
                         venue=exchange_id, product=market_type, timeout=timeout,

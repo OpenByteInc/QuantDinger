@@ -14,6 +14,7 @@ class PendingOrderLoops:
     def _init_dispatch(self):
         self._dispatch_wake = {True: threading.Event(), False: threading.Event()}
         self._sync_wake = threading.Event()
+        self._broker_sync_wake = threading.Event()
         self._dispatch_scheduler = None
 
     def _start_dispatch(self):
@@ -46,25 +47,43 @@ class PendingOrderLoops:
                 logger.warning("PendingOrderWorker tick error: live=%s error=%s", live, e)
             wake.wait(self.poll_interval_sec)
 
+    def _run_broker_sync_loop(self) -> None:
+        self._run_fill_sync_loop(self._broker_sync_wake, self._sync_alpaca_sent_orders)
+
+    def _run_exchange_sync_loop(self) -> None:
+        self._run_fill_sync_loop(self._sync_wake, self._sync_live_sent_orders)
+
+    def _run_fill_sync_loop(self, wake, sync) -> None:
+        """Do not make acknowledgements wait for full account scans."""
+        while not self._stop_event.is_set():
+            wake.clear()
+            try:
+                if not self.lease_guard or self.lease_guard():
+                    sync()
+            except Exception:
+                logger.warning("Order reconciliation failed: %s", sync.__name__, exc_info=True)
+            if not self._stop_event.is_set():
+                wake.wait(self.poll_interval_sec)
+
     def _run_sync_loop(self) -> None:
         next_preparation = 0.0
         while not self._stop_event.is_set():
-            self._sync_wake.clear()
-            if time.monotonic() >= next_preparation and (not self.lease_guard or self.lease_guard()):
-                next_preparation = time.monotonic() + 15.0
-                try:
-                    from app.services.live_trading.order_warmup import warm_running_strategy_accounts
-                    warm_running_strategy_accounts()
-                except Exception:
-                    logger.debug("Strategy account preparation unavailable", exc_info=True)
-            for sync in (self._sync_quick_trade_orders, self._sync_alpaca_sent_orders, self._sync_live_sent_orders, self._maybe_sync_positions):
+            for sync in (self._sync_quick_trade_orders, self._maybe_sync_positions):
                 if self._stop_event.is_set() or (self.lease_guard and not self.lease_guard()):
                     break
                 try:
                     sync()
                 except Exception:
                     logger.warning("Order reconciliation failed: %s", sync.__name__, exc_info=True)
-            self._sync_wake.wait(self.poll_interval_sec)
+            if (not self._stop_event.is_set() and time.monotonic() >= next_preparation
+                    and (not self.lease_guard or self.lease_guard())):
+                next_preparation = time.monotonic() + 15.0
+                try:
+                    from app.services.live_trading.order_warmup import warm_running_strategy_accounts
+                    warm_running_strategy_accounts()
+                except Exception:
+                    logger.debug("Strategy account preparation unavailable", exc_info=True)
+            self._stop_event.wait(self.poll_interval_sec)
 
     def _run_batch_loop(self) -> None:
         from app.services.pending_orders.rebalance_batches import reconcile_order_batches

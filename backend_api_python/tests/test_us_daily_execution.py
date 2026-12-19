@@ -122,6 +122,17 @@ def handle_data(context, data):
     assert restarted.process(frames, schedule_time=utc("2026-09-18T14:00"))[0] == []
 
 
+def test_order_diagnostics_match_reference_without_exposing_quote_payload():
+    from app.services.strategy_runtime.price_freshness import execution_quote_details
+
+    quote = {"last": 0.835, "quote_time": 1800000000, "bid": 0.830, "ask": 0.840, "private": "unused"}
+    assert execution_quote_details(quote, 0.835, 1800000005) == [
+        "ref_price=0.835", "quote_age_s=5.0", "bid=0.83", "ask=0.84",
+    ]
+    assert not execution_quote_details(quote, 0.830, 1800000005)
+    assert not execution_quote_details({"last": "?"}, 0.835, 1800000005)
+
+
 def test_daily_entry_sizes_from_current_quote_without_changing_signal_candle():
     from app.services.strategy_v2 import OrderIntent
     from app.services.trading_executor import TradingExecutor

@@ -5,6 +5,7 @@ docs/trading/EXCHANGE_REST_LIMITS.md. Unknown endpoints retain a small fallback
 per endpoint/account, rather than throttling every account and route together.
 """
 
+import json
 import os
 import re
 
@@ -118,8 +119,10 @@ def binance_read_weight(path, params):
     """Known hot reads only; unsupported API families keep legacy admission."""
     static = {
         "/api/v3/klines": 2, "/api/v3/exchangeInfo": 20,
+        "/api/v3/time": 1, "/api/v3/account/commission": 20,
         "/api/v3/account": 20, "/api/v3/myTrades": 20, "/api/v3/order": 4,
         "/fapi/v1/exchangeInfo": 1, "/fapi/v1/time": 1,
+        "/fapi/v1/positionSide/dual": 30, "/fapi/v1/income": 30, "/fapi/v1/commissionRate": 20,
         "/fapi/v2/account": 5, "/fapi/v3/account": 5,
         "/fapi/v2/balance": 5, "/fapi/v3/balance": 5,
         "/fapi/v2/positionRisk": 5, "/fapi/v3/positionRisk": 5,
@@ -133,10 +136,24 @@ def binance_read_weight(path, params):
         except (TypeError, ValueError, OverflowError):
             count = 1500
         return 1 if count < 100 else 2 if count < 500 else 5 if count <= 1000 else 10
+    if path in {"/fapi/v1/ticker/price", "/fapi/v2/ticker/price"}:
+        return 1 if params.get("symbol") else 2
+    if path == "/api/v3/ticker/price":
+        return 2 if params.get("symbol") else 4
     if path in {"/fapi/v1/premiumIndex", "/fapi/v1/ticker/24hr", "/fapi/v1/openOrders"}:
         return 1 if params.get("symbol") else (10 if path.endswith("premiumIndex") else 40)
     if path == "/api/v3/ticker/24hr":
-        return 2 if params.get("symbol") else 80
+        if params.get("symbol"):
+            return 2
+        symbols = params.get("symbols")
+        if isinstance(symbols, str):
+            try:
+                symbols = json.loads(symbols)
+            except ValueError:
+                return 80
+        if isinstance(symbols, (list, tuple)) and 0 < len(symbols) <= 100:
+            return 2 if len(symbols) <= 20 else 40
+        return 80
     if path == "/api/v3/openOrders":
         return 6 if params.get("symbol") else 80
     return None

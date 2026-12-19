@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+import math
 import threading
 import time
 from typing import Any, Dict, Iterable, List, Optional, Tuple
@@ -471,6 +473,27 @@ class NativeCryptoPublicClient:
             return self._decode_ticker(canonical, row, payload.get("ts"))
         raise ValueError(f"Unsupported crypto exchange: {self.id}")
 
+    def fetch_binance_swap_prices(self, symbols: Iterable[str]) -> Dict[str, Dict[str, Any]]:
+        """Last trades only. Never substitute these for mark prices or 24h statistics."""
+        if self.id != "binance" or self.market_type != "swap":
+            raise NotImplementedError
+        pairs = {symbol: self._native_symbol(symbol) for symbol in symbols}
+        if not pairs:
+            return {}
+        wanted = set(pairs.values())
+        params = {"symbol": next(iter(wanted))} if len(wanted) == 1 else {}
+        data = self._get("https://fapi.binance.com/fapi/v2/ticker/price", params)
+        prices = {}
+        for row in data if isinstance(data, list) else [data]:
+            if not isinstance(row, dict) or row.get("symbol") not in wanted:
+                continue
+            price = _float(row.get("price"))
+            stamp = _float(row.get("time"))
+            if (math.isfinite(price) and price > 0 and math.isfinite(stamp) and stamp > 0
+                    and not isinstance(row.get("price"), bool)):
+                prices[row["symbol"]] = {"last": price, "timestamp": int(stamp)}
+        return {symbol: dict(prices[native]) for symbol, native in pairs.items() if native in prices}
+
     def fetch_tickers(self, symbols: Iterable[str]) -> Dict[str, Dict[str, Any]]:
         """Only match the requested pairs on this venue and product."""
         wanted = {}
@@ -483,7 +506,17 @@ class NativeCryptoPublicClient:
         if self.id == "binance":
             url = ("https://fapi.binance.com/fapi/v1/ticker/24hr" if swap
                    else "https://api.binance.com/api/v3/ticker/24hr")
-            rows, key = self._get(url, {}), "symbol"
+            params = {}
+            if not swap and len(wanted) <= 100:
+                params["symbols"] = json.dumps(sorted(wanted), separators=(",", ":"), ensure_ascii=False)
+            try:
+                rows = self._get(url, params)
+            except NativeCryptoAPIError as exc:
+                # One delisted pair invalidates the whole spot batch. Keep its valid siblings.
+                if not params or "-1121" not in str(exc):
+                    raise
+                rows = self._get(url, {})
+            key = "symbol"
         elif self.id == "okx":
             payload = self._get(f"https://{self._okx_host}/api/v5/market/tickers",
                                 {"instType": "SWAP" if swap else "SPOT"})

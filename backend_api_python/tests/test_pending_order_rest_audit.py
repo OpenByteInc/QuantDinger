@@ -10,6 +10,8 @@ from app.services import pending_order_worker as module
 @pytest.fixture
 def worker(monkeypatch):
     worker = object.__new__(module.PendingOrderWorker)
+    worker._stop_event = threading.Event()
+    worker.lease_guard = None
     worker._lock = threading.Lock()
     worker._exchange_catchups = set()
     worker._last_stream_audit = {}

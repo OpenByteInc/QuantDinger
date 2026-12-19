@@ -345,6 +345,15 @@ def test_live_price_batch_skips_only_invalid_members(monkeypatch):
     assert quotes["USStock:STALE"]["stale"]
 
 
+def test_bar_event_cannot_bypass_market_data_retry_deadline():
+    assert not _signal_cycle_due(
+        cycle_started=107, next_signal_poll=115, bar_event_triggered=True, cooldown_until=115,
+    )
+    assert _signal_cycle_due(
+        cycle_started=115, next_signal_poll=115, bar_event_triggered=False, cooldown_until=115,
+    )
+
+
 def test_live_prices_fetches_each_market_group_as_one_batch(monkeypatch):
     batches = []
 

@@ -47,6 +47,7 @@ from app.services.pending_orders.position_sync_cache import (
     set_position_sync_snapshot,
 )
 from app.services.pending_orders.live_order_support import bind_instrument_product_contract
+from app.services.pending_orders.alpaca_sync_persistence import STOCK_BROKERS
 from app.services.strategy_lifecycle import (
     auto_stop_live_strategy,
     is_fatal_exchange_error,
@@ -71,6 +72,7 @@ def _record_flat_leg_ownership_state(
     symbol: str,
     side: str,
     strategy_qty: Optional[float] = None,
+    broker_pending: bool = False,
 ) -> None:
     """Persist an account-shortfall block while an external flat close is unresolved."""
     row = _fetch_position(int(strategy_id), str(symbol), str(side))
@@ -108,7 +110,10 @@ def _record_flat_leg_ownership_state(
         inst_id=str(row.get("inst_id") or ""),
     )
     if not snapshot.allowed and snapshot.should_log:
-        append_strategy_log(int(strategy_id), "error", ownership_log_message(snapshot))
+        message = ownership_log_message(snapshot)
+        if broker_pending:
+            message += " Broker order reconciliation pending."
+        append_strategy_log(int(strategy_id), "warning" if broker_pending else "error", message)
 
 
 def _local_strategy_position_legs(
@@ -200,6 +205,40 @@ def _recent_open_fill_symbols(strategy_id: int, grace_sec: float) -> set[tuple[s
     return out
 
 
+def _unsettled_broker_symbols(strategy_id: int) -> set[str]:
+    """A flat account snapshot can precede the corresponding strategy fill."""
+    with get_db_connection() as db:
+        cur = db.cursor()
+        cur.execute(
+            """
+            SELECT DISTINCT symbol FROM pending_orders
+            WHERE strategy_id = %s AND execution_mode = 'live'
+              AND status IN ('processing', 'sent', 'syncing', 'reconciling')
+            """,
+            (strategy_id,),
+        )
+        rows = cur.fetchall() or []
+        cur.close()
+    return {normalize_strategy_symbol(row["symbol"]).upper() for row in rows if row.get("symbol")}
+
+
+def _traded_symbols(strategy_id: int) -> set[str]:
+    # Narrow the missing-close scan before doing side- and run-specific accounting.
+    with get_db_connection() as db:
+        cur = db.cursor()
+        cur.execute(
+            """
+            SELECT DISTINCT UPPER(COALESCE(NULLIF(symbol_canonical, ''), symbol)) AS symbol
+            FROM qd_strategy_trades WHERE strategy_id = %s
+            AND type IN ('open_long', 'open_short', 'add_long', 'add_short')
+            """,
+            (strategy_id,),
+        )
+        rows = cur.fetchall() or []
+        cur.close()
+    return {row["symbol"] for row in rows}
+
+
 def _purge_flat_strategy_positions_from_exchange(
     *,
     strategy_id: int,
@@ -207,6 +246,7 @@ def _purge_flat_strategy_positions_from_exchange(
     exch_size: Dict[str, Dict[str, float]],
     client: Any = None,
     snapshot_from_cache: bool = False,
+    exchange_id: str = "",
     eps: float = 1e-12,
 ) -> int:
     """
@@ -241,6 +281,7 @@ def _purge_flat_strategy_positions_from_exchange(
     if not allowed:
         return 0
 
+    unsettled = _unsettled_broker_symbols(sid) if exchange_id in (*STOCK_BROKERS, "ibkr") else set()
     grace_sec = _purge_flat_grace_sec()
     recent_open = _recent_open_fill_symbols(sid, grace_sec)
     forced_stop_reason = ""
@@ -278,6 +319,13 @@ def _purge_flat_strategy_positions_from_exchange(
     deleted = 0
     for symbol, side in _local_strategy_position_legs(sid, allowed):
         if lookup_exchange_side_qty(exch_size or {}, symbol, side) > eps:
+            continue
+        if unsettled and normalize_strategy_symbol(symbol).upper() in unsettled:
+            # Keep the strict ownership block, but never book a second, external close.
+            _record_flat_leg_ownership_state(
+                strategy_id=sid, strategy_config=strategy_config, symbol=symbol, side=side, broker_pending=True,
+            )
+            logger.info("[PositionSync] Deferring flat check for pending broker fill strategy=%s symbol=%s", sid, symbol)
             continue
         if (symbol.upper(), side) in recent_open:
             logger.info(
@@ -407,11 +455,14 @@ def _purge_flat_strategy_positions_from_exchange(
             trade_side_net_qty,
         )
 
+        traded = _traded_symbols(sid) if len(allowed) >= 32 else None
         for symbol in allowed:
             sym = normalize_strategy_symbol(str(symbol or ""))
-            if not sym:
+            if not sym or sym.upper() in unsettled or (traded is not None and sym.upper() not in traded):
                 continue
             for side in ("long", "short"):
+                if (sym.upper(), side) in recent_open:
+                    continue
                 if lookup_exchange_side_qty(exch_size or {}, sym, side) > eps:
                     continue
                 if trade_side_net_qty(sid, sym, side) <= eps:
@@ -1166,6 +1217,7 @@ class PendingOrderPositionSyncMixin:
                     purged = _purge_flat_strategy_positions_from_exchange(
                         strategy_id=int(sid),
                         strategy_config=sc,
+                        exchange_id=exchange_id,
                         exch_size=exch_size,
                         client=client,
                         snapshot_from_cache=cached_snap is not None,

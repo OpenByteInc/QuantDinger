@@ -170,26 +170,34 @@ def test_long_command_is_renewed_and_loss_is_detected(monkeypatch):
 def test_close_dispatch_continues_while_exchange_sync_blocks(monkeypatch):
     worker = PendingOrderWorker()
     blocked, release, dispatched = threading.Event(), threading.Event(), threading.Event()
+    broker_synced, exchange_synced = threading.Event(), threading.Event()
     def sync():
         blocked.set()
         release.wait(2)
     worker._sync_quick_trade_orders = sync
-    worker._sync_alpaca_sent_orders = Mock()
-    worker._sync_live_sent_orders = Mock()
+    worker._sync_alpaca_sent_orders = broker_synced.set
+    worker._sync_live_sent_orders = exchange_synced.set
     worker._maybe_sync_positions = Mock()
     worker._fetch_pending_orders = lambda **_: [{'id': 56716, 'signal_type': 'close_long'}]
     worker._mark_processing = lambda **_: True
     worker._dispatch_one = lambda _: dispatched.set()
-    thread = threading.Thread(target=worker._run_sync_loop)
-    thread.start()
+    threads = [threading.Thread(target=loop) for loop in (
+        worker._run_sync_loop, worker._run_broker_sync_loop, worker._run_exchange_sync_loop,
+    )]
+    threads[0].start()
     try:
         assert blocked.wait(1)
+        for thread in threads[1:]:
+            thread.start()
+        assert broker_synced.wait(1) and exchange_synced.wait(1)
         worker._tick(live=True)
         assert dispatched.is_set()
     finally:
         worker._stop_event.set()
         release.set()
-        thread.join(2)
+        for thread in threads:
+            if thread.is_alive():
+                thread.join(2)
 
 
 @pytest.mark.parametrize("live", [True, False])
@@ -222,6 +230,8 @@ def test_live_dispatch_continues_while_signal_dispatch_is_blocked(monkeypatch):
 
     monkeypatch.setattr("app.services.pending_order_worker.ensure_position_ledger_schema", Mock())
     worker._run_sync_loop = worker._stop_event.wait
+    worker._run_broker_sync_loop = worker._stop_event.wait
+    worker._run_exchange_sync_loop = worker._stop_event.wait
     worker._run_batch_loop = worker._stop_event.wait
     worker._fetch_pending_orders = fetch
     worker._mark_processing = Mock(return_value=True)
