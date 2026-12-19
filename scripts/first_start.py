@@ -11,18 +11,17 @@ from pathlib import Path
 
 from bootstrap_env import BootstrapError, _read_values, bootstrap_environment
 
-# PostgreSQL 18 default for SCRAM-SHA-256. Only used for random, ASCII bootstrap credentials.
-_ITERATIONS = 4096
-_PREFIX = f"SCRAM-SHA-256${_ITERATIONS}:"
+_ITERATIONS = 100_000
+_PREFIX = "SCRAM-SHA-256$"
 
 
-def _scram_verifier(password: str, salt: bytes) -> str:
+def _scram_verifier(password: str, salt: bytes, iterations: int = _ITERATIONS) -> str:
     """Produce the pg_authid verifier accepted by initdb before a libpq connection exists."""
-    salted = hashlib.pbkdf2_hmac("sha256", password.encode("ascii"), salt, _ITERATIONS)
+    salted = hashlib.pbkdf2_hmac("sha256", password.encode("ascii"), salt, iterations)
     stored = hashlib.sha256(hmac.digest(salted, b"Client Key", "sha256")).digest()
     server = hmac.digest(salted, b"Server Key", "sha256")
     encoded_salt, stored_key, server_key = (b64encode(part).decode("ascii") for part in (salt, stored, server))
-    return f"{_PREFIX}{encoded_salt}${stored_key}:{server_key}"
+    return f"{_PREFIX}{iterations}:{encoded_salt}${stored_key}:{server_key}"
 
 
 def prepare_verifier(secret: Path, password: str) -> None:
@@ -33,8 +32,12 @@ def prepare_verifier(secret: Path, password: str) -> None:
         try:
             previous = secret.read_text(encoding="ascii")
             if previous.startswith(_PREFIX):
-                salt = b64decode(previous[len(_PREFIX):].split("$", 1)[0], validate=True)
-                if len(salt) != 16 or not hmac.compare_digest(previous, _scram_verifier(password, salt)):
+                count, encoded_salt = previous[len(_PREFIX):].split("$", 1)[0].split(":", 1)
+                # Only verify the earlier PostgreSQL default in existing volumes.
+                if count not in ("4096", str(_ITERATIONS)):
+                    raise BootstrapError(mismatch)
+                salt = b64decode(encoded_salt, validate=True)
+                if len(salt) != 16 or not hmac.compare_digest(previous, _scram_verifier(password, salt, int(count))):
                     raise BootstrapError(mismatch)
                 return
         except ValueError as exc:

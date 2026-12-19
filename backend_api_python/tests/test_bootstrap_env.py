@@ -193,7 +193,7 @@ def test_direct_compose_first_start_uses_one_password(tmp_path, monkeypatch):
     original = env.read_bytes()
     values = bootstrap_env._read_values(env)
     verifier = (handoff / "password").read_text()
-    assert verifier.startswith("SCRAM-SHA-256$")
+    assert verifier.startswith("SCRAM-SHA-256$100000:")
     assert values["POSTGRES_PASSWORD"] not in verifier
     assert len(values["ADMIN_PASSWORD"]) >= 24
     with pytest.raises(first_start.BootstrapError):
@@ -222,7 +222,7 @@ def test_first_start_converts_only_matching_legacy_handoff(tmp_path, monkeypatch
     assert path.read_text() == original
     first_start.prepare_verifier(path, original)
     verifier = path.read_text()
-    assert verifier.startswith("SCRAM-SHA-256$") and original not in verifier
+    assert verifier.startswith("SCRAM-SHA-256$100000:") and original not in verifier
     first_start.prepare_verifier(path, original)
     assert path.read_text() == verifier
     path.chmod(0o600)
@@ -230,6 +230,10 @@ def test_first_start_converts_only_matching_legacy_handoff(tmp_path, monkeypatch
     with pytest.raises(first_start.BootstrapError, match="mismatch"):
         first_start.prepare_verifier(path, original)
     assert path.read_text() == verifier.replace(":", ":!", 1)
+    previous = first_start._scram_verifier(original, secrets.token_bytes(16), 4096)
+    path.write_text(previous)
+    first_start.prepare_verifier(path, original)
+    assert path.read_text() == previous
 
 
 @pytest.mark.parametrize("existing", ["db/PG_VERSION", "backend.env", "backend_api_python/.env", ".env"])
