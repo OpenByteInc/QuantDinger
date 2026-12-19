@@ -1914,7 +1914,10 @@ def _public_marks(strategy: Mapping[str, Any], symbols: list[str]) -> dict[str, 
         try:
             from app.services.market.entitlements import market_owner
             with market_owner(strategy.get("user_id")):
-                quotes = DataSourceFactory.get_tickers(market, group, exchange_id=venue, market_type=product)
+                quotes = DataSourceFactory.get_tickers(
+                    market, group, exchange_id=venue, market_type=product,
+                    **({"prices_only": True} if market == "Crypto" and venue == "binance" else {}),
+                )
         except Exception:
             logger.debug("Virtual mark price fetch failed", exc_info=True)
             continue

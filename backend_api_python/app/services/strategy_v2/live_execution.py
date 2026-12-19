@@ -49,6 +49,20 @@ class LiveOrderRequest:
     market_category: str = ""
 
 
+def dispatch_priority(request: LiveOrderRequest) -> int:
+    """Rank exposure reductions only. Never promote an entry based on user-supplied text."""
+    if request.execution_mode != "live" or not request.action.startswith(("close_", "reduce_")):
+        return 0
+    reason = str(request.reason or "").strip().lower()
+    if reason == "strategy_equity_stop_loss":
+        return 40
+    if reason in {"stop_loss", "trailing_stop"}:
+        return 35
+    if reason == "strategy_equity_take_profit" or str(request.client_order_id or "").startswith("protection-v2:"):
+        return 30
+    return 20 if request.action.startswith("close_") else 10
+
+
 class StrategyV2OrderGateway:
     """Persist idempotent orders for the existing asynchronous dispatcher."""
 
@@ -350,7 +364,7 @@ class StrategyV2OrderGateway:
                    order_intent_id, idempotency_key, runtime_fencing_token,
                    exchange_id, credential_id, created_at, updated_at)
                 VALUES
-                  (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, 'pending', 0,
+                  (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, 'pending', %s,
                    0, 10, '', %s, %s, %s, %s, %s, %s, %s, NOW(), NOW())
                 ON CONFLICT (idempotency_key) DO NOTHING
                 RETURNING id
@@ -366,6 +380,7 @@ class StrategyV2OrderGateway:
                     request.quantity,
                     request.limit_price or request.reference_price,
                     request.execution_mode,
+                    dispatch_priority(request),
                     json.dumps(payload, ensure_ascii=False),
                     request.strategy_run_id,
                     intent.id,

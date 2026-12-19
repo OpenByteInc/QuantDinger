@@ -387,11 +387,15 @@ class CryptoDataSource(BaseDataSource):
         
         return normalized
 
-    def get_tickers(self, symbols):
+    def get_tickers(self, symbols, *, prices_only=False):
         """Batch routed pairs without loading a symbol catalog or changing venue."""
         if getattr(self, "_allow_public_fallback", False) or not hasattr(self.exchange, "fetch_tickers"):
             raise NotImplementedError
         pairs = {symbol: self._normalize_symbol(symbol)[0] for symbol in symbols}
+        if (prices_only and len(pairs) > 1 and isinstance(self.exchange, NativeCryptoPublicClient)
+                and self.exchange.id == "binance" and self.exchange.market_type == "swap"):
+            ticks = self.exchange.fetch_binance_swap_prices(set(pairs.values()))
+            return {symbol: ticks[pair] for symbol, pair in pairs.items() if pair in ticks}
         if len(pairs) == 1:
             symbol, pair = next(iter(pairs.items()))
             return {symbol: self.exchange.fetch_ticker(pair)}

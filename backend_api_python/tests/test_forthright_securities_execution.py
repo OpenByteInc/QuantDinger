@@ -1,11 +1,118 @@
 from datetime import datetime, timezone
+import threading
 from types import SimpleNamespace
+from unittest.mock import Mock
 import json
 
 import pytest
 
 from app.services import pending_order_worker as worker_module
 from app.services.openapi_brokers import ForthrightClient, ForthrightConfig
+from app.services.pending_orders.broker_fills import ForthrightFillBatch
+
+
+def batch_fixture():
+    client = object.__new__(ForthrightClient)
+    client.is_futures = False
+    client.account_id = "mock"
+    client.config = SimpleNamespace(app_id="test")
+    client.base_url = "https://example.invalid"
+    rows = [
+        dict(id=i, strategy_id=3, exchange_id="forthright", exchange_order_id=f"F{i}",
+             status="sent", user_id=1, credential_id=18, symbol=symbol, signal_type="open_long",
+             amount=100, payload_json="{}")
+        for i, symbol in enumerate(("90001.HK", "90002.HK"), 1)
+    ]
+    wire = [
+        dict(order_id=row["exchange_order_id"], exchange_code="HK", product_code=row["symbol"][:5],
+             order_status="8", order_qty=100, last_qty=100, last_amt=100, side="B", fare_amt=1, ccy="HKD")
+        for row in rows
+    ]
+    client._query = Mock(return_value=wire)
+    return client, rows, wire
+
+
+def test_fill_sync_reuses_only_confirmed_fills_within_one_poll(monkeypatch):
+    client, rows, wire = batch_fixture()
+    config = {"exchange_id": "forthright", "credential_id": 18}
+    monkeypatch.setattr(worker_module, "load_strategy_configs", lambda sid: {
+        "user_id": 1, "market_category": "HKStock", "exchange_config": config})
+    monkeypatch.setattr(worker_module, "resolve_exchange_config", lambda *a, **kw: config)
+    monkeypatch.setattr(worker_module, "create_client", lambda _: client)
+    monkeypatch.setattr(worker_module, "dispatch_requested_cancel", lambda *a: None)
+    monkeypatch.setattr(worker_module, "append_strategy_log", lambda *a: None)
+    fills = []
+    monkeypatch.setattr(worker_module, "persist_strategy_fill", lambda **kw: fills.append(kw) or (None, None))
+    worker = object.__new__(worker_module.PendingOrderWorker)
+    worker._stop_event, worker.lease_guard = threading.Event(), None
+    worker._fetch_alpaca_sent_orders = lambda limit: rows
+    worker._claim_alpaca_sent_order = lambda oid: rows[oid-1].copy()
+    worker._update_alpaca_sent_order_snapshot = Mock()
+    worker._release_broker_read = Mock()
+    worker._sync_alpaca_sent_orders()
+    client._query.assert_called_once_with("today_order")
+    assert [(f["symbol"], f["filled"]) for f in fills] == [("90001.HK", 100), ("90002.HK", 100)]
+    client._query.return_value = wire[:1]
+    client.get_order_status = Mock(return_value=client._result(client._order(wire[1])))
+    worker._sync_alpaca_sent_orders()
+    assert client._query.call_count == 2
+    client.get_order_status.assert_called_once_with("F2")
+    worker._release_broker_read.assert_not_called()
+    client.get_order_status.return_value = client._result(client._order(dict(wire[1], last_qty=0, last_amt=0)))
+    worker._sync_alpaca_sent_orders()
+    worker._release_broker_read.assert_called_once_with(rows[1])
+    assert len(fills) == 5
+    worker._release_broker_read.reset_mock()
+    config["credential_id"] = 19
+    worker._sync_alpaca_sent_orders()
+    assert worker._release_broker_read.call_count == 2 and client._query.call_count == 3
+    assert len(fills) == 5
+
+
+@pytest.mark.parametrize("change", [
+    {"order_status": "7"}, {"order_status": "6"}, {"side": "S"}, {"product_code": "00001"},
+    {"order_qty": 101}, {"last_qty": 80}, {"external_serial_no": "other"},
+])
+def test_batch_rejects_uncertain_fill_identity_and_nonterminal_results(change):
+    client, rows, wire = batch_fixture()
+    rows[0]["client_order_id"] = "expected"
+    wire[0].update(change)
+    assert ForthrightFillBatch(rows).lookup(client, rows[0], {}) is None
+
+
+@pytest.mark.parametrize("miss", [[], TimeoutError()])
+def test_empty_batch_does_not_consume_an_extra_slot_on_every_poll(monkeypatch, miss):
+    client, rows, wire = batch_fixture()
+    clock = SimpleNamespace(monotonic=lambda: 100)
+    monkeypatch.setattr("app.services.pending_orders.broker_fills.time", clock)
+    client._query.side_effect = [miss, wire, wire]
+    batch = ForthrightFillBatch(rows)
+    assert batch.lookup(client, rows[0], {}) is None
+    retry = ForthrightFillBatch(rows, batch.retry_after)
+    assert all(retry.lookup(client, row, {}) is None for row in rows)
+    assert client._query.call_count == 1
+    changed = ForthrightFillBatch([*rows, dict(rows[1], exchange_order_id="F3")], retry.retry_after)
+    assert changed.lookup(client, rows[0], {}).filled == 100
+    clock.monotonic = lambda: 116
+    recovered = ForthrightFillBatch(rows, retry.retry_after)
+    assert recovered.lookup(client, rows[0], {}).filled == 100
+    assert client._query.call_count == 3
+
+
+def test_batch_does_not_cross_accounts_or_bypass_cancels_and_duplicate_checks():
+    client, rows, wire = batch_fixture()
+    batch = ForthrightFillBatch(rows)
+    assert batch.lookup(client, rows[0], {"strategy_cancel_requested": True}) is None
+    assert batch.lookup(client, dict(rows[0], credential_id=2), {}) is None
+    assert batch.lookup(client, dict(rows[0], user_id=2), {}) is None
+    client._query.assert_not_called()
+    assert batch.lookup(client, rows[0], {}).filled == 100
+    client.account_id = "unrelated"
+    wire.append(wire[0])
+    assert batch.lookup(client, rows[0], {}) is None
+    assert client._query.call_count == 2
+    client._query.side_effect = TimeoutError
+    assert ForthrightFillBatch(rows).lookup(client, rows[0], {}) is None
 
 
 @pytest.fixture(autouse=True)

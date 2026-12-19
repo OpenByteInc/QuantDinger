@@ -132,6 +132,34 @@ def test_closed_leg_cannot_rearm_and_unknown_leg_warns_once():
     assert not live.evaluate_protections({SYMBOL: 2780})
 
 
+def test_missing_protection_remains_visible_after_restart_without_arming_stale_rules():
+    live, tracker, missing = recover({})
+    assert missing == [KEY]
+    store = Mock()
+    tracker.checkpoint(live.session_snapshot(), store, 5)
+    saved = store.save.call_args.args[0]
+    restarted = recovery.ProtectionContinuity(42, 102, "live", saved)
+    restarted.prior = checkpoint()
+    assert restarted.prepare(live, {KEY: LEG}) == [KEY]
+    assert not restarted.prepare(live, {KEY: LEG})
+    assert not live.evaluate_protections({SYMBOL: 2780})
+    restarted.prepare(live, {})
+    restarted.checkpoint(live.session_snapshot(), store, 5)
+    assert "unresolvedLedgerIds" not in store.save.call_args.args[0]["protection"]
+
+
+def test_transient_recovery_error_retries_and_reports_only_uncovered_legs(monkeypatch):
+    live, tracker, _ = recover(checkpoint())
+    tracker.prior = None
+    positions = {KEY: LEG, "other": dict(LEG, ledger_id=104)}
+    lookup = Mock(side_effect=[TimeoutError(), {}])
+    monkeypatch.setattr(recovery, "previous_protection", lookup)
+    assert tracker.prepare(live, positions) == ["other"]
+    assert tracker.prepare(live, positions) == ["other"]
+    assert not tracker.prepare(live, positions)
+    assert lookup.call_count == 2 and KEY in live.protection_snapshot()["states"]
+
+
 def test_pending_partial_exit_keeps_origin_and_target_across_two_restarts(monkeypatch):
     previous = checkpoint(stop_loss_exit_fraction=0.5)
     first, _, _ = recover(previous)

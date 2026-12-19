@@ -35,7 +35,7 @@ from app.services.market_context import (
 from app.services.market_schedule import equity_order_session_error
 from app.services.strategy_runtime.health import record_runtime_heartbeat
 from app.services.strategy_runtime.price_freshness import (
-    filter_execution_prices, daily_signal_wait_reason,
+    filter_execution_prices, daily_signal_wait_reason, execution_quote_details,
 )
 from app.services.strategy_runtime.prices import RuntimePrices, acquire_runtime_feed
 from app.services.strategy_runtime.quote_notices import EquityQuoteNotices
@@ -1125,6 +1125,7 @@ class TradingExecutor:
             stream_max_age = min(30.0, float(trading_config.get("price_stale_after_seconds") or 10.0))
             price_stale_after = max(risk_tick * 3.0, stream_max_age)
             next_signal_poll = float("inf") if self.external_bar_triggers else 0.0
+            signal_cooldown_until = 0.0
             signal_evaluation_enabled = not self.external_bar_triggers
             next_position_mark_at = 0.0
             last_signal_bar_token = None
@@ -1342,6 +1343,7 @@ class TradingExecutor:
                             signal_ts=self._intent_signal_timestamp(intent, risk_timestamp),
                             strategy_run_id=run_id,
                             current_price_override=active_prices.get(str(intent.symbol)),
+                            execution_quote=equity_quotes.get(str(intent.symbol)),
                             direction_mode=direction_mode,
                         )
                         if not submitted and intent.kind in {
@@ -1407,6 +1409,7 @@ class TradingExecutor:
                             signal_ts=int(time.time()),
                             strategy_run_id=run_id,
                             current_price_override=active_prices.get(str(intent.symbol)),
+                            execution_quote=equity_quotes.get(str(intent.symbol)),
                             direction_mode=direction_mode,
                         )
                         if not submitted:
@@ -1474,6 +1477,7 @@ class TradingExecutor:
                                 signal_ts=self._intent_signal_timestamp(intent, risk_timestamp),
                                 strategy_run_id=run_id,
                                 current_price_override=active_prices.get(str(intent.symbol)),
+                                execution_quote=equity_quotes.get(str(intent.symbol)),
                                 direction_mode=direction_mode,
                             )
                             if intent.client_order_id:
@@ -1490,6 +1494,7 @@ class TradingExecutor:
                         cycle_started=cycle_started,
                         next_signal_poll=next_signal_poll,
                         bar_event_triggered=bar_event_triggered,
+                        cooldown_until=signal_cooldown_until,
                     ):
                         from app.services.market_schedule import equity_daily_execution_session
 
@@ -1695,6 +1700,7 @@ class TradingExecutor:
                                             exchange_config=exchange_config,
                                             signal_ts=self._intent_signal_timestamp(intent, timestamp),
                                             current_price_override=active_prices.get(str(intent.symbol)) if daily_policy else None,
+                                            execution_quote=equity_quotes.get(str(intent.symbol)) if daily_policy else None,
                                             strategy_run_id=run_id,
                                             direction_mode=direction_mode,
                                             rebalance_group_id=batch_ids[batch_timestamp],
@@ -1785,7 +1791,9 @@ class TradingExecutor:
                 except Exception as exc:
                     cooldown_seconds = exchange_cooldown_seconds(exc)
                     if cooldown_seconds or isinstance(exc, MarketDataUnavailableError) or str(exc) == "strategyV2.noMarketData":
-                        next_signal_poll = cycle_started + max(signal_poll, cooldown_seconds)
+                        if cooldown_seconds:
+                            signal_cooldown_until = max(signal_cooldown_until, time.monotonic() + cooldown_seconds)
+                        next_signal_poll = max(cycle_started + signal_poll, signal_cooldown_until)
                         if missing_target is not None and not cooldown_seconds:
                             delay = bar_retry.delay(missing_target, signal_poll, primary.get("market"))
                             next_signal_poll = time.monotonic() + delay
@@ -1801,7 +1809,7 @@ class TradingExecutor:
                             failure.market_type,
                             failure.symbol,
                             failure.timeframe,
-                            "" if failure.code == "rate_limited" else failure.technical_detail,
+                            failure.limit_source if failure.code == "rate_limited" else failure.technical_detail,
                         ))
                         signal_data_error = f"marketData.{failure.code}"
                         if (
@@ -1940,6 +1948,7 @@ class TradingExecutor:
         signal_ts: int,
         strategy_run_id: int = 0,
         current_price_override: float | None = None,
+        execution_quote: dict | None = None,
         direction_mode: str = "",
         strategy_equity: float | None = None,
         rebalance_group_id: str = "",
@@ -2067,6 +2076,7 @@ class TradingExecutor:
                 strategy_run_id=strategy_run_id,
                 rebalance_group_id=rebalance_group_id,
                 price_exchange_id=str(member.get("exchange_id") or ""),
+                execution_quote=execution_quote if current_price_override is not None else None,
                 price_instrument_id=str(member.get("instrument_id") or ""),
                 market_frame=frame,
                 market_frames=resolved_market_frames,
@@ -2269,6 +2279,10 @@ class TradingExecutor:
         pending_id = self.order_gateway.submit(request)
         if pending_id:
             order_details = [f"pending_id={pending_id}"]
+            if request.execution_mode == "live" and values.get("execution_quote"):
+                order_details.extend(execution_quote_details(
+                    values["execution_quote"], request.reference_price, time.time(),
+                ))
             if request.order_type == "limit":
                 order_details.append(
                     f"limit_price={format_decimal(request.limit_price, decimal_places=8)}"
@@ -3337,6 +3351,7 @@ class TradingExecutor:
                     symbols,
                     exchange_id=exchange_id or None,
                     market_type=market_type or None,
+                    **({"prices_only": True} if market == "Crypto" and exchange_id == "binance" else {}),
                 )
                 for member in members:
                     symbol = str(member.get("symbol") or "")
@@ -3482,8 +3497,9 @@ def _signal_cycle_due(
     cycle_started: float,
     next_signal_poll: float,
     bar_event_triggered: bool,
+    cooldown_until: float = 0.0,
 ) -> bool:
-    return bool(bar_event_triggered or cycle_started >= next_signal_poll)
+    return cycle_started >= cooldown_until and (bar_event_triggered or cycle_started >= next_signal_poll)
 
 
 _TERMINAL_RUNTIME_ORDER_STATUSES = {

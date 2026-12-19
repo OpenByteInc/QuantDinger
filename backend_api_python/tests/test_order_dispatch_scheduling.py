@@ -1,8 +1,99 @@
 import threading
+import sqlite3
 from types import SimpleNamespace
 
 from app.services.pending_orders.dispatch_scheduler import AccountDispatchScheduler
 from app.services.pending_order_loops import PendingOrderLoops
+from app.services.pending_orders.claims import PENDING_ACCOUNT_HEADS_SQL
+
+
+def test_pending_heads_prioritize_stops_preserving_symbol_order_and_mode():
+    db = sqlite3.connect(":memory:")
+    db.create_function("BTRIM", 1, str.strip)
+    db.execute("""CREATE TABLE pending_orders (id INTEGER, credential_id, symbol, priority,
+        execution_mode DEFAULT 'live', status DEFAULT 'pending', attempts DEFAULT 0,
+        max_attempts DEFAULT 10, last_error, updated_at)""")
+    db.executemany("INSERT INTO pending_orders(id,credential_id,symbol,priority) VALUES (?,?,?,?)", [
+        (1, 7, "A", 0), (2, 7, "B", 0), (3, 7, "C", 30), (4, 7, "C", 40),
+        (5, 8, "C", 20), (6, 7, "D", 30), (7, 8, "E", 0),
+    ])
+    db.execute("INSERT INTO pending_orders VALUES (8,7,'A',0,'signal','pending',0,10,'',0)")
+    sql = PENDING_ACCOUNT_HEADS_SQL.replace("%s", "?").replace("NOW() - INTERVAL '5 seconds'", "0")
+
+    def heads(live=True):
+        return [row[0] for row in db.execute(sql, (live, live, 50))]
+
+    assert heads() == [3, 5]
+    db.execute("UPDATE pending_orders SET last_error='positionOwnership.ordersPending', updated_at=1 WHERE id=3")
+    assert heads() == [6, 5]
+    db.execute("UPDATE pending_orders SET last_error='' WHERE id=3")
+    assert heads(False) == [8]
+    db.execute("UPDATE pending_orders SET status='sent' WHERE id=3")
+    assert heads() == [4, 5]
+    db.execute("UPDATE pending_orders SET attempts=10 WHERE id IN (4,6)")
+    assert heads() == [5, 1]
+    db.executemany("INSERT INTO pending_orders(id,credential_id,symbol,priority) VALUES (?,?,?,?)", [
+        (9, None, "A", 0), (10, 0, "A", 35),
+    ])
+    assert heads() == [10, 5, 1]
+    db.close()
+
+
+def test_broker_pass_wakes_during_slow_maintenance_and_stops_with_lease():
+    worker = PendingOrderLoops()
+    worker._init_dispatch()
+    worker._stop_event = threading.Event()
+    worker.lease_guard = lambda: True
+    worker.poll_interval_sec = 10
+    passes = []
+
+    def sync():
+        passes.append(True)
+        if len(passes) == 1:
+            worker._broker_sync_wake.set()
+        else:
+            worker._stop_event.set()
+            worker._broker_sync_wake.set()
+
+    worker._sync_alpaca_sent_orders = sync
+    thread = threading.Thread(target=worker._run_broker_sync_loop, daemon=True)
+    thread.start()
+    thread.join(1)
+    assert not thread.is_alive() and len(passes) == 2
+    worker._stop_event.clear()
+    worker.lease_guard = lambda: worker._stop_event.set() or False
+    worker.poll_interval_sec = 0.001
+    worker._run_broker_sync_loop()
+    assert len(passes) == 2
+
+
+def test_new_acknowledgement_interrupts_fee_backlog_without_dropping_later_work():
+    from app.services.pending_order_worker import PendingOrderWorker
+
+    worker = object.__new__(PendingOrderWorker)
+    worker._init_dispatch()
+    worker._stop_event = threading.Event()
+    worker.lease_guard = None
+    worker.poll_interval_sec = 20
+    seen = []
+    rows = [{"id": 1, "status": "filled"}, {"id": 2, "status": "cancelled"}]
+    worker._fetch_alpaca_sent_orders = lambda **kw: list(rows)
+
+    def reconcile(row, **kw):
+        rows.remove(row)
+        seen.append(row["id"])
+        if row["id"] == 1:
+            rows.insert(0, {"id": 3, "status": "sent"})
+            worker._broker_sync_wake.set()
+        if not rows:
+            worker._stop_event.set()
+
+    worker._sync_one_alpaca_sent_order = reconcile
+    thread = threading.Thread(target=worker._run_broker_sync_loop, daemon=True)
+    thread.start()
+    thread.join(2)
+    assert not thread.is_alive()
+    assert seen == [1, 3, 2]
 
 
 def test_slow_account_does_not_block_another_and_queue_is_bounded():

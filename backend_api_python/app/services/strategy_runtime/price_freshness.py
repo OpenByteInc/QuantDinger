@@ -57,6 +57,29 @@ def daily_signal_wait_reason(candidates, prices, seen_at, *, clock, max_age, quo
     return f"Daily signal {action}: {len(missing)}/{len(candidates)}; " + ", ".join(details)
 
 
+def execution_quote_details(quote, reference_price, now):
+    """Log only numeric observations matching the price used for this order."""
+    if not isinstance(quote, dict):
+        return []
+    try:
+        if float(quote.get("last") or 0) != reference_price:
+            return []
+        observed = observation_time(quote)
+        if not observed or not isfinite(observed) or observed > now:
+            return []
+    except (TypeError, ValueError, OverflowError):
+        return []
+    details = [f"ref_price={reference_price:.12g}", f"quote_age_s={now - observed:.1f}"]
+    for field in ("bid", "ask"):
+        try:
+            price = float(quote.get(field) or 0)
+        except (TypeError, ValueError, OverflowError):
+            continue
+        if isfinite(price) and price > 0:
+            details.append(f"{field}={price:.12g}")
+    return details
+
+
 def filter_execution_prices(prices, equity_quotes, *, now, execution_mode):
     if execution_mode != "live":
         return prices

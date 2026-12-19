@@ -14,7 +14,7 @@ def test_settled_partial_cancel_can_be_claimed_for_late_fee_without_reopening_ot
     db.executescript('''
         CREATE TABLE pending_orders (id INTEGER PRIMARY KEY, status TEXT, filled REAL,
             exchange_id TEXT, exchange_order_id TEXT, client_order_id TEXT,
-            sent_at TEXT, updated_at TEXT, dispatch_note TEXT);
+            sent_at TEXT, updated_at TEXT, dispatch_note TEXT, avg_price REAL);
         CREATE TABLE qd_strategy_trades (pending_order_id INTEGER, amount REAL, fee_status TEXT);
     ''')
     for identity, status, quantity, fee_status, updated in [
@@ -23,8 +23,9 @@ def test_settled_partial_cancel_can_be_claimed_for_late_fee_without_reopening_ot
         (3, 'cancelled', 40, 'actual', '2020-01-01'),
         (4, 'cancelled', 0, 'pending', '2020-01-01'),
         (5, 'cancelled', 40, 'pending', '2999-01-01'),
+        (6, 'filled', 0, 'actual', '2020-01-01'),
     ]:
-        db.execute('INSERT INTO pending_orders VALUES (?,?,?,?,?,?,?,?,?)',
+        db.execute('INSERT INTO pending_orders VALUES (?,?,?,?,?,?,?,?,?,100)',
                    (identity, status, quantity, broker, str(identity), '', '2020-01-01', updated, ''))
         db.execute('INSERT INTO qd_strategy_trades VALUES (?,?,?)', (identity, quantity, fee_status))
 
@@ -57,7 +58,8 @@ def test_settled_partial_cancel_can_be_claimed_for_late_fee_without_reopening_ot
     worker = object.__new__(persistence.AlpacaOrderSyncPersistenceMixin)
     worker._stale_processing_sec = 0
     worker._fee_sync_retry_sec = 60
-    assert [row['id'] for row in worker._fetch_alpaca_sent_orders()] == [1, 2]
+    assert [row['id'] for row in worker._fetch_alpaca_sent_orders()] == [1, 2, 6]
+    assert worker._claim_alpaca_sent_order(6)['status'] == 'syncing'
     assert worker._claim_alpaca_sent_order(1)['status'] == 'syncing'
     assert worker._claim_alpaca_sent_order(1) is None
     for identity in [3, 4, 5]:

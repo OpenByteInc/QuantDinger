@@ -4,6 +4,7 @@ import ast
 import inspect
 import json
 import textwrap
+import threading
 from types import SimpleNamespace
 
 import pytest
@@ -270,6 +271,8 @@ def test_fee_reconciliation_is_not_throttled_by_a_healthy_execution_stream():
 
 def test_fee_reconciliation_limits_each_exchange_account_batch(monkeypatch):
     worker = object.__new__(worker_module.PendingOrderWorker)
+    worker._stop_event = threading.Event()
+    worker.lease_guard = None
     worker._fee_sync_batch_per_account = 2
     rows = [
         {
@@ -292,6 +295,8 @@ def test_fee_reconciliation_limits_each_exchange_account_batch(monkeypatch):
 
 def test_live_sent_sync_restores_claim_after_reconciliation_error(monkeypatch):
     worker = object.__new__(worker_module.PendingOrderWorker)
+    worker._stop_event = threading.Event()
+    worker.lease_guard = None
     worker._fee_sync_batch_per_account = 5
     row = {"id": 41, "exchange_id": "gate", "credential_id": 7, "market_type": "swap"}
     monkeypatch.setattr(worker, "_fetch_live_sent_orders", lambda limit: [row])
@@ -338,16 +343,19 @@ def test_restore_live_sent_order_after_sync_error_releases_syncing_claim(monkeyp
 
     monkeypatch.setattr(live_sync_recovery, "get_db_connection", lambda: Database())
 
+    live_sync_recovery.restore_live_sent_order_after_sync_error({"id": 41}, RuntimeError())
+    assert not executed
     live_sync_recovery.restore_live_sent_order_after_sync_error(
-        {"id": 41},
+        {"id": 41, "sync_claimed_at": "2025-01-01 00:00:00"},
         RuntimeError("snapshot mismatch"),
     )
 
     sql, params = executed[0]
-    assert "SET status = 'sent'" in sql
+    assert "ELSE 'sent' END" in sql
+    assert "AND updated_at = %s" in sql
     assert "status = 'syncing'" in sql
     assert "live_fill_sync:retry_error" in sql
-    assert params == ("snapshot mismatch", 41)
+    assert params == ("snapshot mismatch", 41, "2025-01-01 00:00:00")
     assert executed[1] == ("commit", None)
 
 

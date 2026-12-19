@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
-import math
+import json
 import logging
+import math
 import os
 import re
 import time
@@ -110,9 +111,12 @@ class BinanceRequestGuard(SharedRequestBudget):
                 ceiling = 1800
             if weight > ceiling:
                 raise self._limit(60, "local read budget")
-            # Leave room for an account snapshot even late in a busy minute.
-            quota = RequestQuota("ip:read-weight", ceiling, 60, weight, reserve=min(20, ceiling // 10))
+            # Bulk scans yield the final 10% to smaller reads. Critical checks retain the full ceiling.
+            reserve = ceiling // 10 if weight >= 40 else min(20, ceiling // 10)
+            quota = RequestQuota("ip:read-weight", ceiling, 60, weight, reserve=reserve)
             self.admit_quotas(scope, lane, (quota,))
+            if weight >= 40:
+                logger.info("Binance bulk read admitted: path=%s lane=%s weight=%s", path, lane, weight)
         else:
             self.admit(scope, lane, limit or 5)
 
@@ -122,7 +126,16 @@ class BinanceRequestGuard(SharedRequestBudget):
             return
         headers = {str(key).lower(): str(value) for key, value in headers.items()}
         now = time.time()
-        if status in {418, 429}:
+        # A public data gateway can forward Binance's JSON error under a different HTTP status.
+        public_limit = False
+        if (isinstance(text, str) and "-1003" in text[:1024] and status not in {418, 429}
+                and urlsplit(url).path.endswith(("/klines", "/ticker/24hr", "/ticker/price", "/premiumIndex", "/exchangeInfo"))):
+            try:
+                body = json.loads(text)
+                public_limit = isinstance(body, dict) and str(body.get("code")) == "-1003"
+            except ValueError:
+                pass
+        if status in {418, 429} or public_limit:
             delays = []
             retry = headers.get("retry-after", "")
             try:
@@ -141,7 +154,7 @@ class BinanceRequestGuard(SharedRequestBudget):
             logger.warning("Binance REST cooldown: scope=%s path=%s status=%s retry_after_sec=%s",
                            scope, urlsplit(url).path, status, math.ceil(seconds))
             self._extend(scope, "ban", seconds)
-            raise BinanceRateLimitError(seconds, f"HTTP {status}")
+            raise BinanceRateLimitError(seconds, "Binance -1003" if public_limit else f"HTTP {status}")
         try:
             weight = int(headers.get("x-mbx-used-weight-1m", "0"))
             ceiling = max(1, int(os.getenv("BINANCE_REST_WEIGHT_SOFT_LIMIT", "1800")))

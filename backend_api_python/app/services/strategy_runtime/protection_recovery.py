@@ -89,7 +89,9 @@ class ProtectionContinuity:
         self.run_id = run_id
         self.mode = mode
         self.prior = None
-        self.ledger = dict(((restored or {}).get("protection") or {}).get("ledgerIds") or {})
+        saved = (restored or {}).get("protection") or {}
+        self.ledger = dict(saved.get("ledgerIds") or {})
+        self.unresolved = dict(saved.get("unresolvedLedgerIds") or {})
         self.last_seen = None
         self.pending = {}
         self.last_critical = None
@@ -105,9 +107,11 @@ class ProtectionContinuity:
         if not identities:
             self.last_seen = {}
             self.ledger = {}
+            self.unresolved = {}
             return []
         protection = session.session_snapshot().get("protection") or {}
         missing = []
+        unresolved = {}
         changed = False
         for key, identity in identities.items():
             if key in self.ledger and self.ledger[key] != identity:
@@ -118,6 +122,10 @@ class ProtectionContinuity:
             # A completed partial exit can leave an open, deliberately disarmed
             # remainder. A change to another leg must not revive its old rules.
             if self.ledger.get(key) == identity:
+                if self.unresolved.get(key) == identity:
+                    unresolved[key] = identity
+                    if self.last_seen is None:
+                        missing.append(key)
                 continue
             if self.prior is None:
                 try:
@@ -126,14 +134,22 @@ class ProtectionContinuity:
                     logger.warning("Protection recovery lookup failed for strategy %s", self.strategy_id, exc_info=True)
                     if changed:
                         session.restore_protection_snapshot(protection)
-                    return list(identities)
+                    # Leave last_seen unchanged so the next tick retries the lookup.
+                    return [
+                        symbol for symbol, leg in identities.items()
+                        if symbol not in protection.get("states", {}) and symbol not in protection.get("specs", {})
+                        and (self.ledger.get(symbol) != leg or self.unresolved.get(symbol) == leg)
+                    ]
             if _matches(self.prior, key, positions[key], identity):
                 _copy_leg(protection, self.prior, key)
                 changed = True
-            elif self.last_seen is None or self.last_seen.get(key) != identity:
-                missing.append(key)
+            else:
+                unresolved[key] = identity
+                if self.last_seen is None or self.last_seen.get(key) != identity:
+                    missing.append(key)
         if changed:
             session.restore_protection_snapshot(protection)
+        self.unresolved = unresolved
         self.ledger = self.last_seen = identities
         self._track_orders(protection)
         return missing
@@ -159,6 +175,14 @@ class ProtectionContinuity:
             return store.save(snapshot, min_interval_seconds=interval)
         self._track_orders(protection)
         protection["ledgerIds"] = self.ledger
+        self.unresolved = {
+            key: identity for key, identity in self.unresolved.items()
+            if key not in protection.get("states", {}) and key not in protection.get("specs", {})
+        }
+        if self.unresolved:
+            protection["unresolvedLedgerIds"] = dict(self.unresolved)
+        else:
+            protection.pop("unresolvedLedgerIds", None)
         limits = {
             key: (
                 state.get("opened_at"), state.get("entry_price"), state.get("disabled_reasons"),
@@ -167,7 +191,7 @@ class ProtectionContinuity:
             )
             for key, state in protection.get("states", {}).items()
         }
-        critical = (self.ledger, protection.get("specs"), limits, protection.get("exitPending"),
+        critical = (self.ledger, self.unresolved, protection.get("specs"), limits, protection.get("exitPending"),
                     protection.get("exitOrders"), protection.get("exitTargets"), protection.get("exitReasons"))
         # A restart must not loosen a ratcheted stop or forget a partial exit.
         immediate = critical != self.last_critical

@@ -33,6 +33,36 @@ def _attributed_close(monkeypatch, trade_id=4242):
     )
 
 
+@pytest.mark.parametrize("venue", ["forthright", "alpaca", "tiger", "webull", "ibkr"])
+def test_pending_broker_fill_never_generates_synthetic_close(monkeypatch, venue):
+    _no_recent_open_fills(monkeypatch)
+    blocks, calls = [], []
+    monkeypatch.setattr(sync_mod, "_record_flat_leg_ownership_state", lambda **kw: blocks.append(kw))
+    monkeypatch.setattr(sync_mod, "_unsettled_broker_symbols", lambda sid: {"90001.HK"})
+    monkeypatch.setattr(sync_mod, "_local_strategy_position_legs", lambda *a: [("90001.HK", "long")])
+    monkeypatch.setattr(sync_mod, "_delete_position", lambda *a: calls.append(a))
+    monkeypatch.setattr(external_close_mod, "trade_side_net_qty", lambda *a, **kw: calls.append(a) or 100)
+    monkeypatch.setattr(external_close_mod, "reconcile_external_flat_closes", lambda **kw: calls.append(kw))
+    assert sync_mod._purge_flat_strategy_positions_from_exchange(
+        strategy_id=7, strategy_config={"symbol": "90001.HK"}, exch_size={}, exchange_id=venue,
+    ) == 0
+    assert len(blocks) == 1 and blocks[0]["broker_pending"]
+    assert not calls
+
+
+def test_large_universe_scans_only_symbols_with_opening_trades(monkeypatch):
+    _no_recent_open_fills(monkeypatch)
+    scanned = []
+    monkeypatch.setattr(sync_mod, "strategy_allowed_symbols", lambda *a, **kw: {f"S{i}" for i in range(700)})
+    monkeypatch.setattr(sync_mod, "_local_strategy_position_legs", lambda *a: [])
+    monkeypatch.setattr(sync_mod, "_traded_symbols", lambda sid: {"S1"})
+    monkeypatch.setattr(external_close_mod, "trade_side_net_qty", lambda *a: scanned.append(a) or 0)
+    assert sync_mod._purge_flat_strategy_positions_from_exchange(
+        strategy_id=7, strategy_config={}, exch_size={},
+    ) == 0
+    assert scanned == [(7, "S1", "long"), (7, "S1", "short")]
+
+
 def test_purge_flat_strategy_positions_deletes_exchange_flat_legs(monkeypatch):
     deleted = []
 

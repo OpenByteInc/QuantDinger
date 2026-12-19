@@ -61,6 +61,21 @@ def _request(action="open_long", **overrides):
     )
 
 
+@pytest.mark.parametrize("broker", ["forthright", "alpaca", "tiger", "webull", "ibkr", "okx", "binance"])
+def test_live_priorities_promote_exits_only(broker):
+    def priority(action, **fields):
+        return live_execution.dispatch_priority(_request(action, exchange_id=broker, **fields))
+
+    assert priority("close_long", reason="strategy_equity_stop_loss") > priority("close_long", reason="stop_loss")
+    assert priority("close_long", reason="stop_loss") > priority("close_long", client_order_id="protection-v2:x", reason="take_profit")
+    assert priority("reduce_short", client_order_id="protection-v2:x") > priority("close_long")
+    assert priority("close_short", reason="trailing_stop") > priority("close_short")
+    assert priority("close_long") > priority("reduce_long") > priority("open_long")
+    assert priority("close_long", execution_mode="signal", reason="stop_loss") == 0
+    assert priority("open_long", client_order_id="protection-v2:x", reason="stop_loss") == 0
+    assert priority("add_long", reason="strategy_equity_stop_loss") == 0
+
+
 def test_inflight_lookup_serializes_the_same_long_position_leg(monkeypatch):
     cursor = _Cursor({"id": 99})
     monkeypatch.setattr(live_execution, "get_db_connection", lambda: _Db(cursor))
@@ -204,7 +219,8 @@ def test_submit_persists_margin_mode_in_pending_order_payload(monkeypatch, group
         margin_mode="isolated", exchange_id="okx", credential_id=25,
         rebalance_group_id=group_id,
     )) == 123
-    payload = json.loads(cursor.params[10])
+    assert cursor.params[10] == 0
+    payload = json.loads(cursor.params[11])
     assert payload["margin_mode"] == "isolated"
     assert payload["exchange_id"] == "okx" and payload["credential_id"] == 25
     assert cursor.params[-2:] == ("okx", 25)

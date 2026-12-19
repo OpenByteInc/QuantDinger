@@ -22,8 +22,21 @@ class MarketDataFailure:
     timeframe: str = ""
     retryable: bool = True
 
+    @property
+    def limit_source(self) -> str:
+        if self.code != "rate_limited":
+            return ""
+        detail = self.technical_detail.lower()
+        if "shared coordinator unavailable" in detail:
+            return "coordinator"
+        if any(token in detail for token in ("local read budget", "local ip budget", "local weight pressure")):
+            return "local"
+        if re.search(r"\b(?:418|429)\b|-1003\b|too many requests", detail):
+            return "exchange"
+        return "cooldown"
+
     def as_dict(self) -> dict[str, Any]:
-        return {
+        result = {
             "code": self.code,
             "message": self.message,
             "technical_detail": self.technical_detail,
@@ -33,6 +46,12 @@ class MarketDataFailure:
             "timeframe": self.timeframe,
             "retryable": self.retryable,
         }
+        if self.code == "rate_limited":
+            result["limit_source"] = self.limit_source
+            retry = re.search(r"retry after (\d{1,9})s\b", self.technical_detail, re.I)
+            if retry:
+                result["retry_after_seconds"] = int(retry.group(1))
+        return result
 
     @classmethod
     def from_mapping(cls, value: Mapping[str, Any]) -> "MarketDataFailure":
@@ -90,9 +109,9 @@ def classify_market_data_failure(
         code = "symbol_not_found"
         message = "The trading pair does not exist for this exchange and market type."
         retryable = False
-    elif any(token in text for token in ("too many requests", "rate limit", "ratelimit")) or re.search(r"\b429\b|http[ :]+418\b", text):
+    elif any(token in text for token in ("too many requests", "rate limit", "ratelimit")) or re.search(r"\b429\b|http[ :]+418\b|-1003\b", text):
         code = "rate_limited"
-        message = "The exchange rate limit was reached. Market data will be retried."
+        message = "Market data requests are temporarily paused and will be retried."
         retryable = True
     elif any(token in text for token in (
         "incomplete k-line",

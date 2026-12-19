@@ -15,6 +15,8 @@ import threading
 import uuid
 import requests
 from collections import defaultdict
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal, ROUND_DOWN
@@ -31,6 +33,19 @@ from app.utils.broker_order_validation import order_number
 from app.utils.request_priority import Priority, current_priority, request_priority
 
 
+_protective_dispatch = ContextVar("forthright_protective_dispatch", default=False)
+
+
+@contextmanager
+def protective_dispatch():
+    """Boost the risk check and submission together, without bypassing the gateway interval."""
+    token = _protective_dispatch.set(True)
+    try:
+        yield
+    finally:
+        _protective_dispatch.reset(token)
+
+
 class _RequestPacer:
     def __init__(self) -> None:
         self._turn = threading.Condition()
@@ -43,7 +58,9 @@ class _RequestPacer:
         # paces the gateway, it does not own the next slot until it wakes up.
         with self._turn:
             critical = current_priority() == Priority.CRITICAL
-            ticket = (time.monotonic() + (0 if critical else 4.2), object())
+            # A stop may pass recent status reads, but older fills still get a turn.
+            offset = -2.1 if _protective_dispatch.get() else (0 if critical else 4.2)
+            ticket = (time.monotonic() + offset, object())
             self._waiting.append(ticket)
             try:
                 while True:
@@ -183,7 +200,9 @@ class ForthrightClient(ForthrightOrders, _HttpClient):
         # Share pacing across clients for this gateway and application.
         with _request_pacers_lock:
             pacer = _request_pacers[self.base_url, self.config.app_id]
+        queued = time.monotonic()
         pacer.wait()
+        ready = time.monotonic()
         body = json.dumps(payload, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode()
         started_at = datetime.now(timezone.utc)
         try:
@@ -191,6 +210,13 @@ class ForthrightClient(ForthrightOrders, _HttpClient):
                                          timeout=self.timeout, allow_redirects=False)
         except requests.RequestException as exc:
             raise ConnectionError(error_key) from exc
+        finally:
+            elapsed = time.monotonic() - ready
+            if mutating or ready - queued >= 2 or elapsed >= 2:
+                logging.getLogger(__name__).info(
+                    "Forthright request timing method=%s pace_ms=%.1f request_ms=%.1f",
+                    path.rsplit("/", 1)[-1], (ready - queued) * 1000, elapsed * 1000,
+                )
         if getattr(response, "status_code", 200) >= 500:
             raise ConnectionError(error_key)
         try:
@@ -850,6 +876,28 @@ class ForthrightClient(ForthrightOrders, _HttpClient):
 
     def get_order_status(self, order_id):
         return self._result(self._order(self._find_order(order_id=str(order_id))))
+
+    def today_filled_orders(self, order_ids):
+        """Only unambiguous terminal equity fills are reusable within one reconciliation pass."""
+        if self.is_futures or not order_ids:
+            return {}
+        data = self._query("today_order")
+        found, seen = {}, set()
+        for row in self._rows([] if data is None else data):
+            key = str(row.get("order_id") or "")
+            if key not in order_ids:
+                continue
+            if key in seen:
+                found.pop(key, None)
+                continue
+            seen.add(key)
+            if (str(row.get("order_status")) != "8" or row.get("side") not in ("B", "S")
+                    or row.get("exchange_code") not in ("HK", "US") or not row.get("product_code")):
+                continue
+            order = self._order(row)
+            if order["filled_qty"] > 0 and order["filled_avg_price"] > 0:
+                found[key] = order
+        return found
 
     def get_order_status_by_client_id(self, client_order_id):
         expected = self._client_id(client_order_id) if self.is_futures else client_order_id

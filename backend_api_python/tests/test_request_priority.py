@@ -347,7 +347,9 @@ def test_ibkr_order_and_cancel_pass_queued_quote_on_same_owner_thread(monkeypatc
         owner._thread.join(2)
 
 
-def test_forthright_order_takes_next_slot_without_shortening_interval(monkeypatch):
+@pytest.mark.parametrize("protective", [False, True])
+def test_forthright_order_takes_next_slot_without_shortening_interval(monkeypatch, protective):
+    from contextlib import nullcontext
     active, release = threading.Event(), threading.Event()
     timer = Clock()
     calls = []
@@ -363,8 +365,10 @@ def test_forthright_order_takes_next_slot_without_shortening_interval(monkeypatc
     pacer.wait()
 
     def request(critical):
-        with request_priority(Priority.CRITICAL if critical else Priority.NORMAL):
-            pacer.wait()
+        with request_priority(Priority.CRITICAL if critical or protective else Priority.NORMAL):
+            with forthright.protective_dispatch() if protective and critical else nullcontext():
+                pacer.wait()
+        assert not forthright._protective_dispatch.get()
         calls.append((critical, timer.now))
 
     with ThreadPoolExecutor(max_workers=2) as pool:

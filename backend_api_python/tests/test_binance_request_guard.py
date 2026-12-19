@@ -23,6 +23,115 @@ def guard(monkeypatch):
     return instance
 
 
+def test_strategy_batch_prices_cost_less_than_statistics(guard, monkeypatch):
+    from app.data_sources.crypto import CryptoDataSource
+    from app.services.trading_executor import TradingExecutor
+    from app.utils.request_priority import Priority, request_priority
+
+    monkeypatch.delenv("BINANCE_REST_READS_PER_SECOND")
+    source = CryptoDataSource.for_exchange("binance", "swap")
+    symbols = ["BTC/USDT:USDT", "ETH/USDT:USDT"]
+    members = [dict(key=s, market="Crypto", symbol=s, exchange_id="binance", market_type="swap")
+               for s in symbols]
+    calls = []
+
+    def get(url, params):
+        calls.append(url)
+        guard.before_request(url, public=True, params=params)
+        if url.endswith("/ticker/price"):
+            return [
+                {"symbol": "BTCUSDT", "price": "1.25", "time": 1780000000000},
+                {"symbol": "BTCUSDC", "price": "2", "time": 1780000000000},
+                {"symbol": "ETHUSDT", "price": "NaN", "time": 1780000000000},
+            ]
+        return [{"symbol": "BTCUSDT", "lastPrice": "1.25", "priceChangePercent": "2"}]
+
+    monkeypatch.setattr(source.exchange, "_get", get)
+    for _ in range(50):
+        assert TradingExecutor._live_prices(members) == {symbols[0]: 1.25}
+    assert len(calls) == 50 and all(url.endswith("/fapi/v2/ticker/price") for url in calls)
+    assert guard._rolling[("live", "ip:read-weight")][2] == 100
+    assert source.get_tickers(symbols)[symbols[0]]["changePercent"] == 2
+    with request_priority(Priority.LIVE_DATA):
+        guard.before_request("https://fapi.binance.com/fapi/v1/klines", public=True, params={"limit": 500})
+    assert guard._rolling[("live", "ip:read-weight")][2] == 145
+
+
+def test_bulk_reads_leave_space_for_live_bars_and_account(guard, monkeypatch):
+    from app.utils.request_priority import Priority, request_priority
+
+    monkeypatch.delenv("BINANCE_REST_READS_PER_SECOND")
+    bulk = "https://fapi.binance.com/fapi/v1/openOrders"
+    for _ in range(40):
+        guard.before_request(bulk)
+    with pytest.raises(BinanceRateLimitError, match="local read budget"):
+        guard.before_request(bulk)
+    with request_priority(Priority.LIVE_DATA):
+        guard.before_request("https://fapi.binance.com/fapi/v1/klines", public=True)
+    guard.before_request("https://fapi.binance.com/fapi/v2/account")
+    assert guard._rolling[("live", "ip:read-weight")][2] == 1610
+
+
+@pytest.mark.parametrize("count,cost", [(1, 2), (20, 2), (21, 40), (100, 40), (101, 80)])
+def test_spot_batched_statistics_weight(count, cost):
+    import json
+    from app.utils.exchange_request_policy import binance_read_weight
+
+    params = {"symbols": json.dumps([f"ASSET{i}USDT" for i in range(count)])}
+    assert binance_read_weight("/api/v3/ticker/24hr", params) == cost
+
+
+@pytest.mark.parametrize("path,params,cost", [
+    ("/api/v3/time", {}, 1), ("/api/v3/account/commission", {}, 20),
+    ("/fapi/v1/positionSide/dual", {}, 30), ("/fapi/v1/income", {}, 30),
+    ("/fapi/v1/commissionRate", {}, 20), ("/api/v3/ticker/price", {"symbol": "BTCUSDT"}, 2),
+    ("/api/v3/ticker/price", {}, 4), ("/fapi/v2/ticker/price", {}, 2),
+    ("/fapi/v1/ticker/price", {"symbol": "BTCUSDT"}, 1),
+])
+def test_automatic_read_weights_include_account_and_price_routes(path, params, cost):
+    from app.utils.exchange_request_policy import binance_read_weight
+
+    assert binance_read_weight(path, params) == cost
+
+
+def test_spot_read_keeps_valid_pairs_on_delisting_but_does_not_retry_limit(monkeypatch):
+    from app.data_sources.native_crypto import NativeCryptoAPIError, NativeCryptoPublicClient
+
+    client = NativeCryptoPublicClient("binance", "spot")
+    get = Mock(side_effect=[NativeCryptoAPIError("code -1121"), [{"symbol": "BTCUSDT", "lastPrice": "90"}]])
+    monkeypatch.setattr(client, "_get", get)
+    assert list(client.fetch_tickers(["BTC/USDT", "MISSING/USDT"])) == ["BTC/USDT"]
+    assert get.call_args_list[0].args[1] == {"symbols": '["BTCUSDT","MISSINGUSDT"]'}
+    assert get.call_args_list[1].args[1] == {}
+    get.reset_mock()
+    get.side_effect = BinanceRateLimitError(60, "HTTP 429")
+    with pytest.raises(BinanceRateLimitError):
+        client.fetch_tickers(["BTC/USDT", "ETH/USDT"])
+    assert get.call_count == 1
+
+
+def test_upstream_code_without_http_429_cools_down_public_data(guard):
+    url = "https://fapi.binance.com/fapi/v1/klines"
+    with pytest.raises(BinanceRateLimitError, match="-1003"):
+        guard.observe(url, 400, {}, '{"code":-1003,"msg":"Too many requests"}')
+    with pytest.raises(BinanceRateLimitError, match="active venue cooldown"):
+        guard.before_request(url, public=True)
+
+
+@pytest.mark.parametrize("reason,source", [
+    ("shared coordinator unavailable", "coordinator"),
+    ("local read budget", "local"), ("local weight pressure", "local"),
+    ("HTTP 429", "exchange"), ("HTTP 418", "exchange"), ("active venue cooldown", "cooldown"),
+])
+def test_rate_limit_log_identifies_source_without_changing_retry_code(reason, source):
+    from app.data_sources.errors import classify_market_data_failure
+    from app.utils.strategy_runtime_logs import format_market_data_log, parse_market_data_log
+
+    error = BinanceRateLimitError(8.5, reason)
+    event = parse_market_data_log(format_market_data_log(classify_market_data_failure(error)))
+    assert (event["code"], event["limit_source"], event["retry_after_seconds"]) == ("rate_limited", source, 9)
+
+
 def test_ban_stops_public_private_and_writes_but_not_other_venues(guard):
     with pytest.raises(BinanceRateLimitError, match="HTTP 418"):
         guard.observe(LIVE, 418, {"Retry-After": "120"})
@@ -282,6 +391,13 @@ def test_real_redis_shares_atomic_budget_and_longest_ban_between_instances(monke
         with ThreadPoolExecutor(max_workers=16) as pool:
             results = list(pool.map(reserve, range(16)))
         assert sum(delay == 0 for delay, _ in results) == 5
+        instances[0]._extend("live", "pressure", 20)
+        for mode in ("auto", "5"):
+            monkeypatch.setenv("BINANCE_REST_READS_PER_SECOND", mode)
+            with pytest.raises(BinanceRateLimitError, match="local weight pressure") as blocked:
+                instances[1].before_request(LIVE)
+            assert blocked.value.origin == "local"
+        instances[1].before_request(SPOT, "POST")
         instances[0]._extend("live", "ban", 600)
         with pytest.raises(BinanceRateLimitError):
             instances[1].before_request(SPOT, "POST")

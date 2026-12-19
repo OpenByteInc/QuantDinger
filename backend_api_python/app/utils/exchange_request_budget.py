@@ -58,7 +58,7 @@ local ban = redis.call('PTTL', KEYS[1])
 if ban > 0 then return {ban, 1, 0} end
 if ARGV[1] ~= 'write' then
   local pressure = redis.call('PTTL', KEYS[2])
-  if pressure > 0 then return {pressure, 1, 0} end
+  if pressure > 0 then return {pressure, 2, 0} end
 end
 local clock = redis.call('TIME')
 local now = tonumber(clock[1]) * 1000 + math.floor(tonumber(clock[2]) / 1000)
@@ -132,7 +132,7 @@ local ban = redis.call('PTTL', KEYS[1])
 if ban > 0 then return {ban, 1} end
 if ARGV[1] == 'write' then return {0, 0} end
 local pressure = redis.call('PTTL', KEYS[2])
-if pressure > 0 then return {pressure, 1} end
+if pressure > 0 then return {pressure, 2} end
 if KEYS[4] and tonumber(redis.call('GET', KEYS[4]) or '0') >= tonumber(ARGV[5]) then
   return {math.max(1, redis.call('PTTL', KEYS[4])), 0}
 end
@@ -235,7 +235,7 @@ class SharedRequestBudget:
             if delay <= 0:
                 return
             if cooldown:
-                raise self._limit(delay, "active venue cooldown")
+                raise self._limit(delay, "local weight pressure" if cooldown == 2 else "active venue cooldown")
             now = time.monotonic()
             if now + delay > deadline:
                 logger.warning(
@@ -245,14 +245,17 @@ class SharedRequestBudget:
                 raise self._limit(delay, "local read budget")
             time.sleep(delay)
 
-    def _reserve(self, scope, lane, limit, *, priority=Priority.CRITICAL, sublimit=None):
+    def _local_cooldown(self, scope, lane):
         now = time.monotonic()
         with self._lock:
-            remaining = self._deadlines.get((scope, "ban"), 0) - now
-            if lane != "write":
-                remaining = max(remaining, self._deadlines.get((scope, "pressure"), 0) - now)
-            if remaining > 0:
-                return remaining, True
+            ban = self._deadlines.get((scope, "ban"), 0) - now
+            pressure = self._deadlines.get((scope, "pressure"), 0) - now if lane != "write" else 0
+            return max(ban, pressure), 1 if ban > 0 else 2
+
+    def _reserve(self, scope, lane, limit, *, priority=Priority.CRITICAL, sublimit=None):
+        remaining, cause = self._local_cooldown(scope, lane)
+        if remaining > 0:
+            return remaining, cause
         # Keep local and Redis admission identical, including one-slot windows.
         last_ms, second_ms = _SLOT_HOLDS_MS[priority]
         keys = [self._key(scope, name) for name in ("ban", "pressure", lane)]
@@ -262,7 +265,7 @@ class SharedRequestBudget:
             args.append(sublimit[1])
         result = self._eval(_RESERVE, keys, args)
         if result is not None:
-            return max(0, int(result[0])) / 1000.0, bool(result[1])
+            return max(0, int(result[0])) / 1000.0, int(result[1])
         if lane == "write":
             return 0.0, False
         with self._lock:
@@ -306,7 +309,7 @@ class SharedRequestBudget:
                                 self.exchange, lane, priority.name, waited)
                 return
             if cooldown:
-                raise self._limit(delay, "active venue cooldown")
+                raise self._limit(delay, "local weight pressure" if cooldown == 2 else "active venue cooldown")
             if time.monotonic() + delay > deadline:
                 quota = quotas[binding - 1]
                 logger.warning(
@@ -320,13 +323,9 @@ class SharedRequestBudget:
         return self._key(scope, f"quota:v2:{quota.key}:{suffix}")
 
     def _reserve_quotas(self, scope, lane, quotas, *, priority=Priority.CRITICAL):
-        now = time.monotonic()
-        with self._lock:
-            delay = self._deadlines.get((scope, "ban"), 0) - now
-            if lane != "write":
-                delay = max(delay, self._deadlines.get((scope, "pressure"), 0) - now)
-            if delay > 0:
-                return delay, True, 0
+        delay, cause = self._local_cooldown(scope, lane)
+        if delay > 0:
+            return delay, cause, 0
         last, second = _SLOT_HOLDS_MS[priority]
         keys = [self._key(scope, kind) for kind in ("ban", "pressure")]
         args = [lane, last, second, uuid.uuid4().hex]
@@ -335,7 +334,7 @@ class SharedRequestBudget:
             args.extend((quota.limit_for(priority), math.ceil(quota.window * 1000), quota.cost))
         result = self._eval(_RESERVE_QUOTAS, keys, args)
         if result is not None:
-            return max(0, int(result[0])) / 1000.0, bool(result[1]), int(result[2])
+            return max(0, int(result[0])) / 1000.0, int(result[1]), int(result[2])
         return self._reserve_local_quotas(scope, quotas, priority)
 
     def _rolling_state(self, scope, quota, now):
