@@ -6,6 +6,7 @@ from copy import deepcopy
 import pytest
 
 from app.professional_report.llm_contract import validate_llm_analysis
+from app.professional_report.narrative import missing_narrative
 from app.professional_report.prompt import build_professional_analysis_prompt
 
 
@@ -115,13 +116,31 @@ def test_prompt_requires_distinct_explanations_even_for_missing_data():
         assert f'"{section}":""' not in system
 
 
-@pytest.mark.parametrize("placeholder", ["[ev_aabbccdd]", "Analysis failed", "Failed to parse response", "   "])
+@pytest.mark.parametrize("placeholder", [
+    "[ev_aabbccdd]", "Analysis failed", "Failed to parse response", "   ",
+    "ev_12345678ev_abcdef12", "[ev_12345678][ev_abcdef12]",
+    "ev_12345678],,\u2003[ev_abcdef12,", "ev_" + "a" * 64,
+])
 def test_no_valid_contract_for_empty_or_provider_failure_sections(response, placeholder):
     response["analysis"]["technical"] = placeholder
     result = validate_llm_analysis(response, FALLBACK)
     assert not result["_llm_contract"]["valid"]
     assert "empty_llm_field:analysis.technical" in result["_llm_contract"]["warnings"]
     assert result["analysis"]["fundamental"] == "Revenue rose."
+
+
+@pytest.mark.parametrize("text", [
+    "ev_1234567", "ev_" + "a" * 65, ",ev_12345678", "ev_1234567ev_abcdef12",
+    "[ev_12345678] Revenue rose.", "Revenue rose [ev_12345678].",
+])
+def test_evidence_filter_preserves_non_reference_text(text):
+    assert not missing_narrative(text)
+
+
+def test_evidence_filter_handles_long_separators_and_checks_the_entire_text():
+    references = "[ev_12345678]" + "\t" * 50_000 + "ev_abcdef12"
+    assert missing_narrative(references)
+    assert not missing_narrative(references + ", Revenue rose.")
 
 
 def test_reference_only_summary_preserves_valid_reasons_and_risks(response):
