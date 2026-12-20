@@ -224,28 +224,6 @@ def test_explicit_gateway_selection_is_fixed_and_signed(config, monkeypatch, env
         ForthrightClient(replace(config, gateway_environment="https://other.example"))
 
 
-def test_gateway_switch_during_pacing_never_sends_or_replays(config, tmp_path, monkeypatch):
-    from app.services.settings import env_file, forthright_gateways as fd
-    path = tmp_path / "shared.env"
-    monkeypatch.setattr(env_file, "ENV_FILE_PATH", str(path))
-    path.write_text(f"{fd.LIVE_API}=https://first.example\n")
-    account = replace(config, gateway_environment="live")
-    old = ForthrightClient(account)
-    sent = []
-    monkeypatch.setattr(old.session, "post", lambda url, **kwargs: sent.append(url))
-    monkeypatch.setattr(forthright._RequestPacer, "wait", lambda self: path.write_text(
-        f"{fd.LIVE_API}=https://next.example:8443\n"))
-    with pytest.raises(BrokerApiError, match="gatewayRequired"):
-        old._post("/stock/trade/place_order", {})
-    assert not sent
-    new = ForthrightClient(account)
-    assert new.environment == "live" and new.base_url == "https://next.example:8443"
-    monkeypatch.setattr(new.session, "post", lambda url, **kwargs: sent.append(url) or SimpleNamespace(
-        ok=True, status_code=200, json=lambda: {"status": 0, "data": {}}))
-    new._post("/account/list", {})
-    assert sent == ["https://next.example:8443/account/list"]
-
-
 def test_strategy_cannot_override_saved_gateway(monkeypatch):
     from app.services import exchange_execution
     monkeypatch.setattr(exchange_execution, "_load_credential_config", lambda *a, **kw: {
@@ -706,7 +684,6 @@ def test_discovered_accounts_save_atomically_and_publish_sessions_after_commit(a
             raise
     class Client:
         connected = False
-        base_url = forthright.GATEWAYS["sandbox"]
         def __init__(self, cfg): self.cfg = cfg
         def discover_accounts(self): return [{"account_type": "securities", "account_id": "S"}, {"account_type": "futures", "account_id": "F"}]
         def restriction_summary(self):

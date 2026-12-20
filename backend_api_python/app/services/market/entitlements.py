@@ -2,6 +2,7 @@
 import hashlib
 import json
 import logging
+import os
 import secrets
 import time
 import threading
@@ -12,7 +13,6 @@ from functools import lru_cache, wraps
 
 from flask import after_this_request, g, has_request_context, request
 
-from app.services.settings import forthright_gateways
 from app.utils.db import get_db_connection
 
 _MARKETS = {"USStock", "CNStock", "HKStock", "Futures"}
@@ -27,12 +27,6 @@ class Binding:
     uid: int = 0
     credential_id: int = 0
     version: str = field(default="", repr=False)
-    gateway: forthright_gateways.Gateway | None = None
-    selection: str | None = None
-
-    def is_current(self):
-        return self.gateway is None or self.gateway == forthright_gateways.current().for_account(
-            {"gateway_environment": self.selection})
 
 
 @lru_cache(maxsize=1)
@@ -74,19 +68,18 @@ def _bindings(uid):
         version = None
     if not version:
         return _read_bindings(uid)
-    return _cached_bindings(int(uid), version.decode(), int(time.monotonic() // 30),
-                            forthright_gateways.current()).copy()
+    return _cached_bindings(int(uid), version.decode(), int(time.monotonic() // 30)).copy()
 
 
 @lru_cache(maxsize=4096)
-def _cached_bindings(uid, version, window, gateways):
-    return _read_bindings(uid, version, gateways)
+def _cached_bindings(uid, version, window):
+    return _read_bindings(uid, version)
 
 
-def _read_bindings(uid, version="", gateways=None):
+def _read_bindings(uid, version=""):
     from app.utils.credential_crypto import decrypt_credential_blob
+    from app.services.openapi_brokers.forthright import GATEWAYS, gateway_url
 
-    gateways = gateways or forthright_gateways.current()
     with get_db_connection() as db:
         cursor = db.cursor()
         try:
@@ -101,16 +94,23 @@ def _read_bindings(uid, version="", gateways=None):
         try:
             encrypted = row["encrypted_config"]
             cfg = json.loads(decrypt_credential_blob(encrypted))
-            gateway = gateways.for_account(cfg)
-            if not gateway.quote:
+            gateway = gateway_url(cfg).rstrip("/")
+            if gateway == GATEWAYS["sandbox"]:
+                host = os.getenv("FORTHRIGHT_SANDBOX_QUOTE_HOST", "test-hqsys-tcp-fd2b.9fh5.com")
+                port = os.getenv("FORTHRIGHT_SANDBOX_QUOTE_PORT", "30966")
+            elif gateway == GATEWAYS["live"]:
+                host = os.getenv("FORTHRIGHT_QUOTE_HOST", "")
+                port = os.getenv("FORTHRIGHT_QUOTE_PORT", "")
+                if host.lower().rstrip(".") == "test-hqsys-tcp-fd2b.9fh5.com":
+                    continue
+            else:
                 continue
-            host, port = gateway.quote
             kind = cfg.get("account_type", "securities")
-            if not (cfg.get("account_id") and cfg.get("app_id") and kind in {"securities", "futures"}):
+            if not (host and port and cfg.get("account_id") and cfg.get("app_id")
+                    and kind in {"securities", "futures"} and 0 < int(port) < 65536):
                 continue
-            digest = hashlib.sha256(f"{uid}:{row['id']}:{encrypted}:{gateway.url}:{host}:{port}".encode()).hexdigest()
-            entry = Binding(f"fd:{digest[:32]}:", gateway.quote, encrypted, uid, int(row["id"]), version,
-                            gateway, cfg.get("gateway_environment"))
+            digest = hashlib.sha256(f"{uid}:{row['id']}:{encrypted}:{gateway}:{host}:{port}".encode()).hexdigest()
+            entry = Binding(f"fd:{digest[:32]}:", (host, int(port)), encrypted, uid, int(row["id"]), version)
             found.setdefault(kind, entry)
             found[kind, int(row["id"])] = entry
         except (ValueError, TypeError, KeyError):

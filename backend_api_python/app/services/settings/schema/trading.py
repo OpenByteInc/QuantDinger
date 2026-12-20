@@ -1,7 +1,6 @@
 """Declarative trading settings exposed by the administrator API."""
 
 from app.markets.registry import market_options
-from app.services.settings.forthright_gateways import KEYS as FORTHRIGHT_KEYS
 from app.utils.trading_venue_visibility import TRADING_VENUE_IDS, trading_venue_options
 
 
@@ -124,10 +123,6 @@ SCHEMA = {
                 'required': False,
                 'description': 'Brokers and exchanges exposed to account management, quick trading, strategy deployment, and order execution. An empty selection disables every live trading venue.'
             },
-            *[{
-                'key': key, 'type': 'text', 'default': '', 'required': False,
-                'label': f'settings.field.{key}', 'description': f'settings.desc.{key}',
-            } for key in FORTHRIGHT_KEYS],
         ]
     },
 }
