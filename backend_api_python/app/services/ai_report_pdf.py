@@ -283,13 +283,16 @@ def _professional_pdf_projection(value: dict) -> dict:
     }
 
 
-def _register_report_pdf_font(language: str = "", prefer_cjk: bool = False) -> str:
+def _register_report_pdf_font(language: str = "", prefer_cjk: bool = False, *, bold: bool = False) -> str:
     from pathlib import Path
 
     from reportlab.pdfbase import pdfmetrics
     from reportlab.pdfbase.ttfonts import TTFont
 
     language_key = _language_key(language)
+    font_name = f"QuantDingerSans_{language_key}_{'cjk' if prefer_cjk else 'standard'}_{'bold' if bold else 'regular'}"
+    if font_name in pdfmetrics.getRegisteredFontNames():
+        return font_name
     universal_candidates = [
         "/System/Library/Fonts/Supplemental/Arial Unicode.ttf",
         "/Library/Fonts/Arial Unicode.ttf",
@@ -298,21 +301,27 @@ def _register_report_pdf_font(language: str = "", prefer_cjk: bool = False) -> s
         ("C:/Windows/Fonts/msyh.ttc", True),
         ("C:/Windows/Fonts/msyh.ttf", True),
         ("C:/Windows/Fonts/simsun.ttc", True),
+        ("/usr/share/fonts/truetype/wqy/wqy-microhei.ttc", True),
         ("/System/Library/Fonts/Hiragino Sans GB.ttc", True),
         ("/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc", True),
         ("/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc", True),
-        ("/usr/share/fonts/truetype/wqy/wqy-microhei.ttc", True),
     ]
+    if language_key == "ko":
+        cjk_candidates.insert(0, ("C:/Windows/Fonts/malgun.ttf", True))
+    elif language_key == "ja":
+        cjk_candidates.insert(0, ("C:/Windows/Fonts/msgothic.ttc", True))
     script_candidates = {
         "ar": [
             ("/usr/share/fonts/truetype/noto/NotoNaskhArabic-Regular.ttf", False),
             ("/usr/share/fonts/truetype/noto/NotoSansArabic-Regular.ttf", False),
             ("/System/Library/Fonts/GeezaPro.ttc", False),
+            ("C:/Windows/Fonts/arial.ttf", False),
         ],
         "th": [
             ("/usr/share/fonts/truetype/noto/NotoSansThai-Regular.ttf", False),
             ("/System/Library/Fonts/ThonburiUI.ttc", False),
             ("/System/Library/Fonts/Supplemental/Thonburi.ttc", False),
+            ("C:/Windows/Fonts/tahoma.ttf", False),
         ],
     }
     candidates = (
@@ -325,7 +334,22 @@ def _register_report_pdf_font(language: str = "", prefer_cjk: bool = False) -> s
             ("C:/Windows/Fonts/arial.ttf", False),
         ]
     )
-    font_name = f"QuantDingerSans_{re.sub(r'[^A-Za-z0-9]', '_', language_key)}"
+    if bold:
+        candidates = [
+            ("C:/Windows/Fonts/msyhbd.ttc", True),
+        ] if prefer_cjk else [
+            (path.replace("-Regular", "-Bold"), False)
+            for path, _ in candidates if "-Regular" in path
+        ] + [
+            ("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", False),
+            ("C:/Windows/Fonts/arialbd.ttf", False),
+        ]
+        if language_key == "ko":
+            candidates = [("C:/Windows/Fonts/malgunbd.ttf", True)]
+        elif language_key == "ja":
+            candidates = []
+        elif language_key == "th":
+            candidates.insert(0, ("C:/Windows/Fonts/tahomabd.ttf", False))
     for path, is_cjk in candidates:
         if prefer_cjk and not is_cjk and path not in universal_candidates:
             continue
@@ -335,12 +359,15 @@ def _register_report_pdf_font(language: str = "", prefer_cjk: bool = False) -> s
                 return font_name
         except Exception as e:
             logger.debug(f"Failed to register PDF font {path}: {e}")
+    if bold:
+        return _register_report_pdf_font(language, prefer_cjk)
     if prefer_cjk:
         try:
             from reportlab.pdfbase.cidfonts import UnicodeCIDFont
 
-            pdfmetrics.registerFont(UnicodeCIDFont("STSong-Light"))
-            return "STSong-Light"
+            cid = {"ja": "HeiseiMin-W3", "ko": "HYSMyeongJo-Medium", "zh-TW": "MSung-Light"}.get(language_key, "STSong-Light")
+            pdfmetrics.registerFont(UnicodeCIDFont(cid))
+            return cid
         except Exception as e:
             logger.debug(f"Failed to register built-in CJK PDF font: {e}")
     return "Helvetica"
@@ -848,874 +875,725 @@ def _research_view_labels(language: str) -> dict[str, str]:
     return dict(zip(keys, labels[_language_key(language)], strict=True))
 
 
+def _publication_url(value: Any) -> str:
+    """Only allow web links; never interpret a source as an inline PDF action."""
+    from urllib.parse import urlsplit
+
+    url = str(value or "").strip()
+    if not url or len(url) > 4096 or re.search(r'[\x00-\x20\\<>"\x7f]', url):
+        return ""
+    try:
+        parsed = urlsplit(url)
+        if parsed.scheme == "https" and parsed.hostname and parsed.username is None and parsed.port in (443, None):
+            return url
+    except ValueError:
+        pass
+    return ""
+
+
+def _published_source_name(value: Any) -> str:
+    providers = {
+        "sec_edgar": "SEC EDGAR", "yahoo": "Yahoo Finance", "yfinance": "Yahoo Finance",
+        "bls": "BLS", "quantdinger": "QuantDinger", "hkex": "HKEX", "hkexnews": "HKEXnews",
+        "yfinance_cn": "Yahoo Finance", "yfinance_derived_from_quarters": "Yahoo Finance",
+        "tencent": "Tencent", "tencent_quote": "Tencent", "eastmoney": "Eastmoney",
+        "akshare_em": "AKShare", "hkma_open_api": "HKMA", "cninfo": "CNINFO",
+        "ticker": "Ticker", "kline": "OHLCV", "cftc": "CFTC", "yahoo_finance": "Yahoo Finance",
+        "kline_1d": "OHLCV 1D", "kline_1m": "OHLCV 1m",
+    }
+    name = str(value or "").strip()
+    parts = [part.strip() for part in name.split("+")]
+    if parts and all(part.lower() in providers for part in parts):
+        return " + ".join(dict.fromkeys(providers[part.lower()] for part in parts))
+    return name
+
+
+def _legacy_publication_sources(evidence: list[dict]) -> list[dict]:
+    """Group legacy filing, news and time-series rows without printing their raw payloads."""
+    groups = {}
+    for row in evidence:
+        data = row.get("value") if isinstance(row.get("value"), dict) else {}
+        source = _published_source_name(data.get("publisher") or row.get("source"))
+        url = _publication_url(row.get("source_url"))
+        title = data.get("title") or data.get("form") or source
+        if not title:
+            continue
+        date = str(data.get("filing_date") or data.get("filed") or row.get("as_of") or "")[:10]
+        key = url or source
+        if key not in groups or (url and groups[key]["title"] == source and title != source):
+            groups[key] = {"title": title, "source": source, "date": date, "url": url}
+        elif not url:
+            groups[key]["date"] = max(date, groups[key]["date"])
+    return list(groups.values())
+
+
+def _arabic_visual_lines(paragraph: Any, bidi: Any) -> list:
+    """Apply bidi to each wrapped line while retaining fonts, colors, citations and link targets."""
+    from itertools import groupby
+
+    if not paragraph.kind:
+        return [
+            (space, [bidi.get_display(text, base_dir="R")] if _ARABIC_TEXT.search(text := " ".join(words)) else words)
+            for space, words in paragraph.lines
+        ]
+
+    lines = []
+    for line in paragraph.lines:
+        text = "".join(run.text for run in line.words)
+        if not _ARABIC_TEXT.search(text):
+            lines.append(line)
+            continue
+        # Carry the originating rich-text run through python-bidi's layout stages.
+        state = bidi.get_empty_storage()
+        state.update(base_level=1, base_dir="R")
+        bidi.get_embedding_levels(text, state)
+        runs = (i for i, run in enumerate(line.words) for _ in run.text)
+        for char, run_index in zip(state["chars"], runs, strict=True):
+            char["run"] = run_index
+        # Keep Western dates, signed returns, ticker codes and citations in their original order.
+        for match in re.finditer(r"\[[0-9]+\]|[+−-]?[0-9]+[%×]?", text):
+            for char in state["chars"][match.start():match.end()]:
+                char["type"] = "L"
+        bidi.explicit_embed_and_overrides(state)
+        bidi.resolve_weak_types(state)
+        bidi.resolve_neutral_types(state, False)
+        bidi.resolve_implicit_levels(state, False)
+        bidi.reorder_resolved_levels(state, False)
+        bidi.apply_mirroring(state, False)
+        visual = [run for run in line.words if not run.text]
+        for i, chars in groupby(state["chars"], key=lambda char: char["run"]):
+            visual.append(line.words[i].clone(text="".join(char["ch"] for char in chars)))
+        lines.append(line.clone(words=visual))
+    return lines
+
+
+_ARABIC_TEXT = re.compile(r"[\u0600-\u06ff\u0750-\u077f\u08a0-\u08ff\ufb50-\ufdff\ufe70-\ufeff]+")
+
+
 def _build_professional_report_pdf(report: dict, target: dict | None, language: str) -> bytes:
-    """Render the professional contract directly instead of flattening it to legacy fields."""
+    """Lay out a saved research note or its original v1 analysis without fetching data."""
+    from xml.sax.saxutils import escape, quoteattr
+    from zoneinfo import ZoneInfo
+
     from reportlab.lib import colors
-    from reportlab.lib.enums import TA_CENTER, TA_LEFT, TA_RIGHT
+    from reportlab.lib.enums import TA_LEFT, TA_RIGHT
     from reportlab.lib.pagesizes import A4
-    from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
+    from reportlab.lib.styles import ParagraphStyle
     from reportlab.lib.units import mm
+    from reportlab.pdfbase.pdfmetrics import stringWidth
     from reportlab.platypus import (
-        Flowable,
-        KeepTogether,
-        LongTable,
-        Paragraph,
-        SimpleDocTemplate,
-        Spacer,
-        Table,
-        TableStyle,
+        Flowable, KeepTogether, LongTable, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle,
     )
 
-    target = target or {}
+    from app.research.fundamentals import finite_number
+    from app.services.ai_report_pdf_i18n import publication_labels
+
     lang = _language_key(language)
     is_zh = lang in {"zh-CN", "zh-TW"}
-    is_rtl = lang == "ar"
-    font_name = _register_report_pdf_font(
-        language=language,
-        prefer_cjk=is_zh or _has_cjk_text(report) or _has_cjk_text(target),
-    )
-    page_width, _ = A4
+    is_cjk = is_zh or lang in {"ja", "ko"}
+    bidi = reshape = None
+    if lang == "ar":
+        try:
+            from arabic_reshaper import reshape
+            from bidi import algorithm as bidi
+        except ImportError:
+            # Older installations can still open and export stored reports during an upgrade.
+            bidi = reshape = None
+    copy = publication_labels(lang)
+    labels = _research_view_labels(language)
+    generic = _report_pdf_labels(language)
+    target = target or {}
+    instrument = report.get("instrument") or {}
+    decision = report.get("decision_profile") or {}
+    snapshot = report.get("evidence_snapshot") or {}
+    evidence = [row for row in snapshot.get("observations") or [] if isinstance(row, dict)]
+    research = report.get("research_intelligence") or {}
+    chart = report.get("price_chart") or {}
+    view = report.get("research_view")
+    view = view if isinstance(view, dict) else {}
+    note = report.get("research_note")
+    note = note if isinstance(note, dict) else {}
+    sections = [
+        row for row in note.get("sections") or []
+        if isinstance(row, dict) and isinstance(row.get("paragraphs"), list)
+        and any(isinstance(p, str) and p.strip() for p in row["paragraphs"])
+    ]
+    has_note = bool(sections or note.get("standfirst"))
+    methodology = report.get("methodology") or {}
+    symbol = str(instrument.get("canonical_symbol") or instrument.get("symbol") or target.get("symbol") or "")
+    name = str(instrument.get("name") or target.get("name") or symbol)
+    market = str(instrument.get("market") or target.get("market") or "")
+    currency = str(instrument.get("quote_currency") or "").upper()
+    headline = str(note.get("headline") or name or generic["title"]).strip()
+    summary = note.get("standfirst") if has_note else report.get("executive_summary") or decision.get("rationale")
+
     buffer = BytesIO()
     doc = SimpleDocTemplate(
-        buffer,
-        pagesize=A4,
-        leftMargin=15 * mm,
-        rightMargin=15 * mm,
-        topMargin=18 * mm,
-        bottomMargin=17 * mm,
-        title="QuantDinger Professional Research Report",
-        author="QuantDinger",
-        subject="Evidence-backed market research",
+        buffer, pagesize=A4, leftMargin=15 * mm, rightMargin=15 * mm,
+        topMargin=22 * mm, bottomMargin=19 * mm,
+        title=" · ".join(dict.fromkeys(filter(None, [symbol, headline]))),
+        author="QuantDinger Research", subject=generic["title"],
     )
-    content_width = page_width - doc.leftMargin - doc.rightMargin
-    palette = {
-        "navy": colors.HexColor("#0B1728"),
-        "navy2": colors.HexColor("#13263E"),
-        "green": colors.HexColor("#45B824"),
-        "green_soft": colors.HexColor("#EDF8E9"),
-        "ink": colors.HexColor("#172033"),
-        "muted": colors.HexColor("#667085"),
-        "line": colors.HexColor("#DCE4EA"),
-        "soft": colors.HexColor("#F5F8FA"),
-        "amber": colors.HexColor("#D97706"),
-        "amber_soft": colors.HexColor("#FFF7E6"),
-        "red": colors.HexColor("#C43D3D"),
-        "red_soft": colors.HexColor("#FFF1F0"),
-        "blue": colors.HexColor("#2563EB"),
-        "blue_soft": colors.HexColor("#EFF6FF"),
-        "white": colors.white,
-    }
-    base = getSampleStyleSheet()["Normal"]
-    align = TA_RIGHT if is_rtl else TA_LEFT
-    body = ParagraphStyle("ProBody", parent=base, fontName=font_name, fontSize=9, leading=14.5, textColor=palette["ink"], alignment=align)
-    muted = ParagraphStyle("ProMuted", parent=body, fontSize=7.5, leading=10.5, textColor=palette["muted"])
-    label_style = ParagraphStyle("ProLabel", parent=muted, fontSize=7, leading=9, textColor=palette["muted"], uppercase=True)
-    value_style = ParagraphStyle("ProValue", parent=body, fontSize=11, leading=14, textColor=palette["ink"])
-    title_style = ParagraphStyle("ProTitle", parent=body, fontSize=21, leading=26, textColor=palette["white"])
-    subtitle_style = ParagraphStyle("ProSubtitle", parent=body, fontSize=8, leading=12, textColor=colors.HexColor("#C4D2E3"))
-    section_style = ParagraphStyle("ProSection", parent=body, fontSize=12.5, leading=16, textColor=palette["navy"], keepWithNext=True)
-    card_title_style = ParagraphStyle("ProCardTitle", parent=body, fontSize=9.5, leading=13, textColor=palette["navy"])
-    centered_value = ParagraphStyle("ProCenteredValue", parent=value_style, alignment=TA_CENTER, fontSize=16, leading=20)
-    table_head = ParagraphStyle("ProTableHead", parent=muted, fontSize=7.5, leading=10, textColor=palette["navy"])
-    table_head_light = ParagraphStyle("ProTableHeadLight", parent=table_head, textColor=palette["white"])
-    table_body = ParagraphStyle("ProTableBody", parent=body, fontSize=7.7, leading=11.5)
+    # SimpleDocTemplate adds 6 pt of padding on each side of its frame.
+    width = doc.width - 12
+    left, right = doc.leftMargin + 6, doc.leftMargin + 6 + width
+    navy = colors.HexColor("#112840")
+    teal = colors.HexColor("#007A73")
+    ink = colors.HexColor("#203449")
+    grey = colors.HexColor("#53697B")
+    rule = colors.HexColor("#CCD8DE")
+    gold = colors.HexColor("#AC6F2D")
+    red = colors.HexColor("#AE4F48")
+    chart_colors = [navy, gold, colors.HexColor("#5D70A2")]
+    regular = _register_report_pdf_font(language, is_cjk)
+    strong = _register_report_pdf_font(language, is_cjk, bold=True)
+    latin = _register_report_pdf_font("en") if lang in {"ar", "th"} else regular
+    body = ParagraphStyle(
+        "Body", fontName=regular, fontSize=10.5, leading=17 if is_cjk else 15.6,
+        textColor=ink, alignment=TA_RIGHT if lang == "ar" else TA_LEFT,
+        wordWrap="CJK" if is_cjk else "RTL" if lang == "ar" and not bidi else None,
+        spaceAfter=6, allowWidows=0, allowOrphans=0,
+    )
+    title = ParagraphStyle(
+        "Title", parent=body, fontName=strong, fontSize=23 if is_cjk else 26,
+        leading=31, textColor=navy, spaceBefore=4, spaceAfter=8, keepWithNext=True,
+    )
+    lead = ParagraphStyle("Lead", parent=body, fontSize=12, leading=19, textColor=navy, spaceAfter=9)
+    heading = ParagraphStyle(
+        "Heading", parent=body, fontName=strong, fontSize=14, leading=19, textColor=navy,
+        spaceBefore=13, spaceAfter=6, keepWithNext=True,
+    )
+    caption = ParagraphStyle("Caption", parent=body, fontSize=8.5, leading=12, textColor=grey, spaceAfter=0)
+    kicker = ParagraphStyle("Kicker", parent=caption, fontName=strong, fontSize=9, textColor=teal, spaceAfter=3)
+    table_body = ParagraphStyle("Cell", parent=body, fontSize=9.2, leading=13.5, spaceAfter=0, allowWidows=1)
+    table_head = ParagraphStyle("Column", parent=caption, fontName=strong, textColor=navy)
+    metric = ParagraphStyle("Value", parent=body, fontName=strong, fontSize=12.2, leading=16, textColor=navy, spaceAfter=0)
+    source_style = ParagraphStyle("Source", parent=table_body, leftIndent=26, firstLineIndent=-26, spaceAfter=5)
 
-    copy = {
-        "title": "专业市场分析报告" if is_zh else "Professional Market Research",
-        "subtitle": "证据驱动 · 数据质量可审计 · 风险优先" if is_zh else "Evidence-backed · quality-audited · risk-first",
-        "outlook": "研究观点" if is_zh else "RESEARCH OUTLOOK",
-        "market_bias": "市场方向" if is_zh else "MARKET BIAS",
-        "trade_action": "交易动作" if is_zh else "TRADE ACTION",
-        "generated": "生成时间" if is_zh else "GENERATED",
-        "as_of": "数据截止" if is_zh else "DATA AS OF",
-        "tier": "数据等级" if is_zh else "DATA TIER",
-        "confidence": "动作判断强度" if is_zh else "ACTION CONFIDENCE",
-        "summary": "核心结论" if is_zh else "Executive conclusion",
-        "quality": "数据质量审计" if is_zh else "Data quality audit",
-        "quality_score": "综合质量" if is_zh else "Overall quality",
-        "coverage": "核心指标覆盖率" if is_zh else "Core coverage",
-        "freshness": "数据新鲜度" if is_zh else "Freshness",
-        "conflict": "证据冲突率" if is_zh else "Conflict rate",
-        "strength": "结论强度" if is_zh else "Conclusion strength",
-        "dimensions": "多维分析" if is_zh else "Multi-dimensional analysis",
-        "scenarios": "情景与触发条件" if is_zh else "Scenarios and triggers",
-        "scenario": "情景" if is_zh else "Case",
-        "probability": "权重" if is_zh else "Weight",
-        "target": "参考目标" if is_zh else "Reference target",
-        "trigger": "触发条件" if is_zh else "Trigger",
-        "invalidation": "失效条件" if is_zh else "Invalidation",
-        "risk": "风险与执行计划" if is_zh else "Risk and execution plan",
-        "candidate_risk": "候选观察方案（非当前入场建议）" if is_zh else "Watch-only candidate setup (not an entry recommendation)",
-        "entry": "参考入场" if is_zh else "Reference entry",
-        "stop": "止损" if is_zh else "Stop",
-        "take": "止盈" if is_zh else "Target",
-        "rr": "净风险收益比" if is_zh else "Net risk/reward",
-        "position": "建议仓位上限" if is_zh else "Position cap",
-        "risk_budget": "账户风险预算" if is_zh else "Risk budget",
-        "cost": "预估往返成本" if is_zh else "Est. round-trip cost",
-        "price_chart": "价格走势与关键价位" if is_zh else "Price action and key levels",
-        "chart_bars": "真实 K 线" if is_zh else "real bars",
-        "chart_note": "图表使用本报告同一批 OHLCV 快照生成，不会在导出时重新获取行情。" if is_zh else "Rendered from the same OHLCV snapshot as this report; export does not refetch market data.",
-        "support": "支撑" if is_zh else "Support",
-        "resistance": "阻力" if is_zh else "Resistance",
-        "research_brief": "投研决策简报" if is_zh else "Decision brief",
-        "core_thesis": "核心判断" if is_zh else "Core thesis",
-        "variant_view": "预期差与最强反方观点" if is_zh else "Variant view and strongest challenge",
-        "monitoring": "后续观察清单" if is_zh else "What to monitor next",
-        "catalyst": "催化剂" if is_zh else "Catalyst",
-        "falsifier": "证伪条件" if is_zh else "Falsifier",
-        "research_audit": "投研流程与计算审计" if is_zh else "Research workflow and calculation audit",
-        "workflow": "分析工作流" if is_zh else "Workflow",
-        "readiness": "研究就绪度" if is_zh else "Research readiness",
-        "available_capabilities": "可用能力" if is_zh else "Available capabilities",
-        "missing_capabilities": "缺失能力" if is_zh else "Missing capabilities",
-        "period_return": "样本区间收益" if is_zh else "Sample-period return",
-        "realized_volatility": "单周期实现波动率" if is_zh else "Per-bar realized volatility",
-        "max_drawdown": "样本最大回撤" if is_zh else "Sample max drawdown",
-        "sample_bars": "样本 K 线数" if is_zh else "Sample bars",
-        "calculation": "计算项" if is_zh else "Calculation",
-        "formula": "公式" if is_zh else "Formula",
-        "inputs": "输入" if is_zh else "Inputs",
-        "claims": "核心论据与反方证据" if is_zh else "Thesis, risks and counter-evidence",
-        "evidence": "证据附录" if is_zh else "Evidence appendix",
-        "metric": "指标" if is_zh else "Metric",
-        "observed": "观测值" if is_zh else "Observed value",
-        "provider": "数据源" if is_zh else "Provider",
-        "timestamp": "时间" if is_zh else "Timestamp",
-        "evidence_id": "证据编号" if is_zh else "Evidence ID",
-        "limitations": "数据缺口与限制" if is_zh else "Data gaps and limitations",
-        "method": "方法与版本" if is_zh else "Methodology and versions",
-        "disclaimer": "AI 辅助研究，仅供参考，不构成投资建议。请独立核验数据并评估风险。" if is_zh else "AI-assisted research only. Not investment advice. Verify data and assess risk independently.",
-        "page": "第 {page} 页" if is_zh else "Page {page}",
-    }
-    generic_copy = _report_pdf_labels(language)
-    copy.update({
-        "title": generic_copy["title"],
-        "subtitle": generic_copy["subtitle"],
-        "generated": generic_copy["generated"],
-        "confidence": generic_copy["confidence"],
-        "summary": generic_copy["summary"],
-        "risk": generic_copy["plan"],
-        "entry": generic_copy["entry"],
-        "stop": generic_copy["stop_loss"],
-        "take": generic_copy["take_profit"],
-        "rr": generic_copy["risk_reward"],
-        "disclaimer": generic_copy["disclaimer"],
-    })
-    localized_section_keys = (
-        "as_of", "tier", "market_bias", "trade_action", "quality", "dimensions",
-        "scenarios", "cost", "price_chart", "research_brief", "research_audit",
-        "evidence", "limitations", "method", "readiness", "workflow",
-        "available_capabilities", "missing_capabilities",
-    )
-    localized_sections = {
-        "ja": (
-            "データ基準時点", "データ階層", "市場バイアス", "取引アクション", "データ品質監査", "多面的分析",
-            "シナリオとトリガー", "推定往復コスト", "値動きと主要水準", "投資判断ブリーフ", "調査プロセスと計算監査",
-            "証拠付録", "データ不足と制約", "手法とバージョン", "調査準備度", "分析ワークフロー", "利用可能な機能", "不足している機能",
-        ),
-        "ko": (
-            "데이터 기준 시각", "데이터 등급", "시장 방향", "거래 행동", "데이터 품질 감사", "다차원 분석",
-            "시나리오와 조건", "예상 왕복 비용", "가격 흐름과 주요 구간", "투자 판단 요약", "리서치 절차 및 계산 감사",
-            "근거 부록", "데이터 공백과 제한", "방법론과 버전", "리서치 준비도", "분석 워크플로", "사용 가능한 기능", "누락된 기능",
-        ),
-        "de": (
-            "Datenstand", "Datenstufe", "Marktausrichtung", "Handelsaktion", "Datenqualitätsprüfung", "Mehrdimensionale Analyse",
-            "Szenarien und Auslöser", "Geschätzte Roundtrip-Kosten", "Kursverlauf und Schlüsselniveaus", "Entscheidungsbriefing", "Research-Workflow und Berechnungsprüfung",
-            "Evidenzanhang", "Datenlücken und Einschränkungen", "Methodik und Versionen", "Research-Bereitschaft", "Analyse-Workflow", "Verfügbare Fähigkeiten", "Fehlende Fähigkeiten",
-        ),
-        "fr": (
-            "Données arrêtées au", "Niveau de données", "Biais de marché", "Action de trading", "Audit de qualité des données", "Analyse multidimensionnelle",
-            "Scénarios et déclencheurs", "Coût aller-retour estimé", "Évolution du prix et niveaux clés", "Note de décision", "Processus de recherche et audit des calculs",
-            "Annexe des preuves", "Lacunes et limites des données", "Méthodologie et versions", "État de préparation", "Processus d'analyse", "Capacités disponibles", "Capacités manquantes",
-        ),
-        "ru": (
-            "Данные на момент", "Уровень данных", "Рыночный уклон", "Торговое действие", "Аудит качества данных", "Многомерный анализ",
-            "Сценарии и триггеры", "Расчётные полные издержки", "Динамика цены и ключевые уровни", "Краткое решение", "Процесс исследования и аудит расчётов",
-            "Приложение с доказательствами", "Пробелы и ограничения данных", "Методика и версии", "Готовность исследования", "Процесс анализа", "Доступные возможности", "Недостающие возможности",
-        ),
-        "ar": (
-            "البيانات حتى", "فئة البيانات", "اتجاه السوق", "إجراء التداول", "تدقيق جودة البيانات", "تحليل متعدد الأبعاد",
-            "السيناريوهات والمحفزات", "تكلفة الذهاب والعودة المقدرة", "حركة السعر والمستويات الرئيسية", "موجز القرار", "سير البحث وتدقيق الحسابات",
-            "ملحق الأدلة", "فجوات البيانات والقيود", "المنهجية والإصدارات", "جاهزية البحث", "سير التحليل", "الإمكانات المتاحة", "الإمكانات المفقودة",
-        ),
-        "th": (
-            "ข้อมูล ณ เวลา", "ระดับข้อมูล", "มุมมองตลาด", "การดำเนินการซื้อขาย", "การตรวจสอบคุณภาพข้อมูล", "การวิเคราะห์หลายมิติ",
-            "สถานการณ์และเงื่อนไขกระตุ้น", "ต้นทุนไปกลับโดยประมาณ", "การเคลื่อนไหวราคาและระดับสำคัญ", "สรุปเพื่อการตัดสินใจ", "ขั้นตอนวิจัยและการตรวจสอบการคำนวณ",
-            "ภาคผนวกหลักฐาน", "ช่องว่างและข้อจำกัดของข้อมูล", "วิธีการและเวอร์ชัน", "ความพร้อมของงานวิจัย", "ขั้นตอนการวิเคราะห์", "ความสามารถที่ใช้ได้", "ความสามารถที่ขาดหาย",
-        ),
-        "vi": (
-            "Dữ liệu đến", "Cấp dữ liệu", "Xu hướng thị trường", "Hành động giao dịch", "Kiểm định chất lượng dữ liệu", "Phân tích đa chiều",
-            "Kịch bản và điều kiện kích hoạt", "Chi phí khứ hồi ước tính", "Diễn biến giá và các mức quan trọng", "Tóm tắt quyết định", "Quy trình nghiên cứu và kiểm định tính toán",
-            "Phụ lục bằng chứng", "Khoảng trống và giới hạn dữ liệu", "Phương pháp và phiên bản", "Mức sẵn sàng nghiên cứu", "Quy trình phân tích", "Khả năng hiện có", "Khả năng còn thiếu",
-        ),
-    }
-    if lang in localized_sections:
-        copy.update(dict(zip(localized_section_keys, localized_sections[lang])))
+    class PrintParagraph(Paragraph):
+        def draw(self) -> None:
+            if bidi:
+                lines = self.blPara.lines
+                self.blPara.lines = _arabic_visual_lines(self.blPara, bidi)
+                try:
+                    super().draw()
+                finally:
+                    self.blPara.lines = lines
+                return
+            # Some CJK families ship a single weight. Stroke the same text once to retain searchability.
+            if self.style.fontName == regular == strong and self.style in (heading, title, metric, table_head, kicker):
+                self.canv.saveState()
+                self.canv.setLineWidth(self.style.fontSize * 0.023)
+                self.canv.setStrokeColor(self.style.textColor)
+                self.canv.addLiteral("2 Tr")
+                super().draw()
+                self.canv.restoreState()
+            else:
+                super().draw()
+
+    def mixed_text(text: str) -> str:
+        if not _has_cjk_text(text):
+            return escape(text)
+        font = _register_report_pdf_font(language, True)
+        return "".join(
+            f'<font name="{font}">{escape(part)}</font>' if i % 2 else escape(part)
+            for i, part in enumerate(re.split(r"([\u2e80-\u9fff\uac00-\ud7af\uff01-\uffef]+)", text))
+        )
 
     def esc(value: Any) -> str:
-        text = _plain_text(value).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
-        return text.replace("\r\n", "\n").replace("\r", "\n").strip()
+        text = re.sub(r"[\x00-\x08\x0b-\x1f\x7f]", "", _plain_text(value)).strip()
+        if lang in {"ar", "th"}:
+            # The report and source titles may use a different script from the export locale.
+            if reshape:
+                text = reshape(re.sub(r"[\u202a-\u202e\u2066-\u2069]", "", text))
+            pattern = _ARABIC_TEXT.pattern if lang == "ar" else r"[\u0e00-\u0e7f]+"
+            parts = re.split(f"({pattern})", text)
+            for i, part in enumerate(parts):
+                parts[i] = escape(part)
+                if i % 2 == 0 and part.strip():
+                    parts[i] = f'<font name="{latin}">{mixed_text(part)}</font>'
+            return "".join(parts).replace("\n", "<br/>")
+        return (escape(text) if is_cjk else mixed_text(text)).replace("\n", "<br/>")
+
+    def html_paragraph(text: str, style: ParagraphStyle) -> Paragraph:
+        if style is title and lang == "en" and text.isascii():
+            style = ParagraphStyle("SerifTitle", parent=style, fontName="Times-Bold")
+        return PrintParagraph(text, style)
 
     def para(value: Any, style: ParagraphStyle = body) -> Paragraph:
-        return Paragraph(esc(value).replace("\n", "<br/>"), style)
+        return html_paragraph(esc(value), style)
 
-    def pct(value: Any, *, ratio: bool = False) -> str:
-        try:
-            number = float(value)
-            if ratio or abs(number) <= 1:
-                number *= 100
-            return f"{number:.0f}%"
-        except (TypeError, ValueError):
-            return "—"
-
-    def number(value: Any, digits: int = 2, suffix: str = "") -> str:
-        try:
-            return f"{float(value):,.{digits}f}{suffix}"
-        except (TypeError, ValueError):
-            return "—"
-
-    def short_timestamp(value: Any) -> str:
+    def stamp(value: Any) -> str:
         text = str(value or "").strip()
-        if not text:
-            return "—"
-        return text[:19].replace("T", " ") + (" UTC" if "T" in text else "")
-
-    def dimension_name(value: Any) -> str:
-        from app.professional_report.evidence_locales import evidence_text
-
-        key = str(value or "dimension")
-        if not is_zh:
-            return key.replace("_", " ").title()
-        return {
-            "technical": "技术结构",
-            "fundamental": "基本面",
-            "news_sentiment": "新闻与情绪",
-            "sentiment": "市场情绪",
-            "macro": "宏观环境",
-            "market_specific": "市场特有维度",
-            "crypto_market_structure": "加密市场结构",
-            "futures_curve_positioning": evidence_text(language)["futures_curve_positioning"],
-        }.get(key, key.replace("_", " "))
-
-    def section(
-        title: str,
-        note: str = "",
-        *,
-        top_space: float = 7 * mm,
-        bottom_space: float = 3 * mm,
-    ) -> list[Any]:
-        heading = Table(
-            [[[para(title, section_style), para(note, muted)]]],
-            colWidths=[content_width],
-        )
-        heading.setStyle(TableStyle([
-            ("LINEBEFORE", (0, 0), (0, 0), 3, palette["green"]),
-            ("LEFTPADDING", (0, 0), (-1, -1), 9),
-            ("RIGHTPADDING", (0, 0), (-1, -1), 0),
-            ("TOPPADDING", (0, 0), (-1, -1), 1),
-            ("BOTTOMPADDING", (0, 0), (-1, -1), 1),
-        ]))
-        return [Spacer(1, top_space), heading, Spacer(1, bottom_space)]
-
-    def metric_cards(items: list[tuple[str, str]], columns: int = 3) -> Table:
-        cells = []
-        for label, value in items:
-            cells.append([para(label, label_style), para(value, centered_value)])
-        rows = [cells[index:index + columns] for index in range(0, len(cells), columns)]
-        if rows and len(rows[-1]) < columns:
-            rows[-1].extend([[para("", label_style), para("", value_style)]] * (columns - len(rows[-1])))
-        table = Table(rows, colWidths=[content_width / columns] * columns)
-        table.setStyle(TableStyle([
-            ("BACKGROUND", (0, 0), (-1, -1), palette["soft"]),
-            ("BOX", (0, 0), (-1, -1), 0.6, palette["line"]),
-            ("INNERGRID", (0, 0), (-1, -1), 0.5, palette["line"]),
-            ("LEFTPADDING", (0, 0), (-1, -1), 9),
-            ("RIGHTPADDING", (0, 0), (-1, -1), 9),
-            ("TOPPADDING", (0, 0), (-1, -1), 8),
-            ("BOTTOMPADDING", (0, 0), (-1, -1), 8),
-            ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
-        ]))
-        return table
-
-    class CandlestickChart(Flowable):
-        def __init__(self, chart: dict[str, Any], width: float, height: float = 67 * mm) -> None:
-            super().__init__()
-            self.chart = chart
-            self.width = width
-            self.height = height
-
-        @staticmethod
-        def _safe_number(value: Any) -> float | None:
+        if "T" in text:
             try:
-                result = float(value)
-            except (TypeError, ValueError):
-                return None
-            return result if math.isfinite(result) else None
+                parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
+                if parsed.tzinfo:
+                    return parsed.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+            except ValueError:
+                pass
+        return text[:19].replace("T", " ")
 
-        def draw(self) -> None:
-            canvas = self.canv
-            bars = [item for item in self.chart.get("bars") or [] if isinstance(item, dict)]
-            if not bars:
-                return
-            plot_left = 7
-            plot_right = self.width - 48
-            volume_bottom = 20
-            volume_height = 25
-            price_bottom = volume_bottom + volume_height + 9
-            price_top = self.height - 10
-            prices = [
-                value
-                for item in bars
-                for value in (
-                    self._safe_number(item.get("low")),
-                    self._safe_number(item.get("high")),
-                )
-                if value is not None
-            ]
-            for key in ("support", "resistance"):
-                level = self._safe_number(self.chart.get(key))
-                if level is not None:
-                    prices.append(level)
-            if not prices:
-                return
-            low = min(prices)
-            high = max(prices)
-            padding = max((high - low) * 0.08, abs(high) * 0.002, 1e-9)
-            low -= padding
-            high += padding
-            span = max(high - low, 1e-9)
-            step = (plot_right - plot_left) / max(len(bars), 1)
-            candle_width = max(1.2, min(5.2, step * 0.58))
-            max_volume = max((self._safe_number(item.get("volume")) or 0.0 for item in bars), default=0.0)
-
-            def x_at(index: int) -> float:
-                return plot_left + step * (index + 0.5)
-
-            def y_at(value: float) -> float:
-                return price_bottom + (value - low) / span * (price_top - price_bottom)
-
-            canvas.saveState()
-            canvas.setFillColor(colors.white)
-            canvas.setStrokeColor(palette["line"])
-            canvas.roundRect(0, 0, self.width, self.height, 5, fill=1, stroke=1)
-            canvas.setFont("Helvetica", 6.3)
-            for index in range(5):
-                ratio = index / 4
-                y = price_bottom + ratio * (price_top - price_bottom)
-                price = low + ratio * span
-                canvas.setStrokeColor(colors.HexColor("#E8EDF2"))
-                canvas.setLineWidth(0.35)
-                canvas.line(plot_left, y, plot_right, y)
-                canvas.setFillColor(palette["muted"])
-                canvas.drawRightString(self.width - 5, y - 2, f"{price:,.4f}".rstrip("0").rstrip("."))
-
-            for key, color in (("support", palette["blue"]), ("resistance", palette["amber"])):
-                level = self._safe_number(self.chart.get(key))
-                if level is None:
-                    continue
-                canvas.setStrokeColor(color)
-                canvas.setDash(3, 2)
-                canvas.setLineWidth(0.7)
-                canvas.line(plot_left, y_at(level), plot_right, y_at(level))
-                canvas.setDash()
-
-            for index, item in enumerate(bars):
-                open_price = self._safe_number(item.get("open"))
-                high_price = self._safe_number(item.get("high"))
-                low_price = self._safe_number(item.get("low"))
-                close_price = self._safe_number(item.get("close"))
-                if None in (open_price, high_price, low_price, close_price):
-                    continue
-                rising = close_price >= open_price
-                color = colors.HexColor("#16A085") if rising else colors.HexColor("#E05A5A")
-                x = x_at(index)
-                canvas.setStrokeColor(color)
-                canvas.setFillColor(color)
-                canvas.setLineWidth(0.65)
-                canvas.line(x, y_at(low_price), x, y_at(high_price))
-                body_y = min(y_at(open_price), y_at(close_price))
-                body_height = max(abs(y_at(close_price) - y_at(open_price)), 0.8)
-                canvas.rect(x - candle_width / 2, body_y, candle_width, body_height, fill=1, stroke=1)
-                volume = self._safe_number(item.get("volume")) or 0.0
-                if max_volume > 0 and volume > 0:
-                    canvas.setFillColor(colors.Color(color.red, color.green, color.blue, alpha=0.35))
-                    canvas.rect(
-                        x - candle_width / 2,
-                        volume_bottom,
-                        candle_width,
-                        volume / max_volume * volume_height,
-                        fill=1,
-                        stroke=0,
-                    )
-
-            closes = [self._safe_number(item.get("close")) for item in bars]
-            ma_colors = [palette["blue"], palette["amber"], colors.HexColor("#8B5CF6")]
-            for ma_index, period_value in enumerate(self.chart.get("moving_average_periods") or []):
-                try:
-                    period = int(period_value)
-                except (TypeError, ValueError):
-                    continue
-                if period <= 1:
-                    continue
-                points: list[tuple[float, float]] = []
-                for index in range(period - 1, len(closes)):
-                    window = closes[index - period + 1:index + 1]
-                    if any(value is None for value in window):
-                        continue
-                    average = sum(value for value in window if value is not None) / period
-                    points.append((x_at(index), y_at(average)))
-                if len(points) < 2:
-                    continue
-                canvas.setStrokeColor(ma_colors[ma_index % len(ma_colors)])
-                canvas.setLineWidth(0.75)
-                for start, end in zip(points, points[1:]):
-                    canvas.line(start[0], start[1], end[0], end[1])
-
-            first_time = str(bars[0].get("timestamp") or "")[:10]
-            last_time = str(bars[-1].get("timestamp") or "")[:10]
-            canvas.setFillColor(palette["muted"])
-            canvas.setFont("Helvetica", 6.3)
-            canvas.drawString(plot_left, 7, first_time)
-            canvas.drawRightString(plot_right, 7, last_time)
-            canvas.restoreState()
+    def price_text(value: Any, unit: str = "") -> str:
+        n = finite_number(value)
+        if n is None or n <= 0:
+            return ""
+        decimals = 2 if n >= 10 and market != "Forex" else 4 if n >= 1 else 8
+        price = _trimmed_number(n, maximum=decimals, minimum=2) if n >= 1e-6 else f"{n:.6g}"
+        return f"{price} {unit}".strip()
 
     def draw_page(canvas: Any, document: Any) -> None:
         canvas.saveState()
-        canvas.setStrokeColor(palette["line"])
-        canvas.line(doc.leftMargin, 13 * mm, page_width - doc.rightMargin, 13 * mm)
-        canvas.setFont(font_name, 6.8)
-        canvas.setFillColor(palette["muted"])
-        canvas.drawString(doc.leftMargin, 8.5 * mm, copy["disclaimer"])
-        canvas.drawRightString(page_width - doc.rightMargin, 8.5 * mm, copy["page"].format(page=document.page))
-        if document.page > 1:
-            canvas.setFillColor(palette["navy"])
-            canvas.rect(0, A4[1] - 8 * mm, page_width, 8 * mm, fill=1, stroke=0)
-            canvas.setFillColor(palette["white"])
-            canvas.drawString(doc.leftMargin, A4[1] - 5.3 * mm, "QUANTDINGER  /  PROFESSIONAL RESEARCH")
+        baseline = A4[1] - 38
+        canvas.setFillColor(navy)
+        canvas.setFont("Times-Bold", 18)
+        canvas.drawString(left, baseline, "QuantDinger")
+        x = left + canvas.stringWidth("QuantDinger", "Times-Bold", 18) + 9
+        brand = canvas.beginText(x, baseline + 1)
+        brand.setFont("Helvetica-Bold", 8.5)
+        brand.setFillColor(teal)
+        brand.setCharSpace(1.5)
+        brand.textOut("RESEARCH")
+        brand.setCharSpace(0)
+        canvas.drawText(brand)
+        date = stamp(report.get("generated_at") or report.get("as_of"))[:10]
+        date_line = "   /   ".join(filter(None, [symbol[:30] if document.page > 1 else "", date]))
+        canvas.setFillColor(navy)
+        canvas.setFont(latin, 9)
+        canvas.drawRightString(right, baseline + 1, date_line)
+        canvas.setStrokeColor(navy)
+        canvas.setLineWidth(1.1)
+        canvas.line(left, baseline - 11, right, baseline - 11)
+        canvas.setStrokeColor(teal)
+        canvas.setLineWidth(2.4)
+        canvas.line(left, baseline - 11, left + 55, baseline - 11)
+        canvas.setStrokeColor(rule)
+        canvas.setLineWidth(0.6)
+        canvas.line(left, 43, right, 43)
+        notice = para(generic["disclaimer"], caption)
+        _, h = notice.wrap(width - 38, 38)
+        notice.drawOn(canvas, left, 36 - h)
+        canvas.setFont("Helvetica-Bold", 10)
+        canvas.setFillColor(teal)
+        canvas.drawRightString(right, 25, f"{document.page:02d}")
         canvas.restoreState()
 
-    instrument = report.get("instrument") or {}
-    quality = report.get("data_quality") or {}
-    decision = report.get("decision_profile") or {}
-    risk = report.get("risk_plan") or {}
-    dimensions = [item for item in (report.get("dimensions") or []) if isinstance(item, dict)]
-    scenarios = [item for item in (report.get("scenarios") or []) if isinstance(item, dict)]
-    claims = [item for item in (report.get("claims") or []) if isinstance(item, dict)]
-    evidence = [item for item in ((report.get("evidence_snapshot") or {}).get("observations") or []) if isinstance(item, dict)]
-    price_chart = report.get("price_chart") or {}
-    research_intelligence = report.get("research_intelligence") or {}
-    symbol = instrument.get("canonical_symbol") or instrument.get("symbol") or target.get("symbol") or "—"
-    market = instrument.get("market") or target.get("market") or "—"
-    name = instrument.get("name") or symbol
-    quote_currency = str(instrument.get("quote_currency") or "").upper()
-    view = report.get("research_view")
-    view = view if isinstance(view, dict) else {}
-    labels = _research_view_labels(language)
+    story: list[Any] = []
+
+    def table(rows: list, proportions: list, *, header: bool = False, padding: float = 6) -> Table:
+        if lang == "ar":
+            rows = [row[::-1] for row in rows]
+            proportions = proportions[::-1]
+        grid = LongTable(
+            rows, colWidths=[width * part / sum(proportions) for part in proportions],
+            repeatRows=int(header), splitInRow=1, hAlign="LEFT",
+        )
+        grid.setStyle(TableStyle([
+            ("LINEABOVE", (0, 0), (-1, 0), 0.7, navy if header else rule),
+            ("LINEBELOW", (0, 0), (-1, -1), 0.45, rule),
+            ("LEFTPADDING", (0, 0), (-1, -1), 5), ("RIGHTPADDING", (0, 0), (-1, -1), 5),
+            ("LEFTPADDING", (0, 0), (0, -1), 0), ("RIGHTPADDING", (-1, 0), (-1, -1), 0),
+            ("TOPPADDING", (0, 0), (-1, -1), padding), ("BOTTOMPADDING", (0, 0), (-1, -1), padding),
+            ("VALIGN", (0, 0), (-1, -1), "TOP"),
+        ]))
+        return grid
+
+    def fact_line(items: list[tuple[str, str]]) -> None:
+        facts = [[para(key, caption), para(value, metric)] for key, value in items if value]
+        if facts:
+            story.append(table([facts], [1] * len(facts)))
+
+    try:
+        exchange_zone = ZoneInfo(str(instrument.get("timezone") or "UTC"))
+    except (KeyError, ValueError):
+        exchange_zone = timezone.utc
+
+    def session_date(item: dict) -> str:
+        text = str(item.get("session") or item.get("timestamp") or "")
+        try:
+            point = datetime.fromisoformat(text.replace("Z", "+00:00"))
+            if point.tzinfo:
+                return point.astimezone(exchange_zone).date().isoformat()
+        except (ValueError, OverflowError):
+            pass
+        return text[:10]
+
+    bars = []
+    for item in chart.get("bars") or []:
+        if not isinstance(item, dict):
+            continue
+        values = {key: finite_number(item.get(key)) for key in ("open", "high", "low", "close")}
+        if any(value is None or value <= 0 for value in values.values()):
+            continue
+        if values["high"] != max(values.values()) or values["low"] != min(values.values()):
+            continue
+        bars.append({**values, "volume": finite_number(item.get("volume")), "date": session_date(item)})
+    periods = [
+        p for p in chart.get("moving_average_periods") or [] if isinstance(p, int) and 1 < p < len(bars)
+    ][:len(chart_colors)]
+    levels = [
+        (key, value, color) for key, color in (("support", teal), ("resistance", red))
+        if (value := finite_number(chart.get(key))) is not None and value > 0
+    ]
+
+    class CandlestickChart(Flowable):
+        def __init__(self) -> None:
+            super().__init__()
+            self.width, self.height = width, 163
+
+        def draw(self) -> None:
+            canvas = self.canv
+            max_volume = max(item["volume"] or 0 for item in bars)
+            bottom = 42 if max_volume > 0 else 21
+            top = self.height - 8
+            prices = [item[key] for item in bars for key in ("low", "high")] + [n for _, n, _ in levels]
+            low, high = min(prices), max(prices)
+            margin = max((high - low) * 0.08, abs(high) * 0.002)
+            low = max(0, low - margin)
+            span = high + margin - low
+            digits = min(10, max(0, 1 - math.floor(math.log10(span / 4))))
+            ticks = [_trimmed_number(low + span * i / 4, maximum=digits) for i in range(5)]
+            edge = width - max(canvas.stringWidth(text, "Helvetica", 8) for text in ticks) - 10
+            step = edge / len(bars)
+            candle = min(6, step * 0.56)
+
+            def x_at(index: int) -> float:
+                return step * (index + 0.5)
+
+            def y_at(value: float) -> float:
+                return bottom + (value - low) / span * (top - bottom)
+
+            canvas.setFont("Helvetica", 8)
+            for i, text in enumerate(ticks):
+                y = bottom + i * (top - bottom) / 4
+                canvas.setStrokeColor(rule)
+                canvas.setLineWidth(0.38)
+                canvas.line(0, y, edge, y)
+                canvas.setFillColor(grey)
+                canvas.drawRightString(width, y - 2, text)
+            for _, value, color in levels:
+                canvas.setStrokeColor(color)
+                canvas.setDash(3, 2)
+                canvas.setLineWidth(0.65)
+                canvas.line(0, y_at(value), edge, y_at(value))
+                canvas.setDash()
+
+            for index, item in enumerate(bars):
+                rising = item["close"] >= item["open"]
+                color = teal if rising else red
+                x = x_at(index)
+                canvas.setStrokeColor(color)
+                canvas.setFillColor(colors.white if rising else color)
+                canvas.setLineWidth(0.7)
+                canvas.line(x, y_at(item["low"]), x, y_at(item["high"]))
+                y = y_at(min(item["open"], item["close"]))
+                height = max(abs(y_at(item["close"]) - y_at(item["open"])), 0.65)
+                canvas.rect(x - candle / 2, y, candle, height, fill=1, stroke=1)
+                volume = item["volume"] or 0
+                if max_volume > 0 and volume > 0:
+                    canvas.setFillColor(colors.HexColor("#99C7C1" if rising else "#DEB3AD"))
+                    canvas.rect(x - candle / 2, 17, candle, volume / max_volume * 19, fill=1, stroke=0)
+
+            for period, color in zip(periods, chart_colors):
+                path = canvas.beginPath()
+                for index in range(period - 1, len(bars)):
+                    average = sum(item["close"] for item in bars[index - period + 1:index + 1]) / period
+                    point = (x_at(index), y_at(average))
+                    if index == period - 1:
+                        path.moveTo(*point)
+                    else:
+                        path.lineTo(*point)
+                canvas.setStrokeColor(color)
+                canvas.setLineWidth(0.95)
+                canvas.drawPath(path)
+
+            canvas.setFillColor(grey)
+            canvas.drawString(0, 2, bars[0]["date"])
+            if len(bars) >= 12:
+                for i in range(1, 4):
+                    index = round(i * (len(bars) - 1) / 4)
+                    canvas.drawCentredString(x_at(index), 2, bars[index]["date"])
+            canvas.drawRightString(edge, 2, bars[-1]["date"])
+
+    identity = "   /   ".join(dict.fromkeys(
+        value for value in (copy.get(market, market), symbol, name) if value and value != headline
+    ))
+    if identity:
+        story.append(para(identity, kicker))
+    display_title = headline
+    if is_cjk and stringWidth(headline, strong, title.fontSize) > width:
+        # Prefer a balanced line break between clauses over separating a word at the right edge.
+        boundaries = [m.end() for m in re.finditer(r"[，。！？、：,!?](?=.)", headline)]
+        if boundaries:
+            split = min(boundaries, key=lambda pos: abs(pos - len(headline) / 2))
+            lines = [headline[:split], headline[split:].strip()]
+            size = min(title.fontSize, (width - 1) / max(stringWidth(line, strong, 1) for line in lines))
+            if size >= 18:
+                title.fontSize, title.leading = size, size * 1.34
+                display_title = "\n".join(lines)
+    headline_paragraph = para(display_title, title)
+    if not is_cjk:
+        measured = sum(stringWidth(f.text, f.fontName, f.fontSize) for f in headline_paragraph.frags)
+        if width < measured < width * 1.22:
+            size = title.fontSize * (width - 1) / measured
+            title.fontSize, title.leading = size, size * 1.25
+            headline_paragraph = para(display_title, title)
+    story.append(headline_paragraph)
+    if methodology.get("note_incomplete") is True:
+        story.extend([para(copy["partial"], ParagraphStyle("Partial", parent=table_head, textColor=red)), Spacer(1, 6)])
+    if summary and summary != headline:
+        story.append(para(summary, lead))
+
+    collection = snapshot.get("collection") or {}
+    equity = collection.get("equity") if isinstance(collection, dict) else None
+    price = equity.get("price") if isinstance(equity, dict) else None
+    quote = next((row for row in evidence if row.get("metric") == "quote.price"), {})
+    display_price = price_text(quote.get("value"), currency or quote.get("currency") or "")
+    if not display_price:
+        display_price = price_text(price.get("price") if isinstance(price, dict) else price, currency)
+    as_of = stamp(report.get("as_of"))
+    meta = [f"{copy['as_of']}  {as_of}"] if as_of else []
+    if isinstance(price, dict) and price.get("basis") == "daily_close":
+        meta.append(labels["daily_close"].format(day=equity.get("last_session") or "-"))
+    if meta:
+        story.extend([para("   /   ".join(meta), caption), Spacer(1, 8)])
+
     directions = _market_bias_labels(language)
-    view_rows = []
+    trade = str(decision.get("decision") or "").upper()
+    action = _outlook_labels(language).get(trade, trade)
+    confidence = finite_number(decision.get("confidence"))
+    facts = [(copy["quote"], display_price)]
+    if not display_price and bars:
+        facts = [(" · ".join(filter(None, [copy["close"], bars[-1]["date"]])), price_text(bars[-1]["close"], currency))]
+    outlook_rows = []
     for key in ("short_term", "long_term", "opportunity"):
         item = view.get(key)
         if not isinstance(item, dict) or not item.get("rationale"):
             continue
-        title = labels[key]
-        if key == "short_term":
-            horizon = price_chart.get("timeframe") or decision.get("horizon")
-            if horizon:
-                title = f"{title} · {horizon}"
-        if key == "opportunity":
-            assessment = labels.get(str(item.get("status")), "")
-        else:
-            assessment = directions.get(str(item.get("direction")).upper(), labels["uncertain"])
-            valuation = labels.get(str(item.get("valuation")))
-            if key == "long_term" and valuation:
-                assessment += " · " + valuation
-        view_rows.append([[para(title, muted), para(assessment, card_title_style)], para(item["rationale"], body)])
-
-    cases = {}
-    for side in ("bull", "bear"):
-        detail = view.get(f"{side}_case")
-        if isinstance(detail, dict) and detail.get("trigger") and detail.get("invalidation"):
-            cases[side] = {"case": side, "trigger": detail["trigger"], "invalidation": detail["invalidation"]}
-    if cases:
-        scenarios = [{**item, **cases.get(str(item.get("case")), {})} for item in scenarios]
-        existing = {str(item.get("case")) for item in scenarios}
-        scenarios.extend(item for side, item in cases.items() if side not in existing)
-    if view_rows or cases:
-        copy.update(
-            market_bias=labels["technical_bias"], confidence=labels["action_strength"],
-            trigger=labels["trigger"], invalidation=labels["invalidation"],
+        label = labels[key]
+        if key == "short_term" and (horizon := chart.get("timeframe") or decision.get("horizon")):
+            label = f"{label} · {horizon}"
+        assessment = labels.get(str(item.get("status")), "") if key == "opportunity" else (
+            directions.get(str(item.get("direction")).upper(), labels["uncertain"])
         )
-    outlook = str(decision.get("decision") or "HOLD").upper()
-    outlook_display = _outlook_labels(language).get(outlook, outlook)
-    market_bias = _report_market_bias(decision, dimensions)
-    bias_display = directions.get(market_bias, market_bias)
-    outlook_color = palette["green"] if market_bias == "BULLISH" else palette["red"] if market_bias == "BEARISH" else palette["amber"]
-    overall_quality = quality.get("overall_score")
-    if overall_quality is None:
-        raw_quality = quality.get("quality_score")
-        try:
-            overall_quality = float(raw_quality) * 100 if float(raw_quality) <= 1 else float(raw_quality)
-        except (TypeError, ValueError):
-            overall_quality = None
+        if has_note and assessment:
+            facts.append((label, assessment))
+        if key == "long_term" and (valuation := labels.get(str(item.get("valuation")))):
+            assessment += " · " + valuation
+        outlook_rows.append([[para(label, caption), para(assessment, table_head)], para(item["rationale"], table_body)])
+    if not has_note and decision.get("market_bias"):
+        bias = str(decision["market_bias"]).upper()
+        facts.append((labels["technical_bias"], directions.get(bias, bias)))
+    if action and (not has_note or methodology.get("action_supplied") is True):
+        facts.append((copy["trade"], action))
+        if confidence is not None and (not has_note or methodology.get("action_confidence_supplied") is True):
+            facts.append((labels["action_strength"], f"{confidence:.0f}%"))
+    fact_line(facts)
 
-    story: list[Any] = []
-    hero = Table([
-        [
-            [para("QUANTDINGER", subtitle_style), para(copy["title"], title_style), para(copy["subtitle"], subtitle_style)],
-            [para(copy["market_bias"], subtitle_style), para(bias_display, ParagraphStyle("ProOutlook", parent=title_style, fontSize=18, leading=22, textColor=outlook_color)), para(f"{copy['trade_action']}  {outlook_display}\n{copy['confidence']}  {pct(decision.get('confidence'))}", subtitle_style)],
-        ]
-    ], colWidths=[content_width * 0.69, content_width * 0.31])
-    hero.setStyle(TableStyle([
-        ("BACKGROUND", (0, 0), (-1, -1), palette["navy"]),
-        ("LEFTPADDING", (0, 0), (-1, -1), 14),
-        ("RIGHTPADDING", (0, 0), (-1, -1), 14),
-        ("TOPPADDING", (0, 0), (-1, -1), 13),
-        ("BOTTOMPADDING", (0, 0), (-1, -1), 13),
-        ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
-        ("LINEBEFORE", (1, 0), (1, 0), 1, colors.HexColor("#30445C")),
-    ]))
-    story.extend([hero, Spacer(1, 4 * mm)])
-    instrument_table = Table([
-        [para(f"{market}:{symbol}", ParagraphStyle("Instrument", parent=value_style, fontSize=14, leading=18)), para(copy["generated"], label_style), para(copy["as_of"], label_style), para(copy["tier"], label_style)],
-        [para(name, muted), para(short_timestamp(report.get("generated_at")), table_body), para(short_timestamp(report.get("as_of")), table_body), para(report.get("data_tier") or "community", table_body)],
-    ], colWidths=[content_width * 0.37, content_width * 0.21, content_width * 0.25, content_width * 0.17])
-    instrument_table.setStyle(TableStyle([
-        ("BACKGROUND", (0, 0), (-1, -1), palette["soft"]),
-        ("BOX", (0, 0), (-1, -1), 0.6, palette["line"]),
-        ("INNERGRID", (0, 0), (-1, -1), 0.4, palette["line"]),
-        ("LEFTPADDING", (0, 0), (-1, -1), 9), ("RIGHTPADDING", (0, 0), (-1, -1), 9),
-        ("TOPPADDING", (0, 0), (-1, -1), 7), ("BOTTOMPADDING", (0, 0), (-1, -1), 7),
-        ("SPAN", (0, 0), (0, 0)), ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
-    ]))
-    story.append(instrument_table)
-
-    collection = (report.get("evidence_snapshot") or {}).get("collection") or {}
-    equity = collection.get("equity") if isinstance(collection, dict) else None
-    price = equity.get("price") if isinstance(equity, dict) else None
-    quote_note = ""
-    if isinstance(price, dict) and price.get("basis") == "daily_close":
-        quote_note = labels["daily_close"].format(day=equity.get("last_session") or "—")
-    story.extend(section(copy["summary"], quote_note))
-    summary = report.get("executive_summary") or decision.get("rationale") or "—"
-    summary_box = Table([[para(summary, ParagraphStyle("Summary", parent=body, fontSize=10, leading=16))]], colWidths=[content_width])
-    summary_box.setStyle(TableStyle([
-        ("BACKGROUND", (0, 0), (-1, -1), palette["green_soft"]),
-        ("BOX", (0, 0), (-1, -1), 0.7, colors.HexColor("#B8DCAA")),
-        ("LEFTPADDING", (0, 0), (-1, -1), 12), ("RIGHTPADDING", (0, 0), (-1, -1), 12),
-        ("TOPPADDING", (0, 0), (-1, -1), 10), ("BOTTOMPADDING", (0, 0), (-1, -1), 10),
-    ]))
-    story.append(summary_box)
-
-    if view_rows:
-        outlook_table = Table(view_rows, colWidths=[content_width * 0.27, content_width * 0.73], splitInRow=1)
-        outlook_table.setStyle(TableStyle([
-            ("BACKGROUND", (0, 0), (0, -1), palette["blue_soft"]),
-            ("GRID", (0, 0), (-1, -1), 0.5, palette["line"]),
-            ("LEFTPADDING", (0, 0), (-1, -1), 9), ("RIGHTPADDING", (0, 0), (-1, -1), 9),
-            ("TOPPADDING", (0, 0), (-1, -1), 6), ("BOTTOMPADDING", (0, 0), (-1, -1), 6),
-            ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
-        ]))
-        story.append(KeepTogether([*section(labels["title"]), outlook_table]))
-
-    def append_scenarios() -> None:
-        widths = {"scenario": 10, "probability": 9, "target": 13, "trigger": 42, "invalidation": 26}
-        if cases:
-            widths.update(scenario=13, trigger=34, invalidation=31)
-            if all(item.get("probability") is None for item in scenarios):
-                del widths["probability"]
-            if all(item.get("target_price") is None for item in scenarios):
-                del widths["target"]
-        scenario_rows = [[para(copy[k], table_head_light) for k in widths]]
-        for item in scenarios:
-            trigger = item.get("trigger") or item.get("triggers") or item.get("thesis") or "—"
-            invalidation = item.get("invalidation") or "—"
-            scenario_currency = str(item.get("currency") or quote_currency).upper()
-            target_value = number(item.get("target_price"), 2, f" {scenario_currency}" if scenario_currency else "")
-            if isinstance(invalidation, (int, float)):
-                invalidation = number(invalidation, 2, f" {scenario_currency}" if scenario_currency else "")
-            case = str(item.get("case") or "—")
-            fields = {
-                "scenario": labels[f"{case}_case"] if case in cases else _display_report_code(case, language),
-                "probability": pct(item.get("probability"), ratio=True),
-                "target": target_value, "trigger": trigger, "invalidation": invalidation,
-            }
-            scenario_rows.append([para(fields[k], table_body) for k in widths])
-        col_widths = [content_width * x / sum(widths.values()) for x in widths.values()]
-        scenarios_table = Table(scenario_rows, colWidths=col_widths, repeatRows=1, splitInRow=1)
-        scenarios_table.setStyle(TableStyle([
-            ("BACKGROUND", (0, 0), (-1, 0), palette["navy2"]), ("TEXTCOLOR", (0, 0), (-1, 0), palette["white"]),
-            ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, palette["soft"]]),
-            ("BOX", (0, 0), (-1, -1), 0.6, palette["line"]), ("INNERGRID", (0, 0), (-1, -1), 0.35, palette["line"]),
-            ("LEFTPADDING", (0, 0), (-1, -1), 6), ("RIGHTPADDING", (0, 0), (-1, -1), 6),
-            ("TOPPADDING", (0, 0), (-1, -1), 6), ("BOTTOMPADDING", (0, 0), (-1, -1), 6), ("VALIGN", (0, 0), (-1, -1), "TOP"),
-        ]))
-        story.append(KeepTogether([*section(copy["scenarios"]), scenarios_table]))
-
-    if cases:
-        append_scenarios()
-
-    chart_bars = [item for item in (price_chart.get("bars") or []) if isinstance(item, dict)]
-    if chart_bars:
-        timeframe = str(price_chart.get("timeframe") or "1D")
-        chart_note = f"{len(chart_bars)} {timeframe} {copy['chart_bars']} · {copy['chart_note']}"
-        legend_items = [f"MA{item}" for item in (price_chart.get("moving_average_periods") or [])]
-        if price_chart.get("support") is not None:
-            legend_items.append(f"{copy['support']} {number(price_chart.get('support'), 4)}")
-        if price_chart.get("resistance") is not None:
-            legend_items.append(f"{copy['resistance']} {number(price_chart.get('resistance'), 4)}")
+    if len(bars) >= 2:
+        caption_parts = [copy["chart"], currency, str(chart.get("timeframe") or ""), f"{len(bars)} {copy['bars']}"]
+        chart_title = esc("   /   ".join(value for value in caption_parts if value))
+        legends = [(f"MA{period}", color) for period, color in zip(periods, chart_colors)]
+        legends.extend((f"{copy[key]} {price_text(n)}", color) for key, n, color in levels)
+        legend = " &nbsp; ".join(
+            f'<font color="#{color.hexval()[2:]}">{esc(text)}</font>' for text, color in legends
+        )
         story.append(KeepTogether([
-            *section(copy["price_chart"], chart_note),
-            para(" · ".join(legend_items), muted),
-            Spacer(1, 1.5 * mm),
-            CandlestickChart(price_chart, content_width),
+            Spacer(1, 12), html_paragraph(chart_title + " &nbsp; &nbsp; " + legend, table_head),
+            Spacer(1, 4), CandlestickChart(),
         ]))
 
-    research_brief = research_intelligence.get("research_brief") or {}
-    brief_items = [
-        (copy["core_thesis"], research_brief.get("core_thesis")),
-        (copy["variant_view"], research_brief.get("variant_view")),
-    ]
-    monitoring_items = [
-        *[dict(item, _kind="catalyst") for item in research_brief.get("catalysts") or [] if isinstance(item, dict)],
-        *[dict(item, _kind=str(item.get("kind") or "scenario")) for item in research_brief.get("watch_items") or [] if isinstance(item, dict)],
-    ]
-    if cases:
-        monitoring_items = [
-            item for item in monitoring_items
-            if item["_kind"] != "scenario" or not any(
-                item.get("text") == case.get("trigger") and item.get("invalidation") == case.get("invalidation")
-                for case in scenarios
-            )
-        ]
-    if any(isinstance(item, dict) and item.get("text") for _, item in brief_items) or monitoring_items:
-        story.extend(section(copy["research_brief"]))
-        for label, item in brief_items:
+    sections_seen = set()
+    sources, ref_numbers = [], {}
+    for item in note.get("sources") or []:
+        if not isinstance(item, dict):
+            continue
+        source_id = str(item.get("id") or "").strip()
+        if not source_id or source_id in ref_numbers or not (item.get("title") or item.get("source")):
+            continue
+        sources.append(item)
+        ref_numbers[source_id] = len(sources)
+
+    for section_index, section in enumerate(sections, 1):
+        section_title = str(section.get("title") or "").strip()
+        refs = dict.fromkeys(
+            ref_numbers[ref] for ref in section.get("evidence_refs") or []
+            if isinstance(ref, str) and ref in ref_numbers
+        )
+        citations = " ".join(f'<link href="#ref{number}">[{number}]</link>' for number in refs)
+        cite = f' &nbsp; <font name="Helvetica" size="8" color="#007A73">{citations}</font>' if citations else ""
+        if section_title and section_title != headline:
+            marker = f'<font name="Helvetica-Bold" color="#007A73" size="10">{section_index:02d}</font>'
+            story.append(html_paragraph(f"{marker} &nbsp; {esc(section_title)}{cite}", heading))
+            cite = ""
+        paragraphs = [p.strip() for p in section["paragraphs"] if isinstance(p, str) and p.strip()]
+        for i, text in enumerate(paragraphs):
+            sections_seen.add(text)
+            if cite and i == len(paragraphs) - 1:
+                story.append(html_paragraph(esc(text) + cite, body))
+            else:
+                story.append(para(text))
+
+    if outlook_rows:
+        story.extend([para(labels["title"], heading), table(outlook_rows, [26, 74])])
+
+    if not has_note:
+        dimension_names = {**copy, "technical": generic["indicators"]}
+        for item in report.get("dimensions") or []:
+            if not isinstance(item, dict) or not item.get("narrative"):
+                continue
+            key = str(item.get("key") or "")
+            title_text = dimension_names.get(key) or _display_report_code(key, language) or generic["details"]
+            story.extend([para(title_text, heading), para(item["narrative"])])
+            sections_seen.add(item["narrative"])
+
+        brief = research.get("research_brief") or {}
+        brief_rows = []
+        for item in [brief.get("core_thesis"), brief.get("variant_view"), *(brief.get("catalysts") or []),
+                     *(report.get("claims") or [])]:
             if not isinstance(item, dict) or not item.get("text"):
                 continue
-            refs = ", ".join(map(str, item.get("evidence_refs") or []))
-            brief_table = Table([
-                [para(label, card_title_style)],
-                [para(item.get("text"), body)],
-                [para(f"{copy['evidence_id']}: {refs or '—'}", muted)],
-            ], colWidths=[content_width])
-            brief_table.setStyle(TableStyle([
-                ("BACKGROUND", (0, 0), (-1, -1), palette["blue_soft"] if label == copy["core_thesis"] else palette["amber_soft"]),
-                ("BOX", (0, 0), (-1, -1), 0.6, palette["line"]),
-                ("LEFTPADDING", (0, 0), (-1, -1), 10), ("RIGHTPADDING", (0, 0), (-1, -1), 10),
-                ("TOPPADDING", (0, 0), (-1, -1), 5), ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
-            ]))
-            story.extend([KeepTogether([brief_table]), Spacer(1, 2 * mm)])
-        if monitoring_items:
-            monitor_rows = []
-            for item in monitoring_items[:10]:
-                kind = copy["catalyst"] if item.get("_kind") == "catalyst" else copy["falsifier"]
-                details = str(item.get("text") or "")
-                if item.get("invalidation") not in (None, ""):
-                    details = f"{details} · {copy['invalidation']}: {item.get('invalidation')}"
-                monitor_rows.append([para(kind, table_head), para(details, table_body)])
-            monitor_table = Table(monitor_rows, colWidths=[content_width * 0.16, content_width * 0.84])
-            monitor_table.setStyle(TableStyle([
-                ("ROWBACKGROUNDS", (0, 0), (-1, -1), [colors.white, palette["soft"]]),
-                ("BOX", (0, 0), (-1, -1), 0.5, palette["line"]),
-                ("INNERGRID", (0, 0), (-1, -1), 0.3, palette["line"]),
-                ("LEFTPADDING", (0, 0), (-1, -1), 7), ("RIGHTPADDING", (0, 0), (-1, -1), 7),
-                ("TOPPADDING", (0, 0), (-1, -1), 5), ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
-                ("VALIGN", (0, 0), (-1, -1), "TOP"),
-            ]))
-            story.append(KeepTogether([
-                para(copy["monitoring"], card_title_style),
-                Spacer(1, 1.2 * mm),
-                monitor_table,
-            ]))
+            text = str(item["text"]).strip()
+            if text in sections_seen or text == summary:
+                continue
+            sections_seen.add(text)
+            kind = _display_report_code(item.get("kind") or "thesis", language)
+            brief_rows.append([para(kind, table_head), para(text, table_body)])
+        if brief_rows:
+            story.extend([para(generic["reasons"], heading), table(brief_rows, [21, 79])])
 
-    story.extend(section(copy["quality"], f"{copy['quality_score']}: {number(overall_quality, 0, '%') if overall_quality is not None else '—'}"))
-    story.append(metric_cards([
-        (copy["coverage"], pct(quality.get("coverage_ratio"), ratio=True)),
-        (copy["freshness"], pct(quality.get("freshness_ratio"), ratio=True)),
-        (copy["conflict"], pct(quality.get("conflict_ratio"), ratio=True)),
-        (copy["strength"], str(quality.get("max_conclusion_strength") or "—")),
-        (copy["as_of"], short_timestamp(report.get("as_of"))),
-        (copy["tier"], str(report.get("data_tier") or "community")),
-    ]))
-
-    if research_intelligence:
-        performance = research_intelligence.get("performance") or {}
-        story.extend(section(copy["research_audit"]))
-        story.append(metric_cards([
-            (copy["workflow"], _display_report_code(research_intelligence.get("workflow_id"), language) or "—"),
-            (copy["readiness"], _display_report_code(research_intelligence.get("readiness_posture"), language) or "—"),
-            (copy["sample_bars"], number(performance.get("sample_bars"), 0)),
-            (copy["period_return"], number(performance.get("period_return_pct"), 2, "%")),
-            (copy["realized_volatility"], number(performance.get("realized_volatility_per_bar_pct"), 2, "%")),
-            (copy["max_drawdown"], number(performance.get("max_drawdown_pct"), 2, "%")),
-        ]))
-        available = [_display_report_code(item, language) for item in research_intelligence.get("available_capabilities") or []]
-        missing_caps = [
-            _display_report_code(item, language)
-            for item in [
-                *(research_intelligence.get("missing_required_capabilities") or []),
-                *(research_intelligence.get("missing_optional_capabilities") or []),
-            ]
-        ]
-        if available or missing_caps:
-            story.append(Spacer(1, 2 * mm))
-            capability_rows = []
-            if available:
-                capability_rows.append([para(copy["available_capabilities"], table_head), para(" · ".join(available), table_body)])
-            if missing_caps:
-                capability_rows.append([para(copy["missing_capabilities"], table_head), para(" · ".join(missing_caps), table_body)])
-            capability_table = Table(capability_rows, colWidths=[content_width * 0.20, content_width * 0.80])
-            capability_table.setStyle(TableStyle([
-                ("ROWBACKGROUNDS", (0, 0), (-1, -1), [palette["green_soft"], palette["amber_soft"]]),
-                ("BOX", (0, 0), (-1, -1), 0.5, palette["line"]),
-                ("LEFTPADDING", (0, 0), (-1, -1), 7), ("RIGHTPADDING", (0, 0), (-1, -1), 7),
-                ("TOPPADDING", (0, 0), (-1, -1), 5), ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
-                ("VALIGN", (0, 0), (-1, -1), "TOP"),
-            ]))
-            story.append(capability_table)
-        audit = [item for item in research_intelligence.get("calculation_audit") or [] if isinstance(item, dict)]
-        if audit:
-            story.append(Spacer(1, 2 * mm))
-            audit_rows = [[para(copy[key], table_head_light) for key in ("calculation", "formula", "inputs")]]
-            for item in audit:
-                audit_rows.append([
-                    para(_display_report_code(item.get("metric"), language), table_body),
-                    para(item.get("formula") or "—", table_body),
-                    para(json.dumps(item.get("inputs") or {}, ensure_ascii=False, separators=(", ", ": ")), table_body),
-                ])
-            audit_table = Table(audit_rows, colWidths=[content_width * 0.24, content_width * 0.40, content_width * 0.36], repeatRows=1)
-            audit_table.setStyle(TableStyle([
-                ("BACKGROUND", (0, 0), (-1, 0), palette["navy2"]),
-                ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, palette["soft"]]),
-                ("BOX", (0, 0), (-1, -1), 0.5, palette["line"]),
-                ("INNERGRID", (0, 0), (-1, -1), 0.3, palette["line"]),
-                ("LEFTPADDING", (0, 0), (-1, -1), 5), ("RIGHTPADDING", (0, 0), (-1, -1), 5),
-                ("TOPPADDING", (0, 0), (-1, -1), 5), ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
-                ("VALIGN", (0, 0), (-1, -1), "TOP"),
-            ]))
-            story.append(audit_table)
-
-    if dimensions:
-        story.extend(section(copy["dimensions"]))
-        for item in dimensions:
-            status = str(item.get("status") or "")
-            score = number(item.get("score"), 0) if status == "available" else ("数据不足" if is_zh else "Insufficient")
-            missing = item.get("missing_data") or []
-            note = ("缺失：" if is_zh else "Missing: ") + ", ".join(map(str, missing)) if missing else ""
-            card = Table([
-                [para(dimension_name(item.get("key")), card_title_style), para(score, ParagraphStyle("DimensionScore", parent=value_style, alignment=TA_RIGHT, textColor=palette["green"] if status == "available" else palette["amber"]))],
-                [para(item.get("narrative") or ("暂无可由证据支持的分析。" if is_zh else "No evidence-backed narrative is available."), body), ""],
-                [para(note, muted), ""],
-            ], colWidths=[content_width * 0.82, content_width * 0.18])
-            card.setStyle(TableStyle([
-                ("SPAN", (0, 1), (1, 1)), ("SPAN", (0, 2), (1, 2)),
-                ("BACKGROUND", (0, 0), (-1, -1), colors.white), ("BOX", (0, 0), (-1, -1), 0.6, palette["line"]),
-                ("LEFTPADDING", (0, 0), (-1, -1), 10), ("RIGHTPADDING", (0, 0), (-1, -1), 10),
-                ("TOPPADDING", (0, 0), (-1, -1), 6), ("BOTTOMPADDING", (0, 0), (-1, -1), 6),
-                ("LINEABOVE", (0, 0), (-1, 0), 2, palette["green"] if status == "available" else palette["amber"]),
-            ]))
-            story.extend([KeepTogether([card]), Spacer(1, 2.2 * mm)])
-
-    if scenarios and not cases:
-        append_scenarios()
-
-    if risk:
-        candidate = risk.get("candidate_setup") or {}
-        displayed_risk = candidate or risk
-        story.extend(section(copy["candidate_risk"] if candidate else copy["risk"]))
-        price_suffix = f" {quote_currency}" if quote_currency else ""
-        story.append(metric_cards([
-            (copy["entry"], number(displayed_risk.get("entry_price"), 2, price_suffix)),
-            (copy["stop"], number(displayed_risk.get("stop_loss"), 2, price_suffix)),
-            (copy["take"], number(displayed_risk.get("take_profit"), 2, price_suffix)),
-            (copy["rr"], number(displayed_risk.get("net_risk_reward"))),
-            (copy["position"], number(risk.get("recommended_position_pct"), 1, "%")),
-            (copy["risk_budget"], number(risk.get("risk_budget_pct"), 1, "%")),
-            (copy["cost"], number(displayed_risk.get("estimated_roundtrip_cost_bps"), 2, " bps")),
-        ]))
-        warnings = [
-            _display_report_code(item, language)
-            for item in [*(risk.get("warnings") or []), *(candidate.get("warnings") or [])]
-        ]
-        invalidations = [_display_report_code(item, language) for item in (risk.get("invalidation_conditions") or [])]
-        if warnings or invalidations:
-            story.append(Spacer(1, 2 * mm))
-            warning_box = Table([[para(" · ".join(warnings + invalidations), muted)]], colWidths=[content_width])
-            warning_box.setStyle(TableStyle([
-                ("BACKGROUND", (0, 0), (-1, -1), palette["amber_soft"]), ("BOX", (0, 0), (-1, -1), 0.6, colors.HexColor("#F2C078")),
-                ("LEFTPADDING", (0, 0), (-1, -1), 9), ("RIGHTPADDING", (0, 0), (-1, -1), 9),
-                ("TOPPADDING", (0, 0), (-1, -1), 7), ("BOTTOMPADDING", (0, 0), (-1, -1), 7),
-            ]))
-            story.append(warning_box)
-
-    if claims:
-        story.extend(section(copy["claims"]))
-        for item in claims:
-            kind = _display_report_code(item.get("kind") or "claim", language)
-            refs = ", ".join(map(str, item.get("evidence_refs") or []))
-            claim_table = Table([
-                [para(kind, ParagraphStyle("ClaimKind", parent=table_head, textColor=palette["blue"])), para(item.get("text") or "—", body)],
-                ["", para(f"{copy['evidence_id']}: {refs or '—'}", muted)],
-            ], colWidths=[content_width * 0.16, content_width * 0.84])
-            claim_table.setStyle(TableStyle([
-                ("SPAN", (0, 0), (0, 1)), ("BACKGROUND", (0, 0), (0, -1), palette["blue_soft"]),
-                ("BOX", (0, 0), (-1, -1), 0.5, palette["line"]),
-                ("LEFTPADDING", (0, 0), (-1, -1), 8), ("RIGHTPADDING", (0, 0), (-1, -1), 8),
-                ("TOPPADDING", (0, 0), (-1, -1), 5), ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
-                ("VALIGN", (0, 0), (-1, -1), "TOP"),
-            ]))
-            story.extend([KeepTogether([claim_table]), Spacer(1, 1.5 * mm)])
-
-    missing = list(dict.fromkeys((quality.get("missing_metrics") or []) + ((report.get("market_features") or {}).get("missing_capabilities") or [])))
-    warnings = list(dict.fromkeys((report.get("warnings") or []) + (quality.get("warnings") or [])))
-    if missing or warnings:
-        story.extend(section(copy["limitations"]))
-        for item in missing + warnings:
-            story.append(para(f"• {_display_report_code(item, language)}", body))
-
-    if evidence:
-        story.extend(section(copy["evidence"], f"{len(evidence)} observations"))
-        evidence_rows = [[para(copy[key], table_head_light) for key in ("metric", "observed", "provider", "timestamp", "evidence_id")]]
-        for item in evidence:
-            metric_label = re.sub(r"([._:/-])", r"\1 ", str(item.get("metric") or "—"))
-            evidence_label = re.sub(r"([._:/-])", r"\1 ", str(item.get("evidence_id") or "—"))
-            evidence_rows.append([
-                para(metric_label, table_body),
-                para(_format_evidence_observation(item, is_zh=is_zh), table_body),
-                para(_format_evidence_provider(item.get("source")), table_body),
-                para(short_timestamp(item.get("as_of")), table_body),
-                para(evidence_label, muted),
-            ])
-        evidence_table = LongTable(
-            evidence_rows,
-            colWidths=[content_width * x for x in (0.25, 0.22, 0.16, 0.19, 0.18)],
-            repeatRows=1,
-            splitInRow=1,
-        )
-        evidence_table.setStyle(TableStyle([
-            ("BACKGROUND", (0, 0), (-1, 0), palette["navy2"]), ("TEXTCOLOR", (0, 0), (-1, 0), palette["white"]),
-            ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, palette["soft"]]),
-            ("BOX", (0, 0), (-1, -1), 0.5, palette["line"]), ("INNERGRID", (0, 0), (-1, -1), 0.3, palette["line"]),
-            ("LEFTPADDING", (0, 0), (-1, -1), 5), ("RIGHTPADDING", (0, 0), (-1, -1), 5),
-            ("TOPPADDING", (0, 0), (-1, -1), 5), ("BOTTOMPADDING", (0, 0), (-1, -1), 5), ("VALIGN", (0, 0), (-1, -1), "TOP"),
-        ]))
-        story.append(evidence_table)
-
-    methodology = report.get("methodology") or {}
-    versions = [
-        f"Report ID: {report.get('report_id') or '—'}",
-        f"Model: {report.get('model_version') or '—'}",
-        f"Prompt: {report.get('prompt_version') or '—'}",
-        f"Scoring: {report.get('scoring_version') or methodology.get('scoring_version') or '—'}",
-        f"Builder: {methodology.get('report_builder_version') or '—'}",
+    scenarios = [
+        dict(item) for item in report.get("scenarios") or []
+        if isinstance(item, dict) and (not has_note or item.get("evidence_refs"))
     ]
-    story.append(KeepTogether([
-        Spacer(1, 1 * mm),
-        para(f"{copy['method']}: {' · '.join(versions)}", muted),
-        Spacer(1, 1 * mm),
-        para(copy["disclaimer"], ParagraphStyle("FinalDisclaimer", parent=body, fontSize=8, leading=12, textColor=palette["muted"], alignment=TA_CENTER)),
-    ]))
+    for side in ("bull", "bear"):
+        case = view.get(f"{side}_case")
+        if not isinstance(case, dict) or not case.get("trigger") or not case.get("invalidation"):
+            continue
+        existing = next((item for item in scenarios if item.get("case") == side), None)
+        if existing is None:
+            existing = {"case": side}
+            scenarios.append(existing)
+        existing.update(trigger=case["trigger"], invalidation=case["invalidation"])
+    if scenarios:
+        columns = {"case": 16, "weight": 10, "target": 14, "trigger": 34, "invalidation": 29}
+        if not any(finite_number(row.get("probability")) is not None for row in scenarios):
+            del columns["weight"]
+        if not any(price_text(row.get("target_price")) for row in scenarios):
+            del columns["target"]
+        if not any(row.get("invalidation") for row in scenarios):
+            del columns["invalidation"]
+        case_rows = [[para(labels.get(key) or copy[key], table_head) for key in columns]]
+        for row in scenarios:
+            name = str(row.get("case") or "")
+            unit = str(row.get("currency") or currency)
+            probability = finite_number(row.get("probability"))
+            invalid = row.get("invalidation")
+            trigger = row.get("trigger") or row.get("triggers") or row.get("thesis") or ""
+            values = {
+                "case": labels.get(f"{name}_case") or _display_report_code(name, language),
+                "weight": f"{probability * 100:.0f}%" if probability is not None else "",
+                "target": price_text(row.get("target_price"), unit),
+                "trigger": " · ".join(map(str, trigger)) if isinstance(trigger, list) else trigger,
+                "invalidation": price_text(invalid, unit) if isinstance(invalid, (float, int)) else invalid,
+            }
+            case_rows.append([para(values[key] or "-", table_head if key == "case" else table_body) for key in columns])
+        story.extend([para(copy["cases"], heading), table(case_rows, list(columns.values()), header=True)])
+
+    if not has_note:
+        for item in (research.get("research_brief") or {}).get("watch_items") or []:
+            if not isinstance(item, dict) or not item.get("text") or item["text"] in sections_seen:
+                continue
+            if any(item["text"] == row.get("trigger") and item.get("invalidation") == row.get("invalidation") for row in scenarios):
+                continue
+            text = item["text"]
+            if item.get("invalidation"):
+                text = f"{text} · {labels['invalidation']} {item['invalidation']}"
+            story.append(para(text, table_body))
+
+    risk = report.get("risk_plan") or {}
+    candidate = risk.get("candidate_setup") or {}
+    plan = candidate or risk
+    plan_prices = [(generic[key], price_text(plan.get(field), currency)) for key, field in (
+        ("entry", "entry_price"), ("stop_loss", "stop_loss"), ("take_profit", "take_profit"),
+    )]
+    if any(value for _, value in plan_prices):
+        rr = finite_number(plan.get("net_risk_reward"))
+        if rr is not None:
+            plan_prices.append((generic["risk_reward"], f"{rr:.2f}"))
+        risk_heading = copy["candidate"] if candidate else generic["plan"]
+        direction = _outlook_labels(language).get(str(candidate.get("direction") or "").upper())
+        story.append(para("   /   ".join(filter(None, [risk_heading, direction])), heading))
+        fact_line(plan_prices)
+        limits = [copy.get(item) or _display_report_code(item, language)
+                  for item in [*(risk.get("warnings") or []), *(candidate.get("warnings") or [])]]
+        limits.extend(str(item).strip() for item in risk.get("invalidation_conditions") or [])
+        details = " · ".join(dict.fromkeys(filter(None, limits)))
+        if details:
+            story.extend([Spacer(1, 4), para(details, caption)])
+
+    quality = report.get("data_quality") or {}
+    limitations = []
+    if not has_note:
+        limitations.extend(quality.get("missing_metrics") or [])
+        limitations.extend((report.get("market_features") or {}).get("missing_capabilities") or [])
+        limitations.extend(item for item in report.get("warnings") or [] if item in {
+            "stale_data", "news_content_limited", "financial_statements_unavailable", "insufficient_coverage",
+        })
+    if limitations:
+        details = dict.fromkeys(copy.get(item) or _display_report_code(item, language) for item in limitations)
+        story.extend([para(copy["limitations"], heading), para(" · ".join(details), table_body)])
+
+    if not sources and not has_note and any(isinstance(row.get("value"), (dict, list)) for row in evidence):
+        sources = _legacy_publication_sources(evidence)
+    if sources:
+        bibliography = [para(copy["sources"], heading)]
+        source_rows = []
+        for index, item in enumerate(sources, 1):
+            provider = str(item.get("source") or "")
+            source_name = _published_source_name(provider)
+            source_title = _published_source_name(item.get("title")) or source_name
+            topic, _, suffix = source_title.rpartition(" · ")
+            if topic and _published_source_name(suffix) == source_name:
+                source_title = topic
+            url = _publication_url(item.get("url"))
+            text = esc(source_title)
+            if url:
+                text = f'<link href={quoteattr(url)} color="#007A73">{text}</link>'
+            marker = f'<a name="ref{index}"/><font name="Helvetica-Bold" size="8">[{index}]</font>'
+            if len(sources) >= 7:
+                source_rows.append([
+                    html_paragraph(marker, caption), html_paragraph(text, table_body),
+                    para(source_name if source_name != source_title else "", caption),
+                    para(stamp(item.get("date"))[:10], caption),
+                ])
+                continue
+            info = "   /   ".join(filter(None, [
+                source_name if source_name != source_title else "", stamp(item.get("date"))[:10],
+            ]))
+            suffix = f' &nbsp; <font color="#53697B" size="8">{esc(info)}</font>' if info else ""
+            bibliography.append(html_paragraph(
+                f'{marker} &nbsp; {text}{suffix}', source_style,
+            ))
+        if source_rows:
+            header = [para(value, table_head) for value in ("", copy["reference"], copy["provider"], copy["date"])]
+            bibliography.append(table([header, *source_rows], [6, 59, 20, 15], header=True, padding=3))
+        story.append(KeepTogether(bibliography))
+    elif evidence and not has_note:
+        # Legacy snapshots have no bibliography. Prefer their explicitly cited observations.
+        linked = {
+            ref for item in [*(report.get("claims") or []), *(report.get("dimensions") or []), *scenarios]
+            if isinstance(item, dict) for ref in item.get("evidence_refs") or [] if isinstance(ref, str)
+        }
+        cited = [item for item in evidence if item.get("evidence_id") in linked]
+        evidence_rows = [[para(copy[key], table_head) for key in ("metric", "observed", "provider", "date")]]
+        for item in cited or evidence:
+            label = str(item.get("metric") or "").split(".")[-1].replace("_", " ")
+            evidence_rows.append([
+                para(label, caption), para(_format_evidence_observation(item, is_zh=is_zh), caption),
+                para(_format_evidence_provider(item.get("source")), caption), para(stamp(item.get("as_of"))[:10], caption),
+            ])
+        story.extend([para(copy["sources"], heading), table(evidence_rows, [27, 36, 21, 16], header=True)])
 
     doc.build(story, onFirstPage=draw_page, onLaterPages=draw_page)
     return buffer.getvalue()

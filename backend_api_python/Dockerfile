@@ -44,6 +44,7 @@ RUN set -eux; \
       libssl-dev \
       fonts-noto-core \
       fonts-noto-cjk \
+      fonts-wqy-microhei \
       gosu \
     && rm -rf /var/lib/apt/lists/*
 

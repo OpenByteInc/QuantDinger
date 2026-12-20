@@ -67,18 +67,23 @@ def analysis_data(result):
         return None
     data = result.get("data") or {}
     bars = professional_bars(data)
-    if not bars or not (data.get("research_evidence") or {}).get("id"):
+    if not (data.get("research_evidence") or {}).get("id"):
         return None
     price = data.get("price") or {}
-    if result["status"] != "ready" or price.get("stale") or not price.get("price"):
-        last, previous = bars[-1], bars[-2]["close"]
+    if bars and (result["status"] != "ready" or price.get("stale") or not price.get("price")):
+        last = bars[-1]
         close = last["close"]
         price = {
-            "price": close, "previousClose": previous, "change": round(close - previous, 6),
-            "changePercent": round((close / previous - 1) * 100, 4),
+            "price": close,
             "timestamp": datetime.fromtimestamp(last["time"], timezone.utc).isoformat(),
             "source": last.get("source") or "kline_fallback", "basis": "daily_close", "stale": True,
         }
+        if len(bars) > 1:
+            previous = bars[-2]["close"]
+            price.update(previousClose=previous, change=round(close - previous, 6),
+                         changePercent=round((close / previous - 1) * 100, 4))
+    elif result["status"] == "stale" and price:
+        price = {**price, "stale": True}
     return {**data, "price": price, "kline": bars}
 
 

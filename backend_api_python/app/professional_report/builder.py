@@ -227,6 +227,15 @@ def _apply_hk_proxy_guard(
     for key, value in detailed.items():
         detailed[key] = _guard_southbound_proxy_text(value)
     guarded["detailed_analysis"] = detailed
+    if guarded.get("research_note"):
+        note = guarded["research_note"]
+        guarded["research_note"] = {
+            **note, "headline": _guard_southbound_proxy_text(note["headline"]),
+            "standfirst": _guard_southbound_proxy_text(note["standfirst"]),
+            "sections": [{**s, "title": _guard_southbound_proxy_text(s["title"]),
+                          "paragraphs": [_guard_southbound_proxy_text(p) for p in s["paragraphs"]]}
+                         for s in note["sections"]],
+        }
     if guarded.get("research_view"):
         guarded["research_view"] = {
             key: {field: _guard_southbound_proxy_text(value) if field in {"rationale", "trigger", "invalidation"}
@@ -629,7 +638,7 @@ def _build_scenarios(
         {
             "case": "base",
             "probability": None,
-            "target_price": base_target,
+            "target_price": base_target or None,
             "trigger": "当前证据仍然分化，维持基准路径。" if zh else "Current evidence remains mixed or follows the central path.",
             "invalidation": None,
         },
@@ -1027,6 +1036,16 @@ def build_professional_report(
         "prompt_version": "professional_analysis_prompt_v1.1",
         "scoring_version": analysis_result.get("score_source") or "deterministic_objective_v2",
     }
+    if analysis_result.get("research_note"):
+        report["research_note"] = analysis_result["research_note"]
+        metadata = analysis_result.get("note_metadata") or {}
+        supplied = bool(metadata.get("action_supplied")) and decision == raw_decision
+        report["methodology"].update(
+            llm_role="research_author", public_reads=analysis_result.get("public_reads", []),
+            note_incomplete=bool(metadata.get("note_incomplete")), action_supplied=supplied,
+            action_confidence_supplied=supplied and bool(metadata.get("action_confidence_supplied")),
+        )
+        report["prompt_version"] = "research_note_v1"
     report = recover_report(report)
     # Validate when the strict contract is available. Returning ``model_dump``
     # keeps the Flask response JSON-compatible and avoids leaking model objects.
@@ -1041,6 +1060,10 @@ def build_professional_report(
     else:
         report["contract_validation"] = {"valid": True, "error": None}
     normalized = normalize_report_text(report)
+    if report.get("research_note"):
+        normalized["research_note"] = report["research_note"]
+    else:
+        normalized.pop("research_note", None)
     if collector_payload.get("research_evidence"):
         # Formatting the narrative must not rewrite the pinned evidence or its URLs.
         normalized["evidence_snapshot"] = report["evidence_snapshot"]

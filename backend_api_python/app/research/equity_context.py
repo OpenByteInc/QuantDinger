@@ -74,8 +74,7 @@ def completed_tail(data):
 
 def professional_bars(data):
     # window() has already validated and ordered these observations. Never fill a missing day.
-    bars = data.get("kline") or []
-    return bars if len(bars) >= 2 else []  # The close fallback needs a previous close.
+    return data.get("kline") or []
 
 
 def card(data):

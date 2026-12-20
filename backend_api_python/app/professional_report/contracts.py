@@ -383,6 +383,34 @@ class PriceChart(_ContractModel):
     resistance: float | None = Field(default=None, gt=0)
 
 
+class NoteSource(_ContractModel):
+    id: str
+    title: str
+    url: str = Field(default="", pattern=r"^(https://[^\s]+)?$")
+    source: str
+    date: str
+
+
+class NoteSection(_ContractModel):
+    title: str
+    paragraphs: list[str]
+    evidence_refs: list[str]
+
+
+class ResearchNote(_ContractModel):
+    headline: str
+    standfirst: str
+    sections: list[NoteSection]
+    sources: list[NoteSource]
+
+    @model_validator(mode="after")
+    def validate_sources(self) -> "ResearchNote":
+        ids = {row.id for row in self.sources}
+        if any(set(section.evidence_refs) - ids for section in self.sections):
+            raise ValueError("Unknown research note source")
+        return self
+
+
 class ProfessionalReportV1(_ContractModel):
     """Top-level V1 report artifact with fully traceable evidence references."""
 
@@ -397,6 +425,7 @@ class ProfessionalReportV1(_ContractModel):
     data_quality: DataQualitySummary
     decision_profile: DecisionProfile = Field(validation_alias=AliasChoices("decision_profile", "decision"))
     research_view: ResearchView | None = None
+    research_note: ResearchNote | None = None
     executive_summary: str = ""
     dimensions: list[_AnalysisDimension] = Field(default_factory=list)
     claims: list[EvidenceClaim] = Field(default_factory=list)

@@ -1,6 +1,7 @@
 """Offline checks for the isolated equity daily window and exchange-local event dates."""
 
 import inspect
+import json
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from zoneinfo import ZoneInfo
@@ -48,7 +49,9 @@ def test_professional_uses_real_observations_across_gaps_before_billing(monkeypa
         response = inspect.unwrap(fast_analysis.analyze)()
         assert response[1] == 429 and response[0].get_json()["data"]["in_progress"]
         data["kline"] = data["kline"][-1:]
-        assert inspect.unwrap(fast_analysis.analyze)().get_json()["msg"] == "equityResearch.notReady"
+        assert inspect.unwrap(fast_analysis.analyze)()[1] == 429
+        data["kline"] = []
+        assert inspect.unwrap(fast_analysis.analyze)()[1] == 429
 
 
 def test_chat_uses_requested_window_and_keeps_completed_half_day(monkeypatch):
@@ -96,19 +99,20 @@ def test_weekend_hk_report_and_chat_keep_116_observations_across_four_gaps(monke
     chat = ai_chat._build_market_snapshot({"market": "HKStock", "symbol": "09636"})
     assert chat["timeframes"]["1D"]["bars"] == 116 and chat["price"]["stale"]
 
-    def model(system, prompt, defaults, name, primary):
-        assert "116 observed bars" in prompt and "daily_close=24.7 on 2026-12-18" in prompt
-        assert primary["kline"] == bars
-        assert primary["indicators"]["moving_averages"]["ma20"] == pytest.approx(
+    def model(messages, **options):
+        context = json.loads(messages[1]["content"])
+        assert context["price_basis"] == "daily_close" and context["stale_quote"]
+        series = context["bars[session_or_timestamp,O,H,L,C,V]"]
+        assert [row[0] for row in series] == [bar["session"] for bar in bars]
+        assert series[-1][0] == "2026-12-18" and series[-1][4] == 24.7
+        metrics = {row[1]: row[2] for row in context["observations[id,metric,value,unit,currency,date]"]}
+        assert metrics["indicator.moving_averages.ma20"] == pytest.approx(
             sum(b["close"] for b in bars[-20:]) / 20)
-        return {**defaults, "summary": "Limited history", "position_size_pct": 0}
+        return json.dumps({"headline": "A stock with trading gaps", "standfirst": "Limited history"})
 
     service = FastAnalysisService.__new__(FastAnalysisService)
     service.data_collector = SimpleNamespace(_calculate_indicators=calculate_indicators)
-    service._call_analysis_models = model
-    service._get_ai_calibration = lambda **kwargs: {}
-    monkeypatch.setenv("ENABLE_CONFIDENCE_CALIBRATION", "false")
-    service._get_memory_context = lambda *args, **kwargs: ""
+    service.llm_service = SimpleNamespace(call_llm_api=model)
     service._store_analysis_memory = lambda *args, **kwargs: None
     monkeypatch.setattr(fast_analysis, "get_fast_analysis_service", lambda: service)
     monkeypatch.setattr(fast_analysis, "acquire_inflight", lambda *args, **kwargs: True)
@@ -123,6 +127,7 @@ def test_weekend_hk_report_and_chat_keep_116_observations_across_four_gaps(monke
         payload = response.get_json()
         assert payload["code"] == 1
         report = payload["data"]["report"]
+        assert report["research_note"]["headline"] == "A stock with trading gaps"
         assert report["contract_validation"]["valid"]
         evidence = report["evidence_snapshot"]["collection"]["equity"]
         assert evidence["sessions"] == 116 and evidence["missing_sessions"] == gaps

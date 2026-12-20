@@ -30,6 +30,7 @@ amqp==5.3.1
 annotated-types==0.7.0
 anyio==4.14.2
 apispec==6.10.0
+arabic-reshaper==3.1.0
 attrs==26.1.0
 backoff==2.2.1
 babel==2.19.0
@@ -126,6 +127,7 @@ pyotp==2.10.0
 pyasn1==0.6.5
 pypdf==7.3.0
 pysocks==1.7.1
+python-bidi==0.6.12
 python-dateutil==2.9.0.post0
 python-dotenv==1.2.4
 python-socks==3.1.1
