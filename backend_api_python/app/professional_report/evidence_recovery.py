@@ -253,7 +253,42 @@ def filing_details(filings, language):
     return strings["space"].join(lines)
 
 
-_SECTIONS = {"technical": _technical, "fundamental": _financial, "news_sentiment": _news}
+def _futures(rows, strings, snapshot):
+    if _obj(snapshot.get("instrument")).get("market") != "Futures":
+        return []
+    facts = []
+    curve = rows.get("futures.curve", {})
+    spread = finite_number(_obj(curve.get("value")).get("front_to_next_spread_pct"))
+    if spread is not None and isinstance(curve.get("as_of"), str) and curve["as_of"]:
+        facts.append(strings["curve_spread"].format(day=curve["as_of"][:10], value=spread))
+    row = rows.get("futures.positioning", {})
+    position = _obj(row.get("value"))
+    net = finite_number(position.get("net_contracts"))
+    if (position.get("participant_group") == "money_manager" and net is not None and net.is_integer()
+            and isinstance(row.get("as_of"), str) and row["as_of"]):
+        facts.append(strings["managed_net"].format(day=row["as_of"][:10], value=net))
+    return facts
+
+
+def _crypto(rows, strings, snapshot):
+    if _obj(snapshot.get("instrument")).get("market") != "Crypto":
+        return []
+    facts = []
+    volume = rows.get("crypto.volume_change_24h", {})
+    change = finite_number(volume.get("value"))
+    if volume.get("unit") == "percent" and change is not None:
+        facts.append(strings["volume_change"].format(value=change))
+    ratio = rows.get("crypto.long_short_ratio", {})
+    value = finite_number(ratio.get("value"))
+    if ratio.get("unit") == "ratio" and value is not None and value >= 0:
+        facts.append(strings["long_short"].format(value=value))
+    return facts
+
+
+_SECTIONS = {
+    "technical": _technical, "fundamental": _financial, "news_sentiment": _news,
+    "futures_curve_positioning": _futures, "crypto_market_structure": _crypto,
+}
 
 
 def _recover(report):
@@ -269,7 +304,10 @@ def _recover(report):
     if any(subject.get(k) and source.get(k) and subject[k] != source[k] for k in ("market", "symbol", "canonical_symbol")):
         return report
     need_summary = missing_narrative(report.get("executive_summary"))
-    if not need_summary and not any(missing_narrative(_obj(item).get("narrative")) for item in dimensions):
+    view = _obj(report.get("research_view"))
+    need_timing = (not view.get("opportunity") and view.get("bull_case") and view.get("bear_case")
+                   and _obj(report.get("decision_profile")).get("decision") == "HOLD")
+    if not need_timing and not need_summary and not any(missing_narrative(_obj(item).get("narrative")) for item in dimensions):
         return report
     strings = evidence_text(report.get("language"))
     observations = _observations(report, snapshot)
@@ -284,7 +322,8 @@ def _recover(report):
         sentences = _SECTIONS[key](rows, strings, snapshot)
         if not sentences:
             continue
-        highlights[key] = sentences[0]
+        if key in {"technical", "fundamental", "news_sentiment"}:
+            highlights[key] = sentences[0]
         if missing_narrative(item.get("narrative")):
             text = strings["label"] + " · " + strings["space"].join(sentences)
             updated[index] = {**item, "narrative": text}
@@ -292,6 +331,17 @@ def _recover(report):
     result = {}
     if repaired:
         result["dimensions"] = updated
+    if need_timing:
+        levels = {row["metric"]: row for row in observations.values()
+                  if row["metric"] in {"indicator.levels.support", "indicator.levels.resistance"}}
+        lines = _technical(levels, strings, snapshot)
+        if lines:
+            result["research_view"] = {**view, "opportunity": {
+                "status": "wait_confirmation",
+                "rationale": strings["label"] + " · " + lines[0],
+                "evidence_refs": [row["evidence_id"] for row in levels.values()],
+            }}
+            repaired.append("research_view.opportunity")
     if need_summary and highlights:
         main = [highlights[k] for k in ("technical", "fundamental") if k in highlights]
         result["executive_summary"] = strings["label"] + " · " + strings["space"].join(main or list(highlights.values()))

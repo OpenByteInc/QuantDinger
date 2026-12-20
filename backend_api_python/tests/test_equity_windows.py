@@ -2,6 +2,7 @@
 
 import inspect
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -29,13 +30,12 @@ def equity(market, symbol, tail):
 
 
 @pytest.mark.parametrize("market,symbol", [("USStock", "AAPL"), ("HKStock", "00700.HK")])
-@pytest.mark.parametrize("tail", [0, 59, 60, 119])
+@pytest.mark.parametrize("tail", [0, 19, 20, 59, 60, 119])
 def test_professional_checks_only_the_contiguous_tail_before_billing(monkeypatch, market, symbol, tail):
     data = equity(market, symbol, tail)
     data["research_evidence"]["available_at"] = NOW.isoformat()
-    monkeypatch.setattr(fast_analysis.equity_client, "utc", lambda: NOW)
     assert card(data)["sessions"] == len(completed_tail(data)) == tail
-    assert len(professional_bars(data)) == (tail if tail >= 60 else 0)
+    assert len(professional_bars(data)) == (tail if tail >= 20 else 0)
     assert len(data["kline"]) == 119
     monkeypatch.setattr(fast_analysis.equity_client, "enabled", lambda *args: True)
     monkeypatch.setattr(fast_analysis.equity_client, "read", lambda *args: {"status": "ready", "data": data})
@@ -46,7 +46,7 @@ def test_professional_checks_only_the_contiguous_tail_before_billing(monkeypatch
     }):
         g.user_id = 1
         response = inspect.unwrap(fast_analysis.analyze)()
-        if tail >= 60:
+        if tail >= 20:
             assert response[1] == 429 and response[0].get_json()["data"]["in_progress"]
         else:
             assert response.get_json()["msg"] == "equityResearch.notReady"
@@ -144,23 +144,38 @@ def test_hk_research_omits_invalid_metrics(monkeypatch):
     assert hk.fetch_hk_research_indicators("hk00700") == {}
 
 
-@pytest.mark.parametrize("age,allowed", [(0, True), (1200, True), (1201, False), (None, False)])
-def test_explicit_snapshot_age_checked_before_submission(monkeypatch, age, allowed):
-    data = equity("USStock", "AAPL", 75)
-    if age is not None:
-        data["research_evidence"]["available_at"] = (NOW - timedelta(seconds=age)).isoformat()
-    monkeypatch.setattr(fast_analysis.equity_client, "utc", lambda: NOW)
-    monkeypatch.setattr(fast_analysis.equity_client, "read", lambda *args: {"status": "ready", "data": data})
-    monkeypatch.setattr(fast_analysis, "acquire_inflight", (lambda *args, **kwargs: False) if allowed else pytest.fail)
+@pytest.mark.parametrize("market,symbol", [("USStock", "AAPL"), ("HKStock", "09636.HK")])
+@pytest.mark.parametrize("status", ["ready", "stale", "partial"])
+def test_daily_reports_use_the_same_price_at_submission_and_generation(monkeypatch, market, symbol, status):
+    from app.professional_report.prompt import build_professional_analysis_prompt
+    from app.services.fast_analysis import FastAnalysisService
+    from app.services.market.technical_indicators import calculate_indicators
+
+    data = equity(market, symbol, 75)
+    data["timeframe"] = "1D"
+    data["research_evidence"].update(status=status, available_at=NOW.isoformat())
+    if status != "partial":
+        data["price"] = {"price": 12, "source": "test", "timestamp": NOW.isoformat()}
+    data["kline"][-1].update(close=11, source="daily")
+    snapshot = {"status": status, "data": data}
+    client = fast_analysis.equity_client
+    monkeypatch.setattr(client, "read", lambda *args: snapshot)
+    monkeypatch.setattr(fast_analysis, "acquire_inflight", lambda *args, **kwargs: False)
     monkeypatch.setattr(fast_analysis, "get_fast_analysis_service", pytest.fail)
     with Flask(__name__).test_request_context(json={
-        "market": "USStock", "symbol": "AAPL", "response_contract": "professional_report_v1",
+        "market": market, "symbol": symbol, "response_contract": "professional_report_v1",
         "timeframe": "1d", "equity_snapshot_id": data["research_evidence"]["id"],
     }):
         g.user_id = 1
         result = inspect.unwrap(fast_analysis.analyze)()
-        if allowed:
-            assert result[1] == 429 and result[0].get_json()["data"]["in_progress"]
-        else:
-            assert result.get_json()["msg"] == "equityResearch.notReady"
-        assert card(data)["status"] == "ready"
+        assert result[1] == 429 and result[0].get_json()["data"]["in_progress"]
+    service = SimpleNamespace(data_collector=SimpleNamespace(_calculate_indicators=calculate_indicators))
+    primary = FastAnalysisService._primary_analysis_data(service, market, symbol, "1D", data["research_evidence"]["id"])
+    assert primary["price"] == client.projection(snapshot)["price"]
+    assert primary["price"]["price"] == (12 if status == "ready" else 11)
+    assert primary["indicators"] and data.get("price", {}).get("price") != 11
+    if status != "ready":
+        assert primary["price"]["stale"] and primary["price"]["changePercent"] == 10
+        assert primary["price"]["source"] == "daily"
+        _, prompt = build_professional_analysis_prompt(primary, "en-US")
+        assert "daily_close=11" in prompt and primary["kline"][-1]["session"] in prompt

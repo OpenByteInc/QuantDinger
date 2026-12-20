@@ -1,4 +1,7 @@
+from io import BytesIO
+
 import pytest
+from pypdf import PdfReader
 
 from app.services.ai_report_pdf import (
     _display_report_code,
@@ -6,6 +9,7 @@ from app.services.ai_report_pdf import (
     _format_evidence_provider,
     _professional_pdf_projection,
     _report_pdf_labels,
+    _research_view_labels,
     build_ai_report_pdf,
 )
 def test_pdf_evidence_values_use_financial_units_without_metadata_currency_leaks():
@@ -121,6 +125,82 @@ def test_professional_pdf_renders_bias_action_and_watch_only_candidate():
 
     assert pdf.startswith(b"%PDF")
     assert len(pdf) > 1_000
+
+
+def test_pdf_separates_research_opinions_from_technical_bias_and_trade_action():
+    report = {
+        "schema_version": "professional_report_v1",
+        "instrument": {"market": "USStock", "symbol": "TEST"},
+        "decision_profile": {"market_bias": "BEARISH", "decision": "HOLD", "confidence": 51, "horizon": "1D"},
+        "research_view": {
+            "short_term": {"direction": "bullish", "rationale": "Momentum picked up."},
+            "long_term": {"direction": "uncertain", "valuation": "overvalued", "rationale": "Margins are under pressure."},
+            "opportunity": {"status": "wait_pullback", "rationale": "Upside is limited."},
+            "bull_case": {"trigger": "Close > 112", "invalidation": "Close < 104"},
+            "bear_case": {"trigger": "Close < 98", "invalidation": "Reclaim 102"},
+        },
+        "scenarios": [{"case": "bull", "target_price": 121, "trigger": "Close > 112", "invalidation": "Close < 104"}],
+        "research_intelligence": {"research_brief": {"watch_items": [
+            {"kind": "scenario", "case": "bull", "text": "Close > 112", "invalidation": "Close < 104"},
+            {"kind": "event", "text": "Review earnings"},
+        ]}},
+    }
+    pdf = build_ai_report_pdf({"report": report}, language="en-US")
+    text = " ".join(" ".join(p.extract_text() for p in PdfReader(BytesIO(pdf)).pages).split())
+    for label in ("Technical bias", "Bearish", "Wait", "Action confidence", "51%", "Bullish", "1D",
+                  "Uncertain", "Overvalued", "Wait for pullback", "Bull case", "Bear case", "121.00", "Review earnings"):
+        assert label in text
+    for phrase in ("Close > 112", "Close < 104", "Close < 98", "Reclaim 102"):
+        assert text.count(phrase) == 1
+    assert "Weight" not in text
+    assert len(report["scenarios"]) == 1
+
+
+@pytest.mark.parametrize("price,show_close", [
+    ({"basis": "daily_close", "stale": True}, True), ({"price": 12}, False), (12, False),
+])
+def test_professional_pdf_distinguishes_daily_close_from_snapshot_time(price, show_close):
+    report = {
+        "schema_version": "professional_report_v1",
+        "as_of": "2026-12-20T09:30:00Z",
+        "evidence_snapshot": {"collection": {"equity": {"price": price, "last_session": "2026-12-18"}}},
+    }
+    pdf = build_ai_report_pdf(report, language="en-US")
+    text = " ".join(PdfReader(BytesIO(pdf)).pages[0].extract_text().split())
+    assert "2026-12-20" in text
+    assert ("2026-12-18 closing price" in text) is show_close
+    assert ("Live quotes were unavailable" in text) is show_close
+
+
+def test_pdf_can_render_both_cases_without_assuming_price_targets():
+    report = {
+        "schema_version": "professional_report_v1",
+        "decision_profile": {"decision": "HOLD"},
+        "research_view": {
+            "bull_case": {"trigger": "Higher high", "invalidation": "Break support"},
+            "bear_case": {"trigger": "Lower low", "invalidation": "Break resistance"},
+        },
+    }
+    pdf = build_ai_report_pdf(report, language="en-US")
+    text = " ".join(p.extract_text() for p in PdfReader(BytesIO(pdf)).pages)
+    assert "Higher high" in text and "Break resistance" in text
+    assert "Weight" not in text and "Reference target" not in text
+
+
+@pytest.mark.parametrize("view", [
+    None, {}, {"short_term": None}, {"long_term": {"direction": "neutral", "rationale": "Trend is flat."}},
+])
+def test_pdf_accepts_partial_and_legacy_views_without_inventing_opinions(view):
+    pdf = build_ai_report_pdf({
+        "schema_version": "professional_report_v1",
+        "decision_profile": {"decision": "HOLD", "confidence": 68, "market_bias": "BULLISH"},
+        "research_view": view,
+    }, language="en-US")
+    text = " ".join(p.extract_text() for p in PdfReader(BytesIO(pdf)).pages)
+    assert ("Trend is flat." in text) == bool((view or {}).get("long_term"))
+    assert "Short term" not in text
+    assert "Bull case" not in text
+    assert "Wait for pullback" not in text
 
 
 def test_professional_pdf_includes_latest_chart_research_and_risk_contract():
@@ -305,6 +385,11 @@ SUPPORTED_LANGUAGES = (
 @pytest.mark.parametrize("language", SUPPORTED_LANGUAGES)
 def test_report_pdf_has_complete_labels_for_every_supported_language(language):
     labels = _report_pdf_labels(language)
+    view = _research_view_labels(language)
+    assert all(view.values())
+    assert "2026-12-18" in view["daily_close"].format(day="2026-12-18")
+    if language != "en-US":
+        assert view["title"] != _research_view_labels("en-US")["title"]
 
     required = {
         "title",

@@ -32,6 +32,35 @@ def _text(report):
     return recover_report(report)["dimensions"][0]["narrative"]
 
 
+def test_futures_display_uses_dated_linked_observations_only():
+    report = _report("futures_curve_positioning", {
+        "futures.curve": {"as_of": "2025-04-14T05:00:00Z", "value": {"front_to_next_spread_pct": 0.169}},
+        "futures.positioning": {
+            "as_of": "2025-04-08T00:00:00Z", "value": {"participant_group": "money_manager", "net_contracts": -1200},
+        },
+    }, market="Futures")
+    original = deepcopy(report)
+    assert "2025-04-14" in _text(report) and "+0.17%" in _text(report)
+    assert "2025-04-08" in _text(report) and "-1,200" in _text(report)
+    assert report == original
+    report["dimensions"][0]["evidence_refs"].pop()
+    assert "-1,200" not in _text(report)
+    report["data_quality"] = {"invalid_evidence_ids": report["dimensions"][0]["evidence_refs"]}
+    assert not _text(report)
+
+
+def test_crypto_display_respects_units_and_preserves_model_text():
+    report = _report("crypto_market_structure", {
+        "crypto.volume_change_24h": {"value": -12.1, "unit": "percent"},
+        "crypto.long_short_ratio": {"value": 1.356, "unit": "ratio"},
+    }, language="zh-CN", market="Crypto")
+    assert "-12.10%" in _text(report) and "1.356" in _text(report)
+    report["evidence_snapshot"]["observations"][0]["unit"] = "usd"
+    assert "-12.10%" not in _text(report)
+    report["dimensions"][0]["narrative"] = "Volume fell as interest increased."
+    assert _text(report) == report["dimensions"][0]["narrative"]
+
+
 def _quarter():
     period = {"source": "sec_edgar", "period_start": "2025-01-01", "period_end": "2025-03-31"}
     prefix = "financial.latest_quarter."

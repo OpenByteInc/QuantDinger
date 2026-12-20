@@ -74,7 +74,8 @@ def completed_tail(data):
 
 def professional_bars(data):
     bars = completed_tail(data)
-    return bars if len(bars) >= 60 else []
+    # A full MA20 window is sufficient. Longer indicators use their own lookbacks.
+    return bars if len(bars) >= 20 else []
 
 
 def card(data):

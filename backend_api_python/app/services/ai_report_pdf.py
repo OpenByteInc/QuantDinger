@@ -758,6 +758,96 @@ def _report_pdf_labels(language: str = "") -> dict[str, str]:
     return labels
 
 
+def _research_view_labels(language: str) -> dict[str, str]:
+    keys = (
+        "title", "technical_bias", "action_strength", "short_term", "long_term", "opportunity",
+        "bull_case", "bear_case", "trigger", "invalidation", "uncertain",
+        "undervalued", "fair", "overvalued", "unknown", "not_applicable",
+        "ready", "wait_pullback", "wait_breakout", "wait_rebound", "wait_breakdown", "wait_confirmation", "high_risk",
+        "daily_close",
+    )
+    labels = {
+        "en": (
+            "Research outlook and conditions", "Technical bias", "Action confidence", "Short term", "3–12 months", "Opportunity",
+            "Bull case", "Bear case", "Trigger", "Invalidation", "Uncertain",
+            "Undervalued", "Fair value", "Overvalued", "Valuation unknown", "Valuation N/A",
+            "Conditions met", "Wait for pullback", "Wait for breakout", "Wait for rebound", "Wait for breakdown", "Await confirmation", "High risk",
+            "Analysis uses the {day} closing price. Live quotes were unavailable.",
+        ),
+        "zh-CN": (
+            "投研观点与多空条件", "技术倾向", "动作判断强度", "短期", "中长期 · 3–12 个月", "当前机会",
+            "看多条件", "看空条件", "触发", "失效", "方向未明",
+            "低估", "估值合理", "高估", "估值待定", "估值不适用",
+            "条件已满足", "等待回调", "等待突破", "等待反弹", "等待跌破", "等待确认", "风险较高",
+            "本次分析采用 {day} 的收盘价，未使用实时行情。",
+        ),
+        "zh-TW": (
+            "研究觀點與多空條件", "技術傾向", "動作判斷強度", "短期", "中長期 · 3–12 個月", "目前機會",
+            "看多條件", "看空條件", "觸發", "失效", "方向未明",
+            "低估", "估值合理", "高估", "估值待定", "估值不適用",
+            "條件已滿足", "等待回調", "等待突破", "等待反彈", "等待跌破", "等待確認", "風險較高",
+            "本次分析採用 {day} 的收盤價，未使用即時行情。",
+        ),
+        "ja": (
+            "調査見通しと売買の条件", "テクニカル傾向", "行動の確信度", "短期", "3～12か月", "現在の機会",
+            "強気シナリオ", "弱気シナリオ", "成立条件", "無効化条件", "不透明",
+            "割安", "適正", "割高", "評価不明", "評価対象外",
+            "条件成立", "押し目待ち", "上抜け待ち", "反発待ち", "下抜け待ち", "確認待ち", "高リスク",
+            "リアルタイムの価格が取得できなかったため、{day} の終値を使用しました。",
+        ),
+        "ko": (
+            "투자 관점과 상승·하락 조건", "기술적 방향", "거래 판단 강도", "단기", "3~12개월", "현재 기회",
+            "강세 시나리오", "약세 시나리오", "충족 조건", "무효 조건", "불확실",
+            "저평가", "적정 가치", "고평가", "평가 불명", "평가 대상 아님",
+            "조건 충족", "조정 대기", "돌파 대기", "반등 대기", "하향 이탈 대기", "확인 대기", "고위험",
+            "실시간 시세를 확인할 수 없어 {day} 종가를 기준으로 분석했습니다.",
+        ),
+        "de": (
+            "Marktausblick und Bedingungen", "Technische Tendenz", "Handlungssicherheit", "Kurzfristig", "3–12 Monate", "Aktuelle Chance",
+            "Bullisches Szenario", "Bärisches Szenario", "Auslöser", "Ungültig ab", "Ungewiss",
+            "Unterbewertet", "Fair bewertet", "Überbewertet", "Bewertung offen", "Nicht anwendbar",
+            "Bedingungen erfüllt", "Rücksetzer abwarten", "Ausbruch abwarten", "Erholung abwarten", "Bruch nach unten abwarten", "Bestätigung abwarten", "Hohes Risiko",
+            "Die Analyse verwendet den Schlusskurs vom {day}. Echtzeitkurse waren nicht verfügbar.",
+        ),
+        "fr": (
+            "Perspectives et conditions", "Tendance technique", "Confiance dans la décision", "Court terme", "3 à 12 mois", "Opportunité",
+            "Scénario haussier", "Scénario baissier", "Déclencheur", "Invalidation", "Incertain",
+            "Sous-évalué", "Juste valeur", "Surévalué", "Valeur indéterminée", "Sans objet",
+            "Conditions réunies", "Attendre un repli", "Attendre une cassure haussière", "Attendre un rebond", "Attendre une cassure baissière", "Attendre confirmation", "Risque élevé",
+            "L’analyse utilise le cours de clôture du {day}. Le cours en temps réel était indisponible.",
+        ),
+        "ru": (
+            "Прогноз и условия", "Технический уклон", "Уверенность в решении", "Краткосрочно", "3–12 месяцев", "Возможность",
+            "Сценарий роста", "Сценарий снижения", "Условие", "Отмена", "Неопределённо",
+            "Недооценён", "Справедливая цена", "Переоценён", "Оценка неизвестна", "Неприменимо",
+            "Условия выполнены", "Ждать отката", "Ждать пробоя вверх", "Ждать отскока", "Ждать пробоя вниз", "Ждать подтверждения", "Высокий риск",
+            "Анализ основан на цене закрытия за {day}. Котировки в реальном времени были недоступны.",
+        ),
+        "ar": (
+            "الرؤية البحثية وشروطها", "الميل الفني", "الثقة بالقرار", "الأجل القصير", "3–12 شهرًا", "الفرصة الحالية",
+            "سيناريو الصعود", "سيناريو الهبوط", "التفعيل", "الإبطال", "غير مؤكد",
+            "أقل من القيمة", "قيمة عادلة", "أعلى من القيمة", "تقييم غير معروف", "التقييم غير منطبق",
+            "تحققت الشروط", "انتظار التراجع", "انتظار الاختراق", "انتظار الارتداد", "انتظار الكسر", "انتظار التأكيد", "مخاطر مرتفعة",
+            "يعتمد التحليل على سعر إغلاق {day} لتعذر الحصول على أسعار لحظية.",
+        ),
+        "th": (
+            "มุมมองและเงื่อนไข", "แนวโน้มทางเทคนิค", "ความมั่นใจในการตัดสินใจ", "ระยะสั้น", "3–12 เดือน", "โอกาสปัจจุบัน",
+            "กรณีขาขึ้น", "กรณีขาลง", "เงื่อนไขเริ่มต้น", "เงื่อนไขยกเลิก", "ไม่แน่นอน",
+            "ต่ำกว่ามูลค่า", "มูลค่าเหมาะสม", "สูงกว่ามูลค่า", "ยังประเมินไม่ได้", "ไม่เกี่ยวข้อง",
+            "ครบเงื่อนไข", "รอย่อตัว", "รอทะลุแนวต้าน", "รอการฟื้นตัว", "รอหลุดแนวรับ", "รอยืนยัน", "ความเสี่ยงสูง",
+            "การวิเคราะห์นี้ใช้ราคาปิดวันที่ {day} เนื่องจากไม่มีราคาแบบเรียลไทม์",
+        ),
+        "vi": (
+            "Nhận định và điều kiện", "Xu hướng kỹ thuật", "Độ tin cậy của quyết định", "Ngắn hạn", "3–12 tháng", "Cơ hội hiện tại",
+            "Kịch bản tăng", "Kịch bản giảm", "Kích hoạt", "Mất hiệu lực", "Chưa rõ",
+            "Định giá thấp", "Giá hợp lý", "Định giá cao", "Chưa xác định", "Không áp dụng",
+            "Đủ điều kiện", "Chờ điều chỉnh", "Chờ vượt kháng cự", "Chờ hồi phục", "Chờ thủng hỗ trợ", "Chờ xác nhận", "Rủi ro cao",
+            "Phân tích dùng giá đóng cửa ngày {day} do không có giá theo thời gian thực.",
+        ),
+    }
+    return dict(zip(keys, labels[_language_key(language)], strict=True))
+
+
 def _build_professional_report_pdf(report: dict, target: dict | None, language: str) -> bytes:
     """Render the professional contract directly instead of flattening it to legacy fields."""
     from reportlab.lib import colors
@@ -992,6 +1082,8 @@ def _build_professional_report_pdf(report: dict, target: dict | None, language: 
         return text[:19].replace("T", " ") + (" UTC" if "T" in text else "")
 
     def dimension_name(value: Any) -> str:
+        from app.professional_report.evidence_locales import evidence_text
+
         key = str(value or "dimension")
         if not is_zh:
             return key.replace("_", " ").title()
@@ -1003,6 +1095,7 @@ def _build_professional_report_pdf(report: dict, target: dict | None, language: 
             "macro": "宏观环境",
             "market_specific": "市场特有维度",
             "crypto_market_structure": "加密市场结构",
+            "futures_curve_positioning": evidence_text(language)["futures_curve_positioning"],
         }.get(key, key.replace("_", " "))
 
     def section(
@@ -1216,10 +1309,47 @@ def _build_professional_report_pdf(report: dict, target: dict | None, language: 
     market = instrument.get("market") or target.get("market") or "—"
     name = instrument.get("name") or symbol
     quote_currency = str(instrument.get("quote_currency") or "").upper()
+    view = report.get("research_view")
+    view = view if isinstance(view, dict) else {}
+    labels = _research_view_labels(language)
+    directions = _market_bias_labels(language)
+    view_rows = []
+    for key in ("short_term", "long_term", "opportunity"):
+        item = view.get(key)
+        if not isinstance(item, dict) or not item.get("rationale"):
+            continue
+        title = labels[key]
+        if key == "short_term":
+            horizon = price_chart.get("timeframe") or decision.get("horizon")
+            if horizon:
+                title = f"{title} · {horizon}"
+        if key == "opportunity":
+            assessment = labels.get(str(item.get("status")), "")
+        else:
+            assessment = directions.get(str(item.get("direction")).upper(), labels["uncertain"])
+            valuation = labels.get(str(item.get("valuation")))
+            if key == "long_term" and valuation:
+                assessment += " · " + valuation
+        view_rows.append([[para(title, muted), para(assessment, card_title_style)], para(item["rationale"], body)])
+
+    cases = {}
+    for side in ("bull", "bear"):
+        detail = view.get(f"{side}_case")
+        if isinstance(detail, dict) and detail.get("trigger") and detail.get("invalidation"):
+            cases[side] = {"case": side, "trigger": detail["trigger"], "invalidation": detail["invalidation"]}
+    if cases:
+        scenarios = [{**item, **cases.get(str(item.get("case")), {})} for item in scenarios]
+        existing = {str(item.get("case")) for item in scenarios}
+        scenarios.extend(item for side, item in cases.items() if side not in existing)
+    if view_rows or cases:
+        copy.update(
+            market_bias=labels["technical_bias"], confidence=labels["action_strength"],
+            trigger=labels["trigger"], invalidation=labels["invalidation"],
+        )
     outlook = str(decision.get("decision") or "HOLD").upper()
     outlook_display = _outlook_labels(language).get(outlook, outlook)
     market_bias = _report_market_bias(decision, dimensions)
-    bias_display = _market_bias_labels(language).get(market_bias, market_bias)
+    bias_display = directions.get(market_bias, market_bias)
     outlook_color = palette["green"] if market_bias == "BULLISH" else palette["red"] if market_bias == "BEARISH" else palette["amber"]
     overall_quality = quality.get("overall_score")
     if overall_quality is None:
@@ -1260,7 +1390,13 @@ def _build_professional_report_pdf(report: dict, target: dict | None, language: 
     ]))
     story.append(instrument_table)
 
-    story.extend(section(copy["summary"]))
+    collection = (report.get("evidence_snapshot") or {}).get("collection") or {}
+    equity = collection.get("equity") if isinstance(collection, dict) else None
+    price = equity.get("price") if isinstance(equity, dict) else None
+    quote_note = ""
+    if isinstance(price, dict) and price.get("basis") == "daily_close":
+        quote_note = labels["daily_close"].format(day=equity.get("last_session") or "—")
+    story.extend(section(copy["summary"], quote_note))
     summary = report.get("executive_summary") or decision.get("rationale") or "—"
     summary_box = Table([[para(summary, ParagraphStyle("Summary", parent=body, fontSize=10, leading=16))]], colWidths=[content_width])
     summary_box.setStyle(TableStyle([
@@ -1271,21 +1407,69 @@ def _build_professional_report_pdf(report: dict, target: dict | None, language: 
     ]))
     story.append(summary_box)
 
+    if view_rows:
+        outlook_table = Table(view_rows, colWidths=[content_width * 0.27, content_width * 0.73], splitInRow=1)
+        outlook_table.setStyle(TableStyle([
+            ("BACKGROUND", (0, 0), (0, -1), palette["blue_soft"]),
+            ("GRID", (0, 0), (-1, -1), 0.5, palette["line"]),
+            ("LEFTPADDING", (0, 0), (-1, -1), 9), ("RIGHTPADDING", (0, 0), (-1, -1), 9),
+            ("TOPPADDING", (0, 0), (-1, -1), 6), ("BOTTOMPADDING", (0, 0), (-1, -1), 6),
+            ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+        ]))
+        story.append(KeepTogether([*section(labels["title"]), outlook_table]))
+
+    def append_scenarios() -> None:
+        widths = {"scenario": 10, "probability": 9, "target": 13, "trigger": 42, "invalidation": 26}
+        if cases:
+            widths.update(scenario=13, trigger=34, invalidation=31)
+            if all(item.get("probability") is None for item in scenarios):
+                del widths["probability"]
+            if all(item.get("target_price") is None for item in scenarios):
+                del widths["target"]
+        scenario_rows = [[para(copy[k], table_head_light) for k in widths]]
+        for item in scenarios:
+            trigger = item.get("trigger") or item.get("triggers") or item.get("thesis") or "—"
+            invalidation = item.get("invalidation") or "—"
+            scenario_currency = str(item.get("currency") or quote_currency).upper()
+            target_value = number(item.get("target_price"), 2, f" {scenario_currency}" if scenario_currency else "")
+            if isinstance(invalidation, (int, float)):
+                invalidation = number(invalidation, 2, f" {scenario_currency}" if scenario_currency else "")
+            case = str(item.get("case") or "—")
+            fields = {
+                "scenario": labels[f"{case}_case"] if case in cases else _display_report_code(case, language),
+                "probability": pct(item.get("probability"), ratio=True),
+                "target": target_value, "trigger": trigger, "invalidation": invalidation,
+            }
+            scenario_rows.append([para(fields[k], table_body) for k in widths])
+        col_widths = [content_width * x / sum(widths.values()) for x in widths.values()]
+        scenarios_table = Table(scenario_rows, colWidths=col_widths, repeatRows=1, splitInRow=1)
+        scenarios_table.setStyle(TableStyle([
+            ("BACKGROUND", (0, 0), (-1, 0), palette["navy2"]), ("TEXTCOLOR", (0, 0), (-1, 0), palette["white"]),
+            ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, palette["soft"]]),
+            ("BOX", (0, 0), (-1, -1), 0.6, palette["line"]), ("INNERGRID", (0, 0), (-1, -1), 0.35, palette["line"]),
+            ("LEFTPADDING", (0, 0), (-1, -1), 6), ("RIGHTPADDING", (0, 0), (-1, -1), 6),
+            ("TOPPADDING", (0, 0), (-1, -1), 6), ("BOTTOMPADDING", (0, 0), (-1, -1), 6), ("VALIGN", (0, 0), (-1, -1), "TOP"),
+        ]))
+        story.append(KeepTogether([*section(copy["scenarios"]), scenarios_table]))
+
+    if cases:
+        append_scenarios()
+
     chart_bars = [item for item in (price_chart.get("bars") or []) if isinstance(item, dict)]
     if chart_bars:
         timeframe = str(price_chart.get("timeframe") or "1D")
         chart_note = f"{len(chart_bars)} {timeframe} {copy['chart_bars']} · {copy['chart_note']}"
-        story.extend(section(copy["price_chart"], chart_note))
         legend_items = [f"MA{item}" for item in (price_chart.get("moving_average_periods") or [])]
         if price_chart.get("support") is not None:
             legend_items.append(f"{copy['support']} {number(price_chart.get('support'), 4)}")
         if price_chart.get("resistance") is not None:
             legend_items.append(f"{copy['resistance']} {number(price_chart.get('resistance'), 4)}")
-        story.extend([
+        story.append(KeepTogether([
+            *section(copy["price_chart"], chart_note),
             para(" · ".join(legend_items), muted),
             Spacer(1, 1.5 * mm),
             CandlestickChart(price_chart, content_width),
-        ])
+        ]))
 
     research_brief = research_intelligence.get("research_brief") or {}
     brief_items = [
@@ -1296,6 +1480,14 @@ def _build_professional_report_pdf(report: dict, target: dict | None, language: 
         *[dict(item, _kind="catalyst") for item in research_brief.get("catalysts") or [] if isinstance(item, dict)],
         *[dict(item, _kind=str(item.get("kind") or "scenario")) for item in research_brief.get("watch_items") or [] if isinstance(item, dict)],
     ]
+    if cases:
+        monitoring_items = [
+            item for item in monitoring_items
+            if item["_kind"] != "scenario" or not any(
+                item.get("text") == case.get("trigger") and item.get("invalidation") == case.get("invalidation")
+                for case in scenarios
+            )
+        ]
     if any(isinstance(item, dict) and item.get("text") for _, item in brief_items) or monitoring_items:
         story.extend(section(copy["research_brief"]))
         for label, item in brief_items:
@@ -1425,31 +1617,8 @@ def _build_professional_report_pdf(report: dict, target: dict | None, language: 
             ]))
             story.extend([KeepTogether([card]), Spacer(1, 2.2 * mm)])
 
-    if scenarios:
-        scenario_rows = [[para(copy[k], table_head_light) for k in ("scenario", "probability", "target", "trigger", "invalidation")]]
-        for item in scenarios:
-            trigger = item.get("trigger") or item.get("triggers") or item.get("thesis") or "—"
-            invalidation = item.get("invalidation") or "—"
-            scenario_currency = str(item.get("currency") or quote_currency).upper()
-            target_value = number(item.get("target_price"), 2, f" {scenario_currency}" if scenario_currency else "")
-            if isinstance(invalidation, (int, float)):
-                invalidation = number(invalidation, 2, f" {scenario_currency}" if scenario_currency else "")
-            scenario_rows.append([
-                para(_display_report_code(item.get("case") or "—", language), table_body),
-                para(pct(item.get("probability"), ratio=True), table_body),
-                para(target_value, table_body),
-                para(trigger, table_body),
-                para(invalidation, table_body),
-            ])
-        scenarios_table = Table(scenario_rows, colWidths=[content_width * x for x in (0.10, 0.09, 0.13, 0.42, 0.26)], repeatRows=1)
-        scenarios_table.setStyle(TableStyle([
-            ("BACKGROUND", (0, 0), (-1, 0), palette["navy2"]), ("TEXTCOLOR", (0, 0), (-1, 0), palette["white"]),
-            ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, palette["soft"]]),
-            ("BOX", (0, 0), (-1, -1), 0.6, palette["line"]), ("INNERGRID", (0, 0), (-1, -1), 0.35, palette["line"]),
-            ("LEFTPADDING", (0, 0), (-1, -1), 6), ("RIGHTPADDING", (0, 0), (-1, -1), 6),
-            ("TOPPADDING", (0, 0), (-1, -1), 6), ("BOTTOMPADDING", (0, 0), (-1, -1), 6), ("VALIGN", (0, 0), (-1, -1), "TOP"),
-        ]))
-        story.append(KeepTogether([*section(copy["scenarios"]), scenarios_table]))
+    if scenarios and not cases:
+        append_scenarios()
 
     if risk:
         candidate = risk.get("candidate_setup") or {}

@@ -6,6 +6,7 @@ from typing import Any, Literal, Mapping
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
+from .contracts import ResearchView
 from .narrative import missing_narrative, normalize_report_text
 
 
@@ -39,6 +40,7 @@ class FastAnalysisNarrative(BaseModel):
     confidence: int = Field(default=50, ge=0, le=100)
     summary: str = ""
     analysis: AnalysisSections = Field(default_factory=AnalysisSections)
+    research_view: ResearchView | None = None
     macro_analysis: ResearchExplanation | None = None
     disclosure_analysis: ResearchExplanation | None = None
     entry_price: float | None = Field(default=None, ge=0)
@@ -84,6 +86,8 @@ def _clean_payload(source: Mapping, warnings: list[str]) -> dict:
     clean = _known_fields(source, FastAnalysisNarrative, warnings)
     if isinstance(clean.get("analysis"), Mapping):
         clean["analysis"] = _known_fields(clean["analysis"], AnalysisSections, warnings, "analysis.")
+    if isinstance(clean.get("research_view"), Mapping):
+        clean["research_view"] = _known_fields(clean["research_view"], ResearchView, warnings, "research_view.")
     for section in ("macro_analysis", "disclosure_analysis"):
         if isinstance(clean.get(section), Mapping):
             clean[section] = _known_fields(clean[section], ResearchExplanation, warnings, section + ".")
@@ -107,6 +111,8 @@ def _repair_fields(clean: dict, exc: ValidationError, fallback: Mapping, warning
         if field in _PLAN_FIELDS:
             invalid_plan = True
         elif field == "analysis" and len(path) > 1:
+            clean[field].pop(path[1], None)
+        elif field == "research_view" and len(path) > 1:
             clean[field].pop(path[1], None)
         elif len(path) > 1 and isinstance(path[1], int):
             rejected_items.setdefault(field, set()).add(path[1])
@@ -163,6 +169,16 @@ def validate_llm_analysis(
             warnings.append("unsupported_llm_field:" + section)
             result.pop(section)
     result = normalize_report_text(result)
+    view = result.pop("research_view", None) or {}
+    for name, part in view.items():
+        if not part:
+            continue
+        fields = ("trigger", "invalidation") if name in ("bull_case", "bear_case") else ("rationale",)
+        if (any(missing_narrative(part[key]) for key in fields)
+                or not set(part["evidence_refs"]).issubset(known_evidence_ids or set())):
+            warnings.append("unsupported_llm_field:research_view." + name)
+            continue
+        result.setdefault("research_view", {})[name] = part
     for key, text in result["analysis"].items():
         if missing_narrative(text):
             result["analysis"][key] = ""
@@ -178,6 +194,10 @@ def validate_llm_analysis(
         "schema_version": "fast_analysis_narrative_v1",
         "warnings": sorted(set(warnings)),
     }
+    proposal = payload.get("decision")
+    if (isinstance(proposal, str) and proposal.upper() in {"BUY", "SELL", "HOLD"}
+            and not missing_narrative(result["summary"])):
+        result["_llm_contract"]["model_decision"] = proposal.upper()
     return result
 
 

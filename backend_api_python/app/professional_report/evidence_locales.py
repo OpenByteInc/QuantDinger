@@ -2,6 +2,11 @@
 
 _ZH = {
     "label": "数据摘要（非模型原文）",
+    "futures_curve_positioning": "期货曲线与持仓结构",
+    "curve_spread": "{day} 次近月合约相对近月的价差为 {value:+.2f}%。",
+    "managed_net": "{day} 资金管理机构净持仓为 {value:,.0f} 手。",
+    "volume_change": "过去 24 小时成交量变动 {value:+.2f}%。",
+    "long_short": "衍生品多空比为 {value:.3f}。",
     "quote_basis": "{day} 行情以 {quote} 为基准，涨跌幅为 {change}%。日线前收为 {base}，收盘到收盘变动 {delta}%。两个口径不可混用，日线变动也不能单独归因于报道。",
     "overnight_delta": "隔夜 HIBOR 在 {day} 较 {previous} 变动 {delta} 个基点。",
     "hibor_delta": "一个月 HIBOR 在 {day} 较 {previous} 变动 {delta} 个基点。",
@@ -44,6 +49,10 @@ _ZH = {
 }
 
 _EN = {
+    "curve_spread": "{day} next-month versus front-month spread {value:+.2f}%.",
+    "managed_net": "{day} money managers held a net position of {value:,.0f} contracts.",
+    "volume_change": "Volume changed by {value:+.2f}% over 24 hours.",
+    "long_short": "The derivatives long/short ratio was {value:.3f}.",
     "label": "Evidence summary (not model text)",
     "quote_basis": "On {day}, the quote changed {change}% from {quote}. The close-to-close change from {base} was {delta}%. The bases differ and the daily move cannot be attributed to the news alone.",
     "overnight_delta": "Overnight HIBOR changed by {delta} basis points on {day} versus {previous}.",

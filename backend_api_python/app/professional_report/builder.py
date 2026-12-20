@@ -227,6 +227,12 @@ def _apply_hk_proxy_guard(
     for key, value in detailed.items():
         detailed[key] = _guard_southbound_proxy_text(value)
     guarded["detailed_analysis"] = detailed
+    if guarded.get("research_view"):
+        guarded["research_view"] = {
+            key: {field: _guard_southbound_proxy_text(value) if field in {"rationale", "trigger", "invalidation"}
+                  else value for field, value in part.items()}
+            for key, part in guarded["research_view"].items() if part
+        }
     for key in ("macro_analysis", "disclosure_analysis"):
         if isinstance(guarded.get(key), Mapping):
             section = guarded[key]
@@ -950,6 +956,17 @@ def build_professional_report(
     from app.research import build_research_intelligence
 
     scenarios = _build_scenarios(decision, current_price, trading_plan, market_data, report_language)
+    view = dict(analysis_result.get("research_view") or {})
+    if decision == "HOLD" and (view.get("opportunity") or {}).get("status") == "ready":
+        # Never pair an entry-now explanation with a gated HOLD. Evidence recovery
+        # can still supply a labelled summary when both scenarios have support.
+        view.pop("opportunity")
+    for scenario in scenarios:
+        case = view.get(scenario["case"] + "_case")
+        if case:
+            # A support or resistance used to trigger a thesis is not its profit target.
+            scenario.update(trigger=case["trigger"], invalidation=case["invalidation"],
+                            evidence_refs=case["evidence_refs"], target_price=None)
     research_intelligence = build_research_intelligence(
         collector_payload,
         quality=quality,
@@ -968,6 +985,7 @@ def build_professional_report(
         "instrument": snapshot["instrument"],
         "decision_profile": {
             "decision": decision,
+            "model_decision": (analysis_result.get("llm_contract") or {}).get("model_decision"),
             "raw_decision": raw_decision,
             "market_bias": market_bias,
             "market_bias_score": market_bias_score,
@@ -984,6 +1002,7 @@ def build_professional_report(
             "score": float((analysis_result.get("consensus") or {}).get("consensus_score") or 0.0),
             "evidence_ids": _refs(observations, "market", "technical")[:12],
         },
+        "research_view": view or None,
         "executive_summary": normalize_report_text(analysis_result.get("summary") or ""),
         "dimensions": dimensions,
         "claims": claims,
@@ -1005,7 +1024,7 @@ def build_professional_report(
             "effective_data_tier": effective_data_tier,
         },
         "model_version": analysis_result.get("model"),
-        "prompt_version": "professional_analysis_prompt_v1",
+        "prompt_version": "professional_analysis_prompt_v1.1",
         "scoring_version": analysis_result.get("score_source") or "deterministic_objective_v2",
     }
     report = recover_report(report)
