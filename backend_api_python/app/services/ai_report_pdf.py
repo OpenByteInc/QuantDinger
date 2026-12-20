@@ -81,6 +81,16 @@ def _trimmed_number(value: float, *, maximum: int = 8, minimum: int = 0) -> str:
     return rendered
 
 
+def _format_positive_quote(price: float, market: str) -> str:
+    """Format a validated price without rounding a sub-unit quote to zero."""
+    if price < 1e-6:
+        return f"{price:.6g}"
+    if price < 1.0:
+        return _trimmed_number(price, maximum=8, minimum=2)
+    decimals = 4 if market == "Forex" or price < 10.0 else 2
+    return _trimmed_number(price, maximum=decimals, minimum=2)
+
+
 def _compact_evidence_number(value: float) -> str:
     absolute = abs(value)
     for threshold, suffix in ((1e12, "T"), (1e9, "B"), (1e6, "M"), (1e3, "K")):
@@ -1138,14 +1148,7 @@ def _build_professional_report_pdf(report: dict, target: dict | None, language: 
         n = finite_number(value)
         if n is None or n <= 0:
             return ""
-        if n < 1:
-            decimals = 8
-        elif market == "Forex" or n < 10:
-            decimals = 4
-        else:
-            decimals = 2
-        price = _trimmed_number(n, maximum=decimals, minimum=2) if n >= 1e-6 else f"{n:.6g}"
-        return f"{price} {unit}".strip()
+        return f"{_format_positive_quote(n, market)} {unit}".strip()
 
     def draw_page(canvas: Any, document: Any) -> None:
         canvas.saveState()

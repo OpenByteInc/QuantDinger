@@ -17,8 +17,12 @@ from app.services.ai_report_pdf import (
 
 
 @pytest.mark.parametrize(("market", "price", "expected"), [
+    ("Crypto", 0.00000012, "1.2e-07"),
+    ("Crypto", 0.000001, "0.000001"),
     ("Crypto", 0.00123456, "0.00123456"),
+    ("HKStock", 1, "1.00"),
     ("HKStock", 1.23456, "1.2346"),
+    ("USStock", 10, "10.00"),
     ("Forex", 123.45678, "123.4568"),
     ("USStock", 123.45678, "123.46"),
 ])
