@@ -29,6 +29,7 @@ from cryptography.hazmat.primitives.asymmetric import ed25519, padding, rsa
 from .base import BrokerApiError, BrokerOrderResult, _HttpClient
 from .symbols import equity_symbol
 from .forthright_orders import ForthrightOrders, stock_parameters
+from app.services.settings import forthright_gateways
 from app.utils.broker_order_validation import order_number
 from app.utils.request_priority import Priority, current_priority, request_priority
 
@@ -88,24 +89,15 @@ class _RequestPacer:
 _request_pacers_lock = threading.Lock()
 _request_pacers = defaultdict(_RequestPacer)
 
-GATEWAYS = {
-    "sandbox": "https://test-openapi-gw.techfx88.com",
-    "live": "https://openapi-gw.forthright-sec.com.hk",
-}
+GATEWAYS = forthright_gateways.GATEWAYS
 
 
 def gateway_url(config: dict) -> str:
-    selection = config.get("gateway_environment")
-    if selection is not None:
-        if selection not in GATEWAYS:
-            raise ValueError("brokerAccounts.forthright.invalidEnvironment")
-        return GATEWAYS[selection]
-    # Older credentials used one deployment gateway, even when labelled live.
-    return os.getenv("FORTHRIGHT_GATEWAY_URL", "").strip() or GATEWAYS["sandbox"]
+    return forthright_gateways.current().for_account(config).url
 
 
 def gateway_environment(config: dict) -> str:
-    return "live" if gateway_url(config).rstrip("/") == GATEWAYS["live"] else "sandbox"
+    return forthright_gateways.current().for_account(config).environment
 
 
 @dataclass(frozen=True)
@@ -144,7 +136,8 @@ class ForthrightClient(ForthrightOrders, _HttpClient):
         except (ValueError, TypeError) as exc:
             raise ValueError("brokerAccounts.forthright.invalidPrivateKey") from exc
         gateway_config = {"gateway_environment": config.gateway_environment}
-        gateway = gateway_url(gateway_config)
+        route = forthright_gateways.current().for_account(gateway_config)
+        gateway = route.url
         parsed = urlsplit(gateway)
         if (parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password
                 or parsed.path not in {"", "/"} or parsed.query or parsed.fragment):
@@ -152,7 +145,7 @@ class ForthrightClient(ForthrightOrders, _HttpClient):
         super().__init__(gateway, config.timeout)
         self.config = config
         self.account_id = config.account_id.strip()
-        self.environment = gateway_environment(gateway_config)
+        self.environment = route.environment
         self.is_futures = config.account_type == "futures"
         self.strategy_units = strategy_units
         self._prefix = "/future/trade" if self.is_futures else "/stock/trade"
@@ -202,6 +195,8 @@ class ForthrightClient(ForthrightOrders, _HttpClient):
             pacer = _request_pacers[self.base_url, self.config.app_id]
         queued = time.monotonic()
         pacer.wait()
+        if self.base_url != gateway_url({"gateway_environment": self.config.gateway_environment}):
+            raise BrokerApiError("brokerAccounts.forthright.gatewayRequired")
         ready = time.monotonic()
         body = json.dumps(payload, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode()
         started_at = datetime.now(timezone.utc)

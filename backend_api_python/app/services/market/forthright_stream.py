@@ -157,7 +157,8 @@ class AccountStream(threading.Thread):
     def _authorized(self):
         from .entitlements import _bindings, version_key
         now = time.monotonic()
-        if self.binding and self.binding.version and self.client.get(version_key(self.uid)) != self.binding.version.encode():
+        if self.binding and (not self.binding.is_current() or (
+                self.binding.version and self.client.get(version_key(self.uid)) != self.binding.version.encode())):
             self.binding = None
             self.check_at = 0
         if now >= self.check_at:
@@ -182,6 +183,8 @@ class AccountStream(threading.Thread):
                 if not self._authorized() or not self._wanted():
                     return
                 app, token, expiry = _token(self.binding)
+                if not self.binding.is_current():
+                    return
                 with socket.create_connection(self.binding.endpoint, timeout=3) as sock:
                     wire = QuoteWire(sock, time.monotonic() + 5)
                     wire.authenticate(app, token)

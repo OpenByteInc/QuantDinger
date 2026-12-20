@@ -11,6 +11,7 @@ from app.utils.logger import get_logger
 from app.utils.config_loader import clear_config_cache
 from app.utils.auth import login_required, admin_required
 from app.services.settings.branding import build_brand_config
+from app.services.settings import forthright_gateways
 from app.services.settings.env_file import read_env_file, write_env_file
 from app.utils.redaction import redact_secrets
 from app.services.settings.runtime import reload_runtime_env, refresh_runtime_services
@@ -112,33 +113,23 @@ def ai_token_billing_reconcile():
     from app.services.ai_token_meter import release_stale_holds
     return jsonify({'code': 1, 'msg': 'success', 'data': {'released': release_stale_holds()}})
 
-def _schema_with_advanced_flags():
-    """Return a deep-ish copy of CONFIG_SCHEMA with ``is_advanced`` annotated on
-    every item according to ``ADVANCED_KEYS``. Lets the frontend split settings
-    into a Basic / Advanced tab without each item needing a manual flag."""
-    annotated = {}
-    for group_key, group in CONFIG_SCHEMA.items():
-        items = []
-        for item in group.get('items', []):
-            new_item = dict(item)
-            new_item['is_advanced'] = item['key'] in ADVANCED_KEYS
-            if item['key'] in FIXED_TOKEN_IDENTIFIERS:
-                new_item['readonly'] = True
-                new_item['source'] = 'deployment'
-            items.append(new_item)
-        annotated[group_key] = {**group, 'items': items}
-    return annotated
+
+def _annotated_item(item, placeholders):
+    key = item['key']
+    result = dict(item, is_advanced=key in ADVANCED_KEYS)
+    if key in FIXED_TOKEN_IDENTIFIERS:
+        result.update(readonly=True, source='deployment')
+    if key in placeholders:
+        result['placeholder'] = placeholders[key]
+    return result
 
 
 def _effective_schema(env_values=None):
-    """Return only operator-safe settings curated for the admin UI.
-
-    Deployment, database, container, and observability variables remain in the
-    dotenv file because changing them from a running application cannot be
-    applied safely or atomically.
-    """
+    """Annotate a request-local copy of operator-safe settings for the admin UI."""
     values = env_values if env_values is not None else read_env_file()
-    schema = _schema_with_advanced_flags()
+    defaults = forthright_gateways.placeholders({**os.environ, **values})
+    schema = {key: dict(group, items=[_annotated_item(item, defaults) for item in group.get('items', [])])
+              for key, group in CONFIG_SCHEMA.items()}
     # Connection, model choice and limits have one owner: the AI catalogue.
     ai_runtime_keys = {
         'JEV_ENABLED', 'JEV_API_KEY', 'JEV_BASE_URL', 'JEV_MODEL',
@@ -367,6 +358,12 @@ def save_settings():
                             updates[key] = ''
                     else:
                         updates[key] = str(new_value)
+
+        if any(key in updates for key in forthright_gateways.KEYS):
+            try:
+                forthright_gateways.validate_updates({**os.environ, **current_env}, updates)
+            except (ValueError, OSError):
+                return jsonify({'code': 0, 'msg': 'settings.invalidForthrightGateway'}), 400
 
         if 'EQUITY_QUOTE_MAX_AGE_MINUTES' in updates:
             from app.services.strategy_runtime.price_freshness import parse_equity_quote_max_age_minutes

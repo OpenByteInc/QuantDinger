@@ -34,6 +34,8 @@ def _token(binding):
     args["timeout"] = 4
     client = ForthrightClient(ForthrightConfig(**args))
     try:
+        if binding.gateway and binding.gateway.url != client.base_url:
+            raise QuoteError()
         data = client._post("/quote/token", {})
         if not data or data.get("app_id") != client.config.app_id or not data.get("quote_token"):
             raise QuoteError()
@@ -64,6 +66,8 @@ class Session:
                 if now >= self.until:
                     self.app, self.token, self.until = _token(binding)
                     self.codes.clear()
+                if not binding.is_current():
+                    raise QuoteError()
                 with socket.create_connection(binding.endpoint, timeout=3) as sock:
                     wire = QuoteWire(sock, time.monotonic() + 5)
                     wire.authenticate(self.app, self.token)

@@ -10,7 +10,9 @@ from app.utils.manual_order_idempotency import manual_order_idempotency
 from app.openapi.blueprint import HumanBlueprint as Blueprint
 from app.services.openapi_brokers import TigerClient, TigerConfig, WebullClient, WebullConfig, ForthrightClient, ForthrightConfig
 from app.services.openapi_brokers.forthright import gateway_url, gateway_environment
-from app.services.openapi_brokers.forthright_authorization import bind_authorization_observer, record_authorization
+from app.services.openapi_brokers.forthright_authorization import (
+    authorization_status, bind_authorization_observer, record_authorization,
+)
 from app.utils.auth import login_required, trading_required
 from app.utils.broker_session import BrokerSessionRegistry
 from app.utils.credential_crypto import decrypt_credential_blob, encrypt_credential_blob
@@ -274,12 +276,19 @@ def _save(user_id: int, broker: str, config: dict, name: str, *, connection=None
     return credential_id
 
 
+def _session_client(broker, credential_id, config):
+    client = _sessions[broker].get(credential_id)
+    if broker == "forthright" and client is not None and client.base_url != gateway_url(config):
+        return None
+    return client
+
+
 def _connected_client(broker: str):
     config = _load_config(int(g.user_id), broker)
     if not config:
         return None, (jsonify({"success": False, "error": "brokerAccounts.notConnected"}), 400)
     credential_id = int(config.get("credential_id") or 0)
-    client = _sessions[broker].get(credential_id)
+    client = _session_client(broker, credential_id, config)
     if client is None or not client.connected:
         try:
             client = _client(broker, config)
@@ -326,7 +335,7 @@ def status(broker: str):
         if not config:
             return jsonify({"success": True, "data": {"connected": False, "paper": False}})
         credential_id = int(config.get("credential_id") or 0)
-        client = _sessions[broker].get(credential_id)
+        client = _session_client(broker, credential_id, config)
         if client is None or not client.connected:
             try:
                 client = _client(broker, config)
@@ -362,6 +371,8 @@ def connect(broker: str):
             return _connect_forthright_accounts(config, str(data.get("name") or ""))
         client = _client(broker, config)
         client.connect()
+        if broker == "forthright" and client.base_url != gateway_url(config):
+            raise ValueError("brokerAccounts.forthright.gatewayRequired")
         config["account_id"] = client.account_id
         credential_id = _save(int(g.user_id), broker, config, str(data.get("name") or ""))
         _sessions[broker].set(client, credential_id)
@@ -384,13 +395,16 @@ def connect(broker: str):
 
 
 def _connect_forthright_accounts(config: dict, name: str):
-    discovered = _client("forthright", config).discover_accounts()
+    discovery = _client("forthright", config)
+    discovered = discovery.discover_accounts()
     saved = []
     clients = []
     with get_db_connection() as db:
         for account in discovered:
             account_config = {**config, **account}
             client = _client("forthright", account_config)
+            if client.base_url != discovery.base_url:
+                raise ValueError("brokerAccounts.forthright.gatewayRequired")
             client.connected = True
             label = f"{name.strip()} · {account['account_id']}" if name.strip() else ""
             credential_id = _save(int(g.user_id), "forthright", account_config, label, connection=db)
@@ -434,7 +448,7 @@ def forthright_authorization():
         cfg = _load_config(int(g.user_id), _broker_id("forthright"))
         if not cfg:
             raise ValueError("brokerAccounts.accountUnavailable")
-        return jsonify({"success": True, "data": cfg.get("trade_authorization") or {"state": "unknown"}})
+        return jsonify({"success": True, "data": authorization_status(cfg)})
     except ValueError as exc:
         return jsonify({"success": False, "error": _public_error(exc, "brokerAccounts.accountLoadFailed")}), 400
 
