@@ -31,11 +31,11 @@ def equity(market, symbol, tail):
 
 @pytest.mark.parametrize("market,symbol", [("USStock", "AAPL"), ("HKStock", "00700.HK")])
 @pytest.mark.parametrize("tail", [0, 19, 20, 59, 60, 119])
-def test_professional_checks_only_the_contiguous_tail_before_billing(monkeypatch, market, symbol, tail):
+def test_professional_uses_real_observations_across_gaps_before_billing(monkeypatch, market, symbol, tail):
     data = equity(market, symbol, tail)
     data["research_evidence"]["available_at"] = NOW.isoformat()
-    assert card(data)["sessions"] == len(completed_tail(data)) == tail
-    assert len(professional_bars(data)) == (tail if tail >= 20 else 0)
+    assert len(completed_tail(data)) == tail
+    assert card(data)["sessions"] == len(professional_bars(data)) == 119
     assert len(data["kline"]) == 119
     monkeypatch.setattr(fast_analysis.equity_client, "enabled", lambda *args: True)
     monkeypatch.setattr(fast_analysis.equity_client, "read", lambda *args: {"status": "ready", "data": data})
@@ -46,10 +46,9 @@ def test_professional_checks_only_the_contiguous_tail_before_billing(monkeypatch
     }):
         g.user_id = 1
         response = inspect.unwrap(fast_analysis.analyze)()
-        if tail >= 20:
-            assert response[1] == 429 and response[0].get_json()["data"]["in_progress"]
-        else:
-            assert response.get_json()["msg"] == "equityResearch.notReady"
+        assert response[1] == 429 and response[0].get_json()["data"]["in_progress"]
+        data["kline"] = data["kline"][-1:]
+        assert inspect.unwrap(fast_analysis.analyze)().get_json()["msg"] == "equityResearch.notReady"
 
 
 def test_chat_uses_requested_window_and_keeps_completed_half_day(monkeypatch):
@@ -61,7 +60,10 @@ def test_chat_uses_requested_window_and_keeps_completed_half_day(monkeypatch):
     frame = ai_chat._build_market_snapshot(dict(opts, snapshot_limit=20))["timeframes"]["1D"]
     assert frame["available"] and frame["technical"]["bars_used"] == 20
     longer = ai_chat._build_market_snapshot(dict(opts, snapshot_limit=21))["timeframes"]["1D"]
-    assert not longer["available"] and longer["available_bars"] == 20
+    assert longer["available"] and longer["technical"]["bars_used"] == 21
+    full = ai_chat._build_market_snapshot(opts)["timeframes"]["1D"]
+    assert full["available"] and full["available_bars"] == full["technical"]["bars_used"] == 119
+    assert full["requested"] == 120
     bars = completed_tail(data)
     args = {"market": "USStock", "now_ts": NOW.timestamp(), "metrics": ["price"]}
     assert compute_technical_evidence(bars, "1D", **args)["forming_candle_excluded"]
@@ -69,6 +71,82 @@ def test_chat_uses_requested_window_and_keeps_completed_half_day(monkeypatch):
     assert not result["forming_candle_excluded"] and result["latest_closed_time"] == bars[-1]["time"]
     args["market"] = "Crypto"
     assert compute_technical_evidence(bars, "1D", **args, completed_sessions=True)["forming_candle_excluded"]
+
+
+def test_weekend_hk_report_and_chat_keep_116_observations_across_four_gaps(monkeypatch):
+    from app.services.fast_analysis import FastAnalysisService
+    from app.services.market.technical_indicators import calculate_indicators
+
+    now = datetime(2026, 12, 20, 10, 42, tzinfo=timezone.utc)
+    missing = ["2026-11-02", "2026-11-13", "2026-11-17", "2026-11-23"]
+    rows = []
+    for i in reversed(range(210)):
+        day = now - timedelta(days=i, hours=8)
+        if day.date().isoformat() not in missing:
+            rows.append(dict(time=int(day.timestamp()), open=24, high=25, low=21, close=24.72 - i / 100, volume=100))
+    bars, gaps = window("HKStock", rows, 120, now)
+    assert gaps == missing and len(bars) == 116
+    data = {"market": "HKStock", "symbol": "09636.HK", "kline": bars, "timeframe": "1D",
+            "price": {"stale": True, "price": 25},
+            "research_evidence": {"id": "a" * 64, "status": "stale", "missing_sessions": gaps,
+                                  "gaps": ["daily_window"], "available_at": now.isoformat()}}
+    assert len(completed_tail(data)) == 19
+    monkeypatch.setattr(fast_analysis.equity_client, "enabled", lambda *args: True)
+    monkeypatch.setattr(fast_analysis.equity_client, "read", lambda *args: {"status": "stale", "data": data})
+    chat = ai_chat._build_market_snapshot({"market": "HKStock", "symbol": "09636"})
+    assert chat["timeframes"]["1D"]["bars"] == 116 and chat["price"]["stale"]
+
+    def model(system, prompt, defaults, name, primary):
+        assert "116 observed bars" in prompt and "daily_close=24.7 on 2026-12-18" in prompt
+        assert primary["kline"] == bars
+        assert primary["indicators"]["moving_averages"]["ma20"] == pytest.approx(
+            sum(b["close"] for b in bars[-20:]) / 20)
+        return {**defaults, "summary": "Limited history", "position_size_pct": 0}
+
+    service = FastAnalysisService.__new__(FastAnalysisService)
+    service.data_collector = SimpleNamespace(_calculate_indicators=calculate_indicators)
+    service._call_analysis_models = model
+    service._get_ai_calibration = lambda **kwargs: {}
+    monkeypatch.setenv("ENABLE_CONFIDENCE_CALIBRATION", "false")
+    service._get_memory_context = lambda *args, **kwargs: ""
+    service._store_analysis_memory = lambda *args, **kwargs: None
+    monkeypatch.setattr(fast_analysis, "get_fast_analysis_service", lambda: service)
+    monkeypatch.setattr(fast_analysis, "acquire_inflight", lambda *args, **kwargs: True)
+    monkeypatch.setattr(fast_analysis, "release_inflight", lambda key: None)
+    with Flask(__name__).test_request_context(json={
+        "market": "HKStock", "symbol": "09636", "model": "offline",
+        "response_contract": "professional_report_v1", "use_equity_context": True,
+    }):
+        g.user_id = 1
+        response = inspect.unwrap(fast_analysis.analyze)()
+        assert not isinstance(response, tuple), response[0].get_json()
+        payload = response.get_json()
+        assert payload["code"] == 1
+        report = payload["data"]["report"]
+        assert report["contract_validation"]["valid"]
+        evidence = report["evidence_snapshot"]["collection"]["equity"]
+        assert evidence["sessions"] == 116 and evidence["missing_sessions"] == gaps
+        assert evidence["last_session"] == "2026-12-18" and evidence["price"]["basis"] == "daily_close"
+        assert len(report["price_chart"]["bars"]) == 60
+
+
+@pytest.mark.parametrize("count", [2, 5, 10, 14, 19, 20])
+def test_short_listings_only_show_supported_indicators(monkeypatch, count):
+    from app.professional_report.builder import _build_price_chart
+    from app.services.fast_analysis import FastAnalysisService
+    from app.services.market.technical_indicators import calculate_indicators
+
+    data = equity("USStock", "MSFT", 20)
+    data["kline"] = data["kline"][-count:]
+    monkeypatch.setattr(fast_analysis.equity_client, "read", lambda *args: {"status": "partial", "data": data})
+    service = SimpleNamespace(data_collector=SimpleNamespace(_calculate_indicators=calculate_indicators))
+    primary = FastAnalysisService._primary_analysis_data(service, "USStock", "MSFT", "1D", "1" * 64)
+    indicators = primary["indicators"]
+    averages = indicators.get("moving_averages", {})
+    assert ("ma10" in averages) == (count >= 10)
+    assert ("ma20" in averages) == ("trend" in averages) == ("trend" in indicators) == (count >= 20)
+    assert ("volatility" in indicators) == ("trading_levels" in indicators) == (count >= 14)
+    assert _build_price_chart(primary)["moving_average_periods"] == [p for p in (5, 10, 20) if p <= count]
 
 
 def test_date_only_events_respect_listing_timezone_and_age():

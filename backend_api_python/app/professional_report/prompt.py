@@ -324,6 +324,10 @@ Scores and confidence must be integers from 0 to 100. Position size must be 0 fo
     if equity and price_data.get("basis") == "daily_close":
         session = data["kline"][-1]["session"]
         price_context = f"daily_close={current_price} on {session}. Cite this session date. No live quote is available."
+    if equity and data["research_evidence"].get("missing_sessions"):
+        price_context += (f"\n- Daily indicators use {len(data.get('kline') or [])} observed bars. "
+                          "Missing sessions were skipped. Disclose the gap without assuming its cause. "
+                          "Count returns and lookbacks in observed bars, not consecutive exchange sessions.")
 
     user_prompt = f"""RESEARCH SUBJECT
 - market={market}

@@ -635,7 +635,22 @@ class FastAnalysisService(FastAnalysisScoringMixin):
         data = analysis_data(read(market, symbol, "professional", snapshot_id))
         if not data:
             return None
-        return {**data, "indicators": self.data_collector._calculate_indicators(data["kline"])}
+        bars = data["kline"]
+        indicators = self.data_collector._calculate_indicators(bars)
+        if indicators and len(bars) < 20:
+            # The shared calculator substitutes the last price for unavailable moving averages.
+            averages = indicators.get("moving_averages", {})
+            averages.pop("ma20", None)
+            averages.pop("trend", None)
+            indicators.pop("trend", None)
+            if len(bars) < 10:
+                averages.pop("ma10", None)
+            if indicators.get("levels"):
+                indicators["levels"]["method"] = "pivot_swing_weighted"
+            if len(bars) < 14:
+                indicators.pop("volatility", None)
+                indicators.pop("trading_levels", None)
+        return {**data, "indicators": indicators}
 
     @billable_task('ai_analysis')
     def analyze(self, market: str, symbol: str, language: str = 'en-US',

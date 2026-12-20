@@ -85,7 +85,7 @@ def _build_price_chart(collector_payload: Mapping[str, Any]) -> dict[str, Any] |
     return {
         "timeframe": str(collector_payload.get("timeframe") or "1D"),
         "bars": bars,
-        "moving_average_periods": [5, 10, 20],
+        "moving_average_periods": [period for period in (5, 10, 20) if len(bars) >= period],
         "support": support if support and support > 0 else None,
         "resistance": resistance if resistance and resistance > 0 else None,
     }

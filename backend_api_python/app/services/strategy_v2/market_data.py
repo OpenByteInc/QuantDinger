@@ -143,6 +143,25 @@ def _covers_crypto_window(
     )
 
 
+def suspension_flags(frame: pd.DataFrame) -> pd.Series:
+    flags = pd.Series(False, index=frame.index)
+    for name in ("suspended", "is_suspended"):
+        if name in frame:
+            flags |= frame[name].astype(str).str.strip().str.lower().isin({"1", "1.0", "true", "yes", "y", "on"})
+    return flags
+
+
+def daily_placeholders(
+    frame: pd.DataFrame, suspended: pd.Series | None = None, *, live: bool = False,
+) -> pd.Series:
+    """Keep genuine daily prices even when the source omits volume."""
+    flags = suspension_flags(frame) if suspended is None else suspended
+    empty_prices = frame[["open", "high", "low", "close"]].fillna(0).eq(0).all(axis=1)
+    no_volume = frame["volume"].fillna(0).eq(0) if "volume" in frame else True
+    # A suspended close cannot be the latest tradable signal, even after partial trading.
+    return (empty_prices & no_volume) | (flags if live else flags & no_volume)
+
+
 def _covers_equity_window(
     frame: pd.DataFrame,
     requested_start: pd.Timestamp,
@@ -248,12 +267,15 @@ def _load_strategy_frame_uncached(
         )
     )
     equity_market = data_market in {"USStock", "HKStock", "AStock", "CNStock"}
+    equity_daily = equity_market and normalized_timeframe == "1d"
     provider = market_data.prefix(
         effective_market, exchange_id if effective_market == market else None,
         market_type if effective_market == market else None,
     )
     cache_key = provider + cache_key
     cached = _cache.get(cache_key)
+    if equity_daily and cached is not None and not cached.empty:
+        cached = cached.loc[~daily_placeholders(cached, live=True)]
     if cached is not None and not cached.empty:
         cache_is_usable = True
         if continuous_calendar:
@@ -398,6 +420,8 @@ def _load_strategy_frame_uncached(
     )
     if requested_end >= closed_bar_cutoff:
         frame = frame[frame.index <= closed_bar_cutoff]
+    if equity_daily:
+        frame = frame.loc[~daily_placeholders(frame, live=True)]
     if (
         continuous_calendar
         and not _covers_crypto_window(frame, requested_start, coverage_end, timeframe_seconds)
