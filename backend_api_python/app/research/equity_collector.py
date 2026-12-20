@@ -8,11 +8,17 @@ from threading import Lock
 from time import monotonic, sleep
 from zoneinfo import ZoneInfo
 
-from .equity_context import allowed, canonical, digest, utc, window
+from .equity_context import allowed, canonical, completed_tail, digest, utc, window
+from .event_impact import fetch_news_snippets, rank_events
+from .filing_text import enrich_filings, fetch_hk_documents
+from .financial_periods import collect_periods
+from .macro_changes import _bls, fetch_hibor
 
 
 class Sources:
     """Per-source minimum spacing, failure backoff and bounded reuse across instruments."""
+
+    _SEC_BUCKETS = ("sec", "sec_archive")
 
     def __init__(self):
         self.cache = {}
@@ -32,8 +38,25 @@ class Sources:
     def read(self, source, key, seconds, fn):
         if not allowed("SOURCES", source):
             return None, {"status": "disabled"}
+        # Directory and issuer disclosures use distinct hosts. A slow PDF must not block identity checks.
+        if source == "hkex" and isinstance(key, tuple) and key[0] == "directory":
+            source = "hkex_directory"
+        if source == "rss" and isinstance(key, tuple) and key[0] == "news_snippets":
+            source = "bing_news"
+        # Keep SEC reads serialized. Archives have a separate quota and may reject
+        # an excerpt even when the submissions and companyfacts APIs are healthy.
+        archive = source == "sec" and isinstance(key, tuple) and key[:1] == ("filing",)
         with self._limits[source]:
-            return self._read(source, (source, key), seconds, fn)
+            return self._read("sec_archive" if archive else source, (source, key), seconds, fn)
+
+    @staticmethod
+    def _retry_seconds(header):
+        from email.utils import parsedate_to_datetime
+
+        try:
+            return (parsedate_to_datetime(header) - utc()).total_seconds()
+        except (ValueError, TypeError, OverflowError):
+            return 0
 
     def _read(self, source, cache_key, seconds, fn):
         with self._cache_lock:
@@ -46,22 +69,29 @@ class Sources:
         if len(calls) >= 10:
             available = utc() + timedelta(seconds=max(0, calls[0] + 60 - monotonic()))
             return None, {"status": "budget", "retry_at": available.isoformat()}
-        wait = self.next_call.get(source, 0) - monotonic()
+        # Optional HK feeds share Yahoo's quota and spacing with US prices. Only
+        # a rate limit on those feeds should put the whole provider on hold.
+        key = cache_key[1]
+        scope = source
+        if source == "yahoo" and isinstance(key, tuple) and key[:1] in (("financial_periods",), ("hk_chart",)):
+            scope = (source, key[0])
+        wait = max(self.next_call.get(source, 0), self.next_call.get(scope, 0)) - monotonic()
         if wait > 2:
             return None, {"status": "cooldown"}
         sleep(max(wait, 0))
         calls.append(monotonic())
+        sec_spacing = 0.5
         try:
             value = fn()
             meta = {"status": "available" if value else "empty", "observed_at": utc().isoformat(),
                     "hash": digest(value)}
-            self.failures[source] = 0
+            self.failures[scope] = 0
             self.next_call[source] = monotonic() + 0.5
             return self._remember(cache_key, seconds if value else 60, value, meta)
         except Exception as exc:
             status = getattr(getattr(exc, "response", None), "status_code", None)
-            if status in (404, 410) and source in ("sec", "cninfo_pdf"):
-                # A missing filing is specific to the issuer, not a provider-wide outage.
+            if status in (404, 410) and (scope != source or source in (*self._SEC_BUCKETS, "cninfo_pdf")):
+                # Missing data for one instrument does not imply a provider outage.
                 meta = {"status": "empty", "error": str(status), "observed_at": utc().isoformat()}
                 self.next_call[source] = monotonic() + 0.5
                 return self._remember(cache_key, min(600, seconds), None, meta)
@@ -71,14 +101,28 @@ class Sources:
                 meta = {"status": "timeout" if timed_out else "unreadable", "observed_at": utc().isoformat()}
                 self.next_call[source] = monotonic() + 0.5
                 return self._remember(cache_key, min(600, seconds) if timed_out else seconds, None, meta)
-            failures = self.failures.get(source, 0) + 1
-            self.failures[source] = failures
+            if status == 429:
+                scope = source
+            failures = self.failures.get(scope, 0) + 1
+            self.failures[scope] = failures
             delay = 3600 if status in (403, 429) else min(900, 15 * 2 ** min(failures, 6))
             retry = str(getattr(getattr(exc, "response", None), "headers", {}).get("Retry-After", ""))
             if retry.isdecimal() and len(retry) < 10:
                 delay = max(delay, int(retry))
-            self.next_call[source] = monotonic() + delay
+            elif status == 429 and source in (*self._SEC_BUCKETS, "yahoo") and retry:
+                delay = max(delay, self._retry_seconds(retry))
+            if scope != source:
+                self.next_call[source] = monotonic() + 0.5
+            self.next_call[scope] = monotonic() + delay
+            if status == 429 and source in self._SEC_BUCKETS:
+                sec_spacing = delay
             return None, {"status": "failed", "error": str(status or type(exc).__name__)}
+        finally:
+            if source in self._SEC_BUCKETS:
+                # Minimum spacing and rate-limit responses apply across both SEC hosts.
+                earliest = monotonic() + sec_spacing
+                for bucket in self._SEC_BUCKETS:
+                    self.next_call[bucket] = max(self.next_call.get(bucket, 0), earliest)
 
 
 def _directory():
@@ -88,34 +132,6 @@ def _directory():
         return {"date": directory["as_of"], "names": directory["names"]}
     except HKEXDirectoryDateError as exc:
         return {"quarantine": exc.error_code, "date": exc.error_params["sourceDate"]}
-
-
-def _bls():
-    from app.data_providers.macro_series import MacroSeriesProvider
-    units = {"CUUR0000SA0": ("CPI-U", "index_1982_84_100", False),
-             "CES0000000001": ("nonfarm_payroll_level", "thousand_persons", True)}
-    today = utc().date()
-    raw = MacroSeriesProvider().fetch_bls_series(units, today.year - 1, today.year)
-    result = []
-    for series in raw["series"]:
-        code = series.get("seriesID")
-        if code not in units:
-            continue
-        name, unit, adjusted = units[code]
-        for row in sorted(series["data"], key=lambda x: (x["year"], x["period"]), reverse=True):
-            if row["period"] not in {f"M{i:02}" for i in range(1, 13)}:
-                continue
-            period = date(int(row["year"]), int(row["period"][1:]), 1)
-            if period >= today.replace(day=1) or row.get("value") in (None, "-"):
-                continue
-            value = float(row["value"])
-            if not math.isfinite(value) or value <= 0:
-                continue
-            result.append({"series": code, "metric": name, "unit": unit, "seasonally_adjusted": adjusted,
-                           "value": value, "period": period.isoformat()[:7], "footnotes": row.get("footnotes"),
-                           "source_url": "https://data.bls.gov/timeseries/" + code})
-            break
-    return result
 
 
 def _events(rows, now, days=None, *, zone=None):
@@ -166,6 +182,28 @@ class _Batch:
         return value
 
 
+def _hk_daily_fallback(code, *, http_get=None):
+    """Use one identified HKD series for both quote and bars if the primary feed fails."""
+    import requests
+    ticker = f"{int(code):04d}.HK"
+    response = (http_get or requests.get)(
+        "https://query1.finance.yahoo.com/v8/finance/chart/" + ticker,
+        params={"interval": "1d", "range": "1y"}, timeout=(4, 6),
+        headers={"User-Agent": "Mozilla/5.0"}, allow_redirects=False,
+    )
+    response.raise_for_status()
+    result = response.json()["chart"]["result"][0]
+    meta = result["meta"]
+    if (meta.get("symbol"), meta.get("exchangeName"), meta.get("currency")) != (ticker, "HKG", "HKD"):
+        return {}
+    quote = result["indicators"]["quote"][0]
+    fields = ("open", "high", "low", "close", "volume")
+    bars = [dict(zip(("time", *fields), values))
+            for values in zip(result["timestamp"], *(quote[k] for k in fields)) if None not in values]
+    return {"quote": {"quote_time": meta["regularMarketTime"], "last": meta["regularMarketPrice"],
+                      "name": meta.get("longName") or meta.get("shortName")}, "daily": bars}
+
+
 def _market_snapshot(batch, market, now, zone):
     from app.services.market_schedule import is_equity_market_open
 
@@ -187,6 +225,19 @@ def _market_snapshot(batch, market, now, zone):
         if raw and str(raw.get("symbol")).zfill(5) != code:
             gaps.append("quote_identity")
             raw = None
+        try:
+            valid_quote = (0 < float(raw["quote_time"]) <= utc().timestamp()
+                           and 0 < float(raw["last"]) < math.inf)
+        except (KeyError, TypeError, ValueError, OverflowError):
+            valid_quote = False
+        if not valid_quote or not daily:
+            alternate = fetch("hk_chart", "yahoo", lambda: _hk_daily_fallback(code), 60) or {}
+            if alternate.get("quote") and alternate.get("daily"):
+                raw, daily, provider = alternate["quote"], alternate["daily"], "yahoo"
+                for key in ("quote", "daily"):
+                    provenance[key] = {**provenance["hk_chart"], "primary": provenance[key]}
+                    if key in gaps:
+                        gaps.remove(key)
     else:
         from app.data_sources.us_stock import USStockDataSource
         provider = "yahoo"
@@ -198,7 +249,7 @@ def _market_snapshot(batch, market, now, zone):
     now = utc()
     bars, missing = window(market, daily, 120, now)
     for bar in bars:
-        bar.update(source=provider, adjustment="qfq" if hk else "yahoo_close")
+        bar.update(source=provider, adjustment="qfq" if provider == "tencent" else "yahoo_close")
     output["kline"] = bars
     if missing:
         gaps.append("daily_window")
@@ -215,6 +266,13 @@ def _market_snapshot(batch, market, now, zone):
         )
         output["price"] = {"price": last, "source": provider, "timestamp": observed.isoformat(),
                            "stale": stale, "session": "regular" if in_session else "outside_regular"}
+        if hk and provider == "yahoo" and len(bars) >= 2:
+            quote_day = observed.astimezone(zone).date().isoformat()
+            previous = next((b for b in reversed(bars) if b["session"] < quote_day), None)
+            if previous and not any(previous["session"] < day < quote_day for day in missing):
+                base = previous["close"]
+                raw = {**raw, "previousClose": base, "change": round(last - base, 6),
+                       "changePercent": round((last / base - 1) * 100, 4)}
         if (raw.get("previousClose") or 0) > 0:
             output["price"].update(previousClose=raw["previousClose"], change=raw.get("change"),
                                    changePercent=raw.get("changePercent"))
@@ -257,11 +315,14 @@ def _market_snapshot(batch, market, now, zone):
             company["name"] = extras["full_name"]
         output["fundamental"] = fetch("fundamental", "eastmoney", lambda: fundamentals.fetch_hk_research_indicators(
             ticker), 21600) or {}
-        company["source"] = "eastmoney" if extras.get("full_name") else "tencent"
-        gaps.append("annual_revenue")
-        rates = fetch("hibor", "hkma", hk_research.fetch_hkma_hibor, 21600, True) or {}
+        company["source"] = "eastmoney" if extras.get("full_name") else provider
+        output["financial_periods"] = collect_periods(batch, market, today)
+        if not any(row.get("period_type") == "annual" and row.get("total_revenue") is not None
+                   for row in output["financial_periods"]):
+            gaps.append("annual_revenue")
+        rates = fetch("hibor", "hkma", fetch_hibor, 21600, True) or {}
         has_rates = any(isinstance(value, (float, int)) and not isinstance(value, bool) and math.isfinite(value)
-                        for key, value in rates.items() if key.endswith("_pct"))
+                        for key, value in rates.items() if key.endswith("_pct") and not key.startswith("previous_"))
         if _valid_date(rates.get("end_of_day"), today) and has_rates:
             output["macro"]["HKMA"] = rates
             if (today - date.fromisoformat(rates["end_of_day"][:10])).days > 5:
@@ -272,31 +333,18 @@ def _market_snapshot(batch, market, now, zone):
 
 
 def _disclosures(batch, market, today, zone):
-    from app.data_providers import asset_events
-
-    fetch, gaps, provenance = batch.fetch, batch.gaps, batch.provenance
+    fetch, gaps = batch.fetch, batch.gaps
     symbol = batch.symbol
     output = {}
     if market == "HKStock":
-        rows = fetch("disclosures", "cninfo", lambda: asset_events.fetch_disclosures(market, symbol)) or []
-        documents = _events(rows, utc(), 30, zone=zone)[:8]
-        for i, doc in enumerate(documents[:2]):
-            dataset = "excerpt_" + str(i)
-            excerpt, meta = batch.sources.read(
-                "cninfo_pdf", doc["event_id"], 3600, lambda: asset_events.read_disclosure(doc)
-            )
-            provenance[dataset] = {**meta, "provider": "cninfo_pdf"}
-            if not excerpt:
-                gaps.append(dataset)
-            if excerpt:
-                documents[i] = {**excerpt, "revision": digest(excerpt)}
-        output["hkex_announcements"] = documents
+        documents = fetch_hk_documents(batch, today, zone)
+        output["hkex_announcements"] = enrich_filings(batch, market, documents, {}, today)
         if not documents:
             gaps.append("disclosures")
     else:
         from app.data_providers import company_research, us_research
         code = symbol
-        filings = fetch("filings", "sec", lambda: us_research.fetch_sec_research(code)) or {}
+        filings = fetch("filings", "sec", lambda: us_research.fetch_sec_research(code, include_reports=True)) or {}
         identity = filings.get("identity") or {}
         if identity.get("ticker") == code and identity.get("cik"):
             output["company"] = {"name": identity.get("company_name"), "cik": identity["cik"],
@@ -305,6 +353,8 @@ def _disclosures(batch, market, today, zone):
             output["sec_filings"] = _events(filings.get("sec_filings"), utc())
             annual = fetch("financials", "sec", lambda: company_research.sec_financials(identity["cik"], today),
                            21600) or {}
+            output["financial_periods"] = collect_periods(batch, market, today, financials=annual)
+            output["sec_filings"] = enrich_filings(batch, market, output["sec_filings"], output["company"], today)
             quarter = annual.get("latest_quarter")
             if quarter:
                 from .fundamentals import normalize_fundamentals
@@ -314,13 +364,13 @@ def _disclosures(batch, market, today, zone):
             points = [point for point in annual.get("points", []) if point.get("accession")
                       and _valid_date(point.get("filed"), today) and _valid_date(point.get("period_end"), today)
                       and f"/data/{int(identity['cik'])}/" in point["source_url"]]
-            output["annual_revenue"] = {k: v for k, v in annual.items() if k != "latest_quarter"}
+            output["annual_revenue"] = {k: v for k, v in annual.items() if k not in ("latest_quarter", "periods")}
             output["annual_revenue"].update(points=points, complete=len(points) == 5)
             if len(points) < 5:
                 gaps.append("annual_revenue")
         if not output.get("sec_filings"):
             gaps.append("filings")
-        if not output.get("fundamental") and not (output.get("annual_revenue") or {}).get("points"):
+        if not output.get("fundamental") and not output.get("financial_periods") and not (output.get("annual_revenue") or {}).get("points"):
             gaps.append("financials")
 
     return output
@@ -349,14 +399,24 @@ def collect_equity(market, symbol, sources):
     output["macro_series"] = prices.fetch("us_macro", "bls", _bls, 86400, True) or []
     if len(output["macro_series"]) < 2:
         gaps.append("us_macro")
-    rows = prices.fetch("news", "rss", lambda: asset_events.fetch_news_rss(
+    subject = quote_name or output["company"].get("name") or ""
+    if hk and subject.isascii():
+        subject = symbol.split(".")[0]
+    rows = prices.fetch("news", "rss", lambda: asset_events.fetch_news_rss(market, symbol, subject))
+    snippets, meta = sources.read("rss", ("news_snippets", symbol), 1800, lambda: fetch_news_snippets(
         market, symbol, quote_name or output["company"].get("name") or ""))
-    output["news"] = _events(rows, utc(), 7, zone=zone)[:10]
+    provenance["news_snippets"] = {**meta, "provider": "rss"}
+    news_time = utc()
+    candidates = _events([*(snippets or []), *(rows or [])], news_time, 7, zone=zone)
+    bars = completed_tail({"kline": output.get("kline"), "research_evidence": {"missing_sessions": missing}})
+    output["news"] = rank_events(candidates, market, bars, news_time)
+    if output["news"] and "news" in gaps:
+        gaps.remove("news")
     if not output["news"]:
         gaps.append("news")
     availability = {"news": output["news"], "macro": output["macro_series"] or output["macro"]}
     output["_meta"]["failed_items"] = [name for name, value in availability.items() if not value]
-    output["_meta"]["news_collection"] = provenance["news"]
+    output["_meta"]["news_collection"] = provenance["news"] if rows or not snippets else provenance["news_snippets"]
     stamp = utc().isoformat()
     output["collected_at"] = stamp
     output["research_evidence"] = {

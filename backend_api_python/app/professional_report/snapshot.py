@@ -295,11 +295,28 @@ def build_evidence_snapshot(payload: Mapping[str, Any]) -> dict[str, Any]:
                 period_start=fact["period_start"], period_end=fact["period_end"],
                 unit=fact["unit"], currency=fact["unit"],
             )
+        sources = payload["research_evidence"].get("sources", {})
+        for period in (payload.get("financial_periods") or [])[:15]:
+            kind, end = period.get("period_type"), period.get("period_end")
+            if not end or kind not in ("quarterly", "annual", "interim") or not period.get("currency"):
+                continue
+            observed = (sources.get("financial_periods") or {}).get("observed_at") or collector.retrieved_at
+            collector.add(
+                f"income_comparison.{kind}.{end}", _structured_evidence_value(period),
+                category="fundamental", source=period["source"], source_url=period.get("source_url"),
+                as_of=period.get("filed") or observed, period_start=period.get("period_start"), period_end=end,
+                unit="income_comparison", currency=period["currency"],
+            )
         for item in payload.get("macro_series", []):
             collector.add("macro.bls." + item["series"], item["value"], category="macro",
                           source="bls", source_url=item["source_url"], unit=item["unit"],
                           period_start=item["period"] + "-01",
-                          as_of=payload["research_evidence"]["sources"]["us_macro"]["observed_at"])
+                          as_of=(sources.get("us_macro") or {}).get("observed_at"))
+            if item.get("previous_period") or item.get("year_ago_period"):
+                collector.add("macro.change." + item["series"], _structured_evidence_value(item),
+                              category="macro", source="bls", source_url=item["source_url"],
+                              unit="series_change", period_start=item["period"] + "-01",
+                              as_of=(sources.get("us_macro") or {}).get("observed_at"))
         for field in ("ipo_date", "founded_date", "isin", "cik"):
             collector.add("company." + field, company.get(field), category="fundamental",
                           source="eastmoney" if collector.market == "HKStock" else "sec_edgar",
@@ -436,7 +453,14 @@ def build_evidence_snapshot(payload: Mapping[str, Any]) -> dict[str, Any]:
 
     macro_payload = payload.get("macro") or {}
     hkma_macro = macro_payload.get("HKMA") if isinstance(macro_payload, Mapping) else {}
+    if hkma_macro and hkma_macro.get("previous_end_of_day") and hkma_macro.get("end_of_day"):
+        collector.add("macro.change.hibor", _structured_evidence_value(hkma_macro), category="macro",
+                      source="hkma_open_api", source_url=hkma_macro.get("source_url"), unit="series_change",
+                      as_of=hkma_macro["end_of_day"], period_start=hkma_macro["previous_end_of_day"],
+                      period_end=hkma_macro["end_of_day"])
     for metric, value in _flatten_numeric("macro", macro_payload):
+        if metric.startswith("macro.HKMA.previous_") or metric.endswith("_change_bps"):
+            continue
         if isinstance(value, (str, bool)):
             continue
         metadata = macro_payload.get(metric.split(".")[1])
@@ -496,6 +520,7 @@ def build_evidence_snapshot(payload: Mapping[str, Any]) -> dict[str, Any]:
                 "summary": item.get("summary"),
                 "sentiment": item.get("sentiment"),
                 "publisher": item.get("source") or item.get("publisher"),
+                **{key: item[key] for key in ("topic", "observed_window") if item.get(key)},
                 "asset_relevance": item.get("asset_relevance") or "unverified",
                 "event_kind": item.get("event_kind") or "news",
                 "evidence_depth": item.get("evidence_depth") or ("snippet" if item.get("summary") else "headline"),

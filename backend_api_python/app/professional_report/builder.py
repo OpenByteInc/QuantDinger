@@ -10,6 +10,8 @@ from typing import Any, Iterable, Mapping
 
 from app.services.fast_analysis_formatters import build_crypto_factor_summary_code
 
+from .equity_sections import apply_equity_explanations
+from .evidence_recovery import filing_details, recover_report
 from .features.equity import build_equity_features
 from .features.cross_asset import build_forex_features, build_futures_features
 from .narrative import normalize_report_text, validate_evidence_claims
@@ -225,6 +227,10 @@ def _apply_hk_proxy_guard(
     for key, value in detailed.items():
         detailed[key] = _guard_southbound_proxy_text(value)
     guarded["detailed_analysis"] = detailed
+    for key in ("macro_analysis", "disclosure_analysis"):
+        if isinstance(guarded.get(key), Mapping):
+            section = guarded[key]
+            guarded[key] = {**section, "text": _guard_southbound_proxy_text(section.get("text"))}
     for key in ("reasons", "risks"):
         guarded[key] = [_guard_southbound_proxy_text(item) for item in guarded.get(key) or []]
     guarded["evidence_claims"] = [
@@ -454,7 +460,9 @@ def _us_market_dimension_narrative(features: Mapping[str, Any], language: str) -
         )
     joined = "、".join(facts) if zh else ", ".join(facts)
     suffix = (f"；仍缺少{len(missing)}类数据。" if zh else f"; {len(missing)} data categories remain missing.") if missing else "。" if zh else "."
-    return (f"当前覆盖{joined}{suffix}" if zh else f"Current coverage includes {joined}{suffix}")
+    coverage = f"当前覆盖{joined}{suffix}" if zh else f"Current coverage includes {joined}{suffix}"
+    breakdown = filing_details(filings, language) if filings and not insider else ""
+    return (" " if not zh else "").join(filter(None, (coverage, breakdown)))
 
 
 def _cn_market_dimension_narrative(features: Mapping[str, Any], language: str) -> str:
@@ -810,6 +818,7 @@ def build_professional_report(
 
     if (market == "USStock" and collector_payload.get("research_evidence")
             and not collector_payload.get("fundamental")
+            and not collector_payload.get("financial_periods")
             and not (collector_payload.get("annual_revenue") or {}).get("points")):
         dimensions[1]["status"] = "partial" if dimensions[1]["evidence_refs"] else "insufficient_data"
         dimensions[1]["missing_data"] = ["financial_statements"]
@@ -875,6 +884,8 @@ def build_professional_report(
         if market_missing and market_dimension["evidence_refs"]:
             market_dimension["status"] = "partial"
         dimensions.append(market_dimension)
+        if market in ("USStock", "HKStock") and collector_payload.get("research_evidence"):
+            apply_equity_explanations(dimensions, analysis_result, observations, report_language)
     elif market == "Crypto":
         market_features = prebuilt_market_features or {}
         crypto_quality = market_features.get("quality_flags") or {}
@@ -997,6 +1008,7 @@ def build_professional_report(
         "prompt_version": "professional_analysis_prompt_v1",
         "scoring_version": analysis_result.get("score_source") or "deterministic_objective_v2",
     }
+    report = recover_report(report)
     # Validate when the strict contract is available. Returning ``model_dump``
     # keeps the Flask response JSON-compatible and avoids leaking model objects.
     try:

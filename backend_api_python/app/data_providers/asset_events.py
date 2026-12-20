@@ -127,24 +127,36 @@ def read_disclosure(item, *, http=requests, timeout=5):
     """Read a bounded excerpt from the fixed disclosure host, never arbitrary URLs."""
     from pypdf import PdfReader
 
-    if not re.fullmatch(r"https://static\.cninfo\.com\.cn/finalpage/\d{4}-\d{2}-\d{2}/\d+\.PDF", item["url"], re.I):
+    pattern = (r"https://www1\.hkexnews\.hk/listedco/listconews/(?:sehk|gem)/[0-9]{4}/[0-9]{4}/[0-9]{10,20}(?:_c)?\.pdf"
+               if item.get("source") == "HKEX" else
+               r"https://static\.cninfo\.com\.cn/finalpage/[0-9]{4}-[0-9]{2}-[0-9]{2}/[0-9]+\.PDF")
+    if not re.fullmatch(pattern, item["url"], re.I):
         raise ValueError("Unsupported disclosure URL")
     deadline = monotonic() + timeout
-    with http.get(item["url"], timeout=timeout, stream=True, allow_redirects=False) as response:
+    with http.get(item["url"], timeout=min(5, timeout), stream=True, allow_redirects=False) as response:
         response.raise_for_status()
         if response.status_code != 200:
             raise ValueError("Disclosure redirect is not allowed")
         chunks, size = [], 0
-        for chunk in response.iter_content(65536):
-            if monotonic() > deadline:
+        for chunk in response.iter_content(8192):
+            if monotonic() >= deadline:
                 raise TimeoutError("Disclosure download budget exceeded")
             size += len(chunk)
             if size > 5_000_000:
                 raise ValueError("Disclosure exceeds size limit")
             chunks.append(chunk)
+    if monotonic() >= deadline:
+        raise TimeoutError("Disclosure download budget exceeded")
     document = PdfReader(io.BytesIO(b"".join(chunks)))
-    count = min(6, len(document.pages))
-    text = clean_text("\n".join(document.pages[index].extract_text() or "" for index in range(count)))
+    pages = len(document.pages)
+    text, count = "", 0
+    while count < min(6, pages) and len(text) < 6000:
+        if monotonic() >= deadline:
+            raise TimeoutError("Disclosure parsing budget exceeded")
+        text = (text + " " + clean_text(document.pages[count].extract_text())).strip()
+        count += 1
+    if monotonic() >= deadline:
+        raise TimeoutError("Disclosure parsing budget exceeded")
     if len(text) < 80:
         raise ValueError("No usable disclosure text")
     letters = [char for char in text if char.isalpha()]
@@ -152,7 +164,7 @@ def read_disclosure(item, *, http=requests, timeout=5):
     if unexpected > max(5, len(letters) * 0.05):
         raise ValueError("Disclosure font encoding is not readable")
     return {**item, "summary": text[:6000], "evidence_depth": "document_excerpt",
-            "excerpt_pages": count, "document_pages": len(document.pages), "excerpt_truncated": True}
+            "excerpt_pages": count, "document_pages": pages, "excerpt_truncated": True}
 
 
 def collect_asset_events(market, symbol, name=""):

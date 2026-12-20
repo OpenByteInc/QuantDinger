@@ -15,6 +15,26 @@ _MOJIBAKE = (
     "\u951f\u65a4\u62f7",
     "\ufffd",
 )
+# Adjacent IDs are valid. The next "ev_" must not lose its "e" to the hex digits.
+_EVIDENCE_ID = re.compile(r"\[?ev_[a-f0-9]{8,64}\]?(?=\Z|[\s,]|\[?ev_)")
+
+
+def missing_narrative(value: Any) -> bool:
+    """Recognize empty sections, bare evidence IDs and provider fallback markers."""
+    if not isinstance(value, str):
+        return True
+    text = value.strip()
+    if not text or text.lower().startswith(("analysis failed", "failed to parse")):
+        return True
+    pos = 0
+    while pos < len(text):
+        match = _EVIDENCE_ID.match(text, pos)
+        if not match:
+            return False
+        pos = match.end()
+        while pos < len(text) and (text[pos].isspace() or text[pos] == ","):
+            pos += 1
+    return True
 
 
 def normalize_report_text(value: Any) -> Any:
@@ -74,4 +94,4 @@ def numeric_tokens(text: str) -> list[float]:
     return tokens
 
 
-__all__ = ["has_mojibake", "normalize_report_text", "numeric_tokens", "validate_evidence_claims"]
+__all__ = ["missing_narrative", "has_mojibake", "normalize_report_text", "numeric_tokens", "validate_evidence_claims"]

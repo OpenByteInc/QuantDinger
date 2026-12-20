@@ -81,6 +81,7 @@ def card(data):
     """Small, identical projection used by tools, the stock panel and report."""
     summary = data["research_evidence"]
     events = data.get("sec_filings") or data.get("hkex_announcements") or []
+    events = sorted(events, key=lambda row: row.get("evidence_depth") != "document_excerpt")
     bars = completed_tail(data)
     return {
         **summary, "market": data["market"], "symbol": data["symbol"],
@@ -89,11 +90,14 @@ def card(data):
         "adjustment": bars[-1].get("adjustment") if bars else None,
         "sessions": len(bars), "last_session": bars[-1]["session"] if bars else None,
         "revenue": (data.get("annual_revenue") or {}).get("points", [])[-5:],
+        "financial_periods": data.get("financial_periods") or [],
         "macro_series": data.get("macro_series", []), "macro": data.get("macro", {}),
         "fundamental": data.get("fundamental", {}),
-        "news": [{k: row.get(k) for k in ("headline", "datetime", "url", "source", "event_id")}
+        "news": [{k: row.get(k) for k in ("headline", "datetime", "url", "source", "event_id",
+                                            "summary", "evidence_depth", "topic", "observed_window")}
                  for row in (data.get("news") or [])[:3]],
         "events": [{k: row.get(k) for k in ("headline", "datetime", "url", "source", "evidence_depth",
-                                            "form", "filing_date", "accession_number", "event_id", "revision")}
+                                            "form", "filing_date", "accession_number", "event_id", "revision",
+                                            "summary", "excerpt_truncated", "transactions")}
                    for row in events[:8]],
     }

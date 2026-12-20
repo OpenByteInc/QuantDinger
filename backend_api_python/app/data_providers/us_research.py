@@ -121,6 +121,7 @@ def fetch_sec_research(
     *,
     http_get: Callable[..., Any] = requests.get,
     timeout: float = 6.0,
+    include_reports: bool = False,
 ) -> dict[str, Any]:
     """Fetch recent issuer filings and Form 4 filing activity from EDGAR."""
     ticker = _symbol(symbol)
@@ -134,18 +135,28 @@ def fetch_sec_research(
         http_get=http_get,
         timeout=timeout,
     ) or {}
+    if include_reports and str(payload.get("cik") or "").zfill(10) != cik_padded:
+        return {}
     recent = ((payload.get("filings") or {}).get("recent") or {})
     forms = list(recent.get("form") or [])
     filings: list[dict[str, Any]] = []
     form4_dates: list[str] = []
+    # Frequent ownership notices can push all issuer reports out of the latest dozen.
+    report_groups = ({"8-K", "6-K"}, {"10-Q", "10-K", "20-F"}) if include_reports else ()
+    covered = set()
     for index, form in enumerate(forms):
         filing_date = _at(recent.get("filingDate"), index)
         accession = str(_at(recent.get("accessionNumber"), index) or "").strip()
         primary_document = str(_at(recent.get("primaryDocument"), index) or "").strip()
         if str(form).upper() in {"4", "4/A"} and filing_date:
             form4_dates.append(str(filing_date))
-        if not form or len(filings) >= 12:
+        if not form:
             continue
+        group = next((i for i, types in enumerate(report_groups) if str(form) in types), None)
+        if len(filings) >= 12 and (group is None or group in covered or not primary_document or not accession):
+            continue
+        if group is not None and primary_document and accession:
+            covered.add(group)
         accession_path = accession.replace("-", "")
         filing_url = (
             f"https://www.sec.gov/Archives/edgar/data/{cik}/{accession_path}/{primary_document}"

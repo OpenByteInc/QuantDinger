@@ -91,11 +91,14 @@ def lookup(data, domain, years):
     if domain == "fundamentals":
         annual = data.get("annual_revenue") or {}
         fundamental = data.get("fundamental") or {}
+        if data.get("financial_periods"):
+            fundamental = {**fundamental, "financial_periods": data["financial_periods"]}
         if annual.get("points"):
             points = annual["points"][-years:]
             return {**annual, **fundamental, "points": points, "requested_years": years, "complete": len(points) >= years}
         if fundamental:
-            return {"source": "eastmoney", **fundamental}
+            periods = fundamental.get("financial_periods")
+            return {"source": periods[0]["source"] if periods else "eastmoney", **fundamental}
     if domain == "company_profile":
         return data.get("company") or {}
     return {}
