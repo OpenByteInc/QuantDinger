@@ -1138,7 +1138,12 @@ def _build_professional_report_pdf(report: dict, target: dict | None, language: 
         n = finite_number(value)
         if n is None or n <= 0:
             return ""
-        decimals = 2 if n >= 10 and market != "Forex" else 4 if n >= 1 else 8
+        if n < 1:
+            decimals = 8
+        elif market == "Forex" or n < 10:
+            decimals = 4
+        else:
+            decimals = 2
         price = _trimmed_number(n, maximum=decimals, minimum=2) if n >= 1e-6 else f"{n:.6g}"
         return f"{price} {unit}".strip()
 

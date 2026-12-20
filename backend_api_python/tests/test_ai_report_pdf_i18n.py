@@ -16,6 +16,23 @@ from app.services.ai_report_pdf import (
 )
 
 
+@pytest.mark.parametrize(("market", "price", "expected"), [
+    ("Crypto", 0.00123456, "0.00123456"),
+    ("HKStock", 1.23456, "1.2346"),
+    ("Forex", 123.45678, "123.4568"),
+    ("USStock", 123.45678, "123.46"),
+])
+def test_note_pdf_quote_precision_by_market_and_magnitude(market, price, expected):
+    report = {
+        "schema_version": "professional_report_v1",
+        "instrument": {"symbol": "TEST", "market": market},
+        "research_note": {"headline": "Market update", "standfirst": "Closing prices."},
+        "evidence_snapshot": {"observations": [{"metric": "quote.price", "value": price}]},
+    }
+    page = PdfReader(BytesIO(build_ai_report_pdf(report, language="en-US"))).pages[0]
+    assert expected in page.extract_text().split()
+
+
 def test_note_pdf_publishes_the_model_sections_once_and_only_links_to_safe_sources():
     url = "https://example.com/report?a=1&b=2"
     report = {
