@@ -518,6 +518,8 @@ class FastAnalysisService(FastAnalysisScoringMixin):
         if not has_majority:
             vote = "HOLD"
         selected = analyses[decisions.index(vote)].copy() if vote in decisions else analyses[0].copy()
+        if "_llm_contract" in selected:
+            selected["_llm_contract"].pop("model_decision", None)
         selected.update({
             "decision": vote,
             "_ensemble_vote": dict(vote_counts),
@@ -562,12 +564,17 @@ class FastAnalysisService(FastAnalysisScoringMixin):
         data: Dict[str, Any],
         market: str,
         symbol: str,
+        research_view: Optional[Dict[str, Any]] = None,
     ) -> None:
         """Attach V1 and apply its deterministic quality gate to legacy fields."""
         try:
+            if (data.get("price") or {}).get("basis") == "daily_close" and data.get("kline"):
+                result.setdefault("market_data", {}).update(
+                    price_basis="daily_close", price_session=data["kline"][-1].get("session")
+                )
             report = build_professional_report(
                 data,
-                result,
+                {**result, "research_view": research_view},
                 data_tier="community",
                 account_risk_budget_pct=float(
                     os.getenv("PROFESSIONAL_REPORT_RISK_BUDGET_PCT", "1.0") or 1.0
@@ -621,16 +628,14 @@ class FastAnalysisService(FastAnalysisScoringMixin):
     def _primary_analysis_data(self, market, symbol, timeframe, snapshot_id):
         if not snapshot_id:
             return self._collect_market_data(market, symbol, timeframe, include_macro=True, include_news=True)
-        from app.research.equity_client import read
-        from app.research.equity_context import professional_bars
+        from app.research.equity_client import analysis_data, read
 
-        pinned = read(market, symbol, "professional", snapshot_id)
-        if pinned["status"] != "ready" or timeframe != "1D":
+        if timeframe != "1D":
             return None
-        bars = professional_bars(pinned["data"])
-        if not bars:
+        data = analysis_data(read(market, symbol, "professional", snapshot_id))
+        if not data:
             return None
-        return {**pinned["data"], "kline": bars, "indicators": self.data_collector._calculate_indicators(bars)}
+        return {**data, "indicators": self.data_collector._calculate_indicators(data["kline"])}
 
     @billable_task('ai_analysis')
     def analyze(self, market: str, symbol: str, language: str = 'en-US',
@@ -1203,7 +1208,7 @@ class FastAnalysisService(FastAnalysisScoringMixin):
                 "data_collection_time_ms": (data.get("_meta") or {}).get("duration_ms", 0),
             })
 
-            self._attach_professional_report(result, data, market, symbol)
+            self._attach_professional_report(result, data, market, symbol, analysis.get("research_view"))
             
             # Store in memory for future retrieval and get memory_id for feedback
             memory_id = self._store_analysis_memory(result, user_id=user_id)

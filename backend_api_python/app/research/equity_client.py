@@ -3,12 +3,12 @@
 import os
 import re
 from copy import deepcopy
-from datetime import datetime
+from datetime import datetime, timezone
 
 import requests
 from flask import g, has_request_context
 
-from .equity_context import allowed, canonical, card, professional_bars, utc
+from .equity_context import allowed, canonical, card, professional_bars
 from .equity_secrets import credential
 
 
@@ -61,25 +61,34 @@ def read(market, symbol, entry, snapshot_id=None):
         return {"status": "unavailable"}
 
 
+def analysis_data(result):
+    """Use completed daily closes when a research quote is unavailable or stale."""
+    if result.get("status") not in ("ready", "partial", "stale"):
+        return None
+    data = result.get("data") or {}
+    bars = professional_bars(data)
+    if not bars or not (data.get("research_evidence") or {}).get("id"):
+        return None
+    price = data.get("price") or {}
+    if result["status"] != "ready" or price.get("stale") or not price.get("price"):
+        last, previous = bars[-1], bars[-2]["close"]
+        close = last["close"]
+        price = {
+            "price": close, "previousClose": previous, "change": round(close - previous, 6),
+            "changePercent": round((close / previous - 1) * 100, 4),
+            "timestamp": datetime.fromtimestamp(last["time"], timezone.utc).isoformat(),
+            "source": last.get("source") or "kline_fallback", "basis": "daily_close", "stale": True,
+        }
+    return {**data, "price": price, "kline": bars}
+
+
 def ready_for_analysis(result):
-    """Require fresh evidence at submission, keeping pinned history replayable."""
-    if result.get("status") != "ready":
-        return False
-    data = result["data"]
-    summary = data["research_evidence"]
-    available = summary.get("available_at") or summary.get("as_of")
-    try:
-        age = (utc() - datetime.fromisoformat(available)).total_seconds()
-    except (TypeError, ValueError, OverflowError):
-        return False
-    if not -5 <= age <= 1200:
-        return False
-    return bool(professional_bars(data))
+    return analysis_data(result) is not None
 
 
 def projection(result):
     if result.get("data"):
-        return card(result["data"])
+        return card(analysis_data(result) or result["data"])
     return {"status": result["status"]}
 
 
