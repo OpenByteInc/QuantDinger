@@ -13,6 +13,7 @@ from app.services.backtest_cache import KlineCache
 from .equity import EQUITY_MARKETS, prepare_frame
 from .market_data import (
     load_strategy_frame, _market_bar_cutoff, _covers_equity_window, _lock_for_shared_frame, TIMEFRAME_SECONDS,
+    daily_placeholders, suspension_flags,
 )
 
 _equity_cache = KlineCache(max_size=256)
@@ -40,7 +41,13 @@ def yahoo_symbol(market, symbol):
     return text.replace(".", "-")
 
 
-def restore_raw_history(prices, actions, market):
+def _daily_observations(frame, suspended=None):
+    # A split or dividend without a usable price must still fail validation.
+    no_action = frame.split_ratio.eq(1) & frame.cash_dividend.eq(0)
+    return frame.loc[~(daily_placeholders(frame, suspended) & no_action)]
+
+
+def restore_raw_history(prices, actions, market, *, daily=False):
     """Undo Yahoo's split normalization, including splits after the test end.
 
     actions must extend through the provider's current adjustment date. An
@@ -77,11 +84,15 @@ def restore_raw_history(prices, actions, market):
             result.iloc[i, result.columns.get_loc("cash_dividend")] = dividend * (ratio or 1.0)
         elif len(dates) and dates[0] <= day <= dates[-1]:
             raise ValueError("strategyV2.equityActionUnsupported:action_without_price_bar")
+    result.index = local.tz_convert("UTC").tz_localize(None)
+    if daily:
+        if not result.index.is_unique:
+            raise ValueError("marketData.invalidCandles")
+        result = _daily_observations(result)
     if not result[["open", "high", "low", "close", "volume"]].map(math.isfinite).all().all():
         raise ValueError("strategyV2.equityInputInvalid:nonfinite_prices")
     if (result[["open", "high", "low", "close"]] <= 0).any().any() or (result.volume < 0).any():
         raise ValueError("strategyV2.equityInputInvalid:invalid_prices")
-    result.index = local.tz_convert("UTC").tz_localize(None)
     return result
 
 
@@ -135,10 +146,10 @@ def _fetch_raw_frame(market, symbol, timeframe, start_date, end_date, **kwargs):
                         (price_times <= min(end.tz_localize(None), cutoff))]
     if prices.empty:
         raise ValueError(f"strategyV2.equityRawDataUnavailable:{symbol}")
-    result = restore_raw_history(prices, daily, market)
+    result = restore_raw_history(prices, daily, market, daily=timeframe == "1d")
     if timeframe == "1d" and market == "USStock":
         # Daily US series use a UTC session-date label, independent of DST.
-        result.index = pd.DatetimeIndex(prices.index.tz_convert("America/New_York").date)
+        result.index = pd.DatetimeIndex(result.index.tz_localize("UTC").tz_convert("America/New_York").date)
     result = result.loc[(result.index >= start.tz_localize(None)) & (result.index <= end.tz_localize(None))]
     result = result.loc[result.index <= cutoff]
     if result.empty:
@@ -182,7 +193,7 @@ def utc_label(value):
     return ts.tz_convert('UTC').tz_localize(None) if ts.tzinfo else ts
 
 
-def validate_frame(frame):
+def validate_frame(frame, *, daily=False):
     if frame.empty or not frame.index.is_unique or not frame.index.is_monotonic_increasing:
         raise ValueError('marketData.invalidCandles')
     result = frame.copy()
@@ -193,8 +204,13 @@ def validate_frame(frame):
     for name, default in [('split_ratio', 1.0), ('cash_dividend', 0.0)]:
         if name not in result:
             result[name] = default
+    suspended = suspension_flags(result) if daily else None
     result = result[['open', 'high', 'low', 'close', 'volume', 'split_ratio', 'cash_dividend']].astype(float)
-    if not result.map(math.isfinite).all().all():
+    if suspended is not None:
+        if suspended.any():
+            result["suspended"] = suspended.astype(float)
+        result = _daily_observations(result, suspended)
+    if result.empty or not result.map(math.isfinite).all().all():
         raise ValueError('marketData.invalidCandles')
     if ((result[['open', 'high', 'low', 'close']] <= 0).any().any()
             or (result.high < result[['open', 'close', 'low']].max(axis=1)).any()
@@ -214,7 +230,8 @@ def load_raw_frame(market, symbol, timeframe, start_date, end_date, *, refresh=F
     raw_loader = getattr(adapter, "get_raw_equity_history", None)
     source = market_data.prefix(market) if callable(raw_loader) else "yfinance"
     today = pd.Timestamp.now(tz="UTC").date()
-    cache_key = f"raw-equity-v2:{source}:{market}:{symbol}:{timeframe}:{start}:{end}:{today}"
+    version = "v3" if timeframe == "1d" else "v2"
+    cache_key = f"raw-equity-{version}:{source}:{market}:{symbol}:{timeframe}:{start}:{end}:{today}"
     with _lock_for_shared_frame(cache_key):
         if not refresh:
             memory = _equity_cache.get(cache_key)
@@ -236,7 +253,7 @@ def load_raw_frame(market, symbol, timeframe, start_date, end_date, *, refresh=F
                     )
                     if not isinstance(raw, pd.DataFrame) or not {"split_ratio", "cash_dividend"}.issubset(raw):
                         raise ValueError("strategyV2.equityActionsUnavailable")
-                    result = validate_frame(raw)
+                    result = validate_frame(raw, daily=timeframe == "1d")
                     if (result.index.min() < start or result.index.max() > end
                             or not _covers_equity_window(result, result.index.min(), end, TIMEFRAME_SECONDS[timeframe])):
                         raise ValueError(f"strategyV2.equityRawDataUnavailable:{symbol}")

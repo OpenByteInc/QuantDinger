@@ -64,6 +64,8 @@ PyYAML>=6.0.3
 # 7.x adds parser resource limits; 7.3 also fixes text/font and stream handling.
 pypdf>=7.3.0,<8
 reportlab>=5.0.1
+arabic-reshaper>=3.1.0,<4
+python-bidi>=0.6.12,<0.7
 # Password hashing
 bcrypt>=5.0.0
 # Interactive Brokers trading (optional, for US stock trading via TWS/IB Gateway)

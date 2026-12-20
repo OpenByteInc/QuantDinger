@@ -84,7 +84,6 @@ from app.data_providers.macro_series import get_macro_series_provider
 from app.data_providers.news import get_economic_calendar_payload
 from app.data_providers.us_research import collect_us_ownership, collect_us_research
 from app.research import equity_client
-from app.research.equity_context import completed_tail
 from app.services.research_agent import execute_research, prompt_workspace
 from app.data_providers.company_research import DOMAINS as COMPANY_RESEARCH_DOMAINS
 from app.utils.auth import admin_required, login_required
@@ -1203,7 +1202,7 @@ def _build_market_snapshot(context: dict) -> dict | None:
     research_frames = frames & {"1D"} if isolated and snapshot_limit <= 120 else set()
     needs_research = include_price or bool(research_frames)
     result = equity_client.read(market, symbol, "chat") if isolated and needs_research else {}
-    data = result.get("data") if result.get("status") == "ready" else {}
+    data = equity_client.analysis_data(result) or (result.get("data") if result.get("status") == "ready" else {})
     service = KlineService() if not isolated or (frames - research_frames) else None
     snapshot: dict[str, Any] = {
         "symbol": symbol,
@@ -1225,6 +1224,8 @@ def _build_market_snapshot(context: dict) -> dict | None:
         snapshot["equity_status"] = result["status"]
         snapshot["equity_snapshot_id"] = (data.get("research_evidence") or {}).get("id")
         snapshot["data_warnings"].append("The research snapshot covers quotes and up to 120 completed daily sessions.")
+        if (data.get("research_evidence") or {}).get("missing_sessions"):
+            snapshot["data_warnings"].append("Daily periods count observed bars. Missing sessions are skipped and their cause is unknown.")
     if service is not None:
         snapshot["data_warnings"].append("Latest candle may be still forming; prefer prev_closed_volume_ratio_vs_avg20 for volume confirmation.")
 
@@ -1253,8 +1254,8 @@ def _build_market_snapshot(context: dict) -> dict | None:
     def fetch_timeframe(timeframe):
         research_daily = timeframe in research_frames
         if research_daily:
-            klines = completed_tail(data)[-snapshot_limit:]
-            if len(klines) < snapshot_limit:
+            klines = (data.get("kline") or [])[-snapshot_limit:]
+            if len(klines) < 5:
                 return {"timeframe": timeframe, "available": False, "reason": "research_window_incomplete",
                         "requested": snapshot_limit, "available_bars": len(klines)}
         else:
@@ -1264,6 +1265,8 @@ def _build_market_snapshot(context: dict) -> dict | None:
                 instrument_id=instrument_id or None,
             )
         summary = _summarize_klines(klines, timeframe)
+        if research_daily and len(klines) < snapshot_limit:
+            summary.update(requested=snapshot_limit, available_bars=len(klines))
         if market_query_plan:
             summary["technical"] = compute_technical_evidence(
                 klines,

@@ -1,4 +1,5 @@
 from io import BytesIO
+from unicodedata import normalize
 
 import pytest
 from pypdf import PdfReader
@@ -7,11 +8,269 @@ from app.services.ai_report_pdf import (
     _display_report_code,
     _format_evidence_observation,
     _format_evidence_provider,
+    _language_key,
     _professional_pdf_projection,
     _report_pdf_labels,
     _research_view_labels,
     build_ai_report_pdf,
 )
+
+
+@pytest.mark.parametrize(("market", "price", "expected"), [
+    ("Crypto", 0.00000012, "1.2e-07"),
+    ("Crypto", 0.000001, "0.000001"),
+    ("Crypto", 0.00123456, "0.00123456"),
+    ("HKStock", 1, "1.00"),
+    ("HKStock", 1.23456, "1.2346"),
+    ("USStock", 10, "10.00"),
+    ("Forex", 123.45678, "123.4568"),
+    ("USStock", 123.45678, "123.46"),
+])
+def test_note_pdf_quote_precision_by_market_and_magnitude(market, price, expected):
+    report = {
+        "schema_version": "professional_report_v1",
+        "instrument": {"symbol": "TEST", "market": market},
+        "research_note": {"headline": "Market update", "standfirst": "Closing prices."},
+        "evidence_snapshot": {"observations": [{"metric": "quote.price", "value": price}]},
+    }
+    page = PdfReader(BytesIO(build_ai_report_pdf(report, language="en-US"))).pages[0]
+    assert expected in page.extract_text().split()
+
+
+def test_note_pdf_publishes_the_model_sections_once_and_only_links_to_safe_sources():
+    url = "https://example.com/report?a=1&b=2"
+    report = {
+        "schema_version": "professional_report_v1",
+        "as_of": "2026-12-18T16:00:00+08:00",
+        "instrument": {"name": "Sample & Co", "symbol": "SAMP", "market": "HKStock"},
+        "research_note": {
+            "headline": "How the mix changed",
+            "standfirst": "Pricing no longer explains the margin.",
+            "sections": [{
+                "title": "Reading the accounts",
+                "paragraphs": ["Orders rose 8% & inventories fell.", "The reported margin was < 7%."],
+                "evidence_refs": ["fact-A", "fact-A", "unavailable"],
+            }],
+            "sources": [
+                {"id": "fact-A", "title": "Interim results", "source": "Issuer", "date": "2026-09-30", "url": url},
+                {"id": "B", "title": "Archived statement", "url": "file:///tmp/document"},
+                {"id": "C", "title": "Archived announcement", "url": "javascript:alert(1)"},
+                {"id": "D", "title": "Unverified source", "url": "https://name@example.com/private"},
+            ],
+        },
+        "executive_summary": "Pricing no longer explains the margin.",
+        "dimensions": [{"key": "technical", "narrative": "Repeated legacy narrative"}],
+        "decision_profile": {"market_bias": "NEUTRAL", "confidence": 50, "decision": "HOLD"},
+        "scenarios": [{"case": "base", "trigger": "Generic fallback scenario"}],
+        "evidence_snapshot": {"observations": [{"metric": "quote.price", "value": 0}]},
+    }
+    reader = PdfReader(BytesIO(build_ai_report_pdf({"professional_report": report}, language="en-US")))
+    text = " ".join(" ".join(page.extract_text() for page in reader.pages).split())
+    assert reader.metadata.author == "QuantDinger Research"
+    for phrase in ("How the mix changed", "Sample & Co", "Pricing no longer explains the margin.",
+                   "Reading the accounts", "Orders rose 8% & inventories fell.", "The reported margin was < 7%.",
+                   "Interim results", "2026-12-18 08:00 UTC"):
+        assert text.count(phrase) == 1
+    assert text.count("[1]") == 2
+    for absent in ("Repeated legacy narrative", "Generic fallback scenario", "50%", "0.00", "Price action", "fact-A"):
+        assert absent not in text
+    links = [ref.get_object() for page in reader.pages for ref in page.get("/Annots", [])]
+    assert {link["/A"]["/URI"] for link in links if "/A" in link} == {url}
+    assert any("/Dest" in link for link in links)
+
+
+def test_note_pdf_flows_across_pages_without_losing_the_last_paragraph_or_charting_missing_data():
+    report = {
+        "schema_version": "professional_report_v1",
+        "instrument": {"market": "USStock", "symbol": "IPO"},
+        "research_note": {
+            "headline": "First trading day", "sections": [{
+                "title": "The business before listing",
+                "paragraphs": ["Recurring orders and resource costs. " * 160, "End of the research note."],
+            }],
+        },
+        "price_chart": {"bars": [{"open": 9, "close": 12}, {"low": 0}, None]},
+    }
+    pages = PdfReader(BytesIO(build_ai_report_pdf(report, language="en-US"))).pages
+    assert len(pages) > 1
+    assert all("QuantDinger" in page.extract_text() and "Price action" not in page.extract_text() for page in pages)
+    assert "End of the research note." in pages[-1].extract_text()
+
+
+@pytest.mark.parametrize("language", ["ar-SA", "th-TH"])
+def test_professional_pdf_embeds_cjk_from_other_locales_in_sources_and_prose(language):
+    report = {
+        "schema_version": "professional_report_v1",
+        "research_note": {
+            "headline": "季度回顾", "standfirst": "2026 年经营利润",
+            "sections": [{"title": "收入", "paragraphs": ["收入增长 12%。"]}],
+            "sources": [{"id": "a", "title": "公司公告", "source": "HKEX"}],
+        },
+    }
+    text = PdfReader(BytesIO(build_ai_report_pdf(report, language=language))).pages[0].extract_text()
+    assert all(phrase in text for phrase in ["季度回顾", "经营利润", "收入增长", "12%", "公司公告", "HKEX"])
+
+
+def test_arabic_pdf_shapes_each_wrapped_line_and_preserves_financial_notation_and_links(monkeypatch):
+    from reportlab.platypus import Paragraph
+
+    arabic = pytest.importorskip("arabic_reshaper")
+    pytest.importorskip("bidi.algorithm")
+    drawn = []
+    draw = Paragraph.draw
+
+    def capture(paragraph):
+        for line in paragraph.blPara.lines:
+            if paragraph.blPara.kind:
+                drawn.append("".join(run.text for run in line.words))
+            else:
+                drawn.append(" ".join(line[1]))
+        return draw(paragraph)
+
+    monkeypatch.setattr(Paragraph, "draw", capture)
+    report = {
+        "schema_version": "professional_report_v1",
+        "as_of": "2026-12-18T09:20:00Z",
+        "research_note": {
+            "headline": "\u206609636.HK\u2069: استدامة الأرباح",
+            "sections": [{
+                "title": "نتائج الشركة", "evidence_refs": ["A"],
+                "paragraphs": ["البداية " + "تغيرت الأرباح والأداء التشغيلي " * 14 + " -20.3% النهاية"],
+            }],
+            "sources": [{"id": "A", "title": "البيانات المالية", "url": "https://example.org/report"}],
+        },
+    }
+    pdf = build_ai_report_pdf(report, language="ar-SA")
+    assert not any("\u2066" in line or "\u2069" in line for line in drawn)
+    assert any(line.endswith("09636.HK") and arabic.reshape("الأرباح")[::-1] in line for line in drawn)
+    assert any("2026-12-18 09:20 UTC" in line for line in drawn)
+    start = next(i for i, line in enumerate(drawn) if line.endswith(arabic.reshape("البداية")[::-1]))
+    end = next(i for i, line in enumerate(drawn) if line.startswith(arabic.reshape("النهاية")[::-1]))
+    assert start < end and "-20.3%" in "".join(drawn[start:end + 1])
+    links = [ref.get_object() for page in PdfReader(BytesIO(pdf)).pages for ref in page.get("/Annots", [])]
+    assert any("/Dest" in link for link in links)
+    assert any(link.get("/A", {}).get("/URI") == "https://example.org/report" for link in links)
+
+
+def test_arabic_pdf_older_installation_without_shaping_library_can_still_export(monkeypatch):
+    import sys
+
+    monkeypatch.setitem(sys.modules, "arabic_reshaper", None)
+    pdf = build_ai_report_pdf({
+        "schema_version": "professional_report_v1",
+        "research_note": {"headline": "09636.HK", "standfirst": "أرباح الشركة"},
+    }, language="ar-SA")
+    assert "09636.HK" in PdfReader(BytesIO(pdf)).pages[0].extract_text()
+
+
+def test_legacy_risk_invalidation_remains_free_text_including_localized_decimal_prices():
+    report = {
+        "schema_version": "1.0",
+        "instrument": {"symbol": "MSFT", "market": "USStock"},
+        "decision_profile": {"decision": "BUY"},
+        "risk_plan": {
+            "entry_price": 108, "stop_loss": 102.5, "take_profit": 111,
+            "warnings": ["net_risk_reward_below_one"],
+            "invalidation_conditions": ["跌破 102.5 后失效", "EBIT < 1.4%"],
+        },
+    }
+    text = PdfReader(BytesIO(build_ai_report_pdf(report, language="zh-CN"))).pages[0].extract_text()
+    for item in ("净风险收益比低于 1", "跌破 102.5 后失效", "EBIT < 1.4%"):
+        assert item in text
+
+
+@pytest.mark.parametrize("action_supplied,confidence_supplied", [(False, False), (True, False), (True, True)])
+def test_partial_note_pdf_marks_incomplete_response_and_only_displays_explicit_actions(action_supplied, confidence_supplied):
+    report = {
+        "schema_version": "professional_report_v1",
+        "research_note": {"headline": "New listing", "standfirst": "Early days."},
+        "decision_profile": {"decision": "HOLD", "confidence": 50, "model_decision": "HOLD"},
+        "methodology": {
+            "note_incomplete": True, "action_supplied": action_supplied,
+            "action_confidence_supplied": confidence_supplied,
+        },
+    }
+    reader = PdfReader(BytesIO(build_ai_report_pdf(report, language="en-US")))
+    text = " ".join(reader.pages[0].extract_text().split())
+    assert "The model response was incomplete." in text
+    assert ("Wait" in text) == action_supplied
+    assert ("50%" in text) == confidence_supplied
+
+
+@pytest.mark.parametrize(("zone", "timestamp"), [
+    ("UTC", "2026-12-18"),
+    ("Asia/Hong_Kong", "2026-12-17T16:00:00Z"),
+])
+def test_note_pdf_one_session_uses_close_and_preserves_source_destinations_across_pages(zone, timestamp):
+    report = {
+        "schema_version": "professional_report_v1",
+        "instrument": {"symbol": "NEW", "quote_currency": "HKD", "timezone": zone},
+        "price_chart": {"bars": [{
+            "timestamp": timestamp, "open": 0.12, "high": 0.13, "low": 0.12, "close": 0.125,
+        }]},
+        "research_note": {
+            "headline": "First close",
+            "sections": [{"title": "Trading range", "paragraphs": ["Only one session."], "evidence_refs": ["S32"]}],
+            "sources": [
+                {"id": f"S{i}", "source": "Issuer", "title": f"Filing {i}", "url": f"https://example.com/{i}"}
+                for i in range(1, 33)
+            ],
+        },
+    }
+    reader = PdfReader(BytesIO(build_ai_report_pdf(report, language="en-US")))
+    assert len(reader.pages) > 1
+    first = " ".join(reader.pages[0].extract_text().split())
+    assert "Close" in first and "2026-12-18" in first and "0.125 HKD" in first
+    assert "Price action" not in first
+    assert "Filing 32" in reader.pages[-1].extract_text()
+    link = next(ref.get_object() for ref in reader.pages[0]["/Annots"] if "/Dest" in ref.get_object())
+    assert link["/Dest"][0].idnum == reader.pages[-1].indirect_reference.idnum
+
+
+SUPPORTED_LANGUAGES = (
+    "en-US",
+    "zh-CN",
+    "zh-TW",
+    "ja-JP",
+    "ko-KR",
+    "de-DE",
+    "fr-FR",
+    "ru-RU",
+    "ar-SA",
+    "th-TH",
+    "vi-VN",
+)
+
+
+@pytest.mark.parametrize("language", SUPPORTED_LANGUAGES)
+def test_professional_pdf_publishes_localized_note_labels(language):
+    from reportlab.pdfbase.pdfmetrics import getFont
+
+    from app.services.ai_report_pdf import _register_report_pdf_font
+    from app.services.ai_report_pdf_i18n import publication_labels
+
+    report = {
+        "schema_version": "professional_report_v1",
+        "instrument": {"market": "HKStock", "symbol": "00001"},
+        "research_note": {
+            "headline": "Case study", "standfirst": "First period.",
+            "sections": [{"title": "Orders", "paragraphs": ["Two periods."], "evidence_refs": ["row"]}],
+            "sources": [{"id": "row", "source": "Publisher", "title": "Issuer update"}],
+        },
+    }
+    reader = PdfReader(BytesIO(build_ai_report_pdf(report, language=language)))
+    text = reader.pages[0].extract_text()
+    locale = _language_key(language)
+    label = publication_labels(locale)["sources"]
+    assert label and (locale == "en" or publication_labels(locale)["as_of"] != publication_labels("en")["as_of"])
+    assert "Issuer update" in text
+    # Bare CI runners may lack the Thai and Arabic script fonts installed by the Docker image.
+    face = getFont(_register_report_pdf_font(language, locale in {"zh-CN", "zh-TW", "ja", "ko"}, bold=True)).face
+    if locale not in {"ar", "th"} or all(ord(char) in getattr(face, "charWidths", {}) for char in label):
+        text = normalize("NFKC", text)
+        assert label in text or (locale == "ar" and label[::-1] in text)
+
+
 def test_pdf_evidence_values_use_financial_units_without_metadata_currency_leaks():
     assert _format_evidence_observation({
         "metric": "financial.latest_quarter.balance_sheet.total_assets",
@@ -365,21 +624,6 @@ def test_professional_pdf_splits_evidence_rows_taller_than_a_page():
 )
 def test_professional_pdf_internal_codes_are_human_readable(language, expected):
     assert _display_report_code("no_directional_position", language) == expected
-
-
-SUPPORTED_LANGUAGES = (
-    "en-US",
-    "zh-CN",
-    "zh-TW",
-    "ja-JP",
-    "ko-KR",
-    "de-DE",
-    "fr-FR",
-    "ru-RU",
-    "ar-SA",
-    "th-TH",
-    "vi-VN",
-)
 
 
 @pytest.mark.parametrize("language", SUPPORTED_LANGUAGES)

@@ -140,7 +140,7 @@ def analyze():
         if not user_id:
             return jsonify({'code': 0, 'msg': 'Unauthorized', 'data': None}), 401
 
-        research_args = {}
+        research_args = {"professional_report": True} if response_contract == "professional_report_v1" else {}
         requested_snapshot = data.get("equity_snapshot_id")
         daily = str(timeframe or "1D").strip().upper() == "1D"
         # Older clients have no evidence panel and cannot wait for a cold snapshot.
@@ -149,10 +149,11 @@ def analyze():
                       and equity_client.enabled(market, "professional"))
         if requested_snapshot or use_equity:
             snapshot = equity_client.read(market, symbol, "professional", requested_snapshot)
-            if not daily or not equity_client.ready_for_analysis(snapshot):
+            if daily and equity_client.ready_for_analysis(snapshot):
+                research_args["equity_snapshot_id"] = snapshot["data"]["research_evidence"]["id"]
+            elif requested_snapshot or snapshot.get("status") not in {"pending", "unavailable"}:
                 return jsonify({"code": 0, "msg": "equityResearch.notReady",
                                 "data": equity_client.projection(snapshot)})
-            research_args["equity_snapshot_id"] = snapshot["data"]["research_evidence"]["id"]
 
         inflight_key = build_inflight_key(user_id, market, symbol, timeframe)
         # The client timeout is five minutes; keep the de-duplication lease

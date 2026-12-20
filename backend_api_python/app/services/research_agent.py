@@ -183,6 +183,7 @@ def execute_research(
     planner: Callable | None = None, lookup: Callable = lookup_company,
     search: Callable = _search, reader: Callable = read_public_document, documents: Callable = company_documents,
     budget_seconds: float = 55, max_calls: int = 10, max_rounds: int = 3,
+    model_directed: bool = False, source_urls: tuple[str, ...] = (),
 ) -> dict:
     started = monotonic()
     deadline = started + max(1, min(budget_seconds, 90))
@@ -221,6 +222,8 @@ def execute_research(
         if not isinstance(tool, str) or tool not in TOOLS or not isinstance(args, dict):
             return None
         domain = args.get("domain")
+        if model_directed and tool in {"web.search", "web.read"} and not domain:
+            domain = "web_research"
         if not isinstance(domain, str) or domain not in allowed_domains:
             return None
         if tool in {"company.lookup", "company.documents"}:
@@ -237,7 +240,7 @@ def execute_research(
             args = {"domain": domain, "query": query}
         else:
             url = str(args.get("url") or "")
-            if url not in _urls(evidence) or len(url) > 2000:
+            if len(url) > 2000 or (url not in source_urls and url not in _urls(evidence)):
                 return None
             args = {"domain": domain, "url": url}
             if call["arguments"].get("query"):
@@ -305,7 +308,8 @@ def execute_research(
 
     initial = [{"tool": "company.lookup", "arguments": {"domain": r["domain"]}} for r in reqs
                if (market == "USStock" or equity is not None) and r["domain"] not in {"competitors", "web_research"}]
-    batch(initial)
+    if not model_directed:
+        batch(initial)
     stop_reason = "round_limit"
     for round_index in range(max_rounds):
         coverage = [_coverage(r, evidence, years) for r in reqs]
@@ -316,6 +320,19 @@ def execute_research(
                    "years": years, "tools": TOOLS, "evidence": evidence,
                    "attempted": trace, "remaining_calls": max_calls - len(trace)}
         decision = {}
+        if model_directed:
+            # The caller may finish the report in this turn. Keep model calls
+            # on the metered request thread and reserve the pool for tools.
+            decision = planner(payload)
+            if not decision.get("calls"):
+                stop_reason = "evidence_sufficient"
+                break
+            previous = len(trace)
+            batch(decision["calls"][:2])
+            if len(trace) == previous:
+                stop_reason = "sources_exhausted"
+                break
+            continue
         future = _submit(lambda payload=payload: planner(payload))
         if future is not None:
             try:

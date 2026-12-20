@@ -63,7 +63,7 @@ def window(market, rows, count, now):
 
 
 def completed_tail(data):
-    """Never bridge a missing session when calculating indicators on a shorter horizon."""
+    """Keep uninterrupted sessions for attributing returns to dated news events."""
     bars = data.get("kline") or []
     missing = (data.get("research_evidence") or {}).get("missing_sessions") or []
     if not missing:
@@ -73,9 +73,8 @@ def completed_tail(data):
 
 
 def professional_bars(data):
-    bars = completed_tail(data)
-    # A full MA20 window is sufficient. Longer indicators use their own lookbacks.
-    return bars if len(bars) >= 20 else []
+    # window() has already validated and ordered these observations. Never fill a missing day.
+    return data.get("kline") or []
 
 
 def card(data):
@@ -83,7 +82,7 @@ def card(data):
     summary = data["research_evidence"]
     events = data.get("sec_filings") or data.get("hkex_announcements") or []
     events = sorted(events, key=lambda row: row.get("evidence_depth") != "document_excerpt")
-    bars = completed_tail(data)
+    bars = data.get("kline") or []
     return {
         **summary, "market": data["market"], "symbol": data["symbol"],
         "previous_snapshot_id": data.get("previous_snapshot_id"),

@@ -338,6 +338,90 @@ def test_raw_history_with_missing_end_still_blocks_backtest(monkeypatch):
         equity_data.load_backtest_frame("USStock", "IPO", "1d", "2025-11-01", "2026-10-15")
 
 
+@pytest.mark.parametrize("market,zone", [("USStock", "America/New_York"), ("HKStock", "Asia/Hong_Kong")])
+def test_daily_backtest_skips_empty_sessions_without_resetting_warmup(monkeypatch, market, zone):
+    from app.services.strategy_v2 import equity_data
+    from app.services.strategy_v2.readiness import validate_warmup
+    import yfinance
+
+    dates = pd.bdate_range("2026-01-05", periods=7, tz=zone)
+    daily = pd.DataFrame({"Open": 10., "High": 10., "Low": 10., "Close": 10., "Volume": 100.,
+                          "Dividends": 0., "Stock Splits": 0.}, index=dates)
+    daily.loc[dates[1], ["Open", "High", "Low", "Close", "Volume"]] = float("nan")
+    daily.loc[dates[3], ["Open", "High", "Low", "Close", "Volume"]] = 0.
+    daily = daily.drop(dates[4])
+    monkeypatch.setattr(yfinance, "Ticker", lambda _: SimpleNamespace(history=lambda **kw: daily.copy()))
+    monkeypatch.setattr(equity_data, "_market_bar_cutoff", lambda *_: pd.Timestamp("2026-01-15"))
+    symbol = "TEST" if market == "USStock" else "09636.HK"
+    result = equity_data._fetch_raw_frame(market, symbol, "1d", "2026-01-04", "2026-01-14")
+    expected = dates.tz_localize(None) if market == "USStock" else dates.tz_convert(None)
+    assert result.index.equals(expected[[0, 2, 5, 6]])
+    frames = {"1d": {f"{market}:{symbol}": result}}
+    validate_warmup(frames, 3, expected[6])
+    with pytest.raises(ValueError, match="insufficientWarmupData"):
+        validate_warmup(frames, 4, expected[6])
+
+
+def test_daily_portfolio_defers_missing_and_suspended_sessions(monkeypatch):
+    from app.services.strategy_v2 import equity_data
+
+    dates = pd.bdate_range("2026-01-05", periods=4)
+    symbol, other = "USStock:AAPL", "USStock:MSFT"
+    raw = pd.DataFrame({name: [10., 0., 11., 12.] for name in ("open", "high", "low", "close")}, index=dates)
+    raw["volume"] = [100., 0., 100., 100.]
+    raw["split_ratio"], raw["cash_dividend"] = 1., 0.
+    raw["is_suspended"] = [False, False, True, False]
+    adapter = SimpleNamespace(get_raw_equity_history=lambda *_: raw.copy())
+    monkeypatch.setattr(equity_data.market_data, "resolve", lambda *_: adapter)
+    monkeypatch.setattr(equity_data.market_data, "prefix", lambda *_: "test")
+    monkeypatch.setattr(equity_data, "_market_bar_cutoff", lambda *_: dates[-1])
+    monkeypatch.setattr(equity_data, "_equity_cache", SimpleNamespace(put=lambda *args: None))
+    data = equity_data.load_backtest_frame("USStock", "AAPL", "1d", dates[0], dates[-1], refresh=True)
+    portal = MultiAssetDataPortal({symbol: data, other: frame(other, [20.] * 4, index=dates)})
+    broker = MultiAssetSimulationBroker(initial_capital=100000, commission=0, slippage=0)
+    pending = submit(broker, portal, symbol, 1, 10)
+    assert broker.order_ledger[-1]["statusReason"] == "no_price"
+    assert portal.bar_at(other, dates[1])["open"] == 20
+    portal.set_clock(dates[2], include_current=False)
+    pending = broker.execute(pending, portal, dates[2])
+    assert broker.order_ledger[-1]["statusReason"] == "suspended"
+    assert not broker.executions
+    portal.set_clock(dates[3], include_current=False)
+    assert not broker.execute(pending, portal, dates[3])
+    assert [fill["price"] for fill in broker.executions] == [12.]
+
+
+@pytest.mark.parametrize("column,value", [("split_ratio", 2.), ("cash_dividend", 1.), ("volume", 12.), ("close", 10.)])
+def test_daily_placeholders_cannot_hide_actions_volume_or_partial_prices(column, value):
+    from app.services.strategy_v2.equity_data import validate_frame
+
+    raw = pd.DataFrame({name: [10., 0., 10.] for name in ("open", "high", "low", "close", "volume")},
+                       index=pd.bdate_range("2026-01-05", periods=3))
+    raw["split_ratio"], raw["cash_dividend"] = 1., 0.
+    raw.loc[raw.index[1], column] = value
+    with pytest.raises(ValueError, match="invalidCandles"):
+        validate_frame(raw, daily=True)
+
+
+def test_daily_placeholder_filter_preserves_action_dates_and_rejects_empty_history():
+    from app.services.strategy_v2.equity_data import validate_frame
+
+    raw = pd.DataFrame(10., index=pd.bdate_range("2026-01-05", periods=3),
+                       columns=["open", "high", "low", "close", "volume"])
+    raw["suspended"] = [True, True, False]
+    raw["volume"] = [0., 0., 10.]
+    raw["cash_dividend"] = [0., 1., 0.]
+    result = validate_frame(raw, daily=True)
+    assert result.index.equals(raw.index[1:])
+    assert result.cash_dividend.tolist() == [1., 0.]
+    assert result.suspended.tolist() == [1., 0.]
+    with pytest.raises(ValueError, match="invalidCandles"):
+        validate_frame(raw.iloc[:1], daily=True)
+    raw.loc[raw.index[0], ["open", "high", "low", "close"]] = 0.
+    with pytest.raises(ValueError, match="invalidCandles"):
+        validate_frame(raw)
+
+
 @pytest.mark.parametrize("bad_price_in_replay", [False, True])
 def test_later_missing_price_does_not_discard_later_split(monkeypatch, bad_price_in_replay):
     from app.services.strategy_v2 import equity_data

@@ -3,6 +3,7 @@ import json
 import os
 import re
 import time
+from datetime import datetime, timezone
 from typing import Dict, Any, Optional, List
 
 from app.utils.logger import get_logger
@@ -635,22 +636,76 @@ class FastAnalysisService(FastAnalysisScoringMixin):
         data = analysis_data(read(market, symbol, "professional", snapshot_id))
         if not data:
             return None
-        return {**data, "indicators": self.data_collector._calculate_indicators(data["kline"])}
+        bars = data["kline"]
+        indicators = self.data_collector._calculate_indicators(bars) if len(bars) >= 2 else {}
+        if indicators and len(bars) < 20:
+            # The shared calculator substitutes the last price for unavailable moving averages.
+            averages = indicators.get("moving_averages", {})
+            averages.pop("ma20", None)
+            averages.pop("trend", None)
+            indicators.pop("trend", None)
+            if len(bars) < 10:
+                averages.pop("ma10", None)
+            if indicators.get("levels"):
+                indicators["levels"]["method"] = "pivot_swing_weighted"
+            if len(bars) < 14:
+                indicators.pop("volatility", None)
+                indicators.pop("trading_levels", None)
+        return {**data, "indicators": indicators or {}}
+
+    def _write_professional_report(self, result, snapshot_id, user_id, started):
+        from app.professional_report.research_note import write_research_note
+
+        market, symbol = result["market"], result["symbol"]
+        timeframe = str(result["timeframe"] or "1D").strip().upper()
+        data = self._primary_analysis_data(market, symbol, timeframe, snapshot_id)
+        if snapshot_id and not data:
+            return {**result, "error": "equityResearch.notReady"}
+        data = {"market": market, "symbol": symbol, "timeframe": timeframe, **(data or {})}
+        data.setdefault("collected_at", datetime.now(timezone.utc).isoformat())
+        price = data.get("price") or {}
+        current = price.get("price")
+        indicators = data.get("indicators") or {}
+        model_started = time.time()
+        note, analysis, reads = write_research_note(self.llm_service, data, result["model"], result["language"])
+        plan = {key: analysis.get(key) for key in ("decision", "entry_price", "stop_loss", "take_profit")}
+        if not current or price.get("stale") or not all(plan.values()) or plan["decision"] == "HOLD":
+            plan = {"decision": "HOLD"}
+        if plan["decision"] != analysis["decision"]:
+            analysis["_note_metadata"]["action_supplied"] = False
+        result.update(
+            summary=analysis["summary"], decision=plan["decision"], confidence=analysis["confidence"],
+            reasons=analysis["key_reasons"], risks=analysis["risks"], detailed_analysis=analysis["analysis"],
+            market_data={"current_price": current, "change_24h": price.get("changePercent"),
+                         **{k: (indicators.get("levels") or {}).get(k) for k in ("support", "resistance")}},
+            indicators=indicators, trading_plan=plan, score_source="research_note_v1",
+            llm_time_ms=int((time.time() - model_started) * 1000),
+            research_note=note, public_reads=reads, note_metadata=analysis["_note_metadata"],
+        )
+        self._attach_professional_report(result, data, market, symbol, analysis.get("research_view"))
+        result.pop("research_note")
+        result.pop("public_reads")
+        result.pop("note_metadata")
+        if not result.get("professional_report"):
+            return {**result, "error": "professional_report_v1 generation failed"}
+        result["analysis_time_ms"] = int((time.time() - started) * 1000)
+        memory_id = self._store_analysis_memory(result, user_id=user_id)
+        if memory_id:
+            result["memory_id"] = memory_id
+        return result
 
     @billable_task('ai_analysis')
     def analyze(self, market: str, symbol: str, language: str = 'en-US',
                 model: str = None, timeframe: str = "1D", user_id: int = None,
-                research_mode: str = "research", equity_snapshot_id: str = None) -> Dict[str, Any]:
+                research_mode: str = "research", equity_snapshot_id: str = None,
+                professional_report: bool = False) -> Dict[str, Any]:
         """
-        Run fast single-call analysis.
-        
+        Run an interactive research note or the existing consensus analysis.
+
         Args:
-            market: Market type (Crypto, USStock, etc.)
-            symbol: Trading pair or stock symbol
-            language: Response language (zh-CN or en-US)
-            model: LLM model to use
-            timeframe: Analysis timeframe (1D, 4H, etc.)
-            user_id: User ID for storing analysis history
+            professional_report: Use the model-directed, read-only report workflow.
+            equity_snapshot_id: Pin the selected equity research evidence.
+            user_id: Tenant for metering and history.
         
         Returns:
             Complete analysis result with actionable recommendations.
@@ -676,6 +731,8 @@ class FastAnalysisService(FastAnalysisScoringMixin):
         try:
             # Phase 1: Data collection (multi-timeframe for consensus)
             logger.info(f"Fast analysis starting: {market}:{symbol}")
+            if professional_report:
+                return self._write_professional_report(result, equity_snapshot_id, user_id, start_time)
 
             # Consensus timeframes:
             env_tfs = os.getenv("AI_ANALYSIS_CONSENSUS_TIMEFRAMES", "").strip()

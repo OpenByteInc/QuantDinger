@@ -311,7 +311,7 @@ def test_invalid_pdf_does_not_disable_next_document(monkeypatch):
     assert sources.read("cninfo_pdf", "b", 30, lambda: {"pages": 3})[0] == {"pages": 3}
 
 
-def test_cold_professional_analysis_stops_before_billing(enabled, monkeypatch):
+def test_unavailable_explicit_snapshot_stops_before_billing(enabled, monkeypatch):
     import inspect
     from flask import g
     from app.routes import fast_analysis
@@ -320,6 +320,7 @@ def test_cold_professional_analysis_stops_before_billing(enabled, monkeypatch):
     monkeypatch.setattr(fast_analysis, "acquire_inflight", pytest.fail)
     with Flask(__name__).test_request_context(json={
         "market": "USStock", "symbol": "AAPL", "response_contract": "professional_report_v1", "use_equity_context": True,
+        "equity_snapshot_id": "a" * 64,
     }):
         g.user_id = 1
         result = inspect.unwrap(fast_analysis.analyze)().get_json()
