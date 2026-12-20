@@ -344,6 +344,8 @@ class AnalysisMemory:
         Returns:
             Dict with items list and total count
         """
+        from app.professional_report.evidence_recovery import recover_report
+
         try:
             offset = (page - 1) * page_size
             
@@ -388,7 +390,7 @@ class AnalysisMemory:
                         "reasons": _safe_json_parse(row['reasons'], []),
                         "scores": _safe_json_parse(row['scores'], {}),
                         "indicators": _safe_json_parse(row['indicators_snapshot'], {}),
-                        "full_result": _safe_json_parse(row['raw_result'], None),
+                        "full_result": recover_report(_safe_json_parse(row['raw_result'], None)),
                         "status": row.get('task_status') or 'completed',
                         "error_message": row.get('task_error') or '',
                         "created_at": row['created_at'].isoformat() if row['created_at'] else None,

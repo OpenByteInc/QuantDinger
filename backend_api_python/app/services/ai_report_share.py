@@ -100,6 +100,8 @@ def create_report_share(cur, *, owner_user_id: int, source_message_id: int, lang
 
 def get_public_report_share(cur, token: str) -> dict | None:
     """Resolve an active capability token without exposing its owner or session."""
+    from app.professional_report.evidence_recovery import recover_report
+
     token = str(token or "").strip()
     if not _TOKEN_PATTERN.fullmatch(token):
         return None
@@ -124,7 +126,7 @@ def get_public_report_share(cur, token: str) -> dict | None:
         (int(row["id"]),),
     )
     return {
-        "report": _json_load(row.get("report_json"), {}) or {},
+        "report": recover_report(_json_load(row.get("report_json"), {}) or {}),
         "target": _json_load(row.get("report_target_json"), {}) or {},
         "language": str(row.get("language") or "en-US"),
         "shared_at": row.get("created_at").isoformat() if hasattr(row.get("created_at"), "isoformat") else row.get("created_at"),

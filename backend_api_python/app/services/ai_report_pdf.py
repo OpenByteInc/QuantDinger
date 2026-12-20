@@ -1553,7 +1553,9 @@ def _build_professional_report_pdf(report: dict, target: dict | None, language: 
 
 
 def build_ai_report_pdf(report: dict, target: dict | None = None, language: str = "en-US") -> bytes:
-    professional = _professional_report_artifact(report)
+    from app.professional_report.evidence_recovery import recover_report
+
+    professional = _professional_report_artifact(recover_report(report))
     if professional:
         return _build_professional_report_pdf(professional, target, language)
     from reportlab.lib import colors

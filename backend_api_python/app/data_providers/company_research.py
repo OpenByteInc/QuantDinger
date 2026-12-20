@@ -196,16 +196,29 @@ def _statement_facts(payload: dict, cutoff: date):
 
 
 def _sec_periods(payload: dict, cik: str, cutoff: date) -> dict:
+    from app.research.financial_periods import sec_periods
+
     annual, quarters, balances, reporting_ends = {}, {}, {}, {}
+    statements = {}
     for filing, end, start, metric, tag, value in _statement_facts(payload, cutoff):
         filed, acc, form, taxonomy, unit = filing
         reporting_ends[acc] = max(end, reporting_ends.get(acc, end))
         if start is None:
             balances.setdefault((filing, end), {}).setdefault(metric, value)
-        elif 75 <= (end - start).days <= 105:
+            continue
+        duration = (end - start).days
+        if 75 <= duration <= 105:
+            period_type = "quarterly"
             quarters.setdefault((filing, end, start), {}).setdefault(metric, (tag, value))
-        elif (metric == "total_revenue" and form.removesuffix("/A") in _ANNUAL_FORMS
-              and 330 <= (end - start).days <= 380):
+        elif form.removesuffix("/A") in _ANNUAL_FORMS and 330 <= duration <= 380:
+            period_type = "annual"
+        elif form.removesuffix("/A") == "6-K" and 165 <= duration <= 197:
+            period_type = "interim"
+        else:
+            continue
+        if metric in {"total_revenue", "net_income"}:
+            statements.setdefault((period_type, filing, end, start), {}).setdefault(metric, (tag, value))
+        if period_type == "annual" and metric == "total_revenue":
             by_end = annual.setdefault((taxonomy, unit), {})
             old = by_end.get(end)
             if not old or (filed.isoformat(), acc) > (old["filed"], old["accession"]):
@@ -218,6 +231,10 @@ def _sec_periods(payload: dict, cik: str, cutoff: date) -> dict:
         # An issuer may report in a local currency and include a convenience USD translation.
         series = max(annual.values(), key=lambda rows: (max(rows), len(rows), rows[max(rows)]["unit"] == "USD"))
         result = _annual_result([series[end] for end in sorted(series)[-5:]], cik, 5)
+
+    periods = sec_periods(statements, reporting_ends, cik, result.get("unit"))
+    if periods:
+        result["periods"] = periods
 
     # A comparative quarter or a Q3 footnote in an annual filing is not the current quarter.
     eligible = [(key, end, start) for key, end, start in quarters if end == reporting_ends[key[1]]]

@@ -17,6 +17,18 @@ _MOJIBAKE = (
 )
 
 
+def missing_narrative(value: Any) -> bool:
+    """Recognize empty sections, bare evidence IDs and provider fallback markers."""
+    if not isinstance(value, str):
+        return True
+    text = value.strip()
+    return (
+        not text
+        or text.lower().startswith(("analysis failed", "failed to parse"))
+        or bool(re.fullmatch(r"(?:\[?ev_[a-f0-9]{8,64}\]?[\s,]*)+", text))
+    )
+
+
 def normalize_report_text(value: Any) -> Any:
     """Normalize Unicode and replace known mojibake without changing numbers."""
     if isinstance(value, str):
@@ -74,4 +86,4 @@ def numeric_tokens(text: str) -> list[float]:
     return tokens
 
 
-__all__ = ["has_mojibake", "normalize_report_text", "numeric_tokens", "validate_evidence_claims"]
+__all__ = ["missing_narrative", "has_mojibake", "normalize_report_text", "numeric_tokens", "validate_evidence_claims"]

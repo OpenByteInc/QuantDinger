@@ -1154,9 +1154,7 @@ class FastAnalysisService(FastAnalysisScoringMixin):
                 "model": model,  # Model is already set in result initialization
                 "language": language,  # Ensure language is included for task record
                 "detailed_analysis": {
-                    "technical": detailed_analysis.get("technical", ""),
-                    "fundamental": detailed_analysis.get("fundamental", ""),
-                    "sentiment": detailed_analysis.get("sentiment", ""),
+                    key: detailed_analysis.get(key, "") for key in ("technical", "fundamental", "sentiment")
                 },
                 "trading_plan": {
                     "entry_price": analysis.get("entry_price"),
@@ -1177,6 +1175,8 @@ class FastAnalysisService(FastAnalysisScoringMixin):
                 "risks": analysis.get("risks", []),
                 "evidence_claims": analysis.get("evidence_claims", []),
                 "llm_contract": analysis.get("_llm_contract", {}),
+                **{key: analysis[key] for key in ("macro_analysis", "disclosure_analysis")
+                   if analysis.get(key) and data.get("research_evidence")},
                 **score_payload,
                 "objective_score": analysis.get("objective_score", {}),
                 "crypto_factors": data.get("crypto_factors", {}),

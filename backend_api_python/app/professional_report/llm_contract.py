@@ -6,7 +6,7 @@ from typing import Any, Literal, Mapping
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
-from .narrative import normalize_report_text
+from .narrative import missing_narrative, normalize_report_text
 
 
 class AnalysisSections(BaseModel):
@@ -25,13 +25,22 @@ class NarrativeClaim(BaseModel):
     evidence_refs: list[str] = Field(default_factory=list)
 
 
-class FastAnalysisNarrative(BaseModel):
+class ResearchExplanation(BaseModel):
     model_config = ConfigDict(extra="forbid")
+
+    text: str = Field(min_length=1, max_length=2500)
+    evidence_refs: list[str] = Field(min_length=1, max_length=12)
+
+
+class FastAnalysisNarrative(BaseModel):
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
 
     decision: Literal["BUY", "SELL", "HOLD"] = "HOLD"
     confidence: int = Field(default=50, ge=0, le=100)
     summary: str = ""
     analysis: AnalysisSections = Field(default_factory=AnalysisSections)
+    macro_analysis: ResearchExplanation | None = None
+    disclosure_analysis: ResearchExplanation | None = None
     entry_price: float | None = Field(default=None, ge=0)
     stop_loss: float | None = Field(default=None, ge=0)
     take_profit: float | None = Field(default=None, ge=0)
@@ -46,11 +55,72 @@ class FastAnalysisNarrative(BaseModel):
 
     @field_validator("decision", mode="before")
     @classmethod
-    def normalise_decision(cls, value: Any) -> str:
-        return str(value or "HOLD").upper()
+    def normalise_decision(cls, value: Any) -> Any:
+        return value.upper() if isinstance(value, str) else value
+
+    @field_validator("confidence", "entry_price", "stop_loss", "take_profit", "position_size_pct", mode="before")
+    @classmethod
+    def reject_boolean_numbers(cls, value: Any) -> Any:
+        if isinstance(value, bool):
+            raise ValueError("Boolean is not a trading parameter")
+        return value
 
 
-_ALLOWED_FIELDS = set(FastAnalysisNarrative.model_fields)
+_PLAN_FIELDS = {"decision", "confidence", "entry_price", "stop_loss", "take_profit", "position_size_pct", "timeframe"}
+
+
+def _known_fields(source: Mapping, model: type[BaseModel], warnings: list[str], prefix: str = "") -> dict:
+    clean = {}
+    for key, value in source.items():
+        if key in model.model_fields:
+            clean[key] = value
+        else:
+            name = key if isinstance(key, str) and key.isidentifier() and len(key) <= 64 else "unknown_key"
+            warnings.append(f"unknown_llm_field:{prefix}{name}")
+    return clean
+
+
+def _clean_payload(source: Mapping, warnings: list[str]) -> dict:
+    clean = _known_fields(source, FastAnalysisNarrative, warnings)
+    if isinstance(clean.get("analysis"), Mapping):
+        clean["analysis"] = _known_fields(clean["analysis"], AnalysisSections, warnings, "analysis.")
+    for section in ("macro_analysis", "disclosure_analysis"):
+        if isinstance(clean.get(section), Mapping):
+            clean[section] = _known_fields(clean[section], ResearchExplanation, warnings, section + ".")
+    if isinstance(clean.get("evidence_claims"), list):
+        clean["evidence_claims"] = [
+            _known_fields(claim, NarrativeClaim, warnings, f"evidence_claims.{index}.")
+            if isinstance(claim, Mapping) else claim
+            for index, claim in enumerate(clean["evidence_claims"])
+        ]
+    return clean
+
+
+def _repair_fields(clean: dict, exc: ValidationError, fallback: Mapping, warnings: list[str]) -> FastAnalysisNarrative:
+    """Discard only broken text or list items, but replace unsafe trading parameters as one unit."""
+    rejected_items: dict[str, set[int]] = {}
+    invalid_plan = False
+    for error in exc.errors(include_input=False):
+        path = error["loc"]
+        warnings.append("invalid_llm_field:" + ".".join(map(str, path)))
+        field = path[0]
+        if field in _PLAN_FIELDS:
+            invalid_plan = True
+        elif field == "analysis" and len(path) > 1:
+            clean[field].pop(path[1], None)
+        elif len(path) > 1 and isinstance(path[1], int):
+            rejected_items.setdefault(field, set()).add(path[1])
+        else:
+            clean.pop(field, None)
+    for field, rejected in rejected_items.items():
+        clean[field] = [item for index, item in enumerate(clean[field]) if index not in rejected]
+    if invalid_plan:
+        for key in _PLAN_FIELDS:
+            clean.pop(key, None)
+            if key in fallback:
+                clean[key] = fallback[key]
+        clean.update(decision="HOLD", position_size_pct=0)
+    return FastAnalysisNarrative.model_validate(clean)
 
 
 def validate_llm_analysis(
@@ -59,33 +129,24 @@ def validate_llm_analysis(
     *,
     known_evidence_ids: set[str] | None = None,
 ) -> dict[str, Any]:
-    """Validate/coerce the model payload and expose every repair made.
-
-    Unknown top-level fields are removed before strict model validation but
-    recorded.  If validation still fails, the deterministic fallback is used;
-    a malformed model response never masquerades as a successful analysis.
-    """
-    source = dict(payload or {})
-    warnings = [f"unknown_llm_field:{key}" for key in source if key not in _ALLOWED_FIELDS]
-    clean = {key: value for key, value in source.items() if key in _ALLOWED_FIELDS}
+    """Validate the response, reporting repairs by field path without exposing rejected values."""
+    warnings: list[str] = []
+    valid = isinstance(payload, Mapping)
+    if not valid:
+        warnings.append("invalid_llm_field:payload")
+        payload = fallback
+    clean = _clean_payload(payload, warnings)
     try:
         model = FastAnalysisNarrative.model_validate(clean)
-        valid = True
     except ValidationError as exc:
-        warnings.extend(
-            "invalid_llm_field:" + ".".join(str(part) for part in error.get("loc") or ())
-            for error in exc.errors()
-        )
-        fallback_clean = {key: value for key, value in dict(fallback).items() if key in _ALLOWED_FIELDS}
-        model = FastAnalysisNarrative.model_validate(fallback_clean)
+        model = _repair_fields(clean, exc, fallback, warnings)
         valid = False
 
     result = model.model_dump(mode="json")
-    known = known_evidence_ids or set()
-    if known:
+    if known_evidence_ids is not None:
         filtered_claims = []
         for index, claim in enumerate(result["evidence_claims"]):
-            refs = [ref for ref in claim["evidence_refs"] if ref in known]
+            refs = [ref for ref in claim["evidence_refs"] if ref in known_evidence_ids]
             if len(refs) != len(claim["evidence_refs"]):
                 warnings.append(f"claim_{index}_unknown_evidence_removed")
             if not refs:
@@ -93,12 +154,31 @@ def validate_llm_analysis(
                 continue
             filtered_claims.append({**claim, "evidence_refs": refs})
         result["evidence_claims"] = filtered_claims
+    for section in ("macro_analysis", "disclosure_analysis"):
+        detail = result.get(section)
+        if not detail:
+            result.pop(section, None)
+        elif (missing_narrative(detail["text"]) or known_evidence_ids is None
+              or not set(detail["evidence_refs"]).issubset(known_evidence_ids)):
+            warnings.append("unsupported_llm_field:" + section)
+            result.pop(section)
+    result = normalize_report_text(result)
+    for key, text in result["analysis"].items():
+        if missing_narrative(text):
+            result["analysis"][key] = ""
+            warnings.append(f"empty_llm_field:analysis.{key}")
+            valid = False
+    if missing_narrative(result["summary"]):
+        provider_failed = result["summary"].lower().startswith(("analysis failed", "failed to parse"))
+        result["summary"] = "Analysis failed" if provider_failed else ""
+        warnings.append("missing_llm_summary")
+        valid = False
     result["_llm_contract"] = {
         "valid": valid,
         "schema_version": "fast_analysis_narrative_v1",
         "warnings": sorted(set(warnings)),
     }
-    return normalize_report_text(result)
+    return result
 
 
 __all__ = ["FastAnalysisNarrative", "validate_llm_analysis"]

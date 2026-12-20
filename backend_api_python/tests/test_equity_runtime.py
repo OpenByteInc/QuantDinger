@@ -58,6 +58,62 @@ def test_per_document_misses_and_provider_limits(monkeypatch, source, status):
         assert value == {"revenue": 42}
 
 
+@pytest.fixture
+def yahoo(monkeypatch):
+    monkeypatch.setenv("RESEARCH_SOURCES", "yahoo")
+    monkeypatch.setattr(equity_collector, "monotonic", lambda: 100)
+    monkeypatch.setattr(equity_collector, "utc", lambda: datetime(2026, 4, 1, 12, tzinfo=timezone.utc))
+    monkeypatch.setattr(equity_collector, "sleep", Mock())
+    return equity_collector.Sources()
+
+
+@pytest.mark.parametrize("dataset", ["financial_periods", "hk_chart"])
+@pytest.mark.parametrize("status", [404, 410, 403, 503, None])
+def test_optional_hk_failure_keeps_yahoo_quote_and_daily_available(yahoo, dataset, status):
+    response = requests.Response()
+    response.status_code = status
+    failure = requests.HTTPError(response=response) if status else requests.Timeout()
+    fetch = Mock(side_effect=failure)
+    key = (dataset, "00700.HK")
+    missing = status in (404, 410)
+    _, meta = yahoo.read("yahoo", key, 600, fetch)
+    assert meta["status"] == ("empty" if missing else "failed")
+    for feed in ("quote", "daily", "hk_chart" if dataset == "financial_periods" else "financial_periods"):
+        assert yahoo.read("yahoo", (feed, "other"), 60, lambda: "available")[0] == "available"
+        equity_collector.sleep.assert_called_with(0.5)
+    assert yahoo.read("yahoo", key, 600, fetch)[1]["status"] == ("empty" if missing else "cooldown")
+    fetch.assert_called_once()
+    _, other = yahoo.read("yahoo", (dataset, "00388.HK"), 600, lambda: "ok")
+    assert other["status"] == ("available" if missing else "cooldown")
+
+
+@pytest.mark.parametrize("first", ["financial_periods", "quote", "hk_chart"])
+@pytest.mark.parametrize("retry", ["7200", "Wed, 01 Apr 2026 14:00:00 GMT"])
+def test_yahoo_rate_limit_and_retry_after_are_shared(yahoo, monkeypatch, first, retry):
+    response = requests.Response()
+    response.status_code = 429
+    response.headers["Retry-After"] = retry
+    assert yahoo.read("yahoo", ("quote", "cached"), 60, lambda: "ok")[0] == "ok"
+    fetch = Mock(side_effect=requests.HTTPError(response=response))
+    assert yahoo.read("yahoo", (first, "limited"), 60, fetch)[1]["status"] == "failed"
+    assert yahoo.read("yahoo", ("quote", "cached"), 60, pytest.fail)[0] == "ok"
+    monkeypatch.setattr(equity_collector, "monotonic", lambda: 100 + 7100)
+    for feed in ("quote", "daily", "hk_chart", "financial_periods"):
+        assert yahoo.read("yahoo", (feed, "other"), 60, pytest.fail)[1]["status"] == "cooldown"
+    monkeypatch.setattr(equity_collector, "monotonic", lambda: 100 + 7201)
+    assert yahoo.read("yahoo", (first, "recovered"), 60, lambda: "ok")[0] == "ok"
+
+
+def test_yahoo_statements_and_prices_use_one_request_budget(yahoo):
+    for i in range(10):
+        feed = ("financial_periods", "quote", "hk_chart", "daily")[i % 4]
+        assert yahoo.read("yahoo", (feed, i), 60, lambda: "ok")[0] == "ok"
+        if i:
+            equity_collector.sleep.assert_called_with(0.5)
+    for feed in ("quote", "financial_periods"):
+        assert yahoo.read("yahoo", (feed, "other"), 60, pytest.fail)[1]["status"] == "budget"
+
+
 def test_hibor_preserves_available_tenor_and_period():
     payload = {"macro": {"HKMA": {"as_of": "2025-01-01", "three_month_pct": 3.14}}}
     assert _macro_dimension_code(payload, "HKStock")["facts"] == [
