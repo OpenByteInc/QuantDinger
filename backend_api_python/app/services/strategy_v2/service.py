@@ -29,6 +29,7 @@ from app.services.custom_factors import get_custom_factor
 from app.services.instrument_rules import InstrumentRulesProvider, get_instrument_rules_provider
 from app.services.market.instrument_products import PRODUCT_CRYPTO
 from app.services.market.product_catalog import get_catalog_product
+from app.services.market_schedule import equity_bar_session_date
 from app.services.universe import UniverseService, get_universe_service
 from app.utils.logger import get_logger
 from app.utils.request_priority import current_priority, request_priority
@@ -45,6 +46,8 @@ from .equity_data import EquityHistoryNotStartedError, load_backtest_frame
 from .sandbox import run_strategy_backtest_isolated
 from .runtime import StrategyV2BacktestRunner
 from .readiness import (
+    asian_daily_pool,
+    calendar_day_range,
     fundamental_shortfalls,
     validate_fundamentals,
     validate_universe_history,
@@ -672,8 +675,16 @@ class StrategyV2BacktestService:
 
         frequency = manifest.driving_frequency
         _validate_product_frequencies(instrument_products, manifest.frequencies)
+        local_daily = asian_daily_pool(frequency, candidates)
+        requested_start, requested_end = start_date, end_date
+        replay_start, replay_end = start_date, end_date
+        if local_daily and calendar_day_range(start_date, end_date):
+            requested_start = pd.Timestamp(start_date).tz_localize("Asia/Shanghai")
+            requested_end = pd.Timestamp(end_date).tz_localize("Asia/Shanghai")
+            replay_start = requested_start.tz_convert(None).to_pydatetime()
+            replay_end = requested_end.tz_convert(None).to_pydatetime()
         fetch_starts = {
-            item: start_date
+            item: replay_start
             - timedelta(days=_warmup_calendar_days(item, effective_warmup_bars, candidates))
             for item in manifest.frequencies
         }
@@ -697,7 +708,7 @@ class StrategyV2BacktestService:
             candidates,
             manifest.frequencies,
             fetch_starts,
-            end_date,
+            replay_end,
         )
         frames = frequency_frames.get(frequency, {})
         equity_failures = [
@@ -710,12 +721,12 @@ class StrategyV2BacktestService:
         if not frames:
             raise StrategyV2ContractError("strategyV2.noMarketData")
         if manifest.universe.kind == "static":
-            validate_warmup(frequency_frames, effective_warmup_bars, start_date, candidates)
+            validate_warmup(frequency_frames, effective_warmup_bars, replay_start, candidates)
         else:
             shortfalls = warmup_shortfalls(
                 frequency_frames,
                 effective_warmup_bars,
-                start_date,
+                replay_start,
                 candidates,
             )
             if shortfalls:
@@ -725,7 +736,7 @@ class StrategyV2BacktestService:
                     validate_warmup(
                         frequency_frames,
                         effective_warmup_bars,
-                        start_date,
+                        replay_start,
                         candidates,
                     )
                 for item_frames in frequency_frames.values():
@@ -789,7 +800,8 @@ class StrategyV2BacktestService:
             del reference
             if not universe_id:
                 return [item["key"] for item in candidates]
-            members = self.universe_service.resolve_members(user_id, universe_id, as_of=timestamp.date())
+            day = equity_bar_session_date(timestamp, candidates[0]["market"]) if local_daily else timestamp.date()
+            members = self.universe_service.resolve_members(user_id, universe_id, as_of=day)
             return list(dict.fromkeys(
                 key
                 for item in members
@@ -810,16 +822,17 @@ class StrategyV2BacktestService:
         default_universe_members = [item["key"] for item in candidates]
         universe_members_by_date: dict[str, list[str]] = {}
         if universe_id:
-            trading_dates = sorted({
-                pd.Timestamp(timestamp).date()
-                for frame in frames.values()
-                for timestamp in frame.index
-                if start_date.date() <= pd.Timestamp(timestamp).date() <= end_date.date()
-            })
-            for trading_date in trading_dates:
-                universe_members_by_date[trading_date.isoformat()] = resolve_universe(
+            first = pd.to_datetime(replay_start, utc=True)
+            last = pd.to_datetime(replay_end, utc=True)
+            trading_dates = set()
+            for frame in frames.values():
+                index = pd.to_datetime(frame.index, utc=True)
+                selected = index[(index >= first) & (index <= last)]
+                trading_dates.update(selected if local_daily else selected.normalize().unique())
+            for stamp in sorted(trading_dates):
+                universe_members_by_date[stamp.date().isoformat()] = resolve_universe(
                     manifest.universe.reference,
-                    pd.Timestamp(trading_date),
+                    stamp,
                 )
         result = run_strategy_backtest_isolated(
             code=code,
@@ -835,8 +848,8 @@ class StrategyV2BacktestService:
             default_universe_members=default_universe_members,
             instrument_rules=rules_snapshot.metadata() if rules_snapshot is not None else None,
             custom_factors=custom_factor_cache,
-            start_date=start_date,
-            end_date=end_date,
+            start_date=replay_start,
+            end_date=replay_end,
             timeout=max(
                 30.0,
                 float(os.getenv("STRATEGY_BACKTEST_SANDBOX_TIMEOUT_SECONDS", "900") or 900),
@@ -874,8 +887,8 @@ class StrategyV2BacktestService:
             frames,
             result.get("closedTrades") or [],
             source_frequency=frequency,
-            start_date=start_date,
-            end_date=end_date,
+            start_date=replay_start,
+            end_date=replay_end,
         )
         benchmark_spec = _benchmark_for_manifest(manifest)
         benchmark_frame = None
@@ -894,8 +907,8 @@ class StrategyV2BacktestService:
                         benchmark_spec.market,
                         benchmark_spec.symbol,
                         benchmark_frequency,
-                        start_date,
-                        end_date,
+                        replay_start,
+                        replay_end,
                         market_type=benchmark_spec.market_type,
                         exchange_id=benchmark_spec.exchange_id,
                     )
@@ -941,8 +954,8 @@ class StrategyV2BacktestService:
         result["dataProvenance"] = {
             "kind": self.data_kind,
             "source": self.data_source,
-            "requestedStart": start_date.isoformat(),
-            "requestedEnd": end_date.isoformat(),
+            "requestedStart": requested_start.isoformat(),
+            "requestedEnd": requested_end.isoformat(),
             "frequency": frequency,
             "frequencies": list(manifest.frequencies),
             "symbols": timeframe_provenance.get(frequency, []),
@@ -1351,6 +1364,11 @@ def _warmup_calendar_days(frequency: str, warmup_bars: int, candidates=()) -> in
     """Keep the legacy helper available for internal callers and tests."""
     days = backtest_warmup_calendar_days(frequency, warmup_bars)
     normalized = str(frequency).lower()
+    if warmup_bars > 0 and normalized == "1d" and any(
+        item.get("market") in EQUITY_MARKETS for item in candidates
+    ):
+        # A short lookback must extend past a weekend or exchange holiday.
+        days = max(days, warmup_bars + 10)
     if warmup_bars > 0 and normalized.endswith(("m", "h")) and any(
         item.get("market") in {"USStock", "HKStock", "AStock"}
         or str(item.get("underlying_market") or "") in {"USStock", "HKStock", "AStock"}

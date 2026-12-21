@@ -1,12 +1,14 @@
 """Research news and trading-session event windows without network requests."""
 
 from datetime import datetime, timedelta, timezone
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, Mock
 from urllib.parse import quote
 from xml.sax.saxutils import escape
 
 import pytest
 
+from app.data_providers import asset_events
+from app.research import equity_collector
 from app.research.event_impact import _window, fetch_news_snippets, rank_events
 
 
@@ -94,6 +96,94 @@ def test_rank_events_rejects_noise_and_prefers_snippets_over_duplicate_titles():
     assert rank_events([], "HKStock", [], NOW) == []
 
 
+def test_weekly_feed_does_not_lose_breaking_news_in_second_half_or_match_publisher():
+    http = Mock()
+    http.get.return_value.content = _feed(
+        *[_item(f"Unrelated {i}") for i in range(98)],
+        "<item><title>Peer announces earnings - Acme</title><source>Acme</source></item>",
+        _item("Acme appoints new CEO", stamp="Thu, 4 Dec 2025 11:30:00 GMT"),
+    )
+    rows = asset_events.fetch_news_rss("USStock", "ACME", "Acme Inc.", http=http)
+    assert [row["headline"] for row in rows] == ["Acme appoints new CEO"]
+    assert rows[0]["datetime"] == "2025-12-04T11:30:00Z"
+
+
+def test_issuer_headlines_add_one_cached_mainland_title_search_when_hk_feed_empty(monkeypatch):
+    monkeypatch.setenv("RESEARCH_SOURCES", "rss")
+    monkeypatch.setattr(equity_collector, "sleep", lambda _: None)
+    http = Mock()
+    http.side_effect = [
+        Mock(content=_feed()),
+        Mock(content=_feed(_item("测试科技斥资回购股份"), _item("无关公司业绩"))),
+    ]
+    monkeypatch.setattr(asset_events.requests, "get", http)
+    sources = equity_collector.Sources()
+    for _ in range(2):
+        batch = equity_collector._Batch("01234.HK", sources)
+        rows, feeds = equity_collector._issuer_headlines(batch, "HKStock", "测试科技控股有限公司", ())
+        assert [row["headline"] for row in rows] == ["测试科技斥资回购股份"]
+        assert feeds["news"]["status"] == "empty"
+        assert feeds["news_mainland"]["status"] == "available"
+    assert http.call_count == 2
+    assert http.call_args.kwargs["params"] == {
+        "hl": "zh-CN", "gl": "CN", "ceid": "CN:zh-Hans", "q": 'intitle:"测试科技" when:7d',
+    }
+
+
+def test_day_feed_uses_same_budget_and_failure_keeps_weekly_results(monkeypatch):
+    monkeypatch.setenv("RESEARCH_SOURCES", "rss")
+    monkeypatch.setattr(equity_collector, "sleep", lambda _: None)
+    http = Mock(side_effect=[Mock(content=_feed(*[_item(f"Acme {i}") for i in range(12)])), TimeoutError()])
+    monkeypatch.setattr(asset_events.requests, "get", http)
+    sources = equity_collector.Sources()
+    rows, feeds = equity_collector._issuer_headlines(
+        equity_collector._Batch("ACM", sources), "USStock", "Acme Inc.", ())
+    assert len(rows) == 12
+    assert feeds["news_day"]["status"] == "failed"
+    assert len(sources.calls["rss"]) == 2
+    assert http.call_args.kwargs["params"]["q"] == '("Acme" OR "ACM") when:1d'
+    monkeypatch.setenv("RESEARCH_SOURCES", "")
+    rows, feeds = equity_collector._issuer_headlines(
+        equity_collector._Batch("01234.HK", sources), "HKStock", "测试科技", ())
+    assert not rows and list(feeds) == ["news"]
+    assert feeds["news"]["status"] == "disabled"
+    assert http.call_count == 2
+
+
+def test_compact_headlines_keep_latest_news_and_distinct_recent_risks():
+    def row(title, hours):
+        return {"headline": title, "datetime": (NOW - timedelta(hours=hours)).isoformat().replace("+00:00", "Z")}
+
+    rows = [row("Old board asks for resignation", 97), row("Company update", 1),
+            *[row(f"Supply update {i}", i + 2) for i in range(12)],
+            row("Board consulted officials on executive return", 62),
+            row("Regulator opens probe", 18), row("Related investigation", 19)]
+    chosen = rank_events(rows, "USStock", [], NOW)
+    assert [entry["headline"] for entry in chosen[:3]] == [
+        "Company update", "Regulator opens probe", "Board consulted officials on executive return"]
+    assert len(chosen) == 10
+    assert all("Old board" not in entry["headline"] for entry in chosen)
+    assert all("sentiment" not in entry for entry in chosen)
+
+
+def test_compact_news_diversifies_coverage_and_full_feed_keeps_recent_summary():
+    def row(title, hour, source="Wire"):
+        return {"headline": title, "source": source, "datetime": f"2025-12-04T{hour:02d}:00:00Z"}
+
+    rows = [row("Company update", 11), row("公司回購股份", 10), row("公司回购股份", 9),
+            row("Earnings report", 8, "Other wire"), *[row(f"More news {i}", 7) for i in range(20)],
+            row("Issuer interview - Wire", 2),
+            dict(row("Issuer interview", 1, "Original"), summary="Issuer comments on expansion",
+                 evidence_depth="snippet", url=ARTICLE)]
+    chosen = rank_events(rows, "HKStock", [], NOW)
+    assert len(chosen) == 10
+    assert [event["headline"] for event in chosen[:4]] == [
+        "Company update", "公司回購股份", "Earnings report", "Issuer interview"]
+    assert chosen[3]["source"] == "Original" and chosen[3]["url"] == ARTICLE
+    assert chosen[3]["datetime"] == "2025-12-04T01:00:00Z"
+    assert any(event["headline"] == "公司回购股份" for event in chosen)
+
+
 @pytest.mark.parametrize(("title", "topic"), [
     ("公司發布盈警，盈利將下滑", "guidance"),
     ("監管機構調查新合資項目", "regulation"),
@@ -101,6 +191,10 @@ def test_rank_events_rejects_noise_and_prefers_snippets_over_duplicate_titles():
     ("股份回購", "capital_return"),
     ("Company announces convertible debt", "financing"),
     ("公告新訂單", "operations"),
+    ("董事會要求首席執行官辭任", "governance"),
+    ("Acme denies reports its CEO will step down", "governance"),
+    ("Acme appoints new CEO", "governance"),
+    ("Acme launches a new circuit board", "operations"),
 ])
 def test_event_topics_and_priority(title, topic):
     event, = rank_events([{"headline": title}], "HKStock", [], NOW)

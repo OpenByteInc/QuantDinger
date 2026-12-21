@@ -52,6 +52,9 @@ from app.services.strategy_runtime.cooldown import exchange_cooldown_seconds
 from app.services.pending_orders.rebalance_batches import rebalance_batch
 from app.services.strategy_runtime.live_portfolio import refresh_members, positions_by_symbol, available_strategy_cash, pricing_members
 from app.services.strategy_runtime.cancellations import persist_cancellations
+from app.services.strategy_runtime.candle_readiness import daily_pool_exclusions
+from app.services.market_schedule import equity_bar_session_date
+from app.services.strategy_v2.readiness import asian_daily_pool
 from app.services.strategy_runtime.timeframes import (
     LiveFrameWarningState,
     completed_bar_token as completed_bar_token,
@@ -89,6 +92,30 @@ __all__ = ["TradingExecutor", "live_history_days"]
 # Compatibility name for internal integrations and tests. The implementation
 # is the credential-free process proxy, never the in-process runtime session.
 StrategyV2LiveSession = IsolatedStrategyV2LiveSession
+
+
+def _filter_daily_intents(strategy_id, context, intents, *, prices, ready):
+    """Require every applicable quote and history check before dispatch."""
+    allowed, skipped = [], []
+    for intent in intents:
+        symbol = str(intent.symbol)
+        if (prices is not None and symbol not in prices) or (ready is not None and symbol not in ready):
+            skipped.append(intent)
+        else:
+            allowed.append(intent)
+    if skipped:
+        context.update_order_statuses({
+            intent.client_order_id: {
+                "client_order_id": intent.client_order_id,
+                "status": "rejected",
+                "reason": "marketData.incomplete_market_data",
+            }
+            for intent in skipped if intent.client_order_id
+        })
+        reason = "without fresh quotes" if ready is None else "without usable history or quotes"
+        symbols = ", ".join(sorted({str(intent.symbol) for intent in skipped})[:10])
+        append_strategy_log(strategy_id, "warning", f"Daily signal skipped {len(skipped)} order intent(s) {reason}: {symbols}")
+    return allowed
 
 
 def _runtime_position_key(symbol: object, position_side: object = "") -> str:
@@ -853,13 +880,15 @@ class TradingExecutor:
 
             frequency = program.manifest.driving_frequency
             ready_universe_symbols: set[str] = set()
+            skipped_daily_symbols: set[str] = set()
+            required_daily_symbols: set[str] = set()
             frame_warning_state = LiveFrameWarningState()
 
             from app.services.market.entitlements import market_owner
 
             @market_owner(user_id)
             def fetch_runtime_frames() -> dict[str, dict[str, pd.DataFrame]]:
-                refresh_members(
+                active_keys = refresh_members(
                     service,
                     candidates,
                     program.manifest,
@@ -894,6 +923,30 @@ class TradingExecutor:
                     frame_end,
                     candidates,
                 )
+                required_daily_symbols.clear()
+                if universe_id and frequency == "1d" and active_keys is not None:
+                    required_daily_symbols.update(active_keys)
+                    excluded = daily_pool_exclusions(
+                        bundles, candidates, ready, required_daily_symbols, frame_end,
+                    )
+                    required_daily_symbols.update(
+                        item["key"] for item in candidates if item["key"] not in ready and item["key"] not in excluded
+                    )
+                    if excluded != skipped_daily_symbols:
+                        skipped_daily_symbols.clear()
+                        skipped_daily_symbols.update(excluded)
+                        if excluded:
+                            append_strategy_log(strategy_id, "info",
+                                f"Daily pool skipped {len(excluded)} unowned instrument(s) without "
+                                f"usable daily history: {', '.join(sorted(excluded)[:10])}")
+                    if excluded or required_daily_symbols - ready:
+                        ready = ready - excluded
+                        bundles = {
+                            tf: {key: frame for key, frame in batch.items() if key in ready}
+                            for tf, batch in bundles.items()
+                        }
+                else:
+                    skipped_daily_symbols.clear()
                 ready_universe_symbols.clear()
                 ready_universe_symbols.update(ready)
                 if shortfalls:
@@ -915,10 +968,12 @@ class TradingExecutor:
                 del reference
                 if not universe_id:
                     return [str(item["key"]) for item in candidates]
+                day = (equity_bar_session_date(timestamp, candidates[0]["market"])
+                       if asian_daily_pool(frequency, candidates) else timestamp.date())
                 members = service.universe_service.resolve_members(
                     user_id,
                     universe_id,
-                    as_of=timestamp.date(),
+                    as_of=day,
                 )
                 _apply_market_data_defaults(members)
                 if account_exchange:
@@ -1501,7 +1556,7 @@ class TradingExecutor:
                         signal_session = equity_daily_execution_session(*daily_policy) if daily_policy else None
                         signal_members = [
                             member for member in candidates
-                            if str(member.get("key") or "") in ready_universe_symbols
+                            if member["key"] in ready_universe_symbols or member["key"] in required_daily_symbols
                         ]
                         current_bar_token = signal_bar_targets(signal_members, frequency, frames)
                         try:
@@ -1536,7 +1591,7 @@ class TradingExecutor:
                                 frames = frequency_frames[frequency]
                                 signal_members = [
                                     member for member in candidates
-                                    if str(member.get("key") or "") in ready_universe_symbols
+                                    if member["key"] in ready_universe_symbols or member["key"] in required_daily_symbols
                                 ]
                             if not runtime_frames_ready(frequency_frames, signal_members):
                                 waiting_for_bar = True
@@ -1638,23 +1693,13 @@ class TradingExecutor:
                                         intent.position_side,
                                     ) not in protected
                                 ]
+                                if daily_policy or skipped_daily_symbols:
+                                    intents = _filter_daily_intents(
+                                        strategy_id, session.context, intents,
+                                        prices=active_prices if daily_policy else None,
+                                        ready=ready_universe_symbols if skipped_daily_symbols else None,
+                                    )
                                 if daily_policy:
-                                    skipped_intents = [
-                                        intent for intent in intents if str(intent.symbol) not in active_prices
-                                    ]
-                                    intents = [intent for intent in intents if str(intent.symbol) in active_prices]
-                                    if skipped_intents:
-                                        session.context.update_order_statuses({
-                                            intent.client_order_id: {
-                                                "client_order_id": intent.client_order_id,
-                                                "status": "rejected",
-                                                "reason": "marketData.incomplete_market_data",
-                                            }
-                                            for intent in skipped_intents if intent.client_order_id
-                                        })
-                                        append_strategy_log(strategy_id, "warning",
-                                            f"Daily signal skipped {len(skipped_intents)} order intent(s) without fresh quotes: "
-                                            + ", ".join(sorted({str(intent.symbol) for intent in skipped_intents})[:10]))
                                     append_strategy_log(strategy_id, "info",
                                         f"Daily signal evaluated: session={signal_session.date()}, "
                                         f"instruments={len(daily_members)}, intents={len(intents)}, "

@@ -36,6 +36,44 @@ def run(model, data):
                                "selected", "en-US")
 
 
+@pytest.mark.parametrize("market,timeframe,expected", [
+    ("CNStock", "1D", "2026-12-21"), ("HKStock", "1d", "2026-12-21"),
+    ("CNStock", "1h", "2026-12-20"), ("USStock", "1D", "2026-12-20"),
+])
+def test_daily_note_uses_the_exchange_date_for_bars_and_quotes(market, timeframe, expected):
+    from app.professional_report.research_note import _facts
+    stamp = "2026-12-20T16:00:00Z"
+    context, _, _ = _facts({
+        "market": market, "symbol": "TEST", "timeframe": timeframe,
+        "collected_at": "2026-12-21T10:00:00Z", "price": {"price": 28.93, "timestamp": stamp},
+        "kline": [{"timestamp": stamp, "close": 28.93}],
+    })
+    assert context["bars[session_or_timestamp,O,H,L,C,V]"][0][0][:10] == expected
+    facts = context["observations[id,metric,value,unit,currency,date]"]
+    assert [row[-1] for row in facts if row[1] in ("quote.price", "ohlcv.latest_bar")] == [expected, expected]
+
+
+@pytest.mark.parametrize("language", ["zh-CN", "zh-TW", "en-US"])
+def test_localized_amounts_preserve_raw_balances_and_units(language):
+    model = Model(draft())
+    write_research_note(model, {
+        "market": "CNStock", "symbol": "600498", "timeframe": "1D",
+        "fundamental": {
+            "inventory": 14041071785.42, "revenue": 28290656256,
+            "free_cash_flow": -424893142.34, "eps": 0.16, "profit_margin": 1.41,
+            "field_metadata": {key: {"unit": "currency"} for key in ("inventory", "revenue", "free_cash_flow")},
+        },
+    }, "selected", language)
+    context = model.calls[0][0]
+    assert any(row[1:3] == ["revenue", 28290656256]
+               for row in context["observations[id,metric,value,unit,currency,date]"])
+    if language.startswith("zh"):
+        assert context["amounts_in_100_millions"] == {
+            "inventory": 140.410718, "revenue": 282.906563, "free_cash_flow": -4.248931}
+    else:
+        assert "amounts_in_100_millions" not in context
+
+
 @pytest.mark.parametrize("locale", list(LANGUAGE_RULES))
 def test_note_language_is_explicit_during_research_and_final_writing(monkeypatch, locale):
     monkeypatch.setenv("RESEARCH_ENABLED", "true")
@@ -140,7 +178,9 @@ def test_partial_output_only_keeps_complete_text_and_known_citations():
     response = ('{"headline":"An argument","standfirst":"Test this premise.",'
                 '"decision":"BUY","confidence":90,"sections":[{"title":"Earnings",'
                 '"paragraphs":["Intact (S1, S999)","Interrupted mid')
-    note, analysis, trace = run(Model(response), {"price": {"price": 125, "source": "source"}})
+    model = Model(response, response)
+    note, analysis, trace = run(model, {"price": {"price": 125, "source": "source"}})
+    assert len(model.calls) <= 2
     assert note["sections"] == [{"title": "Earnings", "paragraphs": ["Intact"], "evidence_refs": ["S1"]}]
     assert analysis["_note_metadata"] == {
         "note_incomplete": True, "action_supplied": False, "action_confidence_supplied": False,
@@ -148,6 +188,34 @@ def test_partial_output_only_keeps_complete_text_and_known_citations():
     assert analysis["decision"] == "HOLD" and not trace
     with pytest.raises(ValueError):
         run(Model('{"calls":[{"tool":"web.search","arguments":{'), {})
+
+
+def test_incomplete_first_draft_can_use_one_final_pass_without_tools(monkeypatch):
+    monkeypatch.setenv("RESEARCH_ENABLED", "true")
+    monkeypatch.setenv("RESEARCH_EGRESS_APPROVED", "true")
+    broken = '{"standfirst":"First draft","decision":"BUY","sections":[{"title":"Interrupted'
+    model = Model(broken, draft())
+    note, analysis, trace = run(model, {})
+    assert note["headline"] == draft()["headline"] and not analysis["_note_metadata"]["note_incomplete"]
+    assert len(model.calls) == 2 and not model.calls[-1][0]["tools"] and not trace
+    assert analysis["decision"] == "HOLD" and "First draft" not in str(model.calls[-1][0])
+
+
+def test_news_prompt_keeps_publication_times_distinct_from_snapshot_time():
+    from app.professional_report.research_note import _facts
+
+    data = {"market": "USStock", "symbol": "TEST", "timeframe": "1D",
+            "research_evidence": {"id": "a" * 64, "status": "stale", "available_at": "2026-12-21T07:24:40Z"},
+            "news": [{"headline": "Board responds to questions", "source": "Wire", "topic": "governance",
+                      "datetime": "2026-12-21T07:18:00Z"},
+                     {"headline": "Undated report", "source": "Wire"}]}
+    context, _, _ = _facts(data)
+    assert context["snapshot_status"] == "stale"
+    assert context["snapshot_available_at"] == "2026-12-21T07:24:40Z"
+    reports = [r for r in context["observations[id,metric,value,unit,currency,date]"] if r[1].startswith("news.")]
+    assert reports[0][2]["topic"] == "governance"
+    assert reports[0][-1] == context["latest_news_published_at"]
+    assert "07:18:00" in reports[0][-1] and not reports[1][-1]
 
 
 def test_report_wrapper_and_no_phantom_confidence():
@@ -173,4 +241,4 @@ def test_cold_snapshot_does_not_block_professional_job_but_explicit_pin_must_mat
     with app.test_request_context(json=dict(args, equity_snapshot_id="a" * 64)):
         g.user_id = 9
         assert inspect.unwrap(routes.analyze)().get_json()["msg"] == "equityResearch.notReady"
-    assert calls == [{"professional_report": True}]
+    assert calls == [{"professional_report": True, "await_equity": True}]

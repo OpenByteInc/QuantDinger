@@ -113,11 +113,13 @@ def retry_with_backoff(
     exponential_base: float = 2.0,
     exceptions: Tuple[Type[Exception], ...] = (Exception,),
     on_retry: Optional[Callable[[int, Exception], None]] = None,
+    retry_if: Optional[Callable[..., bool]] = None,
 ):
     """Retry a callable with exponential backoff.
 
     File-descriptor exhaustion is never retried because retries create more
     sockets and log writes, making the failure mode worse.
+    If supplied, retry_if receives the error and the original call arguments.
     """
 
     def decorator(func: Callable) -> Callable:
@@ -136,11 +138,14 @@ def retry_with_backoff(
                         logger.error(
                             "[retry] %s aborted: process file descriptors are exhausted: %s",
                             func.__name__,
-                            exc,
+                            type(exc).__name__,
                         )
                         raise ResourceExhaustedError(
                             f"{func.__name__} aborted: process file descriptors exhausted"
                         ) from exc
+
+                    if retry_if is not None and not retry_if(exc, *args, **kwargs):
+                        raise
 
                     if attempt >= max_attempts:
                         logger.error(
@@ -160,7 +165,7 @@ def retry_with_backoff(
                         func.__name__,
                         attempt,
                         max_attempts,
-                        exc,
+                        type(exc).__name__,
                         delay,
                     )
 

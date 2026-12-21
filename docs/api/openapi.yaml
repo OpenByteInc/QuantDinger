@@ -9899,6 +9899,41 @@ paths:
       - FastAnalysis
       operationId: postApiFastAnalysisAnalyze
       x-visibility: public
+  /api/fast-analysis/reports/{memory_id}:
+    get:
+      responses:
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HumanErrorEnvelope'
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HumanSuccessEnvelope'
+      summary: Get Api Fast Analysis Reports Memory Id
+      tags:
+      - FastAnalysis
+      operationId: getApiFastAnalysisReportsMemoryId
+      description: Return only the signed-in user's professional envelope, never the
+        raw analysis record.
+      parameters:
+      - name: memory_id
+        in: path
+        required: true
+        schema:
+          type: integer
+      x-visibility: public
+    parameters:
+    - in: path
+      name: memory_id
+      required: true
+      schema:
+        type: integer
+        minimum: 0
   /api/fast-analysis/data-sources:
     get:
       responses:

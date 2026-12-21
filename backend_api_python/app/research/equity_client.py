@@ -2,6 +2,7 @@
 
 import os
 import re
+import time
 from copy import deepcopy
 from datetime import datetime, timezone
 
@@ -43,7 +44,7 @@ def read_crypto_options(symbol):
     return {}
 
 
-def _read(market, symbol, snapshot_id):
+def _read(market, symbol, snapshot_id, *, refresh=False):
     token = credential("RESEARCH_TOKEN")
     url = os.getenv("EQUITY_RESEARCH_URL")
     if not token or not url:
@@ -52,7 +53,7 @@ def _read(market, symbol, snapshot_id):
         code = canonical(market, symbol)
         cache = g.setdefault("_equity_research", {}) if has_request_context() else {}
         key = (market, code, snapshot_id)
-        if key in cache:
+        if key in cache and not refresh:
             return deepcopy(cache[key])
         params = {"market": market, "symbol": code}
         if snapshot_id:
@@ -81,6 +82,20 @@ def _read(market, symbol, snapshot_id):
         return deepcopy(result)
     except (requests.RequestException, ValueError, AttributeError, TypeError, KeyError):
         return {"status": "unavailable"}
+
+
+def refreshed_snapshot_id(market, symbol, entry, fallback_id=None):
+    """Join the collection already queued by the unpinned read, with a bounded fallback."""
+    if not enabled(market, entry):
+        return fallback_id
+    for delay in (2, 4, 8, 12, 12, 12):
+        time.sleep(delay)
+        latest = _read(market, symbol, None, refresh=True)
+        if latest.get("status") in ("ready", "partial") and ready_for_analysis(latest):
+            return latest["data"]["research_evidence"]["id"]
+        if latest.get("status") not in {"stale", "pending"}:
+            break
+    return fallback_id
 
 
 def analysis_data(result):

@@ -56,6 +56,32 @@ def frame_covers_bar(frame, member, frequency, expected):
     return latest == expected
 
 
+def daily_pool_exclusions(bundles, candidates, ready, active, now):
+    """Keep unready candidates out of daily signals without bypassing exposure checks."""
+    markets = {item.get("market") for item in candidates}
+    if len(markets) != 1 or not markets <= {"HKStock", "USStock"} or "1d" not in bundles:
+        return frozenset()
+    market = next(iter(markets))
+    expected = expected_bar(candidates[0], "1d", now)
+    day = equity_bar_session_date(expected, market)
+    missing = set()
+    warming = set()
+    for member in candidates:
+        key = member["key"]
+        frame = bundles["1d"].get(key)
+        if frame is None or frame.empty:
+            missing.add(key)
+        elif key not in ready:
+            warming.add(key)
+        elif equity_bar_session_date(frame.index[-1], market) < day:
+            missing.add(key)
+    # Leave the normal all-symbol check in charge of exposed names and feed outages.
+    unavailable = len(warming) + len(missing)
+    if active & missing or unavailable > max(1, len(candidates) // 10) or unavailable * 2 >= len(candidates):
+        return frozenset(warming - active)
+    return frozenset((warming | missing) - active)
+
+
 def signal_bar_targets(candidates, frequency, frames, now=None):
     current = now or datetime.now(timezone.utc)
     return tuple(

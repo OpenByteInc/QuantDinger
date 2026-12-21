@@ -244,7 +244,15 @@ def tencent_kline_rows_to_dicts(rows: List[Any]) -> List[Dict[str, Any]]:
     return out
 
 
-@retry_with_backoff(max_attempts=3, base_delay=1.2, max_delay=8.0, exceptions=(Exception,))
+HK_KLINE_COOLDOWN_STATUSES = frozenset({403, 429, 501})
+
+
+def _retry_kline(exc: Exception, code: str, *_args, **_kwargs) -> bool:
+    status = getattr(getattr(exc, "response", None), "status_code", None)
+    return not (_lower_code(code).startswith("hk") and status in HK_KLINE_COOLDOWN_STATUSES)
+
+
+@retry_with_backoff(max_attempts=3, base_delay=1.2, max_delay=8.0, retry_if=_retry_kline)
 def fetch_kline(code: str, period: str, count: int = 300, adj: str = "qfq", timeout: int = 10) -> List[List[str]]:
     """
     Fetch kline arrays from Tencent.

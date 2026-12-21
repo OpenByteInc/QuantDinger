@@ -209,7 +209,8 @@ def test_live_refresh_keeps_owned_positions_outside_pool_without_duplicates(monk
 
     monkeypatch.setattr(live_portfolio, "get_db_connection", connection)
     candidates = []
-    live_portfolio.refresh_members(service, candidates, inspect_strategy_v2(SOURCE).manifest, 5, 10, NOW)
+    active = live_portfolio.refresh_members(service, candidates, inspect_strategy_v2(SOURCE).manifest, 5, 10, NOW)
+    assert active == {"HKStock:00005.HK", "HKStock:00700.HK"}
     assert [item["key"] for item in candidates] == ["HKStock:00005.HK", "HKStock:00700.HK"]
     executor = SimpleNamespace(_get_current_positions=lambda *args: [
         {"symbol": "00700.HK", "size": 100, "side": "long", "entry_price": 350},

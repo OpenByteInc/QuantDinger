@@ -362,7 +362,7 @@ def build_evidence_snapshot(payload: Mapping[str, Any]) -> dict[str, Any]:
     statement_currency = (
         fundamental.get("financial_currency")
         or (fundamental.get("identity") or {}).get("financial_currency")
-        or collector.currency
+        or (collector.currency if collector.market not in ("HKStock", "USStock") else None)
     )
     statements = fundamental.get("financial_statements") or {}
     for period_key in ("latest_quarter", "ttm", "latest_report", "latest_annual"):
