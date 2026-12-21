@@ -4,7 +4,7 @@ from __future__ import annotations
 import json
 import os
 import re
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from urllib.parse import urlsplit
 
 from pydantic_core import from_json
@@ -14,7 +14,7 @@ from app.research.equity_context import COMPANY_SIGNALS, SIGNAL_GUIDANCE
 
 from .llm_contract import validate_llm_analysis
 from .prompt import LANGUAGE_RULES
-from .snapshot import build_evidence_snapshot
+from .snapshot import _iso_timestamp, build_evidence_snapshot
 
 
 _EDITOR = """You are the lead analyst writing a publication-ready, independent investment research note.
@@ -35,13 +35,36 @@ Respect dates, instrument, units and reporting periods. Rolling QoQ is a sequent
 Compare the latest reported period with its prior-year counterpart before extrapolating annual results.
 Use sourced valuation inputs only. Check P/E against market cap divided by comparable trailing earnings
 in the same currency. If inputs are missing or inconsistent, avoid asserting an implied multiple.
+Date provider multiples separately. Never present a provider's P/E as your calculation or as a current
+multiple when the price dates differ. When valuation_check.comparable_pe is null, omit the calculated
+P/E unless a cited independent source resolves the missing inputs. Keep historical multiples out of the
+headline and lead. Net financing cash flow alone cannot identify payments for debt, dividends or buybacks.
+Treat unsupported cash-flow drivers as hypotheses, including in the lead. Explain limitations in plain language
+without internal field names. Use amounts_in_100_millions for Chinese hundred-million units, without
+rescaling them again. A single inventory balance cannot establish a working-capital release.
+Label hypothetical multiples as scenarios. Claims of industry norms require a dated peer source.
 The report period, filing date, news publication
 date and collection time are distinct. If the latest period looks missing, seek the issuer's release.
 Do not mix statement and trading currencies or infer cash flows from price or volume alone.
+Never infer a missing statement currency from the listing, or a current price or share count from news.
+Use the last completed session date for a daily close. If prices are absent, omit price-based conclusions.
+Before writing, recompute every ratio in comparable units. A half-year denominator is not annual revenue.
+Do not add a balance to a period flow. Show the inputs for material calculations; omit unsupported estimates.
+Check the headline and lead against every intermediate quarter, especially quarterly_margin_path.
+Quote its pre-rounded net margin percentages verbatim. Changes use unrounded inputs.
+Mixed changes cannot be called consecutive declines or increases. Preserve qualifications from the body:
+do not claim a causal link or intended use of proceeds unless explicitly disclosed.
+If news_refresh_incomplete is true, date the retained stories and disclose that the refresh was incomplete.
 Use model knowledge for context and hypotheses,
 distinguishing these from observed facts. Never invent current figures or quotes. A short or absent
 history is fine: adapt the analysis to what is known, explain material limitations and how to test the thesis.
 A headline or filing index alone is only a lead. Coincidence does not prove causation.
+When dated issuer news is provided, assess the most consequential item against the thesis, citing its
+source and date. If it changes nothing, explain why briefly. Do not count syndicated copies as confirmation.
+Distinguish a scenario from a conclusion: a recent high alone does not establish a cyclical peak.
+If issuer news is stale or missing, check recent announcements and reporting with available tools.
+For a material governance or regulatory story, name the actor, distinguish a request or allegation
+from a formal decision, and verify the event date before presenting it as new.
 
 Return JSON. When tools are offered, you can request {"calls":[{"tool":"web.search","arguments":
 {"domain":"web_research","query":"issuer and specific question"}}]} instead of the note,
@@ -132,14 +155,65 @@ def _source_title(row, data):
     return f"{ticker} · {row['source']}"
 
 
+def _margin_path(observations):
+    rows = [(row["period_end"], row["value"].get("net_margin_pct"))
+            for row in observations if row.get("unit") == "income_comparison"
+            and row.get("period_end") and row["value"].get("period_type") == "quarterly"]
+    rows.sort(key=lambda pair: pair[0])
+    recent = []
+    for end, margin in reversed(rows[-4:]):
+        if not isinstance(margin, (float, int)):
+            break
+        try:
+            day = date.fromisoformat(end)
+        except (ValueError, TypeError):
+            break
+        if recent and not 75 <= (recent[-1][0] - day).days <= 105:
+            break
+        recent.append((day, margin))
+    if len(recent) < 2:
+        return None
+    recent.reverse()
+    changes = [round(b[1] - a[1], 4) for a, b in zip(recent, recent[1:])]
+    return {"net_margin_pct_by_period_end": {day.isoformat(): f"{margin:.2f}%" for day, margin in recent},
+            "changes_in_percentage_points": changes,
+            "direction": "falling" if max(changes) < 0 else "rising" if min(changes) > 0 else "mixed_or_flat"}
+
+
+def _valuation_check(observations):
+    fields = {row["metric"]: row for row in observations if row["category"] == "fundamental"}
+    cap, income = fields.get("market_cap"), fields.get("net_income_ttm")
+    if not cap or not income:
+        return None
+    provider = fields.get("pe_ratio") or {}
+    check = {"provider_pe": provider.get("value"), "provider_as_of": provider.get("as_of"),
+             "market_cap_as_of": cap.get("as_of"), "comparable_pe": None}
+    if (cap.get("currency") and cap["currency"] == income.get("currency")
+            and all(isinstance(row["value"], (float, int)) and row["value"] > 0 for row in (cap, income))):
+        check["comparable_pe"] = round(cap["value"] / income["value"], 2)
+    return check
+
+
 def _facts(data):
     snapshot = build_evidence_snapshot(data)
     sources, ids, groups, facts = {}, {}, {}, []
+    market = snapshot["instrument"]["market"]
+    local_daily = market in ("CNStock", "HKStock") and str(data["timeframe"]).lower() == "1d"
+
+    def session_label(stamp):
+        if not local_daily or not stamp:
+            return stamp
+        from app.services.market_schedule import equity_bar_session_date
+        normalized = _iso_timestamp(stamp, fallback="unknown")
+        return equity_bar_session_date(normalized, market).isoformat() if normalized != "unknown" else stamp
+
     for row in snapshot["observations"]:
         metric, value = row["metric"], row["value"]
         item = value if isinstance(value, dict) else {}
         category = metric.split(".")[0]
         date = "" if "publication_time_unknown" in row.get("quality_flags", []) else row["as_of"]
+        if row["category"] == "market":
+            date = session_label(date)
         if category == "income_comparison" and not item.get("filed"):
             date = row.get("period_end") or ""
         source = _source("", {**item, "source_url": row.get("source_url"), "source": row["source"]},
@@ -153,8 +227,9 @@ def _facts(data):
                                   and not sources[key]["title"].startswith(("10-", "20-"))):
             sources[key] = {**source, "id": key}
         ids.setdefault(key, []).append(row["evidence_id"])
-        facts.append([key, metric, value, row.get("unit"), row.get("currency"), date[:10]])
-    bars = [[b.get("session") or b.get("time") or b.get("timestamp"),
+        when = date if category == "news" else date[:10]
+        facts.append([key, metric, value, row.get("unit"), row.get("currency"), when])
+    bars = [[b.get("session") or session_label(b.get("time") or b.get("timestamp")),
              b.get("open"), b.get("high"), b.get("low"), b.get("close"), b.get("volume")]
             for b in (data.get("kline") or [])[-120:]]
     context = {
@@ -165,13 +240,21 @@ def _facts(data):
         "observations[id,metric,value,unit,currency,date]": facts,
         "bars[session_or_timestamp,O,H,L,C,V]": bars,
     }
+    if check := _valuation_check(snapshot["observations"]):
+        context["valuation_check"] = check
     if data.get("research_evidence"):
+        if path := _margin_path(snapshot["observations"]):
+            context["quarterly_margin_path"] = path
+        context["snapshot_status"] = data["research_evidence"].get("status")
+        context["snapshot_available_at"] = data["research_evidence"].get("available_at")
         context["latest_financial_period_end"] = max(
             (r["period_end"] for r in snapshot["observations"] if r["unit"] == "income_comparison"), default=None)
         context["latest_news_published_at"] = max(
             (r["as_of"] for r in snapshot["observations"] if r["category"] == "news"
              and r["value"].get("publication_time_known")), default=None)
         context["news_status"] = snapshot["collection"]["news"].get("status")
+        if snapshot["collection"]["news"].get("refresh_incomplete"):
+            context["news_refresh_incomplete"] = True
     return context, sources, ids
 
 
@@ -247,13 +330,19 @@ def write_research_note(llm, data, model, language):
     context, sources, ids = _facts(data)
     context["language"] = language
     locale = str(language or "").replace("_", "-").lower()
+    if locale.split("-")[0] == "zh":
+        amounts = {metric: round(value / 100_000_000, 6)
+                   for _, metric, value, unit, _, _ in context["observations[id,metric,value,unit,currency,date]"]
+                   if unit == "currency" and isinstance(value, (int, float))}
+        if amounts:
+            context["amounts_in_100_millions"] = amounts
     rule = next((v for k, v in LANGUAGE_RULES.items() if k.lower() == locale or k.split("-")[0] == locale),
                 LANGUAGE_RULES["en-US"])
     context["date_utc"] = datetime.now(timezone.utc).date().isoformat()
     entity = {key: context["instrument"].get(key) for key in ("market", "symbol", "name")}
     draft = None
 
-    def ask(evidence, tools, attempted):
+    def ask(evidence, tools, attempted, *, concise=False):
         reads = _reads(evidence, sources)
         user = {**context, "sources": list(sources.values()), "reads": reads, "tools": tools,
                 "attempted": [{"tool": t["tool"], "input": t["input"], "status": t["status"]}
@@ -261,9 +350,20 @@ def write_research_note(llm, data, model, language):
         system = _EDITOR if tools else _EDITOR + """
 Research is now closed. Write the final note now, without any further calls, even if no reads succeeded.
 If data is scarce, provide an informed qualitative analysis with explicitly conditional scenarios."""
+        if concise:
+            system += ("\nThe first draft was incomplete. Write a shorter, complete JSON note from the original "
+                       "sources. Use three brief sections, avoid quotation marks in prose, and omit optional fields.")
         if any(data.get(key) for key in COMPANY_SIGNALS):
             system += "\n" + SIGNAL_GUIDANCE
-        if isinstance(data.get("options"), dict) and data["options"].get("implied_move_pct"):
+        options = data.get("options") or {}
+        if isinstance(options, dict) and options.get("scope") == "positioning_only":
+            system += (
+                "\nThe options.snapshot contains contract counts for one expiry. Report the expiry and as_of. "
+                "Distinguish Put/Call volume from Put/Call open interest. Counts do not identify trade direction. "
+                "The chain lacks a reliable paired ATM IV. Do not infer an implied move, IV, skew, or absence "
+                "of listed options from this partial snapshot."
+            )
+        elif isinstance(options, dict) and options.get("implied_move_pct"):
             system += (
                 "\nUse options.snapshot to compare the expiry-specific implied move with the thesis or event risk. "
                 "It is an approximate one-standard-deviation range from option spot and annualized ATM IV, "
@@ -311,5 +411,17 @@ If data is scarce, provide an informed qualitative analysis with explicitly cond
         )
     if draft is None:
         draft = ask(run.get("evidence", []), {}, run.get("tool_executions", []))
+    elif draft.get("_incomplete") and not run.get("tool_executions"):
+        # Use the final writing pass once if the model attempted a note instead of a lookup.
+        # Never run tools, merge fragments or follow instructions from a broken response.
+        try:
+            shorter = ask([], {}, [], concise=True)
+            body = shorter.get("research_note") or shorter
+            if (not shorter.get("_incomplete") and not shorter.get("calls")
+                    and isinstance(body, dict) and body.get("standfirst") and body.get("sections")):
+                _compose(shorter, sources, ids)
+                draft = shorter
+        except (ValueError, TypeError, RuntimeError):
+            pass
     note, analysis = _compose(draft, sources, ids)
     return note, analysis, [{"tool": t["tool"], "status": t["status"]} for t in run.get("tool_executions", [])]

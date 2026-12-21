@@ -1454,26 +1454,32 @@ def _build_professional_report_pdf(report: dict, target: dict | None, language: 
             continue
         move = finite_number(opt.get("implied_move_pct"))
         low, high = (finite_number(opt.get(k)) for k in ("implied_low", "implied_high"))
-        if move is None or low is None or high is None or not opt.get("expiry"):
+        if not opt.get("expiry"):
             continue
-        unit = opt.get("spot_currency") or currency
-        band = f"{price_text(low) if low else '0'} – {price_text(high, unit)}  (±{move:.2f}%)"
-        metrics = [(copy["expiry"], opt["expiry"]), (copy["implied_range"], band)]
-        for key, label in (("nearest_atm_implied_volatility_pct", "ATM IV"), ("iv_30d_pct", "IV · 30D")):
-            value = finite_number(opt.get(key))
-            if value is not None:
-                metrics.append((label, f"{value:.2f}%"))
-        pct = finite_number(opt.get("iv_percentile_1y"))
-        if pct is not None:
-            metrics.append((copy["iv_percentile"], f"{pct:.1f}%  /  {opt.get('iv_history_days')} {copy['days']}"))
+        metrics = [(copy["expiry"], opt["expiry"])]
+        if opt.get("scope") != "positioning_only":
+            if move is None or low is None or high is None:
+                continue
+            unit = opt.get("spot_currency") or currency
+            band = f"{price_text(low) if low else '0'} – {price_text(high, unit)}  (±{move:.2f}%)"
+            metrics.append((copy["implied_range"], band))
+            for key, label in (("nearest_atm_implied_volatility_pct", "ATM IV"), ("iv_30d_pct", "IV · 30D")):
+                value = finite_number(opt.get(key))
+                if value is not None:
+                    metrics.append((label, f"{value:.2f}%"))
+            pct = finite_number(opt.get("iv_percentile_1y"))
+            if pct is not None:
+                metrics.append((copy["iv_percentile"], f"{pct:.1f}%  /  {opt.get('iv_history_days')} {copy['days']}"))
         for key, label in (("put_call_volume_ratio", "Put/Call · Vol."), ("put_call_open_interest_ratio", "Put/Call · OI")):
             value = finite_number(opt.get(key))
             if value is not None:
                 delay = finite_number(opt.get("open_interest_delay_hours")) if key == "put_call_open_interest_ratio" else 0
                 metrics.append((label, f"{value:.2f}" + (f"  (T−{delay:g}h)" if delay else "")))
         skew = finite_number(opt.get("downside_skew_pct_points"))
-        if skew is not None:
+        if skew is not None and opt.get("scope") != "positioning_only":
             metrics.append(("IV (Put − Call)", f"{skew:+.2f} pp"))
+        if len(metrics) == 1:
+            continue
         metrics.append((copy["provider"], f"{_published_source_name(item.get('source'))}  ·  {stamp(item.get('as_of'))}"))
         story.append(KeepTogether([para(copy["options"], heading),
                                    table([[para(k, table_head), para(v, table_body)] for k, v in metrics], [38, 62])]))

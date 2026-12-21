@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import html
 import io
+import json
 import re
 from concurrent.futures import ThreadPoolExecutor, wait
 from datetime import datetime, timedelta, timezone
@@ -53,7 +54,7 @@ def asset_terms(market, symbol, name="", *, aliases=()) -> list[str]:
             names.extend(term for term in (short, brand) if len(term) >= 3)
         # An unqualified number like "700" is usually not a ticker.
         if market == "HKStock" and code:
-            names.extend([code.zfill(5), code.lstrip("0") + ".HK"])
+            names.extend([code.zfill(5), code.zfill(5) + ".HK", code.lstrip("0") + ".HK"])
         else:
             names.append(code)
     else:
@@ -84,10 +85,11 @@ def _item(title, date, url, source, *, summary="", kind="news", depth="headline"
             "sentiment": "unknown"}
 
 
-def fetch_news_rss(market, symbol, name, *, aliases=(), http=requests, timeout=6):
+def fetch_news_rss(market, symbol, name, *, aliases=(), http=requests, timeout=6, focus=None):
     terms = asset_terms(market, symbol, name, aliases=aliases)
     subject = name or ({"BTC": "Bitcoin", "ETH": "Ethereum"}.get(symbol.split("/")[0], symbol))
     # Search in the issuer's language; instrument codes alone attract quote/SEO pages.
+    edition = market
     query = f'"{subject}" when:7d'
     if market in {"HKStock", "USStock", "CNStock"}:
         names = sorted((term for term in terms if not term.isdecimal() and term != symbol
@@ -95,11 +97,21 @@ def fetch_news_rss(market, symbol, name, *, aliases=(), http=requests, timeout=6
         code = next((term for term in terms if term.isdecimal()), "")
         ticker = (code + ".HK" if market == "HKStock" else code) if code else symbol
         variants = [*names[:3], name, next((s for s in names if s.isascii()), ""), ticker]
+        if focus == "day":
+            variants = [*names[:1], ticker]
         phrases = [s.replace('"', ' ')[:80] for s in dict.fromkeys(variants) if s]
         if phrases:
-            query = "(" + " OR ".join(f'"{term}"' for term in phrases) + ") when:7d"
+            days = 1 if focus == "day" else 7
+            query = "(" + " OR ".join(f'"{term}"' for term in phrases) + f") when:{days}d"
+        if focus == "mainland" and market == "HKStock":
+            # Issuers can also be publishers. Match their name in the headline.
+            brand = next((s for s in names if re.search(r"[\u3400-\u9fff]", s)), "")
+            if not brand:
+                return []
+            query = 'intitle:"' + brand.replace('"', ' ')[:80] + '" when:7d'
+            edition = "CNStock"
     locale = {"CNStock": ("zh-CN", "CN", "CN:zh-Hans"),
-              "HKStock": ("zh-HK", "HK", "HK:zh-Hant")}.get(market, ("en-US", "US", "US:en"))
+              "HKStock": ("zh-HK", "HK", "HK:zh-Hant")}.get(edition, ("en-US", "US", "US:en"))
     response = http.get("https://news.google.com/rss/search", params={
         "q": query, "hl": locale[0], "gl": locale[1], "ceid": locale[2],
     }, timeout=timeout, allow_redirects=False)
@@ -110,14 +122,49 @@ def fetch_news_rss(market, symbol, name, *, aliases=(), http=requests, timeout=6
     if root.find("channel") is None:
         raise ValueError("Not an RSS news response")
     rows = []
-    for node in root.findall("./channel/item")[:50]:
+    # Feed order is not chronological. Breaking stories can be in the last items.
+    for node in root.findall("./channel/item")[:100]:
         title = node.findtext("title") or ""
-        if not attributable(title, terms):
+        publisher = node.findtext("source") or "Google News RSS"
+        if not attributable(title.removesuffix(" - " + publisher), terms):
             continue
         if re.search(r"stock price,|stock price forecast|should you buy|price prediction|quote and history|live price,|price history|\$[A-Z]+.*(?:stake|stock bought|stock purchased|holdings|shares sold)|(?:LLC|Inc\.) (?:acquires|sells) [\d,]+ shares", title, re.I):
             continue
-        rows.append(_item(title, published_at(node.findtext("pubDate")), node.findtext("link"),
-                          node.findtext("source") or "Google News RSS"))
+        rows.append(_item(title, published_at(node.findtext("pubDate")), node.findtext("link"), publisher))
+    return rows
+
+
+def fetch_issuer_news(market, symbol, name, *, aliases=(), http=requests, timeout=6):
+    """Use only attributed headlines from the publisher search, never execute JSONP."""
+    terms = asset_terms(market, symbol, name, aliases=aliases)
+    brands = [term for term in terms if re.search(r"[\u3400-\u9fff]", term) and len(term) >= 3]
+    keyword = min(brands, key=len, default=symbol.split(".")[0])
+    query = {"uid": "", "keyword": keyword[:80], "type": ["cmsArticleWebOld"], "client": "web",
+             "clientVersion": "curr", "clientType": "web", "param": {"cmsArticleWebOld": {
+                 "searchScope": "title", "sort": "time", "pageIndex": 1, "pageSize": 30,
+                 "preTag": "", "postTag": ""}}}
+    response = http.get("https://search-api-web.eastmoney.com/search/jsonp", params={
+        "cb": "cb", "param": json.dumps(query, ensure_ascii=False),
+    }, headers={"Referer": "https://so.eastmoney.com/", "User-Agent": "Mozilla/5.0"},
+        timeout=timeout, allow_redirects=False)
+    response.raise_for_status()
+    if len(response.content) > 2_000_000:
+        raise ValueError("Oversized news response")
+    body = response.content.decode("utf-8").strip().removesuffix(";")
+    if not body.startswith("cb(") or not body.endswith(")"):
+        raise ValueError("Invalid news response")
+    rows = []
+    for item in json.loads(body[3:-1])["result"]["cmsArticleWebOld"][:30]:
+        title = clean_text(item.get("title"))
+        if re.search(r"传出重大信号|重磅突发|传来大消息|突传大消息", title):
+            continue
+        url = item.get("url") or ""
+        if not re.fullmatch(r"https://[a-z0-9-]+\.eastmoney\.com/a/\d+\.html", url):
+            continue
+        if not attributable(title, brands or [t for t in terms if not t.isdecimal() and len(t) >= 3]):
+            continue
+        rows.append(_item(title, published_at(item.get("date"), "Asia/Shanghai"), url,
+                          item.get("mediaName") or "Eastmoney"))
     return rows
 
 

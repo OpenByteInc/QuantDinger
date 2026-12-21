@@ -48,11 +48,23 @@ class Sources:
             source = key[1] if key[1] in {"apple_careers", "tencent_careers"} else "greenhouse"
         if source == "rss" and isinstance(key, tuple) and key[0] in {"news_snippets", "supply_news"}:
             source = "bing_news"
+        if source == "rss" and isinstance(key, tuple) and key[0] == "finance_news":
+            source = "finance_rss"
         # Keep SEC reads serialized. Archives have a separate quota and may reject
         # an excerpt even when the submissions and companyfacts APIs are healthy.
         archive = source == "sec" and isinstance(key, tuple) and key[:1] == ("filing",)
         with self._limits[source]:
-            return self._read("sec_archive" if archive else source, (source, key), seconds, fn)
+            cache_key = (source, key)
+            value, meta = self._read("sec_archive" if archive else source, cache_key, seconds, fn)
+            if (source in {"rss", "bing_news", "eastmoney", "finance_rss"} and isinstance(key, tuple)
+                    and key[0] in {"news", "news_day", "news_mainland", "news_snippets", "issuer_news", "finance_news"}
+                    and meta["status"] in {"failed", "cooldown"}):
+                # Refilter original publication dates below. A successful empty response replaces the cache.
+                with self._cache_lock:
+                    previous = self.cache.get(cache_key)
+                if previous and previous[1] and monotonic() - previous[0] <= 86400:
+                    return previous[1], {**meta, "cached_at": previous[2]["observed_at"]}
+            return value, meta
 
     @staticmethod
     def _retry_seconds(header):
@@ -80,8 +92,10 @@ class Sources:
         scope = source
         if isinstance(key, tuple) and key and (source, key[0]) in {
             ("yahoo", "financial_periods"), ("yahoo", "hk_chart"),
-            ("eastmoney", "hk_report_periods"), ("eastmoney", "hk_income"),
+            ("eastmoney", "hk_report_periods"), ("eastmoney", "hk_income"), ("eastmoney", "issuer_news"),
+            ("tencent", "us_identity"), ("tencent", "us_chart"),
             ("hkex", "supply"), ("bing_news", "supply_news"),
+            ("rss", "news_mainland"), ("rss", "news_day"),
         }:
             scope = (source, key[0])
         wait = max(self.next_call.get(source, 0), self.next_call.get(scope, 0)) - monotonic()
@@ -213,6 +227,41 @@ def _hk_daily_fallback(code, *, http_get=None):
                       "name": meta.get("longName") or meta.get("shortName")}, "daily": bars}
 
 
+def _us_chart(code, count, *, http_get=None):
+    import requests
+    ticker = "us" + code
+    response = (http_get or requests.get)(
+        "https://web.ifzq.gtimg.cn/appstock/app/usfqkline/get",
+        params={"param": f"{ticker},day,,,{count},qfq"}, timeout=(4, 6), allow_redirects=False,
+    )
+    response.raise_for_status()
+    return response.json()["data"][ticker]
+
+
+def _us_identity(symbol):
+    # Bare symbols can return only two widely separated dates. Resolve the venue first.
+    quote = _us_chart(symbol, 1)["qt"]["us" + symbol]
+    if quote[2] in {symbol + suffix for suffix in (".OQ", ".N", ".AM")}:
+        return {"code": quote[2], "name": quote[1]}
+    return {}
+
+
+def _us_daily_fallback(code):
+    """Tencent US daily labels are exchange session dates, independent of server timezone."""
+    root = _us_chart(code, 180)
+    if root["qt"]["us" + code][2] != code:
+        return []
+    bars = []
+    for row in root.get("qfqday") or root.get("day") or []:
+        try:
+            stamp = datetime.strptime(row[0], "%Y-%m-%d").replace(tzinfo=timezone.utc)
+            bars.append(dict(time=int(stamp.timestamp()), open=row[1], close=row[2],
+                             high=row[3], low=row[4], volume=row[5]))
+        except (IndexError, TypeError, ValueError, KeyError):
+            continue
+    return bars
+
+
 def _market_snapshot(batch, market, now, zone):
     from app.services.market_schedule import is_equity_market_open
 
@@ -257,8 +306,21 @@ def _market_snapshot(batch, market, now, zone):
 
     now = utc()
     bars, missing = window(market, daily, 120, now)
+    bar_source = provider
+    if not hk and not bars:
+        identity = fetch("us_identity", "tencent", lambda: _us_identity(code.replace("-", ".")), 86400)
+        alternate = None
+        if identity:
+            company["quote_name"] = identity["name"]
+            alternate = fetch("us_chart", "tencent", lambda: _us_daily_fallback(identity["code"]))
+        bars, missing = window(market, alternate, 120, utc())
+        if bars:
+            bar_source = "tencent"
+            provenance["daily"] = {**provenance["us_chart"], "primary": provenance["daily"]}
+            if "daily" in gaps:
+                gaps.remove("daily")
     for bar in bars:
-        bar.update(source=provider, adjustment="qfq" if provider == "tencent" else "yahoo_close")
+        bar.update(source=bar_source, adjustment="qfq" if bar_source == "tencent" else "yahoo_close")
     output["kline"] = bars
     if missing:
         gaps.append("daily_window")
@@ -435,8 +497,32 @@ def _company_events(output, batch, today, zone):
     return _optional(capital_events, output), docs
 
 
-def collect_equity(market, symbol, sources):
+def _issuer_headlines(batch, market, subject, aliases):
     from app.data_providers import asset_events
+
+    def fetch(focus=None):
+        return asset_events.fetch_news_rss(market, batch.symbol, subject, aliases=aliases, focus=focus)
+
+    rows = batch.fetch("news", "rss", fetch, 300) or []
+    feeds = {"news": batch.provenance["news"]}
+    if feeds["news"]["status"] not in {"available", "empty"} and not rows:
+        return rows, feeds
+    # A busy issuer can fill the weekly feed with old stories. For thinly
+    # covered HK listings, also check mainland headlines under the Chinese name.
+    if len(rows) >= 10:
+        focus = "day"
+    elif market == "HKStock" and any(value and not value.isascii() for value in (subject, *aliases)):
+        focus = "mainland"
+    else:
+        return rows, feeds
+    dataset = "news_" + focus
+    more, meta = _optional(batch.sources.read, "rss", (dataset, batch.symbol), 300, lambda: fetch(focus)) or (
+        None, {"status": "failed"})
+    feeds[dataset] = {**meta, "provider": "rss"}
+    return [*(more or []), *rows], feeds
+
+
+def collect_equity(market, symbol, sources):
     from .supply_chain import supply_chain
 
     symbol = canonical(market, symbol)
@@ -471,10 +557,23 @@ def collect_equity(market, symbol, sources):
     extra = _Batch(symbol, sources)
     with ThreadPoolExecutor(max_workers=2, thread_name_prefix="news") as worker:
         events = worker.submit(_optional, _company_events, output, extra, today, zone)
-        pending = worker.submit(sources.read, "rss", ("news_snippets", symbol), 900, lambda: fetch_news_snippets(
+        pending = worker.submit(sources.read, "rss", ("news_snippets", symbol), 300, lambda: fetch_news_snippets(
             market, symbol, subject, aliases=aliases))
-        rows = prices.fetch("news", "rss", lambda: asset_events.fetch_news_rss(market, symbol, subject, aliases=aliases))
+        rows, feeds = _issuer_headlines(prices, market, subject, aliases)
         snippets, meta = pending.result()
+        if not _events([*(rows or []), *(snippets or [])], utc(), 7, zone=zone):
+            from app.data_providers.asset_events import fetch_issuer_news
+            more, extra_meta = _optional(sources.read, "eastmoney", ("issuer_news", symbol), 300, lambda:
+                                         fetch_issuer_news(market, symbol, subject, aliases=aliases)) or (
+                None, {"status": "failed"})
+            feeds["issuer_news"] = {**extra_meta, "provider": "eastmoney"}
+            rows = [*rows, *(more or [])]
+        if not hk and not snippets and allowed("SOURCES", "yahoo"):
+            more, feed = _optional(sources.read, "rss", ("finance_news", symbol), 300, lambda:
+                                   fetch_news_snippets(market, symbol, subject, aliases=aliases, finance=True)) or (
+                None, {"status": "failed"})
+            feeds["finance_news"] = {**feed, "provider": "yahoo"}
+            snippets = more or []
         leads, supply_meta = _optional(sources.read, "rss", ("supply_news", symbol), 21600, lambda: fetch_news_snippets(
             market, symbol, subject, aliases=aliases, supply=True)) or (None, {"status": "failed"})
         capital, docs = events.result() or (None, [])
@@ -497,9 +596,12 @@ def collect_equity(market, symbol, sources):
         gaps.append("news")
     availability = {"news": output["news"], "macro": output["macro_series"] or output["macro"]}
     output["_meta"]["failed_items"] = [name for name, value in availability.items() if not value]
-    feeds = {key: provenance[key] for key in ("news", "news_snippets")}
+    feeds["news_snippets"] = provenance["news_snippets"]
+    incomplete = any(feed["status"] in {"failed", "cooldown", "budget"} for feed in feeds.values())
     if output["news"]:
         status = "available" if any(row.get("summary") for row in output["news"]) else "headline_only"
+    elif incomplete:
+        status = "fetch_failed"
     elif any(feed["status"] in ("empty", "available") for feed in feeds.values()):
         status = "checked_empty"
     elif all(feed["status"] == "disabled" for feed in feeds.values()):
@@ -507,6 +609,7 @@ def collect_equity(market, symbol, sources):
     else:
         status = "fetch_failed"
     output["_meta"]["news_collection"] = {
+        "refresh_incomplete": incomplete,
         "status": status, "providers": feeds, "news_window_days": 7,
         "latest_published_at": max((row["datetime"] for row in output["news"] if row.get("datetime")), default=None),
     }

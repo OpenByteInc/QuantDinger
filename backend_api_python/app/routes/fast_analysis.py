@@ -3,6 +3,8 @@ Fast Analysis API Routes
 
 New high-performance analysis endpoints that replace the slow multi-agent system.
 """
+import os
+
 from flask import g, jsonify, request
 from app.openapi.blueprint import HumanBlueprint as Blueprint
 
@@ -114,6 +116,10 @@ def analyze():
         research_mode = str(data.get('research_mode') or 'research').strip().lower()
         async_submit = bool(data.get('async_submit', False))
         response_contract = str(data.get('response_contract') or 'legacy').strip().lower()
+        # Older servers ignore this preference and still return the synchronous envelope.
+        background_report = response_contract == "professional_report_v1" and data.get("prefer_background") is True
+        if background_report:
+            async_submit = True
         
         if not market or not symbol:
             return jsonify({
@@ -155,20 +161,28 @@ def analyze():
                 return jsonify({"code": 0, "msg": "equityResearch.notReady",
                                 "data": equity_client.projection(snapshot)})
 
-        inflight_key = build_inflight_key(user_id, market, symbol, timeframe)
-        # The client timeout is five minutes; keep the de-duplication lease
-        # alive slightly longer so a slow professional report cannot be charged
-        # and submitted twice while the first run is still active.
-        if not acquire_inflight(inflight_key, ttl_sec=330):
+        key = build_inflight_key(user_id, market, symbol, timeframe)
+        # Align the duplicate-submission guard with the existing worker lifetime.
+        lease = max(330, int(os.getenv("CELERY_TASK_TIME_LIMIT") or 3600)) if background_report else 330
+        if not acquire_inflight(key, ttl_sec=lease):
             return jsonify({
                 'code': 0,
                 'msg': 'Analysis already in progress for this symbol/timeframe. Please wait.',
                 'data': {'in_progress': True}
             }), 429
 
+        inflight_key = key
         remaining_credits = None
 
-        service = get_fast_analysis_service()
+        if use_equity and not requested_snapshot and snapshot.get("status") in {"stale", "pending"}:
+            if background_report or (async_submit and snapshot["status"] == "pending"):
+                research_args["await_equity"] = True
+            else:
+                refreshed = equity_client.refreshed_snapshot_id(
+                    market, symbol, entry, research_args.get("equity_snapshot_id"),
+                )
+                if refreshed:
+                    research_args["equity_snapshot_id"] = refreshed
 
         # Async submit mode: record "processing" immediately and return task id.
         if async_submit:
@@ -206,7 +220,7 @@ def analyze():
                 }
             })
 
-        result = service.analyze(
+        result = get_fast_analysis_service().analyze(
             market=market,
             symbol=symbol,
             language=language,
@@ -267,6 +281,18 @@ def analyze():
                 release_inflight(inflight_key)
         except Exception:
             pass
+
+
+@fast_analysis_blp.route('/reports/<int:memory_id>', methods=['GET'])
+@login_required
+def professional_task(memory_id):
+    """Return only the signed-in user's professional envelope, never the raw analysis record."""
+    status, result = get_analysis_memory().professional_task(memory_id, int(g.user_id))
+    if status == "processing":
+        return jsonify({"code": 1, "data": {"status": status, "task_id": memory_id}})
+    if status == "completed" and isinstance(result.get("professional_report"), dict):
+        return jsonify({"code": 1, "data": _professional_response_payload({**result, "memory_id": memory_id})})
+    return jsonify({"code": 0, "data": None})
 
 
 @fast_analysis_blp.route('/data-sources', methods=['GET'])

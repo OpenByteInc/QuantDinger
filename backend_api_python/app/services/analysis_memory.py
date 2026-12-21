@@ -476,6 +476,18 @@ class AnalysisMemory:
             logger.error(f"Failed to create pending task: {e}")
             return None
 
+    def professional_task(self, memory_id: int, user_id: int):
+        with get_db_connection() as db:
+            cur = db.cursor()
+            cur.execute("""SELECT task_status, raw_result FROM qd_analysis_memory
+                           WHERE id = %s AND user_id = %s""", (memory_id, user_id))
+            row = cur.fetchone()
+            cur.close()
+        if not row:
+            return None, {}
+        result = _safe_json_parse(row["raw_result"])
+        return row["task_status"], result if isinstance(result, dict) else {}
+
     def finalize_pending_task(self, memory_id: int, result: Dict[str, Any]) -> bool:
         """Overwrite pending record with final analysis result."""
         try:

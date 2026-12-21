@@ -133,35 +133,48 @@ def option_summary(market, chain, now):
             contracts[key] = {}
         else:
             contracts[key] = row
-    terms = []
+    terms, positioning = [], []
     for expiry, rows in groups.items():
         try:
             end = datetime.combine(date.fromisoformat(expiry), time(hour), ZoneInfo(zone))
         except ValueError:
             continue
         days = (end - at).total_seconds() / 86400
-        if end > now and 3 <= days <= 93 and (pair := _pair(rows, spot)):
+        if end <= now or not 3 <= days <= 93:
+            continue
+        if pair := _pair(rows, spot):
             terms.append((days, expiry, *pair))
-    if not terms:
+        elif market == "USStock" and chain["source"] == "yahoo":
+            # Contract counts can still be reported when the two-sided IV quotes are unusable.
+            counts = _positioning(rows)
+            if "put_call_open_interest_ratio" in counts or "put_call_volume_ratio" in counts:
+                positioning.append((days, expiry, counts))
+    if terms:
+        terms.sort()
+        days, expiry, strike, iv = min(terms, key=lambda term: abs(term[0] - 30))
+        move = iv * math.sqrt(days / 365)
+        rows = groups[expiry]
+        metrics = {"atm_strike": strike, "nearest_atm_implied_volatility_pct": round(iv, 4),
+                   "implied_move_pct": round(move, 3), "implied_low": round(max(0, spot * (1 - move / 100)), 6),
+                   "implied_high": round(spot * (1 + move / 100), 6),
+                   "scope": "one_sigma_from_option_spot_at_selected_expiry",
+                   **_skew(rows, spot), **_positioning(rows)}
+        if "price_basis" in chain:
+            metrics["price_basis"] = chain["price_basis"]
+        if iv30 := _constant_maturity(terms):
+            metrics["iv_30d_pct"] = round(iv30, 4)
+    elif positioning:
+        days, expiry, counts = min(positioning, key=lambda term: (abs(term[0] - 30), term[0]))
+        metrics = {"scope": "positioning_only", **counts}
+    else:
         return {}
-    terms.sort()
-    days, expiry, strike, iv = min(terms, key=lambda term: abs(term[0] - 30))
-    move = iv * math.sqrt(days / 365)
-    rows = groups[expiry]
-    out = {"source": chain["source"], "source_url": chain.get("source_url"), "as_of": at.isoformat(),
-           "as_of_basis": chain.get("as_of_basis", "provider"),
-           "spot": spot, "spot_currency": "HKD" if market == "HKStock" else "USD",
-           "expiry": expiry, "days_to_expiry": round(days, 2), "atm_strike": strike,
-           "nearest_atm_implied_volatility_pct": round(iv, 4),
-           "implied_move_pct": round(move, 3), "implied_low": round(max(0, spot * (1 - move / 100)), 6),
-           "implied_high": round(spot * (1 + move / 100), 6),
-           "scope": "one_sigma_from_option_spot_at_selected_expiry",
-           **{key: chain[key] for key in ("price_basis", "spot_basis", "open_interest_unit",
+    return {"source": chain["source"], "source_url": chain.get("source_url"), "as_of": at.isoformat(),
+            "as_of_basis": chain.get("as_of_basis", "provider"),
+            "spot": spot, "spot_currency": "HKD" if market == "HKStock" else "USD",
+            "expiry": expiry, "days_to_expiry": round(days, 2),
+            **{key: chain[key] for key in ("spot_basis", "open_interest_unit",
                                            "open_interest_delay_hours", "volume_window_hours") if key in chain},
-           **_skew(rows, spot), **_positioning(rows)}
-    if iv30 := _constant_maturity(terms):
-        out["iv_30d_pct"] = round(iv30, 4)
-    return out
+            **metrics}
 
 
 def session_day(market, summary):

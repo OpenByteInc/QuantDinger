@@ -30,6 +30,57 @@ def equity(market, symbol, tail):
             "research_evidence": {"status": "ready", "missing_sessions": [gap["session"]], "id": "1" * 64}}
 
 
+@pytest.mark.parametrize("explicit,observations,selected", [
+    (False, ["stale", "ready"], "b"),
+    (False, ["stale", "stale", "partial"], "b"),
+    (False, ["stale", "unavailable"], "a"),
+    (False, ["stale"] * 7, "a"),
+    (True, ["stale"], "a"),
+    (False, ["ready"], "b"),
+])
+def test_report_uses_refreshed_news_before_pinning(monkeypatch, explicit, observations, selected):
+    client = fast_analysis.equity_client
+    pending = list(observations)
+    calls = []
+    market, symbol = "HKStock", "09636.HK"
+    stale_id, current_id = "a" * 64, "b" * 64
+
+    def read(self, url, **kwargs):
+        status = pending.pop(0)
+        params = kwargs["json"]
+        assert (params["market"], params["symbol"]) == (market, symbol)
+        assert params.get("snapshot_id") == (stale_id if explicit else None)
+        payload = {"status": status}
+        if status != "unavailable":
+            fresh = status != "stale"
+            payload["data"] = {
+                "symbol": symbol, "market": market, "news": [{"headline": "Issuer repurchase"}] if fresh else [],
+                "research_evidence": {"status": status, "id": current_id if fresh else stale_id},
+            }
+        return SimpleNamespace(status_code=200, json=lambda: payload)
+
+    monkeypatch.setattr(client, "enabled", lambda *a: True)
+    monkeypatch.setenv("EQUITY_RESEARCH_URL", "http://reader.invalid")
+    monkeypatch.setattr(client, "credential", lambda *a: "test")
+    monkeypatch.setattr(client.requests.Session, "post", read)
+    monkeypatch.setattr(client, "time", SimpleNamespace(sleep=lambda _: None))
+    monkeypatch.setattr(fast_analysis, "acquire_inflight", lambda *a, **kw: True)
+    monkeypatch.setattr(fast_analysis, "get_fast_analysis_service", lambda: None)
+    monkeypatch.setattr(fast_analysis, "get_analysis_memory", lambda: SimpleNamespace(create_pending_task=lambda **kw: 42))
+    monkeypatch.setattr(fast_analysis, "start_async_analysis_task", lambda *a, **kw: calls.append(kw))
+    args = {"market": market, "symbol": "09636", "response_contract": "professional_report_v1",
+            "use_equity_context": True, "async_submit": True}
+    if explicit:
+        args["equity_snapshot_id"] = stale_id
+    with Flask(__name__).test_request_context(json=args):
+        g.user_id = 9
+        assert inspect.unwrap(fast_analysis.analyze)().get_json()["code"] == 1
+        assert calls == [{"equity_snapshot_id": selected * 64, "professional_report": True}]
+        pinned = client.read(market, symbol, "professional", selected * 64)
+        assert bool(pinned["data"]["news"]) == (selected == "b")
+        assert not pending
+
+
 @pytest.mark.parametrize("market,symbol", [("USStock", "AAPL"), ("HKStock", "00700.HK")])
 @pytest.mark.parametrize("tail", [0, 19, 20, 59, 60, 119])
 def test_professional_uses_real_observations_across_gaps_before_billing(monkeypatch, market, symbol, tail):

@@ -76,6 +76,7 @@ def run_async_analysis_task(
     research_mode: str = "research",
     equity_snapshot_id: str | None = None,
     professional_report: bool = False,
+    await_equity: bool = False,
 ) -> None:
     """Execute analysis in a background worker and finalize pending history."""
     try:
@@ -84,6 +85,10 @@ def run_async_analysis_task(
 
         service = get_fast_analysis_service()
         memory = get_analysis_memory()
+        if await_equity:
+            from app.research.equity_client import refreshed_snapshot_id
+            entry = "professional" if professional_report else "stock"
+            equity_snapshot_id = refreshed_snapshot_id(market, symbol, entry, equity_snapshot_id)
         from app.services.ai_token_meter import billing_actor
         with billing_actor(user_id, "fast_analysis", f"fast-analysis:{task_memory_id}"):
             result = service.analyze(
@@ -97,7 +102,8 @@ def run_async_analysis_task(
                 **({"equity_snapshot_id": equity_snapshot_id} if equity_snapshot_id else {}),
                 **({"professional_report": True} if professional_report else {}),
             )
-        memory.finalize_pending_task(task_memory_id, result)
+        if memory.finalize_pending_task(task_memory_id, result) is False:
+            raise RuntimeError("Failed to store completed analysis")
 
         auto_memory_id = result.get("memory_id")
         if auto_memory_id and int(auto_memory_id) != int(task_memory_id):

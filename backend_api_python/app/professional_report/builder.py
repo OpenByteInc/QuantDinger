@@ -354,6 +354,12 @@ def _macro_dimension_code(payload: Mapping[str, Any], market: str = "") -> dict[
 
 
 def _option_expiry_line(options):
+    if options.get("scope") == "positioning_only" and options.get("expiry"):
+        ratios = [f"Put/Call {label} {value:.2f}" for field, label in (
+            ("put_call_volume_ratio", "Vol."), ("put_call_open_interest_ratio", "OI")
+        ) if (value := _finite_float(options.get(field))) is not None]
+        if ratios:
+            return " · ".join([options["expiry"], *ratios])
     move = _finite_float(options.get("implied_move_pct"))
     iv = _finite_float(options.get("nearest_atm_implied_volatility_pct"))
     if options.get("expiry") and move is not None and iv is not None:
