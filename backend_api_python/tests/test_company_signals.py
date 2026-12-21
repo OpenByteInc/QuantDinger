@@ -152,15 +152,25 @@ def test_optional_provider_failure_does_not_block_equity_collection(monkeypatch)
     assert not data.get("hiring")
 
 
-def test_archived_signals_are_dated_and_do_not_unlock_stale_option_quotes():
+@pytest.mark.parametrize("hits", [
+    pytest.param([], id="no-results"),
+    pytest.param([{"title": "AAPL options", "link": "https://example.org/options"}], id="search-result"),
+])
+def test_archived_signals_are_dated_and_do_not_unlock_stale_option_quotes(hits):
     data = sample("USStock", "AAPL")
     data["options"] = {"nearest_atm_implied_volatility_pct": 55}
     run = execute_research({"market": "USStock", "symbol": "AAPL"}, "hiring", ["hiring", "options"],
-                           equity={"status": "stale", "data": data}, planner=lambda _: {}, lookup=pytest.fail)
-    results = {item["domain"]: item["data"] for item in run["evidence"]}
-    assert results["hiring"]["snapshot_status"] == "stale"
-    assert results["hiring"]["hiring"]["as_of"] == data["hiring"]["as_of"]
-    assert not results.get("options")
+                           equity={"status": "stale", "data": data}, planner=lambda _: {}, lookup=pytest.fail,
+                           search=lambda _: {"results": hits})
+    hiring = next(item["data"] for item in run["evidence"] if item["domain"] == "hiring")
+    assert hiring["snapshot_status"] == "stale"
+    assert hiring["hiring"]["as_of"] == data["hiring"]["as_of"]
+    options = [item for item in run["evidence"] if item["domain"] == "options"]
+    assert [item["kind"] for item in options] == (["search"] if hits else [])
+    if hits:
+        assert options[0]["data"] == {"results": hits}
+    coverage = next(item for item in run["structured_coverage"] if item["domain"] == "options")
+    assert "nearest_atm_implied_volatility_pct" in coverage["missing_fields"]
 
 
 @pytest.mark.parametrize("market,symbol", [("USStock", "AAPL"), ("HKStock", "00700.HK")])
