@@ -13,7 +13,7 @@ pandas>=3.0.6
 openpyxl>=3.1.5,<4
 # Strategy API V2 technical indicator runtime. Wheels bundle the C library.
 TA-Lib==0.8.2
-exchange-calendars>=4.13.2,<5
+exchange-calendars>=4.13.4,<5
 # 4.3.3 includes Unix symlink hardening and fixes async lock cleanup.
 # LiteLLM 1.112.2 supports filelock 4 without overriding its dependency contract.
 filelock>=4.3.3,<5

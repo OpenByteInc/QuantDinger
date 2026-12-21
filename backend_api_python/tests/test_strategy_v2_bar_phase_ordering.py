@@ -11,7 +11,7 @@ def _run(code, rows, frequency="1d"):
     frame = pd.DataFrame(
         rows,
         columns=["open", "high", "low", "close", "volume"],
-        index=pd.date_range("2026-01-01", periods=len(rows), freq=frequency),
+        index=pd.date_range("2026-01-01", periods=len(rows), freq="D" if frequency == "1d" else frequency),
     )
     runner = StrategyV2BacktestRunner(
         code=code,
