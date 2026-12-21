@@ -26,7 +26,7 @@
     <a href="https://codecov.io/gh/OpenByteInc/QuantDinger"><img src="https://codecov.io/gh/OpenByteInc/QuantDinger/branch/main/graph/badge.svg" alt="Codecov"></a>
     <a href="https://glama.ai/mcp/servers/OpenByteInc/QuantDinger"><img src="https://glama.ai/mcp/servers/OpenByteInc/QuantDinger/badges/score.svg" alt="QuantDinger MCP · Glama"></a>
     <a href="https://doi.org/10.5281/zenodo.25245206"><img src="https://zenodo.org/badge/DOI/10.5281/zenodo.25245206.svg" alt="DOI: 10.5281/zenodo.25245206"></a>
-    <a href="https://github.com/NipunaRanasinghe/awesome-ai-agents#-research-agents"><img src="https://img.shields.io/badge/Featured_in-Awesome_AI_Agents-2ea44f" alt="Featured in Awesome AI Agents" /></a>
+    <a href="https://nipunaranasinghe.github.io/awesome-ai-agents/#research-agents?q=QuantDinger"><img src="https://img.shields.io/badge/Featured_in-Awesome_AI_Agents-2ea44f" alt="Featured in Awesome AI Agents" /></a>
   </p>
   <p><a href="https://github.com/OpenByteInc/QuantDinger-Vue">Desktop frontend</a> &nbsp;·&nbsp; <a href="https://github.com/OpenByteInc/QuantDinger-Mobile">Mobile frontend</a> &nbsp;·&nbsp; <a href="https://github.com/OpenByteInc/QuantDinger_Codex_Plugin">Codex plugin</a></p>
   <a id="watch-quantdinger-in-action"></a>
