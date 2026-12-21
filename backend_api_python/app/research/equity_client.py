@@ -8,21 +8,42 @@ from datetime import datetime, timezone
 import requests
 from flask import g, has_request_context
 
-from .equity_context import allowed, canonical, card, professional_bars
+from .equity_context import COMPANY_SIGNALS, allowed, canonical, card, professional_bars
 from .equity_secrets import credential
 
 
-def enabled(market, entry):
+def _permitted(market, entry):
     return (bool(os.getenv("EQUITY_RESEARCH_URL"))
             and os.getenv("RESEARCH_ENABLED", "true").lower() == "true"
             and os.getenv("RESEARCH_EGRESS_APPROVED", "true").lower() == "true"
-            and market in ("USStock", "HKStock") and allowed("MARKETS", market)
+            and allowed("MARKETS", market)
             and allowed("ENTRIES", entry))
+
+
+def enabled(market, entry):
+    return market in ("USStock", "HKStock") and _permitted(market, entry)
 
 
 def read(market, symbol, entry, snapshot_id=None):
     if not enabled(market, entry):
         return {"status": "disabled"}
+    return _read(market, symbol, snapshot_id)
+
+
+def read_crypto_options(symbol):
+    if not _permitted("Crypto", "professional"):
+        return {}
+    from .equity_context import utc
+    from .option_metrics import usable
+
+    result = _read("Crypto", symbol, None)
+    options = (result.get("data") or {}).get("options") or {}
+    if usable(options, "Crypto", utc()):
+        return options
+    return {}
+
+
+def _read(market, symbol, snapshot_id):
     token = credential("RESEARCH_TOKEN")
     url = os.getenv("EQUITY_RESEARCH_URL")
     if not token or not url:
@@ -55,7 +76,8 @@ def read(market, symbol, entry, snapshot_id=None):
             cache[(market, code, summary["id"])] = result
         elif result.get("status") not in ("pending", "disabled", "unavailable"):
             return {"status": "invalid"}
-        cache[key] = result
+        if market != "Crypto" or result["status"] == "ready":
+            cache[key] = result
         return deepcopy(result)
     except (requests.RequestException, ValueError, AttributeError, TypeError, KeyError):
         return {"status": "unavailable"}
@@ -66,6 +88,12 @@ def analysis_data(result):
     if result.get("status") not in ("ready", "partial", "stale"):
         return None
     data = result.get("data") or {}
+    if data.get("options"):
+        from .equity_context import utc
+        from .option_metrics import usable
+
+        if not usable(data["options"], data.get("market"), utc()):
+            data = {k: v for k, v in data.items() if k != "options"}
     bars = professional_bars(data)
     if not (data.get("research_evidence") or {}).get("id"):
         return None
@@ -98,6 +126,18 @@ def projection(result):
 
 
 def lookup(data, domain, years):
+    if domain in COMPANY_SIGNALS:
+        rows = data.get(domain)
+        if rows:
+            first = rows[0] if isinstance(rows, list) else rows
+            return {domain: rows, "source": first.get("source"), "source_url": first.get("source_url")}
+        return {}
+    if domain == "insider_activity" and data.get("market") == "HKStock":
+        trades = [row for row in data.get("capital_events", []) if row.get("kind") == "insider_trade"]
+        if trades:
+            return {"transactions": trades, "source": trades[0]["source"], "source_url": trades[0]["source_url"]}
+    if domain == "options":
+        return data.get("options") or {}
     if domain == "filings":
         rows = data.get("sec_filings") or data.get("hkex_announcements")
         if rows:

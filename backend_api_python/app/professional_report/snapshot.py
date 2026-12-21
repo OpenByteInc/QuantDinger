@@ -8,7 +8,7 @@ import re
 from datetime import datetime, timezone
 from typing import Any, Iterable, Mapping
 
-from app.research.equity_context import card
+from app.research.equity_context import COMPANY_SIGNALS, card
 from app.research.fundamentals import METRIC_UNITS, finite_number, normalize_fundamentals
 
 
@@ -298,11 +298,13 @@ def build_evidence_snapshot(payload: Mapping[str, Any]) -> dict[str, Any]:
         sources = payload["research_evidence"].get("sources", {})
         for period in (payload.get("financial_periods") or [])[:15]:
             kind, end = period.get("period_type"), period.get("period_end")
-            if not end or kind not in ("quarterly", "annual", "interim") or not period.get("currency"):
+            if not end or kind not in ("quarterly", "annual", "interim", "ttm") or not period.get("currency"):
                 continue
-            observed = (sources.get("financial_periods") or {}).get("observed_at") or collector.retrieved_at
+            dataset = {"eastmoney": "hk_income", "sec_edgar": "financials"}.get(period["source"], "financial_periods")
+            observed = (sources.get(dataset) or {}).get("observed_at") or collector.retrieved_at
             collector.add(
-                f"income_comparison.{kind}.{end}", _structured_evidence_value(period),
+                f"income_comparison.{kind}.{end}", _structured_evidence_value(
+                    {**period, "publication_time_known": bool(period.get("filed"))}),
                 category="fundamental", source=period["source"], source_url=period.get("source_url"),
                 as_of=period.get("filed") or observed, period_start=period.get("period_start"), period_end=end,
                 unit="income_comparison", currency=period["currency"],
@@ -343,6 +345,7 @@ def build_evidence_snapshot(payload: Mapping[str, Any]) -> dict[str, Any]:
             category="fundamental",
             source=metadata.get("source") or fundamental.get("source") or (
                 "eastmoney" if payload.get("research_evidence") and collector.market == "HKStock" else None),
+            source_url=metadata.get("source_url"),
             as_of=metadata.get("as_of") or metadata.get("period_end") or (
                 ((payload.get("research_evidence") or {}).get("sources") or {}).get("fundamental") or {}
             ).get("observed_at"),
@@ -411,6 +414,16 @@ def build_evidence_snapshot(payload: Mapping[str, Any]) -> dict[str, Any]:
             currency=statement_currency,
         )
 
+    for dataset in COMPANY_SIGNALS:
+        items = payload.get(dataset) or []
+        for row in (items if isinstance(items, list) else [items])[:12]:
+            if not isinstance(row, dict) or not row.get("source_url"):
+                continue
+            collector.add(
+                f"{dataset}.{row.get('kind') or 'snapshot'}", _structured_evidence_value(row),
+                category="fundamental", unit="company_event", source=row.get("source"),
+                source_url=row.get("display_url") or row["source_url"], as_of=row.get("as_of") or row.get("date"),
+            )
     equity_datasets = {
         "sec_filings": ("filings.sec", "sec_edgar"),
         "analyst_expectations": ("expectations.analyst", "analyst_provider"),
@@ -444,7 +457,8 @@ def build_evidence_snapshot(payload: Mapping[str, Any]) -> dict[str, Any]:
         collector.add(
             metric,
             evidence_value,
-            category=("positioning" if payload_key == "futures_positioning" else "macro" if payload_key in {"forex_drivers", "cn_macro"} else "market" if payload_key == "futures_curve" else "fundamental"),
+            category=("positioning" if payload_key in {"futures_positioning", "options"} else "macro" if payload_key in {"forex_drivers", "cn_macro"} else "market" if payload_key == "futures_curve" else "fundamental"),
+            freshness_limit_seconds=(2700 if collector.market == "Crypto" else 432000) if payload_key == "options" else None,
             source=metadata.get("source") or metadata.get("provider") or default_source,
             source_url=metadata.get("url") or metadata.get("source_url"),
             as_of=metadata.get("as_of") or metadata.get("published_at") or metadata.get("date") or metadata.get("datetime"),

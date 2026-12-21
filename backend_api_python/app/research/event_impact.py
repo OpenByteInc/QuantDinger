@@ -25,20 +25,26 @@ _NOISE = re.compile(
 )
 
 
-def fetch_news_snippets(market, symbol, name, *, http=None):
+def fetch_news_snippets(market, symbol, name, *, aliases=(), http=None, supply=False):
     """Use publisher summaries from a fixed feed. Never fetch user- or feed-provided links."""
     import requests
     from app.data_providers.asset_events import asset_terms, attributable, clean_text, published_at
 
     if market == "HKStock" and name and name.isascii():
         name = re.sub(r"(?i)\s+(?:holdings?\s+)?(?:inc\.?|limited|ltd\.?)$", "", name)
-    terms = asset_terms(market, symbol, name)
+    terms = asset_terms(market, symbol, name, aliases=aliases)
     terms = [term for term in terms if not term.isdigit() and len(term) > 1]
-    if not terms:
+    names = [term for term in terms if not term.upper().endswith(".HK") and term != symbol]
+    if not names and market == "HKStock":
         return []
-    query = f"{name} {symbol}" if market == "USStock" else name
-    if not query:
+    if market == "HKStock":
+        name = min((s for s in names if not s.isascii()), key=len, default=min(names, key=len))
+    query = f"{name} {symbol}".strip() if market == "USStock" else name
+    if not terms or not query:
         return []
+    if supply:
+        topic = '供应商 OR 采购 OR 订单 OR 供應商' if market == "HKStock" else 'supplier OR "supply agreement" OR procurement'
+        query = f'"{name[:74]}" ({topic})'
     with (http or requests).get(
         "https://www.bing.com/news/search", params={"format": "rss", "q": query[:150]},
         timeout=(4, 6), allow_redirects=False, stream=True,
@@ -138,7 +144,8 @@ def rank_events(rows, market, bars, now):
             event["observed_window"] = reaction
         events.append(event)
     events.sort(key=lambda item: (
-        item["topic"] != "other", bool(item.get("summary")), item.get("datetime") or ""
+        item["topic"] != "other", (item.get("datetime") or "")[:10], bool(item.get("summary")),
+        item.get("datetime") or ""
     ), reverse=True)
     seen, selected = set(), []
     for event in events:

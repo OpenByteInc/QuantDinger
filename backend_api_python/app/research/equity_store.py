@@ -11,6 +11,7 @@ from psycopg2.extras import Json
 
 from .equity_context import allowed, canonical, utc
 from .equity_secrets import credential
+from .option_history import SCHEMA as OPTION_SCHEMA
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS evidence (
@@ -72,6 +73,25 @@ def initialize():
             cur.execute("CREATE ROLE research_reader LOGIN")
         cur.execute("ALTER ROLE research_reader PASSWORD %s", (reader_password,))
         cur.execute(_SCHEMA)
+        cur.execute(OPTION_SCHEMA)
+
+
+def hiring_history(market, symbol, observed_at):
+    """Use bounded index lookups. Repeated refreshes of the same board are one observation."""
+    with cursor() as cur:
+        cur.execute("""
+            SELECT sample.board FROM (VALUES (1), (7), (30)) AS offsets(days)
+            CROSS JOIN LATERAL (
+                SELECT payload->'hiring' AS board FROM evidence
+                WHERE market=%s AND symbol=%s
+                  AND payload ? 'hiring'
+                  AND available_at < date_trunc('day', %s::timestamptz, 'UTC')
+                                      - (offsets.days - 1) * interval '1 day'
+                  AND available_at >= %s::timestamptz - interval '45 days'
+                ORDER BY available_at DESC LIMIT 1
+            ) AS sample
+        """, (market, symbol, observed_at, observed_at))
+        return [row[0] for row in cur.fetchall() if row[0]]
 
 
 def query(market, symbol, as_of=None, snapshot_id=None):
@@ -100,7 +120,7 @@ def query(market, symbol, as_of=None, snapshot_id=None):
     return {"status": summary["status"], "data": payload}
 
 
-def jobs():
+def jobs(idle_claim=None):
     """Listen before claiming. Timed refreshes and missed notifications still use durable due times."""
     conn = _connect()
     try:
@@ -109,7 +129,7 @@ def jobs():
             cur.execute("LISTEN equity_refresh")
             while True:
                 conn.notifies.clear()
-                job = _claim(cur)
+                job = _claim(cur) or (idle_claim(cur) if idle_claim else None)
                 if job:
                     yield job
                     continue
@@ -153,7 +173,7 @@ def complete(job, payload):
             sources = payload["research_evidence"]["sources"]
             ok = not any(item["status"] in {"failed", "cooldown", "budget"}
                          or (name in ("filings", "disclosures") and item["status"] == "empty")
-                         for name, item in sources.items())
+                         for name, item in sources.items() if name not in {"options", "hiring", "supply_news"})
         cur.execute("""UPDATE requests SET lease=NULL, failures=CASE WHEN %s THEN 0 ELSE failures+1 END,
                        due=now()+CASE WHEN %s THEN interval '10 minutes'
                        ELSE interval '1 minute' * least(10,1+failures) END

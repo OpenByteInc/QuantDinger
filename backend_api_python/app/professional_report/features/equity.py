@@ -112,6 +112,7 @@ def build_equity_features(
         )
         market_specific = {
             "hkex_announcements": payload.get("hkex_announcements") or [],
+            **({"options": payload["options"]} if payload.get("options") else {}),
             "southbound_flow": payload.get("southbound_flow") or {},
             "short_selling": payload.get("short_selling") or {},
             "ccass": payload.get("ccass") or {},

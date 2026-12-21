@@ -10,6 +10,7 @@ from app.services.ai_report_pdf import (
     _format_evidence_provider,
     _language_key,
     _professional_pdf_projection,
+    _register_report_pdf_font,
     _report_pdf_labels,
     _research_view_labels,
     build_ai_report_pdf,
@@ -95,6 +96,45 @@ def test_note_pdf_flows_across_pages_without_losing_the_last_paragraph_or_charti
     assert len(pages) > 1
     assert all("QuantDinger" in page.extract_text() and "Price action" not in page.extract_text() for page in pages)
     assert "End of the research note." in pages[-1].extract_text()
+
+
+@pytest.mark.parametrize(("language", "headline", "body"), [
+    ("zh-CN", "季度回顾", "收入增长"),
+    ("zh-TW", "季度回顧", "營收增長"),
+    ("ja-JP", "業績の概要", "売上高"),
+    ("ko-KR", "분기 실적", "매출 증가"),
+    ("en-US", "Market update 季度回顾", "收入增长"),
+])
+def test_pdf_embeds_printable_glyphs_for_headline_and_body(language, headline, body):
+    report = {
+        "schema_version": "professional_report_v1",
+        "research_note": {
+            "headline": headline, "standfirst": body,
+            "sections": [{"title": "HKEX", "paragraphs": [body + " 12%"]}],
+        },
+    }
+    page = PdfReader(BytesIO(build_ai_report_pdf(report, language=language))).pages[0]
+    text = " ".join(page.extract_text().split())
+    assert headline in text and body in text
+    # A reader may extract text from an unembedded CID font even when its page paints blank.
+    mappings = []
+    for ref in page["/Resources"]["/Font"].get_object().values():
+        font = ref.get_object()
+        if font["/Subtype"] == "/TrueType":
+            assert font["/FontDescriptor"]["/FontFile2"].get_data()
+            mappings.append(font["/ToUnicode"].get_data().lower())
+    for char in (headline[-1], body[0]):
+        assert any(f"<{ord(char):04x}>".encode() in mapping for mapping in mappings)
+
+
+def test_missing_cjk_fonts_cannot_silently_publish_an_unreadable_report(monkeypatch):
+    from pathlib import Path
+    from reportlab.pdfbase import pdfmetrics
+
+    monkeypatch.setattr(pdfmetrics, "getRegisteredFontNames", lambda: [])
+    monkeypatch.setattr(Path, "exists", lambda path: False)
+    with pytest.raises(RuntimeError, match="pdf_cjk_font_unavailable"):
+        _register_report_pdf_font("zh-CN", True)
 
 
 @pytest.mark.parametrize("language", ["ar-SA", "th-TH"])

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+from datetime import date
 from typing import Any
 
 from .contracts import DataQualitySummary, EvidenceObservation, EvidenceSnapshotV1
@@ -141,6 +142,30 @@ def assess_snapshot_quality(snapshot: EvidenceSnapshotV1) -> DataQualitySummary:
 
     core_score = quality_score * 100
     news_status = (snapshot.collection.get("news") or {}).get("status", "not_checked")
+    if snapshot.collection.get("equity"):
+        # Collection time says nothing about the age of the underlying statements.
+        periods = [item for item in snapshot.observations if item.unit == "income_comparison"
+                   and item.period_end and _is_valid(item)]
+        if not periods:
+            flags.add("insufficient_coverage")
+            quality_score = min(quality_score, 0.80)
+        else:
+            latest = max(periods, key=lambda item: item.period_end)
+            regular_quarters = any(item.metric.startswith("income_comparison.quarterly.") for item in periods)
+            max_age_days = 180 if regular_quarters else 275
+            try:
+                period_end = date.fromisoformat(latest.period_end)
+            except ValueError:
+                period_end = None
+            if not period_end or not 0 <= (snapshot.retrieved_at.date() - period_end).days <= max_age_days:
+                flags.add("stale_data")
+                stale_ids.append(latest.evidence_id)
+                quality_score = min(quality_score, 0.75)
+        if news_status in ("empty", "checked_empty"):
+            flags.add("insufficient_coverage")
+            quality_score = min(quality_score, 0.90)
+        if strength == "high" and quality_score < 0.95:
+            strength = "medium"
     if news_status == "fetch_failed":
         flags.add("news_collection_failed")
         quality_score = min(quality_score, 0.80)

@@ -152,11 +152,16 @@ def fetch_sec_research(
             form4_dates.append(str(filing_date))
         if not form:
             continue
-        group = next((i for i, types in enumerate(report_groups) if str(form) in types), None)
-        if len(filings) >= 12 and (group is None or group in covered or not primary_document or not accession):
+        groups = {i for i, types in enumerate(report_groups) if str(form) in types}
+        items = []
+        if include_reports and form == "8-K":
+            items = sorted(set(str(_at(recent.get("items"), index) or "").replace(" ", "").split(","))
+                           & {"1.01", "3.02", "5.02"})
+            groups.update(items)
+        if len(filings) >= 12 and (not groups - covered or not primary_document or not accession):
             continue
-        if group is not None and primary_document and accession:
-            covered.add(group)
+        if primary_document and accession:
+            covered.update(groups)
         accession_path = accession.replace("-", "")
         filing_url = (
             f"https://www.sec.gov/Archives/edgar/data/{cik}/{accession_path}/{primary_document}"
@@ -169,6 +174,7 @@ def fetch_sec_research(
             "report_date": _at(recent.get("reportDate"), index),
             "accession_number": accession or None,
             "description": _at(recent.get("primaryDocDescription"), index),
+            **({"items": items} if items else {}),
             "source": "sec_edgar",
             "url": filing_url,
             "as_of": filing_date,

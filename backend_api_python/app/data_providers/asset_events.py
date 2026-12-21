@@ -38,18 +38,29 @@ def published_at(value, local_timezone="UTC") -> str:
         return ""
 
 
-def asset_terms(market, symbol, name="") -> list[str]:
+def asset_terms(market, symbol, name="", *, aliases=()) -> list[str]:
     base = str(symbol).split("/")[0].split("@")[0]
-    names = [clean_text(name)] if name and name != symbol else []
+    names = [clean_text(value) for value in (name, *aliases)
+             if value and value != symbol and not str(value).isdecimal()]
     if market in {"CNStock", "HKStock"}:
         code = "".join(c for c in base.split(".")[0] if c.isdigit())
-        names.extend([code, code.lstrip("0")] if market == "HKStock" else [code])
+        for value in names.copy():
+            short = re.sub(r"(?:股份)?有限公司$|[-－](?:SW|W|S|B|H|R)$", "", value).strip()
+            short = re.sub(r"(?i)[,\s]+(?:holdings?\s+)?(?:inc\.?|limited|ltd\.?)$", "", short).strip()
+            brand = re.sub(r"(?:控股|集团|集團)$", "", short)
+            names.extend(term for term in (short, brand) if len(term) >= 3)
+        # An unqualified number like "700" is usually not a ticker.
+        if market == "HKStock" and code:
+            names.extend([code.zfill(5), code.lstrip("0") + ".HK"])
+        else:
+            names.append(code)
     else:
         names.append(base)
-        if market == "USStock" and name:
-            short_name = re.sub(r"(?i)[,\s]+(?:inc\.?|incorporated|corporation|corp\.?|limited|ltd\.?|plc)$", "", clean_text(name)).strip()
-            if len(short_name) >= 4:
-                names.append(short_name)
+        if market == "USStock":
+            for value in names.copy():
+                short_name = re.sub(r"(?i)[,\s]+(?:inc\.?|incorporated|corporation|corp\.?|limited|ltd\.?|plc)$", "", value).strip()
+                if len(short_name) >= 4:
+                    names.append(short_name)
         if market == "Crypto":
             names.append({"BTC": "Bitcoin", "ETH": "Ethereum"}.get(base.upper(), ""))
     return list(dict.fromkeys(term for term in names if term))
@@ -68,21 +79,28 @@ def _item(title, date, url, source, *, summary="", kind="news", depth="headline"
             "sentiment": "unknown"}
 
 
-def fetch_news_rss(market, symbol, name, *, http=requests, timeout=6):
-    terms = asset_terms(market, symbol, name)
+def fetch_news_rss(market, symbol, name, *, aliases=(), http=requests, timeout=6):
+    terms = asset_terms(market, symbol, name, aliases=aliases)
     subject = name or ({"BTC": "Bitcoin", "ETH": "Ethereum"}.get(symbol.split("/")[0], symbol))
     # Search in the issuer's language; instrument codes alone attract quote/SEO pages.
     query = f'"{subject}" when:7d'
-    if market == "USStock":
-        query = f'("{subject}" OR {symbol}) when:7d'
+    if market in {"HKStock", "USStock", "CNStock"}:
+        names = sorted((term for term in terms if not term.isdecimal() and term != symbol
+                        and not term.upper().endswith(".HK")), key=len)
+        code = next((term for term in terms if term.isdecimal()), "")
+        ticker = (code + ".HK" if market == "HKStock" else code) if code else symbol
+        variants = [*names[:3], name, next((s for s in names if s.isascii()), ""), ticker]
+        phrases = [s.replace('"', ' ')[:80] for s in dict.fromkeys(variants) if s]
+        if phrases:
+            query = "(" + " OR ".join(f'"{term}"' for term in phrases) + ") when:7d"
     locale = {"CNStock": ("zh-CN", "CN", "CN:zh-Hans"),
               "HKStock": ("zh-HK", "HK", "HK:zh-Hant")}.get(market, ("en-US", "US", "US:en"))
     response = http.get("https://news.google.com/rss/search", params={
         "q": query, "hl": locale[0], "gl": locale[1], "ceid": locale[2],
-    }, timeout=timeout)
+    }, timeout=timeout, allow_redirects=False)
     response.raise_for_status()
-    if len(response.content) > 2_000_000:
-        raise ValueError("News feed exceeds size limit")
+    if len(response.content) > 2_000_000 or b"<!DOCTYPE" in response.content.upper():
+        raise ValueError("Unsupported news feed")
     root = ElementTree.fromstring(response.content)
     if root.find("channel") is None:
         raise ValueError("Not an RSS news response")
@@ -123,14 +141,24 @@ def fetch_disclosures(market, symbol, *, http=requests, timeout=6, now=None):
     return rows
 
 
-def read_disclosure(item, *, http=requests, timeout=5):
-    """Read a bounded excerpt from the fixed disclosure host, never arbitrary URLs."""
-    from pypdf import PdfReader
+_HKEX_PDF = re.compile(
+    r"https://www1\.hkexnews\.hk/listedco/listconews/(?:sehk|gem)/[0-9]{4}/[0-9]{4}/[0-9]{10,20}(?:_c)?\.pdf",
+    re.ASCII | re.I,
+)
+_CNINFO_PDF = re.compile(
+    r"https://static\.cninfo\.com\.cn/finalpage/[0-9]{4}-[0-9]{2}-[0-9]{2}/[0-9]+\.PDF", re.ASCII | re.I,
+)
+_PDF_BYTES = 5_000_000
 
-    pattern = (r"https://www1\.hkexnews\.hk/listedco/listconews/(?:sehk|gem)/[0-9]{4}/[0-9]{4}/[0-9]{10,20}(?:_c)?\.pdf"
-               if item.get("source") == "HKEX" else
-               r"https://static\.cninfo\.com\.cn/finalpage/[0-9]{4}-[0-9]{2}-[0-9]{2}/[0-9]+\.PDF")
-    if not re.fullmatch(pattern, item["url"], re.I):
+
+def is_disclosure_url(url: str) -> bool:
+    return isinstance(url, str) and bool(_HKEX_PDF.fullmatch(url) or _CNINFO_PDF.fullmatch(url))
+
+
+def read_disclosure(item, *, http=requests, timeout=5, include_operations=False):
+    """Read a bounded excerpt from the fixed disclosure host, never arbitrary URLs."""
+    pattern = _HKEX_PDF if item.get("source") == "HKEX" else _CNINFO_PDF
+    if not pattern.fullmatch(item["url"]):
         raise ValueError("Unsupported disclosure URL")
     deadline = monotonic() + timeout
     with http.get(item["url"], timeout=min(5, timeout), stream=True, allow_redirects=False) as response:
@@ -142,18 +170,43 @@ def read_disclosure(item, *, http=requests, timeout=5):
             if monotonic() >= deadline:
                 raise TimeoutError("Disclosure download budget exceeded")
             size += len(chunk)
-            if size > 5_000_000:
+            if size > _PDF_BYTES:
                 raise ValueError("Disclosure exceeds size limit")
             chunks.append(chunk)
     if monotonic() >= deadline:
         raise TimeoutError("Disclosure download budget exceeded")
-    document = PdfReader(io.BytesIO(b"".join(chunks)))
+    return {**item, **_disclosure_excerpt(b"".join(chunks), deadline, include_operations=include_operations)}
+
+
+def extract_disclosure_text(body: bytes, *, timeout: float = 5) -> str:
+    """Extract an already fetched, verified disclosure under the same limits as read_disclosure."""
+    return _disclosure_excerpt(body, monotonic() + timeout)["summary"]
+
+
+def _disclosure_excerpt(body, deadline, *, include_operations=False):
+    from pypdf import PdfReader
+    from app.research.disclosure_pdf import prepare_page
+
+    if len(body) > _PDF_BYTES:
+        raise ValueError("Disclosure exceeds size limit")
+    if monotonic() >= deadline:
+        raise TimeoutError("Disclosure parsing budget exceeded")
+    document = PdfReader(io.BytesIO(body))
     pages = len(document.pages)
     text, count = "", 0
     while count < min(6, pages) and len(text) < 6000:
         if monotonic() >= deadline:
             raise TimeoutError("Disclosure parsing budget exceeded")
-        text = (text + " " + clean_text(document.pages[count].extract_text())).strip()
+        page = document.pages[count]
+        try:
+            readable = prepare_page(page)
+        except (AttributeError, TypeError, KeyError, IndexError):
+            readable = False
+        if not readable:
+            if not text:
+                raise ValueError("Disclosure font encoding is not readable")
+            break
+        text = (text + " " + clean_text(page.extract_text())).strip()
         count += 1
     if monotonic() >= deadline:
         raise TimeoutError("Disclosure parsing budget exceeded")
@@ -163,8 +216,15 @@ def read_disclosure(item, *, http=requests, timeout=5):
     unexpected = sum(not (char.isascii() or '\u3400' <= char <= '\u9fff' or '\uf900' <= char <= '\ufaff') for char in letters)
     if unexpected > max(5, len(letters) * 0.05):
         raise ValueError("Disclosure font encoding is not readable")
-    return {**item, "summary": text[:6000], "evidence_depth": "document_excerpt",
-            "excerpt_pages": count, "document_pages": pages, "excerpt_truncated": True}
+    result = {"summary": text[:6000], "evidence_depth": "document_excerpt",
+              "excerpt_pages": count, "document_pages": pages, "excerpt_truncated": True}
+    if include_operations:
+        from app.research.supply_chain import operating_passages
+
+        extra = operating_passages(document, count, text, deadline)
+        if extra:
+            result["supply_passages"] = extra
+    return result
 
 
 def collect_asset_events(market, symbol, name=""):

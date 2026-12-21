@@ -144,11 +144,11 @@ def analyze():
         requested_snapshot = data.get("equity_snapshot_id")
         daily = str(timeframe or "1D").strip().upper() == "1D"
         # Older clients have no evidence panel and cannot wait for a cold snapshot.
+        entry = "professional" if response_contract == "professional_report_v1" else "stock"
         use_equity = (data.get("use_equity_context") is True and daily
-                      and response_contract == "professional_report_v1"
-                      and equity_client.enabled(market, "professional"))
+                      and equity_client.enabled(market, entry))
         if requested_snapshot or use_equity:
-            snapshot = equity_client.read(market, symbol, "professional", requested_snapshot)
+            snapshot = equity_client.read(market, symbol, entry, requested_snapshot)
             if daily and equity_client.ready_for_analysis(snapshot):
                 research_args["equity_snapshot_id"] = snapshot["data"]["research_evidence"]["id"]
             elif requested_snapshot or snapshot.get("status") not in {"pending", "unavailable"}:

@@ -761,13 +761,13 @@ class SearchService:
         return response.to_list()
     
     def search_research(self, query: str, max_results: int = 5) -> List[Dict[str, Any]]:
-        """Use general web engines for filings, company facts and historical research."""
+        """Prefer general web engines, then look for recent coverage if they return nothing."""
         limit = self._effective_result_limit(max_results)
-        for provider in self._providers:
-            if not provider.is_available or provider.name in {"GDELT", "AlphaVantage"}:
+        for provider in sorted(self._providers, key=lambda p: p.name == "GDELT"):
+            if not provider.is_available or provider.name == "AlphaVantage":
                 continue
             try:
-                response = provider.search(query, limit, days=3650)
+                response = provider.search(query, limit, days=90 if provider.name == "GDELT" else 3650)
             except Exception as exc:
                 logger.info("Research search provider %s failed: %s", provider.name, type(exc).__name__)
                 continue

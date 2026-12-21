@@ -11,6 +11,8 @@ import certifi
 import urllib3
 from bs4 import BeautifulSoup
 
+from app.data_providers.asset_events import extract_disclosure_text, is_disclosure_url
+
 
 def public_target(url: str) -> tuple[str, str]:
     parsed = urlsplit(url)
@@ -62,11 +64,18 @@ def read_public_document(url: str, *, timeout: float = 8.0, max_bytes: int = 5_0
             if response.status != 200:
                 raise ValueError(f"Document HTTP {response.status}")
             content_type = response.headers.get("Content-Type", "").lower()
-            if not any(kind in content_type for kind in ("text/", "json", "xml")):
+            disclosure = is_disclosure_url(url)
+            if not disclosure and not any(kind in content_type for kind in ("text/", "json", "xml")):
                 raise ValueError("Unsupported document content type")
             body = response.read(max_bytes + 1, decode_content=True)
             if len(body) > max_bytes:
                 raise ValueError("Document exceeds size limit")
+            if disclosure:
+                if not body.startswith(b"%PDF-"):
+                    raise ValueError("Invalid disclosure response")
+                text = extract_disclosure_text(body, timeout=deadline - monotonic())
+                return {"url": url, "title": parsed.path.rsplit("/", 1)[-1], "text": text,
+                        "links": [], "truncated": True, "evidence_kind": "document_excerpt"}
             soup = BeautifulSoup(body, "html.parser")
             title = soup.title.get_text(" ", strip=True) if soup.title else host
             for node in soup.select('[hidden], [aria-hidden="true"], [style]'):

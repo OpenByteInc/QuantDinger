@@ -128,7 +128,8 @@ def _period_summary(rows, strings):
             continue
         data = _obj(row.get("value"))
         kind = data.get("period_type")
-        key = {"quarterly": "latest_quarter", "annual": "latest_annual", "interim": "interim"}.get(kind) if isinstance(kind, str) else None
+        key = {"quarterly": "latest_quarter", "annual": "latest_annual", "interim": "interim",
+               "ttm": "ttm"}.get(kind) if isinstance(kind, str) else None
         currency, end = row.get("currency"), row.get("period_end")
         if not key or key in seen or not currency or currency != data.get("currency") or not end or end != data.get("period_end"):
             continue
