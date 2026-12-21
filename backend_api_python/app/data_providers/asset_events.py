@@ -46,7 +46,9 @@ def asset_terms(market, symbol, name="", *, aliases=()) -> list[str]:
         code = "".join(c for c in base.split(".")[0] if c.isdigit())
         for value in names.copy():
             short = re.sub(r"(?:股份)?有限公司$|[-－](?:SW|W|S|B|H|R)$", "", value).strip()
-            short = re.sub(r"(?i)[,\s]+(?:holdings?\s+)?(?:inc\.?|limited|ltd\.?)$", "", short).strip()
+            suffix = re.search(r"[, ](?:holdings? )?(?:inc\.?|limited|ltd\.?)$", short, re.I)
+            if suffix:
+                short = short[:suffix.start()].rstrip(", ")
             brand = re.sub(r"(?:控股|集团|集團)$", "", short)
             names.extend(term for term in (short, brand) if len(term) >= 3)
         # An unqualified number like "700" is usually not a ticker.
@@ -58,7 +60,10 @@ def asset_terms(market, symbol, name="", *, aliases=()) -> list[str]:
         names.append(base)
         if market == "USStock":
             for value in names.copy():
-                short_name = re.sub(r"(?i)[,\s]+(?:inc\.?|incorporated|corporation|corp\.?|limited|ltd\.?|plc)$", "", value).strip()
+                suffix = re.search(r"[, ](?:inc\.?|incorporated|corporation|corp\.?|limited|ltd\.?|plc)$", value, re.I)
+                if not suffix:
+                    continue
+                short_name = value[:suffix.start()].rstrip(", ")
                 if len(short_name) >= 4:
                     names.append(short_name)
         if market == "Crypto":

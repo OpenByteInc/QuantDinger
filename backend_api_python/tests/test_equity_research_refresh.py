@@ -17,6 +17,19 @@ from app.services import research_web
 from app.services.search import SearchService
 
 
+@pytest.mark.parametrize("market,symbol,suffix", [
+    ("USStock", "EXM", "Incorporated"),
+    ("HKStock", "09636.HK", "Holdings  Ltd."),
+])
+def test_issuer_suffix_matches_only_at_word_boundary_after_separators(market, symbol, suffix):
+    full = "Example, Group" + "," * 4096 + " \t" + suffix
+    terms = asset_events.asset_terms(market, symbol, full, aliases=("Everinc", "Other Inc. Services"))
+    assert "Example, Group" in terms
+    assert "Example" not in terms
+    assert "Other" not in terms
+    assert "Ever" not in terms
+
+
 def test_name_variants_keep_issuer_news_without_matching_bare_numbers():
     http = Mock()
     titles = ["九方智投回购", "JF SmartInvest reports earnings", "九方智投控股（09636.HK）",
