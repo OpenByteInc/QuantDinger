@@ -353,6 +353,14 @@ def _macro_dimension_code(payload: Mapping[str, Any], market: str = "") -> dict[
     return {"facts": facts, "context": context}
 
 
+def _option_expiry_line(options):
+    move = _finite_float(options.get("implied_move_pct"))
+    iv = _finite_float(options.get("nearest_atm_implied_volatility_pct"))
+    if options.get("expiry") and move is not None and iv is not None:
+        return f"{options['expiry']} · ATM IV {iv:.2f}% · ±{move:.2f}% (1σ)"
+    return ""
+
+
 def _hk_market_dimension_narrative(
     features: Mapping[str, Any],
     language: str,
@@ -360,6 +368,8 @@ def _hk_market_dimension_narrative(
     zh = str(language or "").lower().startswith("zh")
     market_specific = features.get("market_specific") or {}
     facts: list[str] = []
+    if option_line := _option_expiry_line(market_specific.get("options") or {}):
+        facts.append(option_line)
     southbound = market_specific.get("southbound_flow") or {}
     analysts = market_specific.get("analyst_expectations") or {}
     short_selling = market_specific.get("short_selling") or {}
@@ -438,9 +448,13 @@ def _us_market_dimension_narrative(features: Mapping[str, Any], language: str) -
         if count is not None:
             detail.append((f"{int(float(count))}位分析师" if zh else f"{int(float(count))} analysts"))
         facts.append(("分析师一致预期" if zh else "analyst consensus") + (f"（{'，'.join(detail)}）" if zh and detail else f" ({', '.join(detail)})" if detail else ""))
-    if options:
+    if option_line := _option_expiry_line(options):
+        facts.append(option_line)
+    elif options:
         expiry = options.get("expiry")
-        ratio = options.get("put_call_open_interest_ratio") or options.get("put_call_volume_ratio")
+        ratio = options.get("put_call_open_interest_ratio")
+        if ratio is None:
+            ratio = options.get("put_call_volume_ratio")
         iv = options.get("nearest_atm_implied_volatility_pct")
         detail = []
         if expiry:
@@ -869,7 +883,7 @@ def build_professional_report(
         market_missing = market_features.get("missing_capabilities") or []
         market_metric_prefixes = (
             (
-                "filings.hkex", "southbound_flow.snapshot", "short_selling.snapshot",
+                "filings.hkex", "southbound_flow.snapshot", "short_selling.snapshot", "options.snapshot",
                 "ccass.snapshot", "ah_premium.snapshot", "expectations.analyst", "security_profile.hk",
             )
             if market == "HKStock" else (

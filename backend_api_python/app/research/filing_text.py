@@ -17,15 +17,29 @@ _SEC_FILE = re.compile(
 _ISSUER = ("8-K", "6-K")
 _PERIODIC = ("10-Q", "10-K", "20-F")
 _OWNERSHIP = ("4", "4/A")
+_RESULTS = re.compile(
+    r"\b(?:annual|interim|half[- ]year(?:ly)?|quarter(?:ly)?|financial|final|audited|unaudited) results\b"
+    r"|\bresults (?:announcement|for (?:the )?(?:year|period|quarter|"
+    r"(?:three|six|nine|twelve|3|6|9|12)(?: and (?:six|nine|twelve|6|9|12))? months))\b"
+    r"|(?:年度|中期|季度|全年|半年度)(?:綜合|综合)?[業业][績绩]", re.I
+)
+_RESULTS_NOTICE = re.compile(
+    r"poll results|voting results|board meeting|notice of|presentation|briefing|"
+    r"董事[會会]|投票|[發发]布[會会]|[說说]明[會会]", re.I
+)
+_MAJOR = re.compile(
+    r"盈利|[虧亏][損损]|收[購购]|出售|合[併并]|[內内]幕|須予披露|须予披露|"
+    r"profit (?:warning|alert)|acquisition|disposal|merger|inside information|disclose?able transaction", re.I
+)
 _MATERIAL = re.compile(
-    r"盈利|溢利|虧損|亏损|業績|业绩|收購|收购|出售|合併|合并|派息|配售|內幕|内幕|交易|業務|业务"
-    r"|RESULTS|PROFIT|ACQUISITION|DISPOSAL|DIVIDEND|INSIDE INFORMATION|PLACEMENT", re.I
+    r"派息|配售|交易|[業业][務务]|停牌|[復复]牌|融[資资]|"
+    r"dividend|placement|placing|transaction|financing|trading halt|resumption of trading", re.I
 )
 _MAX_BYTES = 10_000_000
+_RESULT_DAYS = 240
 
 
 _HKEX_HOST = "https://www1.hkexnews.hk"
-_HKEX_PDF = re.compile(r"/listedco/listconews/(?:sehk|gem)/[0-9]{4}/[0-9]{4}/[0-9]{10,20}(?:_c)?\.pdf", re.I)
 
 
 def _hk_query(session, endpoint, params):
@@ -55,21 +69,22 @@ def _hk_id(session, code):
     return ids.pop() if len(ids) == 1 else None
 
 
-def _hk_notices(session, code, stock_id, today):
-    from app.data_providers.asset_events import clean_text, published_at
+def _hk_notices(session, code, stock_id, today, *, results_only=False, title="", days=None):
+    from app.data_providers.asset_events import clean_text, is_disclosure_url, published_at
 
+    start = today - timedelta(days=_RESULT_DAYS if results_only else (days or 30))
     params = {
         "sortDir": 0, "sortByOptions": "DateTime", "category": 0, "market": "SEHK",
-        "stockId": stock_id, "documentType": -1, "searchType": 1, "title": "",
-        "fromDate": (today - timedelta(days=30)).strftime("%Y%m%d"), "toDate": today.strftime("%Y%m%d"),
-        "t1code": -2, "t2Gcode": -2, "t2code": -2, "rowRange": 20, "lang": "EN",
+        "stockId": stock_id, "documentType": -1, "searchType": 1, "title": "RESULTS" if results_only else title,
+        "fromDate": start.strftime("%Y%m%d"), "toDate": today.strftime("%Y%m%d"),
+        "t1code": -2, "t2Gcode": -2, "t2code": -2, "rowRange": 50, "lang": "EN",
     }
     text = _hk_query(session, "titleSearchServlet.do", params)
     result = json.loads(text or "{}").get("result") or []
     rows = []
-    for row in (json.loads(result) if isinstance(result, str) else result)[:20]:
+    for row in (json.loads(result) if isinstance(result, str) else result)[:50]:
         path = str(row.get("FILE_LINK") or "")
-        if code not in clean_text(row.get("STOCK_CODE")).split() or not _HKEX_PDF.fullmatch(path):
+        if code not in clean_text(row.get("STOCK_CODE")).split() or not is_disclosure_url(_HKEX_HOST + path):
             continue
         try:
             stamp = datetime.strptime(str(row.get("DATE_TIME")), "%d/%m/%Y %H:%M")
@@ -83,28 +98,102 @@ def _hk_notices(session, code, stock_id, today):
     return rows
 
 
+def _notice_kind(row):
+    title = str(row.get("headline") or "")
+    if _RESULTS.search(title) and not _RESULTS_NOTICE.search(title):
+        return "results"
+    if _MAJOR.search(title):
+        return "major"
+    if _MATERIAL.search(title) or re.search(
+        r"director|chief executive|chief financial|repurchase|buy.back|issue of (?:new )?shares|"
+        r"董事|首席|回[購购]|[發发]行(?:新股|股份)", title, re.I
+    ):
+        return "material"
+    if re.search(r"next day disclosure return|翌日披露[報报]表", title, re.I):
+        return "daily"
+    if re.search(r"monthly return|月[報报]表", title, re.I):
+        return "monthly"
+    return "other"
+
+
+def _mirror_key(row, kind):
+    """Require a matching event, not just a shared filing date, across languages."""
+    title = str(row.get("headline") or "").casefold()
+    if kind in ("daily", "monthly"):
+        return kind
+    if re.fullmatch(r"(?:announcement\W+)?board meeting|(?:公告\W*)?董事[會会](?:[會会][議议])?", title):
+        return "board"
+    if re.fullmatch(r"trading halt|(?:短[暫暂])?停牌", title):
+        return "halt"
+    if re.fullmatch(r"connected transactions?\W+financial assistance to connected persons?"
+                    r"|[關关][連连]交易\W*向[關关][連连]人士提供[財财][務务][資资]助", title):
+        return "connected_assistance"
+    percentages = tuple(sorted(re.findall(r"[0-9]+(?:\.[0-9]+)?(?=\s*[%％])", title)))
+    if percentages:
+        for action, pattern in (("bid", r"successful bid|成功[競竞]投"),
+                                ("acquire", r"acquisition|收[購购]"), ("sell", r"disposal|出售")):
+            if re.search(pattern, title):
+                return action, percentages
+    return re.sub(r"\W+", "", title) or row["url"]
+
+
+def _select_notices(rows, zone):
+    """Keep one recent results release alongside recent events, ahead of routine filings."""
+    priority = {"major": 0, "material": 1, "other": 2, "daily": 3, "monthly": 3}
+    ordered = sorted(rows, key=lambda row: row["datetime"], reverse=True)
+    ordered.sort(key=lambda row: row.get("source") != "HKEX")
+    official = set()
+    events, results = [], None
+    for row in ordered:
+        day = datetime.fromisoformat(row["datetime"].replace("Z", "+00:00")).astimezone(zone).date()
+        kind = _notice_kind(row)
+        key = day, _mirror_key(row, kind)
+        if row.get("source") == "HKEX":
+            official.add(key)
+        elif key in official:
+            continue
+        if kind == "results":
+            if not results or day > results[0]:
+                results = day, row
+        else:
+            events.append((priority[kind], day, row))
+    events.sort(key=lambda event: (event[0], -event[1].toordinal()))
+    selected = [row for _, _, row in events]
+    if results:
+        selected.insert(1 if events and events[0][0] <= 1 else 0, results[1])
+    daily = next((row for row in selected if _notice_kind(row) == "daily"), None)
+    if daily and daily not in selected[:8]:
+        selected[7] = daily
+    return selected[:8]
+
+
 def fetch_hk_documents(batch, today, zone):
-    """Fall back to official issuer search only for an empty or unavailable feed."""
+    """Merge both feeds before limiting the list. The mirror often has only routine returns."""
     from app.data_providers.asset_events import fetch_disclosures
     from .equity_collector import _events, utc
 
     rows = batch.fetch("disclosures", "cninfo", lambda: fetch_disclosures("HKStock", batch.symbol))
-    documents = _events(rows, utc(), 30, zone=zone)[:8]
-    if documents:
-        return documents
+    primary = _events(rows, utc(), 30, zone=zone)
     code = batch.symbol.split(".")[0]
     with requests.Session() as session:
         stock_id = batch.fetch("hkex_id", "hkex", lambda: _hk_id(session, code), 86400)
         if not stock_id:
-            return []
+            return _select_notices(primary, zone)
         rows = batch.fetch("hkex_search", "hkex", lambda: _hk_notices(session, code, stock_id, today))
-    documents = _events(rows, utc(), 30, zone=zone)[:8]
-    if documents:
+        official = _events(rows, utc(), 30, zone=zone)
+        documents = official + primary
+        if not any(_notice_kind(row) == "results" for row in documents):
+            results = batch.fetch("hkex_results", "hkex", lambda: _hk_notices(
+                session, code, stock_id, today, results_only=True), 21600)
+            documents.extend(row for row in _events(results, utc(), _RESULT_DAYS, zone=zone)
+                             if _notice_kind(row) == "results")
+    if documents and not primary:
         prior = batch.provenance["disclosures"]
-        batch.provenance["disclosures"] = {**batch.provenance["hkex_search"], "primary": prior}
+        source = "hkex_search" if official else "hkex_results"
+        batch.provenance["disclosures"] = {**batch.provenance[source], "primary": prior}
         if "disclosures" in batch.gaps:
             batch.gaps.remove("disclosures")
-    return documents
+    return _select_notices(documents, zone)
 
 
 def _archive(doc, company):
@@ -132,6 +221,9 @@ def _transactions(data, cik, filing_date, form):
     if (root.tag != "ownershipDocument" or root.findtext("documentType", "").strip() != form
             or root.findtext("issuer/issuerCik", "").strip().zfill(10) != cik):
         return None
+    from .capital_events import ownership_details
+
+    details, planned = ownership_details(root)
     rows = []
     for kind in ("nonDerivative", "derivative"):
         for item in root.iterfind(f"{kind}Table/{kind}Transaction"):
@@ -153,6 +245,8 @@ def _transactions(data, cik, filing_date, form):
                    "security": " ".join(item.findtext("securityTitle/value", "").split())[:100]}
             if re.fullmatch(r"[0-9]{1,18}(?:\.[0-9]{1,12})?", price):
                 row["price"] = price
+            if planned.intersection(item.xpath(".//footnoteId/@id")):
+                row["plan_10b5_1"] = True
             rows.append(row)
             if len(rows) == 6:
                 break
@@ -160,7 +254,7 @@ def _transactions(data, cik, filing_date, form):
             break
     if not rows:
         return None
-    return {"transactions": rows, "summary": " | ".join(
+    return {**details, "transactions": rows, "summary": " | ".join(
         " ".join(f"{key}={value}" for key, value in row.items()) for row in rows
     )}
 
@@ -204,7 +298,17 @@ def _narrative(data, cik, form):
     if start is None:
         return None
     summary = re.split(r"\bSIGNATURES?\b", text[start:start + 3000], maxsplit=1)[0].strip()
-    return {"summary": summary} if len(summary) >= 100 else None
+    if len(summary) < 100:
+        return None
+    from .capital_events import capital_passages
+    from .supply_chain import filing_passages
+
+    result = {"summary": summary}
+    if passages := filing_passages(text):
+        result["supply_passages"] = passages
+    if events := capital_passages(text, form):
+        result["capital_passages"] = events
+    return result
 
 
 def _sec_excerpt(session, url, doc, cik, deadline):
@@ -239,24 +343,29 @@ def _sec_excerpt(session, url, doc, cik, deadline):
 
 def _candidates(market, documents, company, today):
     if market == "HKStock":
-        # Prefer material issuer updates to repetitive changes in outstanding shares.
-        indices = sorted(range(len(documents)), key=lambda i: not _MATERIAL.search(str(documents[i].get("headline"))))
-        return [(i, documents[i].get("url")) for i in indices[:2]]
+        selected = [(i, doc.get("url")) for i, doc in enumerate(documents[:2])]
+        if not any(_notice_kind(doc) == "daily" for doc in documents[:2]):
+            for i, doc in enumerate(documents[2:], start=2):
+                if _notice_kind(doc) == "daily":
+                    selected.append((i, doc.get("url")))
+                    break
+        return selected
     if market != "USStock":
         return []
-    selected = []
-    for forms in (_ISSUER, _OWNERSHIP, _PERIODIC):
+    selected = {}
+    for forms, item in ((_ISSUER, None), (_OWNERSHIP, None), (_PERIODIC, None),
+                        (("8-K",), "5.02"), (("8-K",), "3.02"), (("8-K",), "1.01")):
         for i, doc in enumerate(documents):
-            if doc.get("form") not in forms:
+            if doc.get("form") not in forms or (item and item not in (doc.get("items") or [])):
                 continue
             try:
                 age = (today - date.fromisoformat(doc["filing_date"])).days
             except (KeyError, ValueError, TypeError):
                 continue
-            if 0 <= age <= 180 and (url := _archive(doc, company)):
-                selected.append((i, url))
+            if 0 <= age <= (365 if item else 180) and (url := _archive(doc, company)):
+                selected[i] = url
                 break
-    return selected
+    return list(selected.items())
 
 
 def _hk_excerpt(session, doc, deadline):
@@ -267,14 +376,18 @@ def _hk_excerpt(session, doc, deadline):
     if remaining <= 0:
         return None
     try:
-        data = read_disclosure(doc, http=session, timeout=remaining)
+        operations = _notice_kind(doc) == "results" or bool(re.search(
+            r"connected transactions?|supply|procurement|關連交易|关连交易|供[應应]|[采採][購购]",
+            doc.get("headline", ""), re.I))
+        data = read_disclosure(doc, http=session, timeout=remaining, include_operations=operations)
     except requests.HTTPError as exc:
         if getattr(exc.response, "status_code", None) not in (404, 410):
             raise
         return None
     except (TimeoutError, requests.Timeout, ValueError, PyPdfError):
         return None
-    return {key: data[key] for key in ("summary", "evidence_depth", "excerpt_pages", "document_pages", "excerpt_truncated")
+    return {key: data[key] for key in ("summary", "evidence_depth", "excerpt_pages", "document_pages", "excerpt_truncated",
+                                       "supply_passages")
             if key in data}
 
 

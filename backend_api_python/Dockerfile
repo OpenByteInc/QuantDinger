@@ -45,6 +45,7 @@ RUN set -eux; \
       fonts-noto-core \
       fonts-noto-cjk \
       fonts-wqy-microhei \
+      poppler-data \
       gosu \
     && rm -rf /var/lib/apt/lists/*
 
@@ -78,6 +79,9 @@ RUN set -eux; \
     apt-get update; \
     apt-get upgrade -y --no-install-recommends; \
     rm -rf /var/lib/apt/lists/*
+
+# Ensure the shipped font can be subset by the PDF renderer, even after optional apt downloads.
+RUN python -c 'from reportlab.pdfbase.ttfonts import TTFont; TTFont("CJK", "/usr/share/fonts/truetype/wqy/wqy-microhei.ttc")'
 
 COPY . .
 

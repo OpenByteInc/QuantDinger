@@ -124,7 +124,7 @@ x-research-env: &research-env
   HOME: /tmp
   OPENBLAS_NUM_THREADS: "1"
   RESEARCH_ENABLED: ${RESEARCH_ENABLED:-true}
-  RESEARCH_MARKETS: ${RESEARCH_MARKETS-USStock,HKStock}
+  RESEARCH_MARKETS: ${RESEARCH_MARKETS-USStock,HKStock,Crypto}
 
 services:
   env-sync:
@@ -340,7 +340,7 @@ services:
     environment:
       - EQUITY_RESEARCH_URL=http://research-api:8080
       - RESEARCH_ENABLED=${RESEARCH_ENABLED:-true}
-      - RESEARCH_MARKETS=${RESEARCH_MARKETS-USStock,HKStock}
+      - RESEARCH_MARKETS=${RESEARCH_MARKETS-USStock,HKStock,Crypto}
       - RESEARCH_ENTRIES=${RESEARCH_ENTRIES-stock,chat,professional}
       - PYTHON_API_HOST=0.0.0.0
       - PYTHON_API_PORT=5000
@@ -662,7 +662,7 @@ services:
     environment:
       EQUITY_RESEARCH_URL: http://research-api:8080
       RESEARCH_ENABLED: ${RESEARCH_ENABLED:-true}
-      RESEARCH_MARKETS: ${RESEARCH_MARKETS-USStock,HKStock}
+      RESEARCH_MARKETS: ${RESEARCH_MARKETS-USStock,HKStock,Crypto}
       RESEARCH_ENTRIES: ${RESEARCH_ENTRIES-stock,chat,professional}
       <<: *worker-environment
       QD_PROCESS_ROLE: celery
@@ -855,7 +855,8 @@ services:
     networks: [research-store, research-egress]
     environment:
       <<: *research-env
-      RESEARCH_SOURCES: ${RESEARCH_SOURCES-yahoo,tencent,sec,cninfo,cninfo_pdf,eastmoney,hkex,bls,hkma,rss}
+      RESEARCH_SOURCES: ${RESEARCH_SOURCES-yahoo,tencent,sec,cninfo,cninfo_pdf,eastmoney,hkex,bls,hkma,rss,deribit,hiring}
+      MARKETDATA_API_TOKEN: ${MARKETDATA_API_TOKEN:-}
       RESEARCH_EGRESS_APPROVED: ${RESEARCH_EGRESS_APPROVED:-true}
       HTTP_PROXY: ${RESEARCH_HTTP_PROXY:-}
       HTTPS_PROXY: ${RESEARCH_HTTPS_PROXY:-${RESEARCH_HTTP_PROXY:-}}

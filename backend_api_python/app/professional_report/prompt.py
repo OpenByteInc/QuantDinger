@@ -114,9 +114,8 @@ def _evidence_manifest(snapshot: Mapping[str, Any]) -> str:
         if str(item.get("metric")).startswith("indicator.trading_levels."):
             continue
         unit = item.get("unit")
-        limit = 7000 if unit == "document_excerpt" else (
-            1650 if unit in ("income_comparison", "series_change") or item.get("category") == "news" else 240
-        )
+        limit = {"document_excerpt": 7000, "income_comparison": 3000, "series_change": 1650, "company_event": 2200}.get(
+            unit, 1650 if item.get("category") == "news" else 240)
         value = item.get("value")
         if unit == "document_excerpt" and isinstance(value, dict):
             value = {k: value[k] for k in ("form", "filing_date", "datetime", "headline", "evidence_depth",
@@ -319,6 +318,10 @@ Return only a JSON object with exactly these fields:
 }}
 Scores and confidence must be integers from 0 to 100. Position size must be 0 for HOLD.
 """
+
+    from app.research.equity_context import COMPANY_SIGNALS, SIGNAL_GUIDANCE
+    if any(data.get(key) for key in COMPANY_SIGNALS):
+        system_prompt += "\n" + SIGNAL_GUIDANCE
 
     price_context = f"current_price={current_price}"
     if equity and price_data.get("basis") == "daily_close":

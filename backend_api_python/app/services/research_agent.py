@@ -16,6 +16,7 @@ from typing import Callable
 
 from app.data_providers.company_research import DOMAINS, company_documents, lookup_company
 from app.data_providers.us_research import _utc_now
+from app.research.equity_context import COMPANY_SIGNALS
 from app.services.research_web import read_public_document
 
 
@@ -32,12 +33,16 @@ TOOLS = {
                  "arguments": {"domain": sorted(DOMAINS), "url": "previously returned evidence URL", "query": "English keywords to locate within long filings"}},
 }
 DEFAULT_FIELDS = {
+    **{name: [name] for name in COMPANY_SIGNALS},
     "filings": ["filings"], "ownership": ["top_institutional_holders"],
     "insider_activity": ["transactions"], "options": ["nearest_atm_implied_volatility_pct"],
     "short_interest": ["short_percent_of_float_pct"], "fundamentals": ["points"],
     "analyst_expectations": [], "company_profile": [], "competitors": [], "web_research": [],
 }
 DOMAIN_QUERIES = {
+    "supply_chain": "major suppliers customer concentration supply agreement",
+    "capital_events": "executive changes insider dealings share repurchase issuance",
+    "hiring": "official careers current job openings",
     "company_profile": "company leadership official investor relations",
     "filings": "latest SEC filings 10-K 10-Q 8-K investor relations",
     "fundamentals": "annual report financial statements revenue",
@@ -166,7 +171,7 @@ def _snapshot_domains(market, reqs, years):
     """Route by supported capability, never by whether a snapshot request succeeded."""
     if market == "HKStock":
         return {req["domain"] for req in reqs}
-    domains = {"filings"}
+    domains = {"filings", *COMPANY_SIGNALS}
     for req in reqs:
         fields = set(req["fields"])
         if req["domain"] == "company_profile" and fields and fields <= {"name", "cik", "source", "source_url"}:
@@ -210,6 +215,11 @@ def execute_research(
     allowed_domains = {req["domain"] for req in reqs}
     symbol, market = str(entity.get("symbol") or ""), entity.get("market")
     snapshot_domains = _snapshot_domains(market, reqs, years) if equity is not None else set()
+    if model_directed and market == "USStock":
+        # Keep existing on-demand US document and financial lookups available to the writer.
+        snapshot_domains.intersection_update(COMPANY_SIGNALS)
+    if market == "USStock" and ((equity or {}).get("data") or {}).get("options"):
+        snapshot_domains.add("options")
     subject = " ".join(str(entity.get(key) or "") for key in ("name", "symbol")).strip()
     question = str(specification.get("question") or message)[:1200]
     assessment = []
@@ -263,8 +273,12 @@ def execute_research(
                 if tool == "company.lookup":
                     if args["domain"] in snapshot_domains:
                         from app.research.equity_client import lookup as lookup_snapshot
-                        data = equity.get("data") if equity["status"] in ("ready", "partial") else {}
-                        return {"data": lookup_snapshot(data, args["domain"], years)}
+                        archived = equity.get("status") == "stale" and args["domain"] in COMPANY_SIGNALS
+                        available = archived or equity.get("status") in ("ready", "partial")
+                        data = lookup_snapshot((equity.get("data") or {}) if available else {}, args["domain"], years)
+                        if data and archived:
+                            data["snapshot_status"] = "stale"
+                        return {"data": data}
                     return lookup(symbol, args["domain"], years=years, timeout=remaining)
                 if tool == "company.documents":
                     return documents(symbol, timeout=remaining)

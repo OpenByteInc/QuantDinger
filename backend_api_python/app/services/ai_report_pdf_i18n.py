@@ -97,8 +97,25 @@ _LABELS = {
 }
 
 
+_OPTIONS = {
+    "en": ("Options", "Expiry", "Implied range (±1σ)", "IV percentile", "days"),
+    "zh-CN": ("期权数据", "到期日", "隐含波动区间（±1σ）", "IV 历史分位", "天"),
+    "zh-TW": ("期權資料", "到期日", "隱含波動區間（±1σ）", "IV 歷史分位", "天"),
+    "ja": ("オプション", "満期日", "予想変動範囲（±1σ）", "IV パーセンタイル", "日"),
+    "ko": ("옵션", "만기일", "내재 변동 범위 (±1σ)", "IV 백분위", "일"),
+    "de": ("Optionen", "Verfall", "Implizite Spanne (±1σ)", "IV-Perzentil", "Tage"),
+    "fr": ("Options", "Échéance", "Fourchette implicite (±1σ)", "Centile de VI", "jours"),
+    "ru": ("Опционы", "Экспирация", "Ожидаемый диапазон (±1σ)", "Процентиль IV", "дн."),
+    "ar": ("الخيارات", "الاستحقاق", "النطاق الضمني (±1σ)", "المئين للتقلب الضمني", "يوم"),
+    "th": ("ออปชัน", "วันหมดอายุ", "ช่วงราคาโดยนัย (±1σ)", "เปอร์เซ็นไทล์ IV", "วัน"),
+    "vi": ("Quyền chọn", "Đáo hạn", "Biên độ hàm ý (±1σ)", "Phân vị IV", "ngày"),
+}
+
+
 def publication_labels(locale: str) -> dict[str, str]:
     labels = dict(zip(_KEYS, _LABELS.get(locale, _LABELS["en"]), strict=True))
+    labels.update(zip(("options", "expiry", "implied_range", "iv_percentile", "days"),
+                      _OPTIONS.get(locale, _OPTIONS["en"]), strict=True))
     labels["close"] = _CLOSE.get(locale, _CLOSE["en"])
     labels["reference"] = _REFERENCE.get(locale, _REFERENCE["en"])
     labels["partial"] = _PARTIAL.get(locale, _PARTIAL["en"])
@@ -114,7 +131,6 @@ def publication_labels(locale: str) -> dict[str, str]:
             "market_cap": "市值",
             "revenue_growth": "营收增速" if locale == "zh-CN" else "營收增速",
             "insider_activity": "内部人交易" if locale == "zh-CN" else "內部人交易",
-            "options": "期权数据" if locale == "zh-CN" else "期權資料",
             "southbound_flow": "南向资金流" if locale == "zh-CN" else "南向資金流",
             "northbound_flow": "北向资金流" if locale == "zh-CN" else "北向資金流",
             "margin_financing": "融资融券" if locale == "zh-CN" else "融資融券",

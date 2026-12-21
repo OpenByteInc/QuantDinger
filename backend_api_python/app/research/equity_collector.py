@@ -1,5 +1,6 @@
 """Single-consumer public-data jobs. Imported only by the isolated research worker."""
 
+import logging
 import math
 from datetime import date, datetime, timedelta, timezone
 from collections import defaultdict, deque
@@ -41,7 +42,11 @@ class Sources:
         # Directory and issuer disclosures use distinct hosts. A slow PDF must not block identity checks.
         if source == "hkex" and isinstance(key, tuple) and key[0] == "directory":
             source = "hkex_directory"
-        if source == "rss" and isinstance(key, tuple) and key[0] == "news_snippets":
+        if source == "hkex" and isinstance(key, tuple) and key[0] == "di_day":
+            source = "hkex_di"
+        if source == "hiring" and isinstance(key, tuple) and len(key) == 2:
+            source = key[1] if key[1] in {"apple_careers", "tencent_careers"} else "greenhouse"
+        if source == "rss" and isinstance(key, tuple) and key[0] in {"news_snippets", "supply_news"}:
             source = "bing_news"
         # Keep SEC reads serialized. Archives have a separate quota and may reject
         # an excerpt even when the submissions and companyfacts APIs are healthy.
@@ -69,11 +74,15 @@ class Sources:
         if len(calls) >= 10:
             available = utc() + timedelta(seconds=max(0, calls[0] + 60 - monotonic()))
             return None, {"status": "budget", "retry_at": available.isoformat()}
-        # Optional HK feeds share Yahoo's quota and spacing with US prices. Only
-        # a rate limit on those feeds should put the whole provider on hold.
+        # A broken optional endpoint must not block prices or profiles.
+        # Keep request quotas, minimum spacing and 429 backoff provider-wide.
         key = cache_key[1]
         scope = source
-        if source == "yahoo" and isinstance(key, tuple) and key[:1] in (("financial_periods",), ("hk_chart",)):
+        if isinstance(key, tuple) and key and (source, key[0]) in {
+            ("yahoo", "financial_periods"), ("yahoo", "hk_chart"),
+            ("eastmoney", "hk_report_periods"), ("eastmoney", "hk_income"),
+            ("hkex", "supply"), ("bing_news", "supply_news"),
+        }:
             scope = (source, key[0])
         wait = max(self.next_call.get(source, 0), self.next_call.get(scope, 0)) - monotonic()
         if wait > 2:
@@ -87,7 +96,7 @@ class Sources:
                     "hash": digest(value)}
             self.failures[scope] = 0
             self.next_call[source] = monotonic() + 0.5
-            return self._remember(cache_key, seconds if value else 60, value, meta)
+            return self._remember(cache_key, seconds if value or source == "marketdata" else 60, value, meta)
         except Exception as exc:
             status = getattr(getattr(exc, "response", None), "status_code", None)
             if status in (404, 410) and (scope != source or source in (*self._SEC_BUCKETS, "cninfo_pdf")):
@@ -109,7 +118,7 @@ class Sources:
             retry = str(getattr(getattr(exc, "response", None), "headers", {}).get("Retry-After", ""))
             if retry.isdecimal() and len(retry) < 10:
                 delay = max(delay, int(retry))
-            elif status == 429 and source in (*self._SEC_BUCKETS, "yahoo") and retry:
+            elif status == 429 and source in (*self._SEC_BUCKETS, "yahoo", "eastmoney") and retry:
                 delay = max(delay, self._retry_seconds(retry))
             if scope != source:
                 self.next_call[source] = monotonic() + 0.5
@@ -311,14 +320,31 @@ def _market_snapshot(batch, market, now, zone):
             if company.get("ipo_date") and company["founded_date"] > company["ipo_date"]:
                 gaps.append("company")
                 company.pop("founded_date")
+        if company.get("name"):
+            company["quote_name"] = company["name"]
         if extras.get("full_name"):
             company["name"] = extras["full_name"]
+        if extras.get("english_name"):
+            company["english_name"] = extras["english_name"]
         output["fundamental"] = fetch("fundamental", "eastmoney", lambda: fundamentals.fetch_hk_research_indicators(
             ticker), 21600) or {}
         company["source"] = "eastmoney" if extras.get("full_name") else provider
-        output["financial_periods"] = collect_periods(batch, market, today)
-        if not any(row.get("period_type") == "annual" and row.get("total_revenue") is not None
-                   for row in output["financial_periods"]):
+        output["financial_periods"] = collect_periods(batch, market, today, include_hk_reports=True)
+        periods = output["financial_periods"]
+        if periods:
+            latest = periods[0]
+            # Keep dated statement ratios separate from the vendor's rolling QoQ indicators.
+            ratios = dict(output["fundamental"])
+            fields = dict(ratios.get("field_metadata") or {})
+            for key, field in (("revenue_growth", "revenue_yoy_pct"), ("profit_margin", "net_margin_pct")):
+                if latest.get(field) is not None:
+                    ratios[key] = latest[field]
+                    fields[key] = {k: latest[k] for k in ("source", "source_url", "period_start",
+                                                          "period_type", "period_end") if k in latest}
+                    fields[key].update(unit="percent", derived_from=field)
+            if fields:
+                output["fundamental"] = {**ratios, "field_metadata": fields}
+        if not any(row.get("period_type") == "annual" and row.get("total_revenue") is not None for row in periods):
             gaps.append("annual_revenue")
         rates = fetch("hibor", "hkma", fetch_hibor, 21600, True) or {}
         has_rates = any(isinstance(value, (float, int)) and not isinstance(value, bool) and math.isfinite(value)
@@ -376,8 +402,42 @@ def _disclosures(batch, market, today, zone):
     return output
 
 
+def _optional(fn, *args):
+    try:
+        return fn(*args)
+    except Exception as exc:
+        logging.warning("Optional research %s unavailable (%s)", fn.__name__, type(exc).__name__)
+        return None
+
+
+def _hiring(market, symbol, sources):
+    from .equity_store import hiring_history
+    from .hiring import collect_hiring, with_trend
+
+    current, meta = collect_hiring(market, symbol, sources)
+    if current:
+        history = _optional(hiring_history, market, symbol, current["as_of"]) or []
+        current = with_trend(current, history)
+    return current, meta
+
+
+def _company_events(output, batch, today, zone):
+    from .capital_events import capital_events, collect_director_interests
+    from .supply_chain import hk_supply_notice
+
+    docs = output.get("sec_filings") or output.get("hkex_announcements") or []
+    if output["market"] == "HKStock":
+        interests = _optional(collect_director_interests, batch, today)
+        if interests:
+            output = {**output, "director_interests": interests}
+        if not any(row.get("supply_passages") for row in docs):
+            docs = [*docs, *(_optional(hk_supply_notice, batch, today, zone) or [])]
+    return _optional(capital_events, output), docs
+
+
 def collect_equity(market, symbol, sources):
     from app.data_providers import asset_events
+    from .supply_chain import supply_chain
 
     symbol = canonical(market, symbol)
     hk = market == "HKStock"
@@ -386,11 +446,17 @@ def collect_equity(market, symbol, sources):
     today = now.astimezone(zone).date()
     prices, filings = _Batch(symbol, sources), _Batch(symbol, sources)
     # Overlap independent providers for one instrument without increasing any provider's budget.
-    with ThreadPoolExecutor(max_workers=1, thread_name_prefix="disclosures") as worker:
+    with ThreadPoolExecutor(max_workers=2, thread_name_prefix="disclosures") as worker:
         disclosures = worker.submit(_disclosures, filings, market, today, zone)
+        hiring = worker.submit(_optional, _hiring, market, symbol, sources)
         output, missing = _market_snapshot(prices, market, now, zone)
-        quote_name = output["company"].get("name")
+        quote_name = output["company"].get("quote_name") or output["company"].get("name")
         output.update(disclosures.result())
+        jobs, jobs_meta = hiring.result() or (None, {"status": "failed"})
+        if jobs:
+            output["hiring"] = jobs
+        if jobs_meta and jobs_meta.get("status") != "unsupported":
+            prices.provenance["hiring"] = {"provider": "hiring", **jobs_meta}
 
     gaps = prices.gaps
     gaps.extend(filings.gaps)
@@ -399,24 +465,51 @@ def collect_equity(market, symbol, sources):
     output["macro_series"] = prices.fetch("us_macro", "bls", _bls, 86400, True) or []
     if len(output["macro_series"]) < 2:
         gaps.append("us_macro")
-    subject = quote_name or output["company"].get("name") or ""
-    if hk and subject.isascii():
-        subject = symbol.split(".")[0]
-    rows = prices.fetch("news", "rss", lambda: asset_events.fetch_news_rss(market, symbol, subject))
-    snippets, meta = sources.read("rss", ("news_snippets", symbol), 1800, lambda: fetch_news_snippets(
-        market, symbol, quote_name or output["company"].get("name") or ""))
+    company = output["company"]
+    subject = company.get("name") or quote_name or ""
+    aliases = (quote_name, company.get("listing_name"), company.get("english_name"))
+    extra = _Batch(symbol, sources)
+    with ThreadPoolExecutor(max_workers=2, thread_name_prefix="news") as worker:
+        events = worker.submit(_optional, _company_events, output, extra, today, zone)
+        pending = worker.submit(sources.read, "rss", ("news_snippets", symbol), 900, lambda: fetch_news_snippets(
+            market, symbol, subject, aliases=aliases))
+        rows = prices.fetch("news", "rss", lambda: asset_events.fetch_news_rss(market, symbol, subject, aliases=aliases))
+        snippets, meta = pending.result()
+        leads, supply_meta = _optional(sources.read, "rss", ("supply_news", symbol), 21600, lambda: fetch_news_snippets(
+            market, symbol, subject, aliases=aliases, supply=True)) or (None, {"status": "failed"})
+        capital, docs = events.result() or (None, [])
     provenance["news_snippets"] = {**meta, "provider": "rss"}
     news_time = utc()
     candidates = _events([*(snippets or []), *(rows or [])], news_time, 7, zone=zone)
     bars = completed_tail({"kline": output.get("kline"), "research_evidence": {"missing_sessions": missing}})
     output["news"] = rank_events(candidates, market, bars, news_time)
+    provenance["supply_news"] = {**supply_meta, "provider": "rss"}
+    related = _events([*(leads or []), *candidates], utc(), 45, zone=zone)
+    if extra.provenance:
+        output["_meta"]["optional_sources"] = extra.provenance
+    if capital:
+        output["capital_events"] = capital
+    if chain := _optional(supply_chain, docs, related, zone):
+        output["supply_chain"] = chain
     if output["news"] and "news" in gaps:
         gaps.remove("news")
     if not output["news"]:
         gaps.append("news")
     availability = {"news": output["news"], "macro": output["macro_series"] or output["macro"]}
     output["_meta"]["failed_items"] = [name for name, value in availability.items() if not value]
-    output["_meta"]["news_collection"] = provenance["news"] if rows or not snippets else provenance["news_snippets"]
+    feeds = {key: provenance[key] for key in ("news", "news_snippets")}
+    if output["news"]:
+        status = "available" if any(row.get("summary") for row in output["news"]) else "headline_only"
+    elif any(feed["status"] in ("empty", "available") for feed in feeds.values()):
+        status = "checked_empty"
+    elif all(feed["status"] == "disabled" for feed in feeds.values()):
+        status = "not_checked"
+    else:
+        status = "fetch_failed"
+    output["_meta"]["news_collection"] = {
+        "status": status, "providers": feeds, "news_window_days": 7,
+        "latest_published_at": max((row["datetime"] for row in output["news"] if row.get("datetime")), default=None),
+    }
     stamp = utc().isoformat()
     output["collected_at"] = stamp
     output["research_evidence"] = {

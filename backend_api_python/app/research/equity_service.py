@@ -48,21 +48,28 @@ def run():
         # Keep the disabled service idle even with an automatic restart policy.
         signal.pause()
         return
-    from .equity_collector import Sources, collect_equity
+    from .equity_collector import Sources
+    from .option_collector import collect_instrument, collect_options
+    from .option_history import claim_due
     sources = Sources()
-    for job in store.jobs():
+    option_sources = Sources()
+    for job in store.jobs(idle_claim=claim_due):
         payload = None
         try:
             if allowed("MARKETS", job[0]):
                 # Leave an expired lease to be reclaimed if a provider SDK hangs.
                 signal.alarm(180)
                 try:
-                    payload = collect_equity(*job[:2], sources)
+                    if job[2] is None:
+                        collect_options(*job[:2], option_sources, followup=True)
+                    else:
+                        payload = collect_instrument(*job[:2], sources, option_sources)
                 finally:
                     signal.alarm(0)
         except Exception as exc:
             logging.warning("Research collection failed: %s", type(exc).__name__)
-        store.complete(job, payload)
+        if job[2] is not None:
+            store.complete(job, payload)
 
 
 if __name__ == "__main__":

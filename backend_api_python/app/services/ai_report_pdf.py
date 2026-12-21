@@ -312,8 +312,10 @@ def _register_report_pdf_font(language: str = "", prefer_cjk: bool = False, *, b
         ("C:/Windows/Fonts/msyh.ttf", True),
         ("C:/Windows/Fonts/simsun.ttc", True),
         ("/usr/share/fonts/truetype/wqy/wqy-microhei.ttc", True),
+        ("/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc", True),
+        ("/usr/share/fonts/truetype/arphic/uming.ttc", True),
+        ("/System/Library/Fonts/PingFang.ttc", True),
         ("/System/Library/Fonts/Hiragino Sans GB.ttc", True),
-        ("/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc", True),
         ("/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc", True),
     ]
     if language_key == "ko":
@@ -365,21 +367,21 @@ def _register_report_pdf_font(language: str = "", prefer_cjk: bool = False, *, b
             continue
         try:
             if Path(path).exists():
-                pdfmetrics.registerFont(TTFont(font_name, path))
+                font = TTFont(font_name, path)
+                if prefer_cjk:
+                    probe = {"ko": 0xD55C, "ja": 0x3042, "zh-TW": 0x81FA}.get(language_key, 0x4E2D)
+                    if not font.face.charToGlyph.get(probe):
+                        continue
+                pdfmetrics.registerFont(font)
                 return font_name
         except Exception as e:
             logger.debug(f"Failed to register PDF font {path}: {e}")
     if bold:
         return _register_report_pdf_font(language, prefer_cjk)
     if prefer_cjk:
-        try:
-            from reportlab.pdfbase.cidfonts import UnicodeCIDFont
-
-            cid = {"ja": "HeiseiMin-W3", "ko": "HYSMyeongJo-Medium", "zh-TW": "MSung-Light"}.get(language_key, "STSong-Light")
-            pdfmetrics.registerFont(UnicodeCIDFont(cid))
-            return cid
-        except Exception as e:
-            logger.debug(f"Failed to register built-in CJK PDF font: {e}")
+        # Standard CID fonts rely on the viewer and can produce extractable but invisible text.
+        logger.error("No embeddable CJK font found for PDF export. Install fonts-wqy-microhei.")
+        raise RuntimeError("pdf_cjk_font_unavailable")
     return "Helvetica"
 
 
@@ -905,6 +907,7 @@ def _published_source_name(value: Any) -> str:
     providers = {
         "sec_edgar": "SEC EDGAR", "yahoo": "Yahoo Finance", "yfinance": "Yahoo Finance",
         "bls": "BLS", "quantdinger": "QuantDinger", "hkex": "HKEX", "hkexnews": "HKEXnews",
+        "deribit": "Deribit", "marketdata": "Market Data",
         "yfinance_cn": "Yahoo Finance", "yfinance_derived_from_quarters": "Yahoo Finance",
         "tencent": "Tencent", "tencent_quote": "Tencent", "eastmoney": "Eastmoney",
         "akshare_em": "AKShare", "hkma_open_api": "HKMA", "cninfo": "CNINFO",
@@ -1444,6 +1447,37 @@ def _build_professional_report_pdf(report: dict, target: dict | None, language: 
 
     if outlook_rows:
         story.extend([para(labels["title"], heading), table(outlook_rows, [26, 74])])
+
+    for item in evidence:
+        opt = item.get("value")
+        if item.get("metric") != "options.snapshot" or not isinstance(opt, dict):
+            continue
+        move = finite_number(opt.get("implied_move_pct"))
+        low, high = (finite_number(opt.get(k)) for k in ("implied_low", "implied_high"))
+        if move is None or low is None or high is None or not opt.get("expiry"):
+            continue
+        unit = opt.get("spot_currency") or currency
+        band = f"{price_text(low) if low else '0'} – {price_text(high, unit)}  (±{move:.2f}%)"
+        metrics = [(copy["expiry"], opt["expiry"]), (copy["implied_range"], band)]
+        for key, label in (("nearest_atm_implied_volatility_pct", "ATM IV"), ("iv_30d_pct", "IV · 30D")):
+            value = finite_number(opt.get(key))
+            if value is not None:
+                metrics.append((label, f"{value:.2f}%"))
+        pct = finite_number(opt.get("iv_percentile_1y"))
+        if pct is not None:
+            metrics.append((copy["iv_percentile"], f"{pct:.1f}%  /  {opt.get('iv_history_days')} {copy['days']}"))
+        for key, label in (("put_call_volume_ratio", "Put/Call · Vol."), ("put_call_open_interest_ratio", "Put/Call · OI")):
+            value = finite_number(opt.get(key))
+            if value is not None:
+                delay = finite_number(opt.get("open_interest_delay_hours")) if key == "put_call_open_interest_ratio" else 0
+                metrics.append((label, f"{value:.2f}" + (f"  (T−{delay:g}h)" if delay else "")))
+        skew = finite_number(opt.get("downside_skew_pct_points"))
+        if skew is not None:
+            metrics.append(("IV (Put − Call)", f"{skew:+.2f} pp"))
+        metrics.append((copy["provider"], f"{_published_source_name(item.get('source'))}  ·  {stamp(item.get('as_of'))}"))
+        story.append(KeepTogether([para(copy["options"], heading),
+                                   table([[para(k, table_head), para(v, table_body)] for k, v in metrics], [38, 62])]))
+        break
 
     if not has_note:
         dimension_names = {**copy, "technical": generic["indicators"]}

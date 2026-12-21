@@ -16,6 +16,7 @@ from app.data_providers import us_research as us
 
 
 DOMAINS = frozenset({
+    "supply_chain", "capital_events", "hiring",
     "company_profile", "filings", "fundamentals", "ownership", "insider_activity",
     "analyst_expectations", "options", "short_interest", "competitors", "web_research",
 })

@@ -578,6 +578,7 @@ def fetch_hk_company_extras(tencent_code: str, *, use_env_proxy: bool = False) -
         ("founded_date", "公司成立日期"),
         ("website", "公司网址"),
         ("full_name", "公司名称"),
+        ("english_name", "英文名称"),
     ):
         v = r.get(col)
         if v is not None and str(v).strip():

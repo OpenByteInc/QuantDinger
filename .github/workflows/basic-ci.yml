@@ -123,6 +123,8 @@ jobs:
       - name: Install development dependencies
         working-directory: ./backend_api_python
         run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends fonts-wqy-microhei
           python -m pip install --disable-pip-version-check --no-deps -r requirements.lock
           python -m pip install --disable-pip-version-check -r requirements-dev.txt
 

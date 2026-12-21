@@ -227,6 +227,7 @@ def test_hk_fallback_validates_counter_date_and_download_host(session, monkeypat
 
 
 def test_hk_disclosures_reuse_cninfo_and_prioritize_material_documents(session, monkeypatch):
+    monkeypatch.setenv("RESEARCH_SOURCES", "cninfo,cninfo_pdf")
     rows = [{"headline": title, "url": f"https://static.cninfo.com.cn/finalpage/2026-03-31/{i}.PDF",
              "datetime": "2026-03-31T08:00:00Z", "source": "CNINFO"}
             for i, title in enumerate(["Monthly Return", "Meeting", "Annual results"])]
@@ -238,6 +239,126 @@ def test_hk_disclosures_reuse_cninfo_and_prioritize_material_documents(session, 
     assert filings.enrich_filings(batch, "HKStock", documents, {}, TODAY) == documents
     assert session.get.call_count == 2
     assert session.get.call_args_list[0].args[0] == rows[2]["url"]
+
+
+def test_hk_merges_mirror_with_material_announcements_and_one_prior_result(session, monkeypatch):
+    mirror = [{"headline": "翌日披露报表", "source": "CNINFO", "datetime": "2026-03-31T08:17:00Z",
+               "url": "https://static.cninfo.com.cn/finalpage/2026-03-31/1.PDF"},
+              {"headline": "Company Update", "source": "CNINFO", "datetime": "2026-03-25T08:00:00Z",
+               "url": "https://static.cninfo.com.cn/finalpage/2026-03-25/2.PDF"}]
+    monkeypatch.setattr(asset_events, "fetch_disclosures", lambda *_args: mirror)
+    prefix = 'callback({"stockInfo":[{"code":"00700","stockId":71}]});'
+
+    def notice(i, day, title):
+        return {"STOCK_CODE": "00700", "DATE_TIME": day + " 16:00", "TITLE": title,
+                "FILE_LINK": HK_PATH.replace("0028.pdf", f"{i:04}.pdf")}
+
+    rows = [notice(i, f"{31-i}/03/2026", "Next Day Disclosure Return") for i in range(12)]
+    rows += [notice(15, "18/03/2026", "CONNECTED TRANSACTIONS - FINANCIAL ASSISTANCE"),
+             notice(16, "17/03/2026", "INSIDE INFORMATION - DISCLOSEABLE TRANSACTION")]
+    releases = [notice(18, "16/03/2026", "POLL RESULTS OF THE ANNUAL GENERAL MEETING"),
+                notice(19, "14/03/2026", "Notice of board meeting on annual results"),
+                notice(20, "20/01/2026", "Interim results announcement"),
+                notice(21, "02/01/2026", "Annual results"),
+                notice(22, "02/05/2026", "Annual results")]
+    session.get.side_effect = [
+        _response(prefix), _response(json.dumps({"result": rows})), _response(json.dumps({"result": releases})),
+    ]
+    batch = _batch("00700.HK")
+    documents = filings.fetch_hk_documents(batch, TODAY, ZONE)
+    assert session.get.call_args.kwargs["params"]["title"] == "RESULTS"
+    assert len(documents) == 8
+    assert [row["headline"] for row in documents[:4]] == [
+        rows[-1]["TITLE"], releases[2]["TITLE"], rows[-2]["TITLE"], "Company Update",
+    ]
+    assert sum(row["datetime"][:10] == "2026-03-31" for row in documents) == 1
+    assert all(row["event_id"] and row["revision"] for row in documents)
+    assert filings.fetch_hk_documents(batch, TODAY, ZONE) == documents
+    assert session.get.call_count == 3
+    session.get.side_effect = requests.Timeout()
+    assert filings.enrich_filings(batch, "HKStock", documents, {}, TODAY) == documents
+    latest_return = next(d for d in documents if d["headline"] == "Next Day Disclosure Return")
+    assert [call.args[0] for call in session.get.call_args_list[3:]] == [
+        row["url"] for row in [*documents[:2], latest_return]
+    ]
+
+
+def test_hk_mirror_matching_keeps_distinct_same_day_transactions_and_combined_results():
+    official = {"source": "HKEX", "datetime": "2026-03-31T08:00:00Z"}
+    mirror = {"source": "CNINFO", "datetime": "2026-03-31T08:17:00Z"}
+    rows = [
+        {**mirror, "headline": "公告 - 董事会"},
+        {**official, "headline": "Announcement - Board Meeting"},
+        {**mirror, "headline": "内幕消息：成功竞投目标公司35.4331%的股权"},
+        {**official, "headline": "INSIDE INFORMATION - SUCCESSFUL BID FOR 35.4331% EQUITY INTEREST"},
+        {**mirror, "headline": "内幕消息：成功竞投目标公司35.4332%的股权"},
+        {**mirror, "headline": "出售目标公司35.4331%的股权"},
+        {**official, "headline": "ANNOUNCEMENT OF THE RESULTS FOR THE THREE AND NINE MONTHS ENDED 30 SEPTEMBER"},
+        {**official, "headline": "CONNECTED TRANSACTIONS - FINANCIAL ASSISTANCE TO CONNECTED PERSONS"},
+        {**mirror, "headline": "关连交易 - 向关连人士提供财务资助"},
+    ]
+    assert filings._select_notices(rows, ZONE) == [rows[i] for i in (3, 6, 4, 5, 7, 1)]
+
+
+def test_hkex_failure_preserves_existing_disclosures(session, monkeypatch):
+    row = {"headline": "中期業績公告", "source": "CNINFO", "datetime": "2026-03-31T08:17:00Z",
+           "url": "https://static.cninfo.com.cn/finalpage/2026-03-31/1.PDF"}
+    monkeypatch.setattr(asset_events, "fetch_disclosures", lambda *_args: [row])
+    session.get.side_effect = requests.Timeout()
+    batch = _batch("00700.HK")
+    result, = filings.fetch_hk_documents(batch, TODAY, ZONE)
+    assert result["url"] == row["url"]
+    assert batch.provenance["disclosures"]["status"] == "available"
+
+
+def test_disclosure_web_reads_reuse_exact_host_filters_and_byte_cap():
+    assert asset_events.is_disclosure_url("https://www1.hkexnews.hk" + HK_PATH)
+    assert asset_events.is_disclosure_url("https://static.cninfo.com.cn/finalpage/2026-03-31/1.PDF")
+    for value in (None, "https://www1.hkexnews.hk.evil" + HK_PATH,
+                  "https://www1.hkexnews.hk" + HK_PATH + "?other.pdf",
+                  "https://static.cninfo.com.cn/finalpage/2026-03-31/../1.PDF"):
+        assert not asset_events.is_disclosure_url(value)
+    with pytest.raises(ValueError, match="size"):
+        asset_events.extract_disclosure_text(b"x" * 5_000_001)
+    with pytest.raises(TimeoutError):
+        asset_events.extract_disclosure_text(b"pdf", timeout=0)
+
+
+@pytest.mark.parametrize("ordering", ["CNS1", "GB1"])
+def test_pdf_glyphs_recovered_only_from_trusted_local_maps(monkeypatch, tmp_path, ordering):
+    from app.research import disclosure_pdf
+
+    class Font(dict):
+        def get_object(self):
+            return self
+
+    class Page(dict):
+        def extract_text(self):
+            assert b"<0001> <4e00>" in font["/ToUnicode"].get_data()
+            return SECTEXT
+
+    table = tmp_path / "cidToUnicode"
+    monkeypatch.setitem(disclosure_pdf._TABLES, ordering, table)
+    desc = Font({"/CIDSystemInfo": {"/Registry": "Adobe", "/Ordering": ordering}})
+    font = Font({"/Encoding": "/Identity-H", "/DescendantFonts": [desc]})
+    page = Page({"/Resources": {"/Font": {"/A": font}}})
+    pages = [page]
+    monkeypatch.setattr("pypdf.PdfReader", lambda _: SimpleNamespace(pages=pages))
+    disclosure_pdf._unicode_map.cache_clear()
+    try:
+        with pytest.raises(ValueError, match="encoding"):
+            asset_events.extract_disclosure_text(b"pdf")
+        pages.insert(0, SimpleNamespace(extract_text=lambda: SECTEXT))
+        assert asset_events.extract_disclosure_text(b"pdf") == SECTEXT
+        table.write_text("0000\n4e00\n", encoding="ascii")
+        disclosure_pdf._unicode_map.cache_clear()
+        pages.pop(0)
+        assert asset_events.extract_disclosure_text(b"pdf") == SECTEXT
+        original = font["/ToUnicode"]
+        assert disclosure_pdf.prepare_page(page)
+        assert font["/ToUnicode"] is original
+    finally:
+        disclosure_pdf._unicode_map.cache_clear()
 
 
 def test_pdf_stream_and_parser_stop_at_deadline(session, monkeypatch):

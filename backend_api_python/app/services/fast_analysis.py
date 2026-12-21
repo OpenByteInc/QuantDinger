@@ -626,14 +626,14 @@ class FastAnalysisService(FastAnalysisScoringMixin):
         data["crypto_factors"] = crypto_factors
         return data
 
-    def _primary_analysis_data(self, market, symbol, timeframe, snapshot_id):
+    def _primary_analysis_data(self, market, symbol, timeframe, snapshot_id, *, entry="professional"):
         if not snapshot_id:
             return self._collect_market_data(market, symbol, timeframe, include_macro=True, include_news=True)
         from app.research.equity_client import analysis_data, read
 
         if timeframe != "1D":
             return None
-        data = analysis_data(read(market, symbol, "professional", snapshot_id))
+        data = analysis_data(read(market, symbol, entry, snapshot_id))
         if not data:
             return None
         bars = data["kline"]
@@ -658,10 +658,19 @@ class FastAnalysisService(FastAnalysisScoringMixin):
 
         market, symbol = result["market"], result["symbol"]
         timeframe = str(result["timeframe"] or "1D").strip().upper()
+        options = {}
+        if market == "Crypto":
+            from app.research.equity_client import read_crypto_options
+            options = read_crypto_options(symbol)
         data = self._primary_analysis_data(market, symbol, timeframe, snapshot_id)
         if snapshot_id and not data:
             return {**result, "error": "equityResearch.notReady"}
         data = {"market": market, "symbol": symbol, "timeframe": timeframe, **(data or {})}
+        if market == "Crypto":
+            options = options or read_crypto_options(symbol)
+            if options:
+                data["options"] = options
+                data["collected_at"] = datetime.now(timezone.utc).isoformat()
         data.setdefault("collected_at", datetime.now(timezone.utc).isoformat())
         price = data.get("price") or {}
         current = price.get("price")
@@ -765,7 +774,7 @@ class FastAnalysisService(FastAnalysisScoringMixin):
                 # De-dup keep order
                 seen = set()
                 consensus_timeframes = [x for x in consensus_timeframes if not (x in seen or seen.add(x))]
-            primary_data = self._primary_analysis_data(market, symbol, primary_tf, equity_snapshot_id)
+            primary_data = self._primary_analysis_data(market, symbol, primary_tf, equity_snapshot_id, entry="stock")
             if equity_snapshot_id:
                 if primary_data is None:
                     return {"error": "equityResearch.notReady"}
