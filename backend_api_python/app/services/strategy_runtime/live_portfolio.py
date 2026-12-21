@@ -7,7 +7,7 @@ from app.utils.db import get_db_connection
 
 def refresh_members(service, candidates, manifest, user_id, strategy_id, now, exchange_id=''):
     if manifest.universe.kind == 'static':
-        return
+        return None
     fresh, _ = service.resolve_candidates(user_id=user_id, manifest=manifest, start_date=now, end_date=now)
     # Preserve symbols owned by the strategy, including after a process restart.
     with get_db_connection() as db:
@@ -30,9 +30,16 @@ def refresh_members(service, candidates, manifest, user_id, strategy_id, now, ex
                 merged.setdefault(spec.key, {**item, 'key': spec.key, 'symbol': spec.symbol})
             else:
                 merged[item['key']] = item
-    if len(manifest.markets) == 1:
+    # Dynamic subscriptions need not declare a benchmark or any fixed instruments.
+    markets = {item.get('market') for item in merged.values()} | set(manifest.markets)
+    equity_pool = len(markets) == 1 and markets <= {'HKStock', 'USStock'}
+    active_keys = set()
+    if equity_pool or len(manifest.markets) == 1:
+        market = next(iter(markets)) if equity_pool else manifest.markets[0]
         for symbol in active:
-            spec = parse_instrument(f'{manifest.markets[0]}:{symbol}')
+            spec = (parse_instrument(symbol, default_market=market) if equity_pool
+                    else parse_instrument(f'{market}:{symbol}'))
+            active_keys.add(spec.key)
             merged.setdefault(spec.key, dict(market=spec.market, symbol=spec.symbol,
                 market_type=spec.market_type, exchange_id=spec.exchange_id, key=spec.key))
     candidates[:] = sorted(merged.values(), key=lambda item: item['key'])
@@ -41,6 +48,7 @@ def refresh_members(service, candidates, manifest, user_id, strategy_id, now, ex
             if item.get('market') == 'Crypto':
                 spec = parse_instrument(f"Crypto:{item['symbol']}@{exchange_id}:{item.get('market_type') or 'spot'}")
                 item.update(exchange_id=exchange_id, key=spec.key)
+    return active_keys if equity_pool else None
 
 
 def positions_by_symbol(executor, strategy_id, candidates, strategy):

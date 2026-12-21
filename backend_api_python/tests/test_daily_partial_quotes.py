@@ -17,7 +17,9 @@ from app.services.strategy_v2.models import InstrumentSpec, StrategyManifest, Su
     ("HKStock", ["00700.HK", "00005.HK"], 2),
     ("USStock", ["AAPL", "MSFT"], 15),
 ])
-@pytest.mark.parametrize("unavailable", ["stale", "missing", "unknown", "all", "recovered"])
+@pytest.mark.parametrize("unavailable", ["stale", "missing", "unknown", "all", "recovered",
+                                         "pool_gap", "pending_gap", "static_gap", "short_gap",
+                                         "absent_gap", "future_gap", "outage_gap", "missing_pool_gap"])
 @pytest.mark.parametrize("has_position", [False, True])
 def test_daily_partial_quotes_skip_orders_without_blocking_other_members(monkeypatch, market, symbols, hour, unavailable, has_position):
     now = pd.Timestamp(f"2026-11-25T{hour:02d}:00:00Z")
@@ -42,21 +44,52 @@ def test_daily_partial_quotes_skip_orders_without_blocking_other_members(monkeyp
     monkeypatch.setattr(runtime, "time", SimpleNamespace(monotonic=lambda: tick[0], time=lambda: now.timestamp()))
     monkeypatch.setenv("BAR_CLOSE_EVENT_SCHEDULER_ENABLED", "0")
     monkeypatch.setenv("EQUITY_QUOTE_MAX_AGE_MINUTES", "16")
+    dynamic = unavailable.endswith("_gap") and unavailable != "static_gap"
+    if dynamic:
+        symbols = [*symbols, "00941.HK" if market == "HKStock" else "GOOG"]
     specs = tuple(InstrumentSpec(market=market, symbol=symbol, market_type="spot") for symbol in symbols)
     members = [{**spec.metadata(), "key": spec.key} for spec in specs]
     keys = [spec.key for spec in specs]
-    manifest = StrategyManifest(2, "fixture", "portfolio", UniverseSpec("static", instruments=specs),
-                                (SubscriptionSpec(instruments=specs),), (), warmup_bars=2)
+    universe = UniverseSpec("pool", reference="pool") if dynamic else UniverseSpec("static", instruments=specs)
+    manifest = StrategyManifest(2, "fixture", "portfolio", universe,
+                                (SubscriptionSpec(instruments=universe.instruments),), (), warmup_bars=2)
     program = SimpleNamespace(manifest=manifest, has_handler=lambda _: False, namespace={})
     monkeypatch.setattr(runtime, "inspect_strategy_v2", lambda _: program)
     frame = pd.DataFrame({"open": 100., "high": 101., "low": 99., "close": 100., "volume": 1.},
                          index=pd.date_range("2026-11-20", "2026-11-24", freq="B"))
+    if market == "HKStock" and dynamic:
+        frame.index = frame.index.tz_localize("Asia/Hong_Kong").tz_convert(None)
     frames = {key: frame for key in keys}
-    monkeypatch.setattr(runtime.StrategyV2BacktestService, "resolve_candidates", lambda *a, **kw: (members, 0))
+    if unavailable == "short_gap":
+        frames[keys[1]] = frame.iloc[-1:]
+    elif unavailable == "absent_gap":
+        del frames[keys[1]]
+    elif unavailable == "missing_pool_gap":
+        del frames[keys[1]], frames[keys[2]]
+    elif unavailable == "future_gap":
+        frames[keys[1]] = frame.shift(1, freq="D")
+    elif unavailable == "outage_gap":
+        frames[keys[1]] = frames[keys[2]] = frame.iloc[:-1]
+    elif unavailable.endswith("_gap"):
+        frames[keys[1]] = frame.iloc[:-1]
+    original_keys = set(frames)
+    if dynamic:
+        from app.services.strategy_runtime import live_portfolio
+
+        owned = [{"symbol": symbols[1]}] if has_position or unavailable == "pending_gap" else []
+        db = Mock()
+        db.cursor.return_value.fetchall.return_value = owned
+        monkeypatch.setattr(live_portfolio, "get_db_connection", lambda: nullcontext(db))
+        service = SimpleNamespace(resolve_members=Mock(return_value=list(members)))
+        monkeypatch.setattr("app.services.strategy_v2.service.get_universe_service", lambda: service)
+    monkeypatch.setattr(runtime.StrategyV2BacktestService, "resolve_candidates",
+                        lambda *a, **kw: (list(members), 1 if dynamic else 0))
     monkeypatch.setattr(runtime.StrategyV2BacktestService, "fetch_frequency_frames", lambda *a, **kw: ({"1d": frames}, []))
 
     def quotes(*args, **kwargs):
         output = {symbols[0]: {"last": 100., "quote_time": now.timestamp(), "quote_source": "test"}}
+        if unavailable.endswith("_gap"):
+            return {symbol: dict(output[symbols[0]]) for symbol in symbols}
         if unavailable == "recovered":
             return {symbol: dict(output[symbols[0]]) for symbol in symbols} if tick[0] >= 220 else {}
         if unavailable == "all":
@@ -113,6 +146,28 @@ def test_daily_partial_quotes_skip_orders_without_blocking_other_members(monkeyp
     assert not executor._last_exit_reason, logs.call_args_list
     executor._mark_stopped.assert_not_called()
     assert session.synchronize_positions.call_args.args[0] == positions
+    if unavailable.endswith("_gap"):
+        session.evaluate_protections.assert_called()
+        assert set(frames) == original_keys
+        if dynamic and unavailable != "future_gap":
+            assert service.resolve_members.call_args.kwargs["as_of"] == datetime(2026, 11, 24).date()
+        if has_position or unavailable not in {"pool_gap", "short_gap", "absent_gap"}:
+            session.process.assert_not_called()
+            submit.assert_not_called()
+            assert heartbeat.call_args.kwargs["status"] == "degraded"
+        else:
+            session.process.assert_called_once()
+            eligible = {keys[0], keys[2]}
+            assert set(session.process.call_args.kwargs["universe_members"]) == eligible
+            assert set(session.process.call_args.args[0]) == eligible
+            assert {call.kwargs["intent"].symbol for call in submit.call_args_list} == eligible
+            statuses = {key: value for call in session.context.update_order_statuses.call_args_list
+                        for key, value in call.args[0].items()}
+            assert statuses["order-1"]["status"] == "rejected"
+            assert statuses["order-1"]["reason"] == "marketData.incomplete_market_data"
+            assert str(logs.call_args_list).count("Daily pool skipped") == 1
+            assert heartbeat.call_args.kwargs["status"] == "healthy"
+        return
     expected_cash = (900 if unavailable == "recovered" else 0) if has_position else 1000
     assert session.synchronize_positions.call_args.kwargs["available_cash"] == expected_cash
     if unavailable == "all":

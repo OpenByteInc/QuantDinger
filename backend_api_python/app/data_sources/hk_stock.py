@@ -12,7 +12,7 @@ import time
 
 from app.data_sources.base import BaseDataSource
 from app.data_sources.tencent import (
-    QUOTE_BATCH_SIZE, quote_batch_wait_seconds, normalize_hk_code, fetch_quote, fetch_quotes,
+    HK_KLINE_COOLDOWN_STATUSES, QUOTE_BATCH_SIZE, quote_batch_wait_seconds, normalize_hk_code, fetch_quote, fetch_quotes,
     parse_quote_to_ticker, fetch_kline, tencent_kline_rows_to_dicts,
 )
 from app.data_sources.asia_stock_kline import (
@@ -141,11 +141,13 @@ class HKStockDataSource(BaseDataSource):
             except Exception as exc:
                 failures.append(exc)
                 status = getattr(getattr(exc, "response", None), "status_code", None)
-                if provider == "tencent" and status in {403, 429, 501}:
+                if provider == "tencent" and status in HK_KLINE_COOLDOWN_STATUSES:
                     with self._tencent_backoff_lock:
                         type(self)._tencent_blocked_until = time.monotonic() + 60.0
-                logger.warning("HK candle provider %s failed for %s (%s); trying fallback",
-                               provider, code, type(exc).__name__)
+                detail = type(exc).__name__
+                if provider == "tencent" and isinstance(status, int):
+                    detail += f" HTTP {status}"
+                logger.warning("HK candle provider %s failed for %s (%s); trying fallback", provider, code, detail)
                 return []
 
         # Tier 1: Twelve Data (paid, most reliable)

@@ -42,6 +42,7 @@ from .contract import (
 )
 from .data import MultiAssetDataPortal
 from .equity import fees as equity_fees, session_date, market_of
+from .readiness import ASIAN_EQUITY_MARKETS
 from .frequencies import frequency_seconds, normalize_frequency, periods_per_year
 from .protection import ProtectionDecision, ProtectionEngine, ProtectionSpec, ProtectionState
 
@@ -2147,6 +2148,16 @@ class StrategyV2BacktestRunner:
         if timestamps.empty:
             raise StrategyV2ContractError("strategyV2.backtestRangeEmpty")
 
+        local_daily = self.program.manifest.driving_frequency == "1d" and all(
+            market_of(key) in ASIAN_EQUITY_MARKETS for key in self.portal.frames
+        )
+        session_key = next(iter(self.portal.frames)) if local_daily else None
+
+        def schedule_clock(value):
+            if session_key is None or value is None:
+                return value
+            return pd.Timestamp(session_date(session_key, value))
+
         previous: pd.Timestamp | None = None
         pending_orders: list[OrderIntent] = []
         for timestamp in timestamps:
@@ -2180,8 +2191,8 @@ class StrategyV2BacktestRunner:
             for schedule in self.program.manifest.schedules:
                 if self._schedule_due(
                     schedule,
-                    timestamp,
-                    previous,
+                    schedule_clock(timestamp),
+                    schedule_clock(previous),
                     self.program.manifest.driving_frequency,
                 ):
                     self._invoke(schedule.callback, self.context, self.context.data)
