@@ -61,7 +61,7 @@ def _param_read_names(code: str) -> set[str]:
     force users into one exact spelling.
     """
     raw = code or ""
-    names: set[str] = set(re.findall(r"params\s*\.?\s*get\s*\(\s*['\"](\w+)['\"]\s*,?", raw))
+    names: set[str] = set(re.findall(r"params\s*(?:\.\s*)?get\s*\(\s*['\"](\w+)['\"]", raw))
 
     try:
         import ast
@@ -436,8 +436,11 @@ def _has_strategy_annotations(code: str) -> bool:
     c = code or ""
     if re.search(r"^\s*#\s*@strategy\s+\w+\s+\S+", c, re.MULTILINE | re.IGNORECASE):
         return True
-    if re.search(r"^\s*#?\s*(signal_form|exit_owner|flip_mode|timeframe|kline_timeframe)\s*:", c, re.MULTILINE | re.IGNORECASE):
-        return True
+    for line in c.splitlines():
+        annotation = line.strip().removeprefix('#').lstrip()
+        key, separator, _ = annotation.partition(':')
+        if separator and key.rstrip().lower() in {'signal_form', 'exit_owner', 'flip_mode', 'timeframe', 'kline_timeframe'}:
+            return True
     return bool(re.search(r"\bfour_way\b", c, re.IGNORECASE))
 
 

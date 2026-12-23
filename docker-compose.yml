@@ -1,16 +1,15 @@
 # QuantDinger Docker Compose - One-Click Deployment
 # Usage:
-#   1. Copy env.example to .env and edit your settings
-#      cp backend_api_python/env.example backend_api_python/.env
-#   2. IMPORTANT: Generate and set a secure SECRET_KEY in backend_api_python/.env
-#      SECRET_KEY=$(python3 -c "import secrets; print(secrets.token_hex(32))")
-#      Or edit backend_api_python/.env and replace SECRET_KEY value
-#   3. docker-compose up -d --build
-#   4. Open http://localhost:8888 (web) or http://localhost:8889 (mobile H5)
+#   1. docker compose up -d
+#   2. Read the generated ADMIN_PASSWORD from the local .env on a fresh install.
+#   3. Open http://localhost:8888 (web) or http://localhost:8889 (mobile H5)
+# Keep the existing .env and database volumes on upgrade.
 #
 # Backend is built from local source. Frontend and mobile H5 are pulled from
 # GHCR. Override tags or image paths via FRONTEND_IMAGE / MOBILE_IMAGE /
 # IMAGE_TAG in a project-root `.env`.
+# Trading workers use a dedicated 32-connection pool by default. Override it
+# with TRADING_DB_POOL_MIN / TRADING_DB_POOL_MAX in the project-root `.env`.
 #
 # Note: The container will NOT start if SECRET_KEY is using the default value.
 #       This is a security measure to prevent insecure deployments.
@@ -23,14 +22,14 @@
 # Backend Dockerfile uses official Debian/PyPI sources by default.
 # For mainland China builds, set BUILD_REGION=cn to use Aliyun mirrors with fallback.
 # The backend build defaults to a Docker Hub mirror for python:3.12 because
-# Docker Hub auth/base-image pulls are a common first-install failure. Set
-# PYTHON_BASE_IMAGE=python:3.12-slim-bookworm to force the official source.
+# Docker Hub auth/base-image pulls are a common first-install failure.
+# PYTHON_BASE_IMAGE can select the official source; retain the reviewed digest.
 
 x-backend-build: &backend-build
   context: ./backend_api_python
   dockerfile: Dockerfile
   args:
-    BASE_IMAGE: ${PYTHON_BASE_IMAGE:-docker.1ms.run/library/python:3.12-slim-bookworm}
+    BASE_IMAGE: ${PYTHON_BASE_IMAGE:-docker.1ms.run/library/python:3.12-slim-trixie@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016}
     BUILD_REGION: ${BUILD_REGION:-global}
     APP_VERSION: ${APP_VERSION:-}
     GIT_TAG: ${GIT_TAG:-${IMAGE_TAG:-}}
@@ -47,10 +46,12 @@ x-backend-runtime: &backend-runtime
       max-size: ${CONTAINER_LOG_MAX_SIZE:-20m}
       max-file: ${CONTAINER_LOG_MAX_FILES:-5}
 
+# Older installs interpolate the password as before. Auto-created .env files
+# set QD_COMPOSE_INLINE_DB empty to keep the file-based configuration stable.
 x-worker-environment: &worker-environment
   TZ: ${TZ:-Asia/Shanghai}
   LOG_FORMAT: ${LOG_FORMAT:-json}
-  DATABASE_URL: postgresql://${POSTGRES_USER:-quantdinger}:${POSTGRES_PASSWORD:-quantdinger123}@postgres:5432/${POSTGRES_DB:-quantdinger}
+  DATABASE_URL: postgresql://${POSTGRES_USER:-quantdinger}:${QD_COMPOSE_INLINE_DB-${POSTGRES_PASSWORD:-}}@postgres:5432/${POSTGRES_DB:-quantdinger}
   DB_TYPE: postgresql
   REDIS_HOST: redis
   REDIS_PORT: 6379
@@ -69,28 +70,93 @@ x-worker-environment: &worker-environment
   DB_POOL_MAX: ${WORKER_DB_POOL_MAX:-12}
   DB_POOL_ACQUIRE_TIMEOUT: ${DB_POOL_ACQUIRE_TIMEOUT:-10}
   DB_POOL_HEALTH_CHECK: ${DB_POOL_HEALTH_CHECK:-true}
+  DB_IDLE_IN_TRANSACTION_TIMEOUT_MS: ${DB_IDLE_IN_TRANSACTION_TIMEOUT_MS:-60000}
+  DB_LOCK_TIMEOUT_MS: ${DB_LOCK_TIMEOUT_MS:-10000}
+  DB_APPLICATION_NAME: quantdinger-worker
   SKIP_AUTO_MIGRATE: "true"
-  ALLOW_LOCAL_DESKTOP_BROKERS: ${ALLOW_LOCAL_DESKTOP_BROKERS:-true}
   MARKET_CATALOG_AUTO_SYNC: ${MARKET_CATALOG_AUTO_SYNC:-true}
   MARKET_CATALOG_SYNC_INTERVAL_SEC: ${MARKET_CATALOG_SYNC_INTERVAL_SEC:-86400}
+  KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+  LIVE_TRADING_WS_ORDER_ENTRY: ${LIVE_TRADING_WS_ORDER_ENTRY:-true}
+  LIVE_TRADING_WS_ORDER_CONNECT_TIMEOUT_SEC: ${LIVE_TRADING_WS_ORDER_CONNECT_TIMEOUT_SEC:-2.5}
+  LIVE_TRADING_WS_ORDER_RESPONSE_TIMEOUT_SEC: ${LIVE_TRADING_WS_ORDER_RESPONSE_TIMEOUT_SEC:-4}
+  LIVE_TRADING_WS_ORDER_IDLE_RECONNECT_SEC: ${LIVE_TRADING_WS_ORDER_IDLE_RECONNECT_SEC:-20}
+  LIVE_TRADING_WS_ORDER_MAX_CONNECTIONS: ${LIVE_TRADING_WS_ORDER_MAX_CONNECTIONS:-64}
+  LIVE_TRADING_POSITION_SNAPSHOT_RETRIES: ${LIVE_TRADING_POSITION_SNAPSHOT_RETRIES:-1}
+  LIVE_TRADING_POSITION_SNAPSHOT_RETRY_BACKOFF_SEC: ${LIVE_TRADING_POSITION_SNAPSHOT_RETRY_BACKOFF_SEC:-0.5}
+  LIVE_TRADING_POSITION_SNAPSHOT_RETRY_JITTER_RATIO: ${LIVE_TRADING_POSITION_SNAPSHOT_RETRY_JITTER_RATIO:-0.2}
+  LIVE_TRADING_ORDER_SAFE_RETRIES: ${LIVE_TRADING_ORDER_SAFE_RETRIES:-1}
+  LIVE_TRADING_ORDER_RETRY_BACKOFF_SEC: ${LIVE_TRADING_ORDER_RETRY_BACKOFF_SEC:-0.5}
+  LIVE_TRADING_ORDER_RETRY_JITTER_RATIO: ${LIVE_TRADING_ORDER_RETRY_JITTER_RATIO:-0.2}
+
+# Research has no application DB, broker credentials or trading-network access.
+x-research-image: &research-image
+  image: ${RESEARCH_LOCAL_IMAGE:-${BACKEND_LOCAL_IMAGE:-quantdinger-backend:local}}
+  build: *backend-build
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  logging:
+    driver: json-file
+    options:
+      max-size: "5m"
+      max-file: "2"
+
+x-research-runtime: &research-runtime
+  <<: *research-image
+  user: "10001:10001"
+  restart: unless-stopped
+  tmpfs:
+    - /tmp:size=128m,mode=1777
+    - /app/logs:size=16m,uid=10001,gid=10001
+  mem_limit: 768m
+  cpus: 0.5
+  pids_limit: 64
+  depends_on:
+    research-db:
+      condition: service_healthy
+
+x-research-env: &research-env
+  QUANTDINGER_ENV_FILE: /dev/null
+  DATABASE_URL: postgresql://127.0.0.1:1/qd_offline
+  CACHE_ENABLED: "false"
+  SKIP_STARTUP_HOOKS: "1"
+  HOME: /tmp
+  OPENBLAS_NUM_THREADS: "1"
+  RESEARCH_ENABLED: ${RESEARCH_ENABLED:-true}
+  RESEARCH_MARKETS: ${RESEARCH_MARKETS-USStock,HKStock,Crypto}
 
 services:
+  env-sync:
+    build: *backend-build
+    image: ${BACKEND_LOCAL_IMAGE:-quantdinger-backend:local}
+    container_name: quantdinger-env-sync
+    restart: "no"
+    extends:
+      file: deploy/compose-first-start.yml
+      service: "${QD_COMPOSE_INLINE_DB-${POSTGRES_PASSWORD:+configured-}}sync"
+    volumes:
+      - ./:/workspace
+    networks:
+      - quantdinger-network
+
   # ========================
   # PostgreSQL Database
   # ========================
   postgres:
+    extends:
+      file: deploy/compose-first-start.yml
+      service: "${QD_COMPOSE_INLINE_DB-${POSTGRES_PASSWORD:+configured-}}postgres"
     image: ${POSTGRES_IMAGE:-${IMAGE_PREFIX:-}postgres:18.3-alpine}
     container_name: quantdinger-db
     restart: unless-stopped
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-quantdinger}
       POSTGRES_USER: ${POSTGRES_USER:-quantdinger}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-quantdinger123}
       PGDATA: ${POSTGRES_PGDATA:-/var/lib/postgresql/18/docker}
       TZ: ${TZ:-Asia/Shanghai}
-    # Raise PostgreSQL's max_connections so the backend pool (default
-    # DB_POOL_MAX=50) plus psql/admin connections never exceed PG's own
-    # limit.  PG default is 100; 150 gives headroom for future scaling.
+    # Raise PostgreSQL's max_connections so API and worker pools plus
+    # psql/admin connections remain below PostgreSQL's own limit.
     command:
       - "postgres"
       - "-c"
@@ -105,10 +171,11 @@ services:
     networks:
       - quantdinger-network
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-quantdinger} -d ${POSTGRES_DB:-quantdinger}"]
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U ${POSTGRES_USER:-quantdinger} -d ${POSTGRES_DB:-quantdinger}"]
       interval: 10s
       timeout: 5s
       retries: 5
+      start_period: 60s
 
   # ========================
   # Redis (optional cache layer)
@@ -126,7 +193,7 @@ services:
         if [ -n "$$REDIS_PASSWORD" ]; then set -- --requirepass "$$REDIS_PASSWORD"; fi
         exec redis-server --maxmemory "${REDIS_CACHE_MAXMEMORY:-128mb}" --maxmemory-policy allkeys-lru "$$@"
     ports:
-      - "${REDIS_PORT:-127.0.0.1:6379}:6379"
+      - "${REDIS_BIND:-127.0.0.1:6379}:6379"
     networks:
       - quantdinger-network
     healthcheck:
@@ -157,6 +224,66 @@ services:
       timeout: 5s
       retries: 5
 
+  kafka:
+    image: ${KAFKA_IMAGE:-apache/kafka:4.3.1}
+    container_name: quantdinger-kafka
+    restart: unless-stopped
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: CONTROLLER://:9093,PLAINTEXT://:9092,PLAINTEXT_HOST://:29092
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092,PLAINTEXT_HOST://localhost:29092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT,PLAINTEXT_HOST:PLAINTEXT
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_TRANSACTION_STATE_LOG_NUM_PARTITIONS: ${KAFKA_TRANSACTION_STATE_LOG_NUM_PARTITIONS:-12}
+      KAFKA_OFFSETS_TOPIC_NUM_PARTITIONS: ${KAFKA_OFFSETS_TOPIC_NUM_PARTITIONS:-12}
+      KAFKA_NUM_PARTITIONS: ${KAFKA_NUM_PARTITIONS:-6}
+      KAFKA_HEAP_OPTS: ${KAFKA_HEAP_OPTS:--Xms256m -Xmx768m}
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+      KAFKA_LOG_DIRS: /var/lib/kafka/data
+      CLUSTER_ID: MkU3OEVBNTcwNTJENDM2Qk
+    volumes:
+      - kafka_data:/var/lib/kafka/data
+    ports:
+      - "${KAFKA_PORT:-127.0.0.1:29092}:29092"
+    networks:
+      - quantdinger-network
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:9092 >/dev/null 2>&1"]
+      interval: 10s
+      timeout: 10s
+      retries: 12
+      start_period: 20s
+
+  kafka-init:
+    <<: *backend-runtime
+    build: *backend-build
+    image: ${BACKEND_LOCAL_IMAGE:-quantdinger-backend:local}
+    container_name: quantdinger-kafka-init
+    restart: "no"
+    command: ["python", "-m", "app.commands.kafka_topics"]
+    depends_on:
+      env-sync:
+        condition: service_completed_successfully
+      kafka:
+        condition: service_healthy
+    volumes:
+      - ./.env:/app/.env
+    environment:
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+      KAFKA_REPLICATION_FACTOR: ${KAFKA_REPLICATION_FACTOR:-1}
+      KAFKA_MARKET_PARTITIONS: ${KAFKA_MARKET_PARTITIONS:-6}
+      KAFKA_STRATEGY_PARTITIONS: ${KAFKA_STRATEGY_PARTITIONS:-12}
+      KAFKA_ORDER_PARTITIONS: ${KAFKA_ORDER_PARTITIONS:-12}
+      KAFKA_DLQ_PARTITIONS: ${KAFKA_DLQ_PARTITIONS:-3}
+    networks:
+      - quantdinger-network
+
   migration:
     <<: *backend-runtime
     build: *backend-build
@@ -170,12 +297,13 @@ services:
     volumes:
       - backend_logs:/app/logs
       - backend_data:/app/data
-      - ./backend_api_python/.env:/app/.env
+      - ./.env:/app/.env
     environment:
-      DATABASE_URL: postgresql://${POSTGRES_USER:-quantdinger}:${POSTGRES_PASSWORD:-quantdinger123}@postgres:5432/${POSTGRES_DB:-quantdinger}
+      DATABASE_URL: postgresql://${POSTGRES_USER:-quantdinger}:${QD_COMPOSE_INLINE_DB-${POSTGRES_PASSWORD:-}}@postgres:5432/${POSTGRES_DB:-quantdinger}
       DB_TYPE: postgresql
       DB_POOL_MIN: 1
       DB_POOL_MAX: 2
+      DB_APPLICATION_NAME: quantdinger-migration
     networks:
       - quantdinger-network
 
@@ -204,16 +332,22 @@ services:
     ports:
       - "${BACKEND_PORT:-127.0.0.1:5000}:5000"
     volumes:
+      - research_token:/run/research/token:ro
       - backend_logs:/app/logs
       - backend_data:/app/data
       # Mount .env for runtime config and admin-panel updates
-      - ./backend_api_python/.env:/app/.env
+      - ./.env:/app/.env
     environment:
+      - EQUITY_RESEARCH_URL=http://research-api:8080
+      - RESEARCH_ENABLED=${RESEARCH_ENABLED:-true}
+      - RESEARCH_MARKETS=${RESEARCH_MARKETS-USStock,HKStock,Crypto}
+      - RESEARCH_ENTRIES=${RESEARCH_ENTRIES-stock,chat,professional}
       - PYTHON_API_HOST=0.0.0.0
       - PYTHON_API_PORT=5000
+      - INDICATOR_PREVIEW_DIR=${INDICATOR_PREVIEW_DIR:-/app/data/indicator_previews}
       - GIT_TAG=${GIT_TAG:-${IMAGE_TAG:-}}
       - TZ=${TZ:-Asia/Shanghai}
-      - DATABASE_URL=postgresql://${POSTGRES_USER:-quantdinger}:${POSTGRES_PASSWORD:-quantdinger123}@postgres:5432/${POSTGRES_DB:-quantdinger}
+      - DATABASE_URL=postgresql://${POSTGRES_USER:-quantdinger}:${QD_COMPOSE_INLINE_DB-${POSTGRES_PASSWORD:-}}@postgres:5432/${POSTGRES_DB:-quantdinger}
       - DB_TYPE=postgresql
       - REDIS_HOST=redis
       - REDIS_PORT=6379
@@ -240,19 +374,26 @@ services:
       - DB_POOL_MAX=${DB_POOL_MAX:-12}
       - DB_POOL_ACQUIRE_TIMEOUT=${DB_POOL_ACQUIRE_TIMEOUT:-10}
       - DB_POOL_HEALTH_CHECK=${DB_POOL_HEALTH_CHECK:-true}
+      - DB_IDLE_IN_TRANSACTION_TIMEOUT_MS=${DB_IDLE_IN_TRANSACTION_TIMEOUT_MS:-60000}
+      - DB_LOCK_TIMEOUT_MS=${DB_LOCK_TIMEOUT_MS:-10000}
+      - DB_APPLICATION_NAME=quantdinger-api
       # Route-level executor tuning (each worker may use one DB connection).
       - MARKET_EXECUTOR_WORKERS=${MARKET_EXECUTOR_WORKERS:-6}
       - MARKET_CATALOG_AUTO_SYNC=${MARKET_CATALOG_AUTO_SYNC:-true}
       - PORTFOLIO_EXECUTOR_WORKERS=${PORTFOLIO_EXECUTOR_WORKERS:-3}
       - RESOURCE_FD_COOLDOWN_SEC=${RESOURCE_FD_COOLDOWN_SEC:-180}
+      - LIVE_TRADING_WS_ORDER_ENTRY=${LIVE_TRADING_WS_ORDER_ENTRY:-true}
+      - LIVE_TRADING_WS_ORDER_CONNECT_TIMEOUT_SEC=${LIVE_TRADING_WS_ORDER_CONNECT_TIMEOUT_SEC:-2.5}
+      - LIVE_TRADING_WS_ORDER_RESPONSE_TIMEOUT_SEC=${LIVE_TRADING_WS_ORDER_RESPONSE_TIMEOUT_SEC:-4}
+      - LIVE_TRADING_WS_ORDER_IDLE_RECONNECT_SEC=${LIVE_TRADING_WS_ORDER_IDLE_RECONNECT_SEC:-20}
+      - LIVE_TRADING_WS_ORDER_MAX_CONNECTIONS=${LIVE_TRADING_WS_ORDER_MAX_CONNECTIONS:-64}
       - PORTFOLIO_MONITOR_DUE_BATCH_LIMIT=${PORTFOLIO_MONITOR_DUE_BATCH_LIMIT:-5}
       - GUNICORN_WORKERS=${GUNICORN_WORKERS:-2}
       - GUNICORN_THREADS=${GUNICORN_THREADS:-4}
-      # IBKR needs local TWS or IB Gateway; set false on SaaS cloud (see env.example).
-      - ALLOW_LOCAL_DESKTOP_BROKERS=${ALLOW_LOCAL_DESKTOP_BROKERS:-true}
-      # Spot full close / open fee buffer (Admin → Settings → Live Trading, or backend_api_python/.env)
-      - SPOT_CLOSE_SAFETY_RATIO=${SPOT_CLOSE_SAFETY_RATIO:-1.0}
-      - SPOT_OPEN_QUOTE_BUFFER=${SPOT_OPEN_QUOTE_BUFFER:-0.995}
+      - GUNICORN_MAX_REQUESTS=${GUNICORN_MAX_REQUESTS:-800}
+      - GUNICORN_MAX_REQUESTS_JITTER=${GUNICORN_MAX_REQUESTS_JITTER:-100}
+      - BACKTEST_KLINE_CACHE_MAX_BYTES=${BACKTEST_KLINE_CACHE_MAX_BYTES:-134217728}
+      - STRATEGY_SHARED_FRAME_CACHE_MAX_BYTES=${STRATEGY_SHARED_FRAME_CACHE_MAX_BYTES:-268435456}
       # Takes precedence over mounted .env (run.py load_dotenv override=False).
       # Include :8000 when using Vite dev server alongside this stack.
       - FRONTEND_URL=${FRONTEND_URL:-http://localhost:8888,http://localhost:8889,http://localhost:8000}
@@ -260,6 +401,7 @@ services:
       - "host.docker.internal:host-gateway"
     networks:
       - quantdinger-network
+      - research-read
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost:5000/api/health"]
       interval: 30s
@@ -298,12 +440,41 @@ services:
     networks:
       - quantdinger-network
 
+  chart-stream:
+    <<: *backend-runtime
+    build: *backend-build
+    image: ${BACKEND_LOCAL_IMAGE:-quantdinger-backend:local}
+    restart: unless-stopped
+    user: "10001:10001"
+    entrypoint: ["python", "-m", "app.services.market.chart_relay"]
+    ulimits:
+      nofile:
+        soft: 65535
+        hard: 65535
+    environment:
+      PUBLIC_STREAM_CONNECTIONS: ${PUBLIC_STREAM_CONNECTIONS:-12000}
+      REDIS_HOST: redis
+      REDIS_PORT: 6379
+      REDIS_PASSWORD: ${REDIS_PASSWORD:-}
+      REDIS_CACHE_NAMESPACE: ${REDIS_CACHE_NAMESPACE:-quantdinger:cache:v1}
+    depends_on:
+      redis:
+        condition: service_healthy
+    networks:
+      - quantdinger-network
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:5010/health', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+
   trading-worker:
     <<: *backend-runtime
     build: *backend-build
     image: ${BACKEND_LOCAL_IMAGE:-quantdinger-backend:local}
-    container_name: quantdinger-trading-worker
     restart: unless-stopped
+    deploy:
+      replicas: ${TRADING_WORKER_REPLICAS:-1}
     command: ["python", "-m", "app.commands.trading_worker"]
     depends_on:
       postgres:
@@ -315,11 +486,15 @@ services:
     volumes:
       - backend_logs:/app/logs
       - backend_data:/app/data
-      - ./backend_api_python/.env:/app/.env
+      - ./.env:/app/.env
     environment:
       <<: *worker-environment
       QD_PROCESS_ROLE: trading
       STRATEGY_COMMANDS_ENABLED: "false"
+      DB_POOL_MIN: ${TRADING_DB_POOL_MIN:-4}
+      DB_POOL_MAX: ${TRADING_DB_POOL_MAX:-32}
+      DB_APPLICATION_NAME: quantdinger-trading
+      KAFKA_CLIENT_ID: quantdinger-trading
     extra_hosts:
       - "host.docker.internal:host-gateway"
     networks:
@@ -356,6 +531,110 @@ services:
       timeout: 5s
       retries: 3
       start_period: 5s
+  kafka-audit-worker:
+    <<: *backend-runtime
+    build: *backend-build
+    image: ${BACKEND_LOCAL_IMAGE:-quantdinger-backend:local}
+    container_name: quantdinger-kafka-audit-worker
+    restart: unless-stopped
+    command: ["python", "-m", "app.commands.kafka_audit_worker"]
+    depends_on:
+      env-sync:
+        condition: service_completed_successfully
+      postgres:
+        condition: service_healthy
+      migration:
+        condition: service_completed_successfully
+      kafka-init:
+        condition: service_completed_successfully
+    volumes:
+      - backend_logs:/app/logs
+      - ./.env:/app/.env
+    environment:
+      <<: *worker-environment
+      QD_PROCESS_ROLE: kafka-audit
+      DB_POOL_MIN: 1
+      DB_POOL_MAX: 3
+      DB_APPLICATION_NAME: quantdinger-kafka-audit
+      KAFKA_AUDIT_GROUP_ID: quantdinger-runtime-audit-v1
+    networks:
+      - quantdinger-network
+    healthcheck:
+      test: ["CMD", "python", "-m", "app.commands.worker_health", "kafka-audit"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+
+  strategy-dispatcher-worker:
+    <<: *backend-runtime
+    build: *backend-build
+    image: ${BACKEND_LOCAL_IMAGE:-quantdinger-backend:local}
+    restart: unless-stopped
+    deploy:
+      replicas: ${STRATEGY_DISPATCHER_REPLICAS:-1}
+    command: ["python", "-m", "app.commands.strategy_dispatcher_worker"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+      migration:
+        condition: service_completed_successfully
+      kafka-init:
+        condition: service_completed_successfully
+    volumes:
+      - backend_logs:/app/logs
+      - ./.env:/app/.env
+    environment:
+      <<: *worker-environment
+      QD_PROCESS_ROLE: strategy-dispatcher
+      DB_POOL_MIN: 1
+      DB_POOL_MAX: 4
+      DB_APPLICATION_NAME: quantdinger-strategy-dispatcher
+      KAFKA_CLIENT_ID: quantdinger-strategy-dispatcher
+      KAFKA_STRATEGY_DISPATCH_GROUP_ID: quantdinger-strategy-dispatch-v1
+    networks:
+      - quantdinger-network
+    healthcheck:
+      test: ["CMD", "python", "-m", "app.commands.worker_health", "strategy-dispatcher"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+
+  strategy-evaluator-worker:
+    <<: *backend-runtime
+    build: *backend-build
+    image: ${BACKEND_LOCAL_IMAGE:-quantdinger-backend:local}
+    restart: unless-stopped
+    deploy:
+      replicas: ${STRATEGY_EVALUATOR_REPLICAS:-1}
+    command: ["python", "-m", "app.commands.strategy_evaluator_worker"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+      migration:
+        condition: service_completed_successfully
+      kafka-init:
+        condition: service_completed_successfully
+    volumes:
+      - backend_logs:/app/logs
+      - ./.env:/app/.env
+    environment:
+      <<: *worker-environment
+      QD_PROCESS_ROLE: strategy-evaluator
+      DB_POOL_MIN: ${STRATEGY_EVALUATOR_DB_POOL_MIN:-2}
+      DB_POOL_MAX: ${STRATEGY_EVALUATOR_DB_POOL_MAX:-16}
+      DB_APPLICATION_NAME: quantdinger-strategy-evaluator
+      KAFKA_CLIENT_ID: quantdinger-strategy-evaluator
+      KAFKA_STRATEGY_EVALUATOR_GROUP_ID: ${KAFKA_STRATEGY_EVALUATOR_GROUP_ID:-quantdinger-strategy-evaluator-active-v1}
+    networks:
+      - quantdinger-network
+    healthcheck:
+      test: ["CMD", "python", "-m", "app.commands.worker_health", "strategy-evaluator"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
 
   scheduler-worker:
     <<: *backend-runtime
@@ -374,10 +653,11 @@ services:
     volumes:
       - backend_logs:/app/logs
       - backend_data:/app/data
-      - ./backend_api_python/.env:/app/.env
+      - ./.env:/app/.env
     environment:
       <<: *worker-environment
       QD_PROCESS_ROLE: scheduler
+      DB_APPLICATION_NAME: quantdinger-scheduler
     networks:
       - quantdinger-network
     healthcheck:
@@ -393,7 +673,46 @@ services:
     image: ${BACKEND_LOCAL_IMAGE:-quantdinger-backend:local}
     container_name: quantdinger-celery-worker
     restart: unless-stopped
-    command: ["celery", "-A", "app.celery_app:celery_app", "worker", "--loglevel=INFO", "-Q", "jobs,ai,maintenance", "--concurrency=${CELERY_CONCURRENCY:-2}"]
+    command: ["celery", "-A", "app.celery_app:celery_app", "worker", "--loglevel=INFO", "-Q", "ai,maintenance", "--concurrency=${CELERY_CONCURRENCY:-2}"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      redis-jobs:
+        condition: service_healthy
+      migration:
+        condition: service_completed_successfully
+    volumes:
+      - research_token:/run/research/token:ro
+      - backend_logs:/app/logs
+      - backend_data:/app/data
+      - ./.env:/app/.env
+    environment:
+      EQUITY_RESEARCH_URL: http://research-api:8080
+      RESEARCH_ENABLED: ${RESEARCH_ENABLED:-true}
+      RESEARCH_MARKETS: ${RESEARCH_MARKETS-USStock,HKStock,Crypto}
+      RESEARCH_ENTRIES: ${RESEARCH_ENTRIES-stock,chat,professional}
+      <<: *worker-environment
+      QD_PROCESS_ROLE: celery
+      DB_APPLICATION_NAME: quantdinger-celery-worker
+    networks:
+      - quantdinger-network
+      - research-read
+    healthcheck:
+      test: ["CMD", "python", "-m", "app.commands.worker_health", "celery"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 45s
+
+  celery-backtest-worker:
+    <<: *backend-runtime
+    build: *backend-build
+    image: ${BACKEND_LOCAL_IMAGE:-quantdinger-backend:local}
+    container_name: quantdinger-celery-backtest-worker
+    restart: unless-stopped
+    command: ["celery", "-A", "app.celery_app:celery_app", "worker", "--loglevel=INFO", "-Q", "backtest", "--concurrency=${CELERY_BACKTEST_CONCURRENCY:-1}", "--max-tasks-per-child=1", "--max-memory-per-child=${CELERY_BACKTEST_MAX_MEMORY_KB:-1572864}"]
     depends_on:
       postgres:
         condition: service_healthy
@@ -406,14 +725,19 @@ services:
     volumes:
       - backend_logs:/app/logs
       - backend_data:/app/data
-      - ./backend_api_python/.env:/app/.env
+      - ./.env:/app/.env
     environment:
       <<: *worker-environment
       QD_PROCESS_ROLE: celery
+      DB_APPLICATION_NAME: quantdinger-celery-backtest-worker
+      CELERY_MAX_TASKS_PER_CHILD: 1
+      CELERY_MAX_MEMORY_PER_CHILD_KB: ${CELERY_BACKTEST_MAX_MEMORY_KB:-1572864}
+      BACKTEST_KLINE_CACHE_MAX_BYTES: ${BACKTEST_KLINE_CACHE_MAX_BYTES:-134217728}
+      STRATEGY_SHARED_FRAME_CACHE_MAX_BYTES: ${STRATEGY_SHARED_FRAME_CACHE_MAX_BYTES:-268435456}
     networks:
       - quantdinger-network
     healthcheck:
-      test: ["CMD", "python", "-m", "app.commands.worker_health", "celery"]
+      test: ["CMD-SHELL", "kill -0 1"]
       interval: 15s
       timeout: 5s
       retries: 3
@@ -436,10 +760,11 @@ services:
     volumes:
       - backend_logs:/app/logs
       - backend_data:/app/data
-      - ./backend_api_python/.env:/app/.env
+      - ./.env:/app/.env
     environment:
       <<: *worker-environment
       QD_PROCESS_ROLE: celery
+      DB_APPLICATION_NAME: quantdinger-celery-beat
     networks:
       - quantdinger-network
     healthcheck:
@@ -509,7 +834,69 @@ services:
       timeout: 10s
       retries: 3
 
+  # Only this offline initializer can write the three credential volumes.
+  research-init:
+    <<: *research-image
+    network_mode: none
+    restart: "no"
+    entrypoint: ["python", "-B", "/app/app/research/equity_secrets.py"]
+    mem_limit: 64m
+    cpus: 0.25
+    volumes:
+      - research_token:/run/research/token
+      - research_reader:/run/research/reader
+      - research_writer:/run/research/writer
+
+  research-db:
+    image: ${RESEARCH_POSTGRES_IMAGE:-${IMAGE_PREFIX:-}postgres:18.3-alpine}
+    restart: unless-stopped
+    networks: [research-store]
+    depends_on:
+      research-init:
+        condition: service_completed_successfully
+    environment:
+      POSTGRES_USER: research_writer
+      POSTGRES_PASSWORD_FILE: /run/research/writer/key
+      POSTGRES_DB: equity_research
+    volumes:
+      - research_db:/var/lib/postgresql
+      - research_writer:/run/research/writer:ro
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "research_writer", "-d", "equity_research"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+    mem_limit: 512m
+    cpus: 0.5
+
+  research-api:
+    <<: *research-runtime
+    entrypoint: ["gunicorn", "--bind=0.0.0.0:8080", "--threads=4", "app.research.equity_service:api"]
+    networks: [research-read, research-store]
+    environment: *research-env
+    volumes:
+      - research_reader:/run/research/reader:ro
+      - research_token:/run/research/token:ro
+
+  research-collector:
+    <<: *research-runtime
+    entrypoint: ["python", "-B", "-m", "app.research.equity_service"]
+    networks: [research-store, research-egress]
+    environment:
+      <<: *research-env
+      RESEARCH_SOURCES: ${RESEARCH_SOURCES-yahoo,tencent,sec,cninfo,cninfo_pdf,eastmoney,hkex,bls,hkma,rss,deribit,hiring}
+      MARKETDATA_API_TOKEN: ${MARKETDATA_API_TOKEN:-}
+      RESEARCH_EGRESS_APPROVED: ${RESEARCH_EGRESS_APPROVED:-true}
+      HTTP_PROXY: ${RESEARCH_HTTP_PROXY:-}
+      HTTPS_PROXY: ${RESEARCH_HTTPS_PROXY:-${RESEARCH_HTTP_PROXY:-}}
+      NO_PROXY: localhost,127.0.0.1,research-db,research-api
+    volumes:
+      - research_reader:/run/research/reader:ro
+      - research_writer:/run/research/writer:ro
+
 volumes:
+  first_start:
+    driver: local
   postgres_data:
     driver: local
   backend_logs:
@@ -518,7 +905,23 @@ volumes:
     driver: local
   celery_redis_data:
     driver: local
+  kafka_data:
+    driver: local
+  research_db:
+    driver: local
+  research_token:
+    driver: local
+  research_reader:
+    driver: local
+  research_writer:
+    driver: local
 
 networks:
+  research-read:
+    internal: true
+  research-store:
+    internal: true
+  research-egress:
+    driver: bridge
   quantdinger-network:
     driver: bridge

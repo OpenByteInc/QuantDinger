@@ -3,20 +3,16 @@
 from __future__ import annotations
 
 import os
-import threading
-import time
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, wait
 from typing import Dict, Iterable, Tuple
 
 from app.services.kline import KlineService
+from app.services.market.entitlements import submit_market
 from app.utils.logger import get_logger
 
 logger = get_logger(__name__)
 
 _kline_service = KlineService()
-_request_interval = 0.3
-_request_lock = threading.Lock()
-_last_request_time = {}
 
 
 def portfolio_executor_workers() -> int:
@@ -32,16 +28,8 @@ executor = ThreadPoolExecutor(max_workers=portfolio_executor_workers())
 
 
 def get_single_price(market: str, symbol: str, force_refresh: bool = False) -> dict:
-    """Get realtime price data for one symbol with simple per-market throttling."""
+    """Fetch a public price subject to the market scheduler and provider budgets."""
     try:
-        with _request_lock:
-            now = time.time()
-            last_time = _last_request_time.get(market, 0)
-            wait_time = _request_interval - (now - last_time)
-            if wait_time > 0:
-                time.sleep(wait_time)
-            _last_request_time[market] = time.time()
-
         price_data = _kline_service.get_realtime_price(
             market,
             symbol,
@@ -55,6 +43,8 @@ def get_single_price(market: str, symbol: str, force_refresh: bool = False) -> d
             "change": price_data.get("change", 0),
             "changePercent": price_data.get("changePercent", 0),
             "source": price_data.get("source", "unknown"),
+            "timestamp": price_data.get("timestamp"),
+            "stale": price_data.get("stale", False),
         }
     except Exception as exc:
         logger.error("Failed to fetch price %s:%s - %s", market, symbol, exc)
@@ -75,18 +65,34 @@ def fetch_price_map(
     timeout: float = 10,
 ) -> Dict[str, dict]:
     """Fetch unique market/symbol prices in parallel and return a keyed map."""
-    futures = {}
-    for market, symbol in market_symbols:
+    from app.services.market.equity_quotes import EQUITIES, display_equity_prices
+
+    jobs, groups = {}, {}
+    for market, symbol in dict.fromkeys(market_symbols):
         if not market or not symbol:
             continue
-        key = f"{market}:{symbol}"
-        if key not in futures:
-            futures[key] = executor.submit(get_single_price, market, symbol, force_refresh)
+        if market in EQUITIES:
+            groups.setdefault(market, []).append(symbol)
+        else:
+            jobs[submit_market(executor, get_single_price, market, symbol, force_refresh)] = market, symbol
+    for market, symbols in groups.items():
+        jobs[submit_market(executor, display_equity_prices, market, symbols, refresh=force_refresh)] = market, None
 
-    price_map: Dict[str, dict] = {}
-    for key, future in futures.items():
+    price_map = {}
+    done, pending = wait(jobs, timeout=timeout)
+    for job in pending:
+        job.cancel()
+    for job in done:
+        market, symbol = jobs[job]
         try:
-            price_map[key] = future.result(timeout=timeout)
+            if symbol:
+                price_map[f"{market}:{symbol}"] = job.result()
+            else:
+                for name, price in job.result().items():
+                    price_map[f"{market}:{name}"] = {
+                        "market": market, "symbol": name,
+                        **{k: v for k, v in price.items() if not k.startswith("_")},
+                    }
         except Exception as exc:
-            logger.warning("Price fetch failed for %s: %s", key, exc)
+            logger.warning("Price fetch failed for %s: %s", market, exc)
     return price_map

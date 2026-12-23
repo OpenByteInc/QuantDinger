@@ -1,20 +1,19 @@
-"""
-中国A股数据源 — 多层 fallback
+"""A-share data with provider fallback by interval.
 
-有 TWELVE_DATA_API_KEY:
-  所有周期 → Twelve Data（主） → 腾讯日/周线 → yfinance → AkShare
-
-无 API Key:
-  分钟/小时 → yfinance → AkShare
-  日/周线 → 腾讯 fqkline → yfinance → AkShare
+Prefer Twelve Data when configured. Daily and weekly requests can use
+Tencent fqkline before falling back to yfinance and AkShare.
 """
 
 from __future__ import annotations
 
+import re
 from typing import Dict, List, Any, Optional
 
 from app.data_sources.base import BaseDataSource
-from app.data_sources.tencent import normalize_cn_code, fetch_quote, parse_quote_to_ticker, fetch_kline, tencent_kline_rows_to_dicts
+from app.data_sources.tencent import (
+    QUOTE_BATCH_SIZE, quote_batch_wait_seconds,
+    normalize_cn_code, fetch_quote, fetch_quotes, parse_quote_to_ticker, fetch_kline, tencent_kline_rows_to_dicts,
+)
 from app.data_sources.asia_stock_kline import (
     normalize_chart_timeframe,
     fetch_twelvedata_klines,
@@ -28,18 +27,36 @@ logger = get_logger(__name__)
 
 
 class CNStockDataSource(BaseDataSource):
-    """A股数据源（TwelveData + Tencent + yfinance + AkShare）"""
+    """Fetch quotes and bars for mainland Chinese equities."""
 
     name = "CNStock/multi-source"
+    batch_wait_seconds = staticmethod(quote_batch_wait_seconds)
 
     def get_ticker(self, symbol: str) -> Dict[str, Any]:
         code = normalize_cn_code(symbol)
-        parts = fetch_quote(code)
+        return self._quote_from_parts(code, fetch_quote(code))
+
+    def get_tickers(self, symbols: List[str]) -> Dict[str, Dict[str, Any]]:
+        codes = {symbol: normalize_cn_code(symbol) for symbol in symbols}
+        valid = list(dict.fromkeys(c for c in codes.values() if re.fullmatch(r"(?:SZ|SH)[0-9]{6}", c)))
+        raw = {}
+        for offset in range(0, len(valid), QUOTE_BATCH_SIZE):
+            try:
+                raw.update(fetch_quotes(valid[offset:offset + QUOTE_BATCH_SIZE]))
+            except Exception as exc:
+                logger.warning("CN quote batch failed (%s)", type(exc).__name__)
+                break
+        return {symbol: self._quote_from_parts(code, raw.get(code)) for symbol, code in codes.items()}
+
+    @staticmethod
+    def _quote_from_parts(code: str, parts: Optional[List[str]]) -> Dict[str, Any]:
         if not parts:
             return {"last": 0, "symbol": code}
         t = parse_quote_to_ticker(parts)
         return {
             "last": t.get("last", 0),
+            "quote_time": t.get("quote_time", 0),
+            "quote_source": "tencent:quote",
             "change": t.get("change", 0),
             "changePercent": t.get("changePercent", 0),
             "high": t.get("high", 0),
@@ -92,7 +109,12 @@ class CNStockDataSource(BaseDataSource):
 
         # Tier 3: yfinance (works when Yahoo not rate-limited)
         rows = fetch_yfinance_klines(
-            is_hk=False, tencent_code=code, timeframe=tf, limit=lim, before_time=before_time
+            is_hk=False,
+            tencent_code=code,
+            timeframe=tf,
+            limit=lim,
+            before_time=before_time,
+            after_time=after_time,
         )
         if rows:
             return self.filter_and_limit(
@@ -106,7 +128,12 @@ class CNStockDataSource(BaseDataSource):
         # Tier 4: AkShare (fragile overseas, last resort)
         if tf in ("1m", "5m", "15m", "30m", "1H", "4H"):
             rows = fetch_akshare_minute_klines(
-                is_hk=False, tencent_code=code, timeframe=tf, limit=lim, before_time=before_time
+                is_hk=False,
+                tencent_code=code,
+                timeframe=tf,
+                limit=lim,
+                before_time=before_time,
+                after_time=after_time,
             )
         elif tf == "1W":
             rows = fetch_akshare_weekly_klines(

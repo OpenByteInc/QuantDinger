@@ -1,14 +1,11 @@
-"""Strategy backtest and parameter search API."""
+"""Strategy backtest API."""
 
 from __future__ import annotations
 
+import json
 from copy import deepcopy
-from datetime import datetime, timedelta
-import itertools
-import math
-import random
+from datetime import datetime
 from typing import Any
-from uuid import uuid4
 
 from flask import g, jsonify, request
 
@@ -20,15 +17,20 @@ from app.services.backtest_execution import (
     parse_rate,
 )
 from app.services.backtest_limits import BacktestRangeLimitError
-from app.services.billing_service import get_billing_service
+from app.services.billing_service import BillingError
+from app.services.backtest_jobs import run_backtest_job
+from app.services.market.record_names import enrich_backtest_names
 from app.services.script_source import get_script_source_service
 from app.services.strategy_v2 import (
     FactorResearchRepository,
     StrategyBacktestRepository,
     StrategyV2BacktestService,
+    inspect_strategy_v2,
 )
+from app.services.strategy_v2.factor_benchmark import FactorBenchmarkEngine
 from app.utils.auth import login_required
 from app.utils.logger import get_logger
+from app.utils import agent_jobs
 
 
 logger = get_logger(__name__)
@@ -36,6 +38,30 @@ backtest_center_blp = Blueprint("backtest_center", __name__)
 _service: StrategyV2BacktestService | None = None
 _repository: StrategyBacktestRepository | None = None
 _factor_repository: FactorResearchRepository | None = None
+
+_PUBLIC_REQUEST_ERROR_KEYS = frozenset({
+    "factor.outputNotFound",
+    "strategyV2.codeRequired",
+    "strategyV2.dateRangeRequired",
+    "strategyV2.factorBenchmarkFactorsRequired",
+    "strategyV2.factorBenchmarkIdRequired",
+    "strategyV2.factorResearchInsufficientObservations",
+    "strategyV2.factorResearchNoData",
+    "strategyV2.factorResearchUniverseRequired",
+    "strategyV2.runIdRequired",
+    "strategyV2.leverageExceedsStrategyLimit",
+    "strategyV2.leverageNotAllowed",
+    "strategyV2.sourceContractRequired",
+    "strategyV2.sourceNotFound",
+    "strategyV2.strategyNotFound",
+})
+
+
+def _public_request_error(exc: BaseException) -> str:
+    value = exc.args[0] if exc.args else None
+    if isinstance(value, str) and value in _PUBLIC_REQUEST_ERROR_KEYS:
+        return value
+    return "strategyV2.generationInvalid"
 
 
 def get_strategy_backtest_service() -> StrategyV2BacktestService:
@@ -91,6 +117,12 @@ def _prepare_run(payload: dict[str, Any], user_id: int) -> dict[str, Any]:
     start_date = datetime.strptime(start_raw, "%Y-%m-%d")
     end_date = datetime.strptime(end_raw, "%Y-%m-%d").replace(hour=23, minute=59, second=59)
     leverage_enabled = bool(payload.get("leverageEnabled", False))
+    leverage = max(1.0, float(payload.get("leverage") or 1)) if leverage_enabled else 1.0
+    manifest = inspect_strategy_v2(code).manifest
+    if leverage > 1.0 and not manifest.leverage_allowed:
+        raise ValueError("strategyV2.leverageNotAllowed")
+    if leverage > manifest.max_leverage:
+        raise ValueError("strategyV2.leverageExceedsStrategyLimit")
     return {
         "user_id": user_id,
         "code": code,
@@ -98,205 +130,474 @@ def _prepare_run(payload: dict[str, Any], user_id: int) -> dict[str, Any]:
         "end_date": end_date,
         "initial_capital": float(payload.get("initialCapital") or 10_000),
         "leverage_enabled": leverage_enabled,
-        "leverage": float(payload.get("leverage") or 1),
+        "leverage": leverage,
         "commission": parse_rate(payload.get("commission"), default=default_commission_if_missing(None)),
         "slippage": parse_rate(payload.get("slippage"), default=default_slippage_if_missing(None)),
         "params": dict(payload.get("params") or {}),
         "strategy_id": strategy_id,
         "source_id": source_id,
         "strategy_name": strategy_name,
+        "instrument_rules_snapshot_id": str(
+            payload.get("instrumentRulesSnapshotId") or ""
+        ).strip(),
     }
 
 
-def _run_prepared(prepared: dict[str, Any], *, persist: bool) -> tuple[int | None, dict[str, Any]]:
-    return get_strategy_backtest_service().run(**prepared, persist=persist)
-
-
-def _run(payload: dict[str, Any], user_id: int, *, persist: bool) -> tuple[int | None, dict[str, Any]]:
-    return _run_prepared(_prepare_run(payload, user_id), persist=persist)
-
-
-def _consume_backtest_credits(user_id: int) -> tuple[Any, dict[str, Any]]:
-    """Charge one backtest run and return a response-safe billing snapshot."""
-    billing = get_billing_service()
-    enabled = bool(billing.is_billing_enabled())
-    cost = max(0, int(billing.get_feature_cost("backtest") or 0))
-    reference_id = f"backtest:{uuid4().hex}"
-    charge = {
-        "enabled": enabled,
-        "cost": cost,
-        "charged": 0,
-        "remaining": float(billing.get_user_credits(user_id)),
-        "referenceId": reference_id,
+def _job_payload(prepared: dict[str, Any], payload: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "code": prepared["code"],
+        "startDate": prepared["start_date"].strftime("%Y-%m-%d"),
+        "endDate": prepared["end_date"].strftime("%Y-%m-%d"),
+        "initialCapital": prepared["initial_capital"],
+        "commission": prepared["commission"],
+        "slippage": prepared["slippage"],
+        "leverageEnabled": prepared["leverage_enabled"],
+        "leverage": prepared["leverage"],
+        "params": prepared["params"],
+        "instrumentRulesSnapshotId": prepared["instrument_rules_snapshot_id"],
+        "persist": bool(payload.get("persist", True)),
+        "sourceId": prepared["source_id"],
+        "strategyId": prepared["strategy_id"],
+        "strategyName": prepared["strategy_name"],
+        "__user_id": prepared["user_id"],
+        "__source_id": prepared["source_id"],
+        "__strategy_id": prepared["strategy_id"],
+        "__strategy_name": prepared["strategy_name"],
     }
-    if not enabled or cost <= 0:
-        return billing, charge
 
-    success, message = billing.check_and_consume(
+
+def _public_backtest_job(row: dict[str, Any] | None) -> dict[str, Any] | None:
+    if not row:
+        return None
+    result = row.get("result")
+    progress = row.get("progress")
+    if isinstance(result, str):
+        result = json.loads(result)
+    if row.get("kind") == "backtest":
+        result = enrich_backtest_names(result)
+    if isinstance(progress, str):
+        progress = json.loads(progress)
+    request_payload = row.get("request") or {}
+    if isinstance(request_payload, str):
+        request_payload = json.loads(request_payload)
+    billing = row.get("billing")
+    if billing is None and isinstance(request_payload, dict):
+        billing = request_payload.get("__billing")
+    return {
+        "jobId": row.get("job_id"),
+        "kind": row.get("kind"),
+        "status": row.get("status"),
+        "progress": progress or {},
+        "result": result,
+        "error": row.get("error"),
+        "billing": billing,
+        "createdAt": row.get("created_at"),
+        "startedAt": row.get("started_at"),
+        "finishedAt": row.get("finished_at"),
+    }
+
+
+_HUMAN_BACKTEST_JOB_KINDS = frozenset({
+    "backtest",
+    "factor_research",
+    "factor_benchmark_human",
+})
+
+
+def _submit_backtest_job(payload: dict[str, Any], user_id: int) -> dict[str, Any]:
+    prepared = _prepare_run(payload, user_id)
+    return agent_jobs.submit_job(
         user_id=user_id,
-        feature="backtest",
-        reference_id=reference_id,
+        agent_token_id=None,
+        kind="backtest",
+        request_payload=_job_payload(prepared, payload),
+        runner=run_backtest_job,
     )
-    if not success:
-        current = float(billing.get_user_credits(user_id))
-        if str(message).startswith("insufficient_credits:"):
-            return billing, {
-                **charge,
-                "error": "insufficient_credits",
-                "current": current,
-                "required": cost,
-                "shortage": max(0, cost - current),
-            }
-        return billing, {**charge, "error": "billing_error", "message": str(message)}
-
-    charge["charged"] = cost
-    charge["remaining"] = float(billing.get_user_credits(user_id))
-    return billing, charge
 
 
-def _refund_backtest_credits(billing: Any, user_id: int, charge: dict[str, Any]) -> None:
-    cost = int(charge.get("charged") or 0)
-    if not billing or cost <= 0:
-        return
-    refunded, message = billing.add_credits(
-        user_id=user_id,
-        amount=cost,
-        action="refund",
-        remark="Automatic refund: backtest execution failed",
-        reference_id=str(charge.get("referenceId") or ""),
-    )
-    if not refunded:
-        logger.error("Backtest credit refund failed for user %s: %s", user_id, message)
+@backtest_center_blp.route("/jobs", methods=["POST"])
+@login_required
+def create_strategy_backtest_job():
+    try:
+        payload = request.get_json(silent=True) or {}
+        receipt = _submit_backtest_job(payload, int(g.user_id))
+        return jsonify({
+            "code": 1,
+            "msg": "common.success",
+            "data": _public_backtest_job(receipt),
+        }), 202
+    except BillingError as exc:
+        return jsonify({
+            "code": 0,
+            "msg": exc.code,
+            "data": {"error_type": exc.code, **exc.details},
+        }), exc.status
+    except BacktestRangeLimitError as exc:
+        return jsonify({
+            "code": 0,
+            "msg": "strategyV2.backtestRangeLimit",
+            "data": exc.details,
+        }), 400
+    except ValueError as exc:
+        return jsonify({"code": 0, "msg": _public_request_error(exc), "data": None}), 400
+    except Exception:
+        logger.exception("Strategy backtest job submission failed")
+        return jsonify({"code": 0, "msg": "strategyV2.backtest.runFailed", "data": None}), 500
+
+
+@backtest_center_blp.route("/jobs/<job_id>", methods=["GET"])
+@login_required
+def get_strategy_backtest_job(job_id: str):
+    row = agent_jobs.get_job(job_id, user_id=int(g.user_id))
+    if not row or row.get("kind") not in _HUMAN_BACKTEST_JOB_KINDS:
+        return jsonify({"code": 0, "msg": "strategyV2.backtest.jobNotFound", "data": None}), 404
+    return jsonify({"code": 1, "msg": "common.success", "data": _public_backtest_job(row)})
+
+
+@backtest_center_blp.route("/jobs/<job_id>/cancel", methods=["POST"])
+@login_required
+def cancel_strategy_backtest_job(job_id: str):
+    row = agent_jobs.get_job(job_id, user_id=int(g.user_id))
+    if not row or row.get("kind") not in _HUMAN_BACKTEST_JOB_KINDS:
+        return jsonify({"code": 0, "msg": "strategyV2.backtest.jobNotFound", "data": None}), 404
+    cancelled = agent_jobs.cancel_job(job_id, user_id=int(g.user_id))
+    return jsonify({
+        "code": 1,
+        "msg": "common.success",
+        "data": _public_backtest_job(cancelled or row),
+    })
 
 
 @backtest_center_blp.route("/run", methods=["POST"])
 @login_required
 def run_strategy_backtest():
-    billing = None
-    charge: dict[str, Any] = {}
-    user_id = int(g.user_id)
     try:
         payload = request.get_json(silent=True) or {}
-        prepared = _prepare_run(payload, user_id)
-        billing, charge = _consume_backtest_credits(user_id)
-        if charge.get("error") == "insufficient_credits":
-            return jsonify({
-                "code": 0,
-                "msg": "insufficient_credits",
-                "data": {
-                    "error_type": "INSUFFICIENT_CREDITS",
-                    "feature": "backtest",
-                    "current": charge["current"],
-                    "required": charge["required"],
-                    "shortage": charge["shortage"],
-                },
-            }), 402
-        if charge.get("error"):
-            return jsonify({
-                "code": 0,
-                "msg": charge.get("message") or "Failed to deduct credits",
-                "data": {"error_type": "BILLING_ERROR", "feature": "backtest"},
-            }), 500
-
-        run_id, result = _run_prepared(prepared, persist=bool(payload.get("persist", True)))
-        billing_data = {
-            key: charge.get(key)
-            for key in ("enabled", "cost", "charged", "remaining")
-        }
+        receipt = _submit_backtest_job(payload, int(g.user_id))
         return jsonify({
             "code": 1,
-            "msg": "success",
-            "data": {**result, "runId": run_id, "billing": billing_data},
-        })
+            "msg": "common.success",
+            "data": _public_backtest_job(receipt),
+        }), 202
+    except BillingError as exc:
+        return jsonify({
+            "code": 0,
+            "msg": exc.code,
+            "data": {"error_type": exc.code, **exc.details},
+        }), exc.status
     except BacktestRangeLimitError as exc:
-        _refund_backtest_credits(billing, user_id, charge)
-        return jsonify({"code": 0, "msg": str(exc), "data": exc.details}), 400
+        return jsonify({
+            "code": 0,
+            "msg": "strategyV2.backtestRangeLimit",
+            "data": exc.details,
+        }), 400
     except ValueError as exc:
-        _refund_backtest_credits(billing, user_id, charge)
-        return jsonify({"code": 0, "msg": str(exc), "data": None}), 400
-    except Exception as exc:
-        _refund_backtest_credits(billing, user_id, charge)
-        logger.exception("Strategy backtest failed")
-        return jsonify({"code": 0, "msg": str(exc), "data": None}), 500
+        return jsonify({"code": 0, "msg": _public_request_error(exc), "data": None}), 400
+    except Exception:
+        logger.exception("Strategy backtest job submission failed")
+        return jsonify({"code": 0, "msg": "strategyV2.backtest.runFailed", "data": None}), 500
+
+
+def _prepare_factor_research_job(payload: dict[str, Any], user_id: int) -> dict[str, Any]:
+    prepared = deepcopy(payload)
+    start_raw = str(payload.get("startDate") or "").strip()
+    end_raw = str(payload.get("endDate") or "").strip()
+    if not start_raw or not end_raw:
+        raise ValueError("strategyV2.dateRangeRequired")
+    datetime.strptime(start_raw, "%Y-%m-%d")
+    datetime.strptime(end_raw, "%Y-%m-%d")
+    universe_id = _positive_int(payload.get("universeId"))
+    source_id = None
+    source_name = ""
+    code = ""
+    if not universe_id:
+        code, source_id, _strategy_id, source_name = _source(payload, user_id)
+        if not source_id:
+            raise ValueError("strategyV2.sourceContractRequired")
+    prepared.update({
+        "code": code,
+        "sourceId": source_id,
+        "sourceName": source_name,
+        "universeId": universe_id,
+        "__user_id": user_id,
+    })
+    return prepared
+
+
+def _run_factor_research_job(payload: dict, on_progress=None):
+    from app.services.factor_research_jobs import run_factor_research_job
+
+    return run_factor_research_job(
+        payload, on_progress, service=get_strategy_backtest_service(),
+        repository=get_factor_research_repository(),
+    )
 
 
 @backtest_center_blp.route("/factor-research", methods=["POST"])
+@backtest_center_blp.doc(
+    summary="Queue factor research with built-in or TA-Lib 0.8.1 factors",
+    description="Validates the request and executes factor research in a dedicated Celery worker.",
+)
 @login_required
 def run_factor_research():
     try:
-        payload = request.get_json(silent=True) or {}
-        code, source_id, _strategy_id, source_name = _source(payload, int(g.user_id))
-        if not source_id:
-            raise ValueError("strategyV2.sourceContractRequired")
-        start_raw = str(payload.get("startDate") or "").strip()
-        end_raw = str(payload.get("endDate") or "").strip()
-        if not start_raw or not end_raw:
-            raise ValueError("strategyV2.dateRangeRequired")
-        factor_id = str(payload.get("factorId") or "momentum_20")
-        groups = max(2, min(10, int(payload.get("groups") or 5)))
-        holding_period = max(1, int(payload.get("holdingPeriod") or 5))
-        commission = parse_rate(payload.get("commission"), default=default_commission_if_missing(None))
-        slippage = parse_rate(payload.get("slippage"), default=default_slippage_if_missing(None))
-        neutralize_industry = bool(payload.get("neutralizeIndustry", False))
-        result = get_strategy_backtest_service().research_factor(
-            user_id=int(g.user_id),
-            code=code,
-            start_date=datetime.strptime(start_raw, "%Y-%m-%d"),
-            end_date=datetime.strptime(end_raw, "%Y-%m-%d").replace(hour=23, minute=59, second=59),
-            factor_id=factor_id,
-            groups=groups,
-            holding_period=holding_period,
-            commission=commission,
-            slippage=slippage,
-            neutralize_industry=neutralize_industry,
+        payload = _prepare_factor_research_job(
+            request.get_json(silent=True) or {},
+            int(g.user_id),
         )
-        manifest = dict(result.get("manifest") or {})
-        run_id = get_factor_research_repository().persist_run(
+        receipt = agent_jobs.submit_job(
             user_id=int(g.user_id),
-            source_id=source_id,
-            source_name=source_name,
-            market=",".join(manifest.get("markets") or []),
-            timeframe=str(
-                manifest.get("drivingFrequency")
-                or manifest.get("primaryFrequency")
-                or ""
-            ),
-            start_date=start_raw,
-            end_date=end_raw,
-            factor_id=factor_id,
-            groups=groups,
-            holding_period=holding_period,
-            commission=commission,
-            slippage=slippage,
-            neutralize_industry=neutralize_industry,
-            manifest=manifest,
-            result=result,
-            code=code,
+            agent_token_id=None,
+            kind="factor_research",
+            request_payload=payload,
+            runner=_run_factor_research_job,
         )
-        return jsonify({"code": 1, "msg": "success", "data": {**result, "runId": run_id}})
-    except BacktestRangeLimitError as exc:
-        return jsonify({"code": 0, "msg": str(exc), "data": exc.details}), 400
+        return jsonify({"code": 1, "msg": "common.success", "data": _public_backtest_job(receipt)}), 202
     except ValueError as exc:
-        return jsonify({"code": 0, "msg": str(exc), "data": None}), 400
-    except Exception as exc:
-        logger.exception("Factor research failed")
-        return jsonify({"code": 0, "msg": str(exc), "data": None}), 500
+        return jsonify({"code": 0, "msg": _public_request_error(exc), "data": None}), 400
+    except Exception:
+        logger.exception("Factor research job submission failed")
+        return jsonify({"code": 0, "msg": "strategyV2.backtest.runFailed", "data": None}), 500
 
 
 @backtest_center_blp.route("/factor-research/history", methods=["GET"])
 @login_required
 def list_factor_research_runs():
     try:
+        research_type = str(request.args.get("researchType") or "all").strip().lower()
+        if research_type not in {"all", "single", "benchmark"}:
+            research_type = "all"
         rows = get_factor_research_repository().list_runs(
             user_id=int(g.user_id),
             source_id=_positive_int(request.args.get("sourceId")),
+            research_type=research_type,
             limit=max(1, min(200, int(request.args.get("limit") or 50))),
             offset=max(0, int(request.args.get("offset") or 0)),
         )
         return jsonify({"code": 1, "msg": "success", "data": rows})
-    except Exception as exc:
+    except Exception:
         logger.exception("Factor research history query failed")
-        return jsonify({"code": 0, "msg": str(exc), "data": None}), 500
+        return jsonify({"code": 0, "msg": "strategyV2.backtest.runFailed", "data": None}), 500
+
+
+def _prepare_factor_benchmark_job(payload: dict[str, Any], user_id: int) -> dict[str, Any]:
+    prepared = deepcopy(payload)
+    start_raw = str(payload.get("startDate") or "").strip()
+    end_raw = str(payload.get("endDate") or "").strip()
+    universe_id = _positive_int(payload.get("universeId"))
+    if not start_raw or not end_raw:
+        raise ValueError("strategyV2.dateRangeRequired")
+    datetime.strptime(start_raw, "%Y-%m-%d")
+    datetime.strptime(end_raw, "%Y-%m-%d")
+    if not universe_id:
+        raise ValueError("strategyV2.factorResearchUniverseRequired")
+    if not isinstance(payload.get("factors"), list):
+        raise ValueError("strategyV2.factorBenchmarkFactorsRequired")
+    prepared.update({"universeId": universe_id, "__user_id": user_id})
+    return prepared
+
+
+def _run_factor_benchmark_job(payload: dict, on_progress=None):
+    from app.services.factor_research_jobs import run_factor_benchmark_job
+
+    return run_factor_benchmark_job(
+        payload, on_progress, service=get_strategy_backtest_service(),
+        repository=get_factor_research_repository(),
+    )
+
+
+@backtest_center_blp.route("/factor-benchmark", methods=["POST"])
+@backtest_center_blp.doc(
+    summary="Queue a multi-factor benchmark with out-of-sample validation",
+    description="Validates the request and executes the benchmark in a dedicated Celery worker.",
+)
+@login_required
+def run_factor_benchmark():
+    try:
+        payload = _prepare_factor_benchmark_job(
+            request.get_json(silent=True) or {},
+            int(g.user_id),
+        )
+        receipt = agent_jobs.submit_job(
+            user_id=int(g.user_id),
+            agent_token_id=None,
+            kind="factor_benchmark_human",
+            request_payload=payload,
+            runner=_run_factor_benchmark_job,
+        )
+        return jsonify({"code": 1, "msg": "common.success", "data": _public_backtest_job(receipt)}), 202
+    except ValueError as exc:
+        return jsonify({"code": 0, "msg": _public_request_error(exc), "data": None}), 400
+    except Exception:
+        logger.exception("Factor benchmark job submission failed")
+        return jsonify({"code": 0, "msg": "strategyV2.backtest.runFailed", "data": None}), 500
+
+
+def _benchmark_snapshot_from_runs(
+    benchmark_id: str,
+    runs: list[dict[str, Any]],
+) -> dict[str, Any]:
+    run_ids = {
+        str(run.get("factor_id") or (run.get("result") or {}).get("factorId") or ""): run.get("id")
+        for run in runs
+    }
+    for run in runs:
+        result = dict(run.get("result") or {})
+        snapshot = result.get("benchmarkSnapshot")
+        if isinstance(snapshot, dict) and snapshot:
+            output = deepcopy(snapshot)
+            output["benchmarkId"] = benchmark_id
+            output["researchMode"] = "benchmark"
+            for ranking in output.get("rankings") or []:
+                ranking["runId"] = run_ids.get(str(ranking.get("factorId") or ""))
+            return output
+
+    factor_results = [
+        dict(run.get("result") or {})
+        for run in runs
+        if isinstance(run.get("result"), dict)
+    ]
+    if not factor_results:
+        return {}
+    benchmark = FactorBenchmarkEngine().run(factor_results)
+    first_run = runs[0]
+    first_result = factor_results[0]
+    benchmark.update({
+        "benchmarkId": benchmark_id,
+        "researchMode": "benchmark",
+        "manifest": first_run.get("manifest") or first_result.get("manifest") or {},
+        "universe": first_result.get("universe") or {
+            "id": first_run.get("universe_id"),
+            "name": first_run.get("universe_name"),
+        },
+        "frequency": first_result.get("frequency") or first_run.get("timeframe"),
+        "symbolsRequested": first_result.get("symbolsRequested"),
+        "symbolsUsed": first_result.get("symbolsUsed") or first_run.get("universe_size"),
+        "symbolsSkipped": first_result.get("symbolsSkipped") or [],
+        "errors": [],
+    })
+    benchmark["summary"]["requestedFactorCount"] = len(factor_results)
+    for ranking in benchmark.get("rankings") or []:
+        ranking["runId"] = run_ids.get(str(ranking.get("factorId") or ""))
+    return benchmark
+
+
+def _factor_benchmark_history_items(runs: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    grouped: dict[str, list[dict[str, Any]]] = {}
+    for run in runs:
+        result = dict(run.get("result") or {})
+        benchmark_id = str(result.get("benchmarkId") or "").strip()
+        if benchmark_id:
+            grouped.setdefault(benchmark_id, []).append(run)
+
+    items: list[dict[str, Any]] = []
+    for benchmark_id, group in grouped.items():
+        snapshot = _benchmark_snapshot_from_runs(benchmark_id, group)
+        rankings = list(snapshot.get("rankings") or [])
+        summary = dict(snapshot.get("summary") or {})
+        first = group[0]
+        validated_count = sum(
+            str(row.get("classification") or "") in {"alive", "reversed"}
+            for row in rankings
+        )
+        best_factor_id = summary.get("bestFactorId")
+        best_row = next(
+            (
+                row for row in rankings
+                if row.get("factorId") == best_factor_id
+            ),
+            None,
+        )
+        if best_row is None and rankings:
+            best_row = rankings[0]
+            best_factor_id = best_row.get("factorId")
+        items.append({
+            "id": benchmark_id,
+            "benchmark_id": benchmark_id,
+            "history_type": "benchmark",
+            "universe_id": first.get("universe_id"),
+            "universe_name": first.get("universe_name"),
+            "market": first.get("market"),
+            "timeframe": first.get("timeframe"),
+            "start_date": first.get("start_date"),
+            "end_date": first.get("end_date"),
+            "created_at": first.get("created_at"),
+            "factor_count": int(summary.get("requestedFactorCount") or len(group)),
+            "completed_count": len(rankings) or len(group),
+            "validated_count": validated_count,
+            "best_factor_id": best_factor_id,
+            "best_score": best_row.get("score") if best_row else None,
+            "best_return": next((item.get("portfolio", {}).get("netReturn") for item in snapshot.get("portfolios", []) if item.get("factorId") == best_factor_id), None),
+            "evaluation_mode": snapshot.get("evaluationMode", "segmented"),
+            "failed_count": len(snapshot.get("errors") or []),
+        })
+    return sorted(items, key=lambda item: str(item.get("created_at") or ""), reverse=True)
+
+
+@backtest_center_blp.route("/factor-benchmark/history", methods=["GET"])
+@login_required
+def list_factor_benchmark_runs():
+    try:
+        limit = max(1, min(100, int(request.args.get("limit") or 24)))
+        runs = get_factor_research_repository().list_benchmark_runs(
+            user_id=int(g.user_id),
+            limit=min(5000, limit * 50),
+        )
+        return jsonify({
+            "code": 1,
+            "msg": "success",
+            "data": _factor_benchmark_history_items(runs)[:limit],
+        })
+    except Exception:
+        logger.exception("Factor benchmark history query failed")
+        return jsonify({"code": 0, "msg": "strategyV2.backtest.runFailed", "data": None}), 500
+
+
+@backtest_center_blp.route("/factor-benchmark/get", methods=["GET"])
+@login_required
+def get_factor_benchmark_run():
+    try:
+        benchmark_id = str(request.args.get("benchmarkId") or "").strip()
+        if not benchmark_id:
+            raise ValueError("strategyV2.factorBenchmarkIdRequired")
+        runs = get_factor_research_repository().list_benchmark_runs(
+            user_id=int(g.user_id),
+            benchmark_id=benchmark_id,
+        )
+        if not runs:
+            return jsonify({
+                "code": 0,
+                "msg": "strategyV2.factorBenchmarkRunNotFound",
+                "data": None,
+            }), 404
+        first = runs[0]
+        return jsonify({
+            "code": 1,
+            "msg": "success",
+            "data": {
+                "id": benchmark_id,
+                "benchmark_id": benchmark_id,
+                "research_mode": "benchmark",
+                "universe_id": first.get("universe_id"),
+                "universe_name": first.get("universe_name"),
+                "market": first.get("market"),
+                "timeframe": first.get("timeframe"),
+                "start_date": first.get("start_date"),
+                "end_date": first.get("end_date"),
+                "commission": first.get("commission"),
+                "slippage": first.get("slippage"),
+                "groups_count": first.get("groups_count"),
+                "holding_period": first.get("holding_period"),
+                "neutralize_industry": first.get("neutralize_industry"),
+                "created_at": first.get("created_at"),
+                "result": _benchmark_snapshot_from_runs(benchmark_id, runs),
+            },
+        })
+    except ValueError as exc:
+        return jsonify({"code": 0, "msg": _public_request_error(exc), "data": None}), 400
+    except Exception:
+        logger.exception("Factor benchmark detail query failed")
+        return jsonify({"code": 0, "msg": "strategyV2.backtest.runFailed", "data": None}), 500
 
 
 @backtest_center_blp.route("/factor-research/get", methods=["GET"])
@@ -314,65 +615,10 @@ def get_factor_research_run():
             return jsonify({"code": 0, "msg": "strategyV2.factorResearchRunNotFound", "data": None}), 404
         return jsonify({"code": 1, "msg": "success", "data": row})
     except ValueError as exc:
-        return jsonify({"code": 0, "msg": str(exc), "data": None}), 400
-    except Exception as exc:
+        return jsonify({"code": 0, "msg": _public_request_error(exc), "data": None}), 400
+    except Exception:
         logger.exception("Factor research lookup failed")
-        return jsonify({"code": 0, "msg": str(exc), "data": None}), 500
-
-
-@backtest_center_blp.route("/tune", methods=["POST"])
-@login_required
-def tune_strategy():
-    try:
-        payload = request.get_json(silent=True) or {}
-        space = _parameter_space(payload.get("parameterSpace"))
-        if not space:
-            raise ValueError("strategyV2.parameterSpaceRequired")
-        method = str(payload.get("method") or "grid").strip().lower()
-        candidates = _candidates(
-            space,
-            method=method,
-            limit=max(1, min(500, int(payload.get("maxVariants") or 60))),
-        )
-        user_id = int(g.user_id)
-        ranked: list[dict[str, Any]] = []
-        errors: list[dict[str, Any]] = []
-        for index, params in enumerate(candidates, start=1):
-            try:
-                _, result = _run({**payload, "params": params}, user_id, persist=False)
-                score = _score(result)
-                ranked.append({
-                    "name": f"variant_{index}",
-                    "params": params,
-                    "metrics": _metrics(result),
-                    "score": score,
-                    "result": result,
-                })
-            except Exception as exc:
-                errors.append({"name": f"variant_{index}", "params": params, "error": str(exc)})
-        if not ranked:
-            raise ValueError(errors[0]["error"] if errors else "strategyV2.noValidCandidate")
-        ranked.sort(key=lambda item: item["score"]["overallScore"], reverse=True)
-        for rank, item in enumerate(ranked, start=1):
-            item["rank"] = rank
-        best = deepcopy(ranked[0])
-        best["oosValidation"] = _out_of_sample(payload, user_id, best["params"])
-        return jsonify({
-            "code": 1,
-            "msg": "success",
-            "data": {
-                "best": best,
-                "candidates": ranked,
-                "errors": errors,
-                "method": method,
-                "totalCandidates": len(candidates),
-            },
-        })
-    except ValueError as exc:
-        return jsonify({"code": 0, "msg": str(exc), "data": None}), 400
-    except Exception as exc:
-        logger.exception("Strategy tuning failed")
-        return jsonify({"code": 0, "msg": str(exc), "data": None}), 500
+        return jsonify({"code": 0, "msg": "strategyV2.backtest.runFailed", "data": None}), 500
 
 
 @backtest_center_blp.route("/history", methods=["GET"])
@@ -389,9 +635,9 @@ def list_strategy_backtests():
             offset=max(0, int(request.args.get("offset") or 0)),
         )
         return jsonify({"code": 1, "msg": "success", "data": rows})
-    except Exception as exc:
+    except Exception:
         logger.exception("Backtest history query failed")
-        return jsonify({"code": 0, "msg": str(exc), "data": None}), 500
+        return jsonify({"code": 0, "msg": "strategyV2.backtest.runFailed", "data": None}), 500
 
 
 @backtest_center_blp.route("/get", methods=["GET"])
@@ -404,12 +650,36 @@ def get_strategy_backtest():
         row = get_strategy_backtest_repository().get_run(user_id=int(g.user_id), run_id=run_id)
         if not row:
             return jsonify({"code": 0, "msg": "strategyV2.runNotFound", "data": None}), 404
+        row = {**row, "result": enrich_backtest_names(row.get("result"))}
         return jsonify({"code": 1, "msg": "success", "data": row})
     except ValueError as exc:
-        return jsonify({"code": 0, "msg": str(exc), "data": None}), 400
-    except Exception as exc:
+        return jsonify({"code": 0, "msg": _public_request_error(exc), "data": None}), 400
+    except Exception:
         logger.exception("Backtest lookup failed")
-        return jsonify({"code": 0, "msg": str(exc), "data": None}), 500
+        return jsonify({"code": 0, "msg": "strategyV2.backtest.runFailed", "data": None}), 500
+
+
+@backtest_center_blp.route("/replay", methods=["GET"])
+@login_required
+def get_strategy_backtest_replay():
+    """Page original replay candles, restricted to the owner's saved run."""
+    from app.services.backtest_replay import replay_page
+    try:
+        run_id = _positive_int(request.args.get("run_id"))
+        if not run_id:
+            raise ValueError("strategyV2.runIdRequired")
+        run = get_strategy_backtest_repository().get_run(user_id=int(g.user_id), run_id=run_id)
+        if not run:
+            return jsonify({"code": 0, "msg": "strategyV2.runNotFound", "data": None}), 404
+        page = replay_page(run, str(request.args.get("symbol") or "").strip(),
+                           before_time=request.args.get("before_time"),
+                           limit=request.args.get("limit") or 1500)
+        return jsonify({"code": 1, "msg": "success", "data": page})
+    except (ValueError, TypeError):
+        return jsonify({"code": 0, "msg": "strategyV2.generationInvalid", "data": None}), 400
+    except Exception:
+        logger.exception("Backtest replay query failed")
+        return jsonify({"code": 0, "msg": "strategyV2.backtest.runFailed", "data": None}), 500
 
 
 def _positive_int(value: Any) -> int | None:
@@ -418,97 +688,3 @@ def _positive_int(value: Any) -> int | None:
         return parsed if parsed > 0 else None
     except (TypeError, ValueError):
         return None
-
-
-def _parameter_space(value: Any) -> dict[str, list[Any]]:
-    if not isinstance(value, dict):
-        return {}
-    output: dict[str, list[Any]] = {}
-    for key, values in value.items():
-        if not isinstance(values, list) or not values:
-            raise ValueError(f"strategyV2.invalidParameterValues:{key}")
-        output[str(key)] = values
-    return output
-
-
-def _candidates(space: dict[str, list[Any]], *, method: str, limit: int) -> list[dict[str, Any]]:
-    keys = list(space)
-    combinations = [dict(zip(keys, values)) for values in itertools.product(*(space[key] for key in keys))]
-    if method == "grid":
-        return combinations[:limit]
-    if method == "random":
-        random.Random(42).shuffle(combinations)
-        return combinations[:limit]
-    raise ValueError("strategyV2.tuningMethodUnsupported")
-
-
-def _metrics(result: dict[str, Any]) -> dict[str, float]:
-    raw = result.get("metrics") if isinstance(result.get("metrics"), dict) else result
-    annual_return = raw.get("annualReturn")
-    if annual_return is None:
-        annual_return = raw.get("annualizedReturn")
-    if annual_return is None:
-        annual_return = raw.get("annual_return")
-    return {
-        "totalReturn": _number(raw.get("totalReturn", raw.get("total_return"))),
-        "annualReturn": _number(annual_return),
-        "maxDrawdown": _number(raw.get("maxDrawdown", raw.get("max_drawdown"))),
-        "sharpeRatio": _number(raw.get("sharpeRatio", raw.get("sharpe_ratio"))),
-        "winRate": _number(raw.get("winRate", raw.get("win_rate"))),
-        "profitFactor": _number(raw.get("profitFactor", raw.get("profit_factor"))),
-        "totalTrades": _number(raw.get("totalTrades", raw.get("total_trades"))),
-    }
-
-
-def _score(result: dict[str, Any]) -> dict[str, float]:
-    metrics = _metrics(result)
-    drawdown = abs(metrics["maxDrawdown"])
-    score = (
-        metrics["annualReturn"] * 0.35
-        + metrics["sharpeRatio"] * 15
-        + metrics["winRate"] * 0.15
-        + min(metrics["profitFactor"], 5) * 5
-        - drawdown * 0.3
-    )
-    if metrics["totalTrades"] < 5:
-        score -= 20
-    return {"overallScore": round(score, 6), "maxDrawdown": drawdown}
-
-
-def _out_of_sample(payload: dict[str, Any], user_id: int, params: dict[str, Any]) -> dict[str, Any]:
-    start = datetime.strptime(str(payload.get("startDate")), "%Y-%m-%d")
-    end = datetime.strptime(str(payload.get("endDate")), "%Y-%m-%d")
-    if end <= start:
-        return {"enabled": False, "reason": "strategyV2.rangeTooShort"}
-    split = start + timedelta(seconds=int((end - start).total_seconds() * 0.7))
-    validation_start = split + timedelta(days=1)
-    if validation_start > end:
-        return {"enabled": False, "reason": "strategyV2.rangeTooShort"}
-    train_payload = {
-        **payload,
-        "startDate": start.date().isoformat(),
-        "endDate": split.date().isoformat(),
-        "params": params,
-    }
-    validation_payload = {
-        **payload,
-        "startDate": validation_start.date().isoformat(),
-        "endDate": end.date().isoformat(),
-        "params": params,
-    }
-    _, train = _run(train_payload, user_id, persist=False)
-    _, validation = _run(validation_payload, user_id, persist=False)
-    return {
-        "enabled": True,
-        "splitDate": split.date().isoformat(),
-        "train": {"metrics": _metrics(train), "score": _score(train)},
-        "validation": {"metrics": _metrics(validation), "score": _score(validation)},
-    }
-
-
-def _number(value: Any) -> float:
-    try:
-        number = float(value or 0)
-        return number if math.isfinite(number) else 0.0
-    except (TypeError, ValueError):
-        return 0.0

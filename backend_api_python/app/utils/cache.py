@@ -16,11 +16,18 @@ logger = get_logger(__name__)
 
 
 class MemoryCache:
-    """内存缓存（Redis 不可用时的备选方案）"""
+    """In-memory fallback for deployments without Redis."""
     
     def __init__(self):
         self._cache = {}
         self._lock = threading.Lock()
+        self._sweep_at = 0.0
+
+    def _expire(self):
+        now = time.time()
+        if len(self._cache) >= 512 and now >= self._sweep_at:
+            self._sweep_at = now + 30
+            self._cache = {k: row for k, row in self._cache.items() if row[1] > now}
     
     def get(self, key: str) -> Optional[str]:
         with self._lock:
@@ -34,9 +41,18 @@ class MemoryCache:
     
     def setex(self, key: str, ttl: int, value: str):
         with self._lock:
+            self._expire()
             expiry = time.time() + ttl
             self._cache[key] = (value, expiry)
     
+    def set_newer_tick(self, key: str, ttl: int, value: str, event: int):
+        with self._lock:
+            self._expire()
+            previous, expiry = self._cache.get(key, (None, 0))
+            if previous and expiry > time.time() and json.loads(previous)["event_at_ms"] >= event:
+                return
+            self._cache[key] = (value, time.time() + ttl)
+
     def delete(self, key: str):
         with self._lock:
             if key in self._cache:
@@ -48,7 +64,7 @@ class MemoryCache:
 
 
 class CacheManager:
-    """缓存管理器"""
+    """Manage the shared cache and its in-memory fallback."""
     
     _instance = None
     _lock = threading.Lock()
@@ -94,7 +110,7 @@ class CacheManager:
             self._use_redis = False
     
     def get(self, key: str) -> Optional[Any]:
-        """获取缓存"""
+        """Look up a cached value."""
         try:
             data = self._client.get(cache_key(key))
             if data:
@@ -105,14 +121,67 @@ class CacheManager:
             return None
     
     def set(self, key: str, value: Any, ttl: int = 300):
-        """设置缓存"""
+        """Store a value in the cache."""
         try:
             self._client.setex(cache_key(key), ttl, json.dumps(value))
         except Exception as e:
             logger.error(f"Cache write failed: {e}")
     
+    def get_many(self, keys):
+        """Use one Redis round trip for an entire public quote batch."""
+        keys = list(keys)
+        if not keys or not self._use_redis:
+            return {key: self.get(key) for key in keys}
+        try:
+            data = self._client.mget([cache_key(key) for key in keys])
+            result = {}
+            for key, raw in zip(keys, data):
+                if raw:
+                    try:
+                        result[key] = json.loads(raw)
+                    except (TypeError, ValueError):
+                        continue
+            return result
+        except Exception as exc:
+            logger.warning("Cache batch read failed (%s)", type(exc).__name__)
+            return {}
+
+    def set_many(self, entries):
+        """Each entry contains a value and its own expiration in seconds."""
+        if not entries or not self._use_redis:
+            for key, (value, ttl) in entries.items():
+                self.set(key, value, ttl)
+            return
+        try:
+            with self._client.pipeline(transaction=False) as batch:
+                for key, (value, ttl) in entries.items():
+                    batch.setex(cache_key(key), ttl, json.dumps(value, allow_nan=False))
+                batch.execute()
+        except Exception as exc:
+            logger.warning("Cache batch write failed (%s)", type(exc).__name__)
+
+    @property
+    def redis_client(self):
+        return self._client if self._use_redis else None
+
+    def set_newer_tick(self, key: str, value: dict, ttl: int):
+        """Compare provider event times atomically, including across worker processes."""
+        try:
+            event = int(value["event_at_ms"])
+            payload = json.dumps({**value, "event_at_ms": event}, allow_nan=False)
+            if self._use_redis:
+                self._client.eval("""
+                    local old = redis.call('GET', KEYS[1])
+                    if old and tonumber(cjson.decode(old).event_at_ms) >= tonumber(ARGV[1]) then return 0 end
+                    return redis.call('SETEX', KEYS[1], ARGV[2], ARGV[3])
+                """, 1, cache_key(key), event, ttl, payload)
+            else:
+                self._client.set_newer_tick(cache_key(key), ttl, payload, event)
+        except Exception:
+            logger.debug("Public tick cache write failed", exc_info=True)
+
     def delete(self, key: str):
-        """删除缓存"""
+        """Remove a cached value."""
         try:
             self._client.delete(cache_key(key))
         except Exception as e:

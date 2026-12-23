@@ -9,6 +9,7 @@ from typing import Any
 from app.utils.agent_auth import (
     ALL_SCOPES,
     SCOPE_C,
+    SCOPE_T,
     ensure_agent_gateway_schema,
     generate_token,
     parse_csv_list,
@@ -25,7 +26,7 @@ USER_SCOPES = frozenset(s for s in ALL_SCOPES if s != SCOPE_C)
 _USER_FUND_RISKS = [
     "Agent instructions can trigger real orders; misconfiguration or prompt injection may cause unintended trades and financial loss.",
     "A leaked token grants API access within its scopes until revoked — treat it like an exchange API key.",
-    "Live trading requires paper_only=false on the token AND AGENT_LIVE_TRADING_ENABLED=true on the server; both must be deliberately enabled.",
+    "Broker orders and strategy starts require a live T token and enabled trading switches. Agent live trading is enabled by default.",
     "Paper-only mode simulates fills and never touches exchange credentials, but still consumes platform compute and job queue capacity.",
 ]
 
@@ -61,8 +62,8 @@ def is_saas_mode() -> bool:
 
 
 def agent_live_trading_enabled() -> bool:
-    raw = (os.environ.get("AGENT_LIVE_TRADING_ENABLED") or "").strip().lower()
-    return raw in ("1", "true", "yes", "on")
+    raw = os.getenv("AGENT_LIVE_TRADING_ENABLED", "true").strip().lower()
+    return raw in {"1", "true", "yes", "on"}
 
 
 def deployment_mode_label() -> str:
@@ -78,8 +79,15 @@ def _positive_env_float(name: str, default: float) -> float:
     return value if math.isfinite(value) and value > 0 else default
 
 
-def get_token_policy(*, for_admin: bool = False) -> dict[str, Any]:
+def get_token_policy(
+    *,
+    for_admin: bool = False,
+    allow_t_scope: bool = True,
+) -> dict[str, Any]:
     saas = is_saas_mode()
+    allowed_scopes = set(ALL_SCOPES if for_admin else USER_SCOPES)
+    if not allow_t_scope:
+        allowed_scopes.discard(SCOPE_T)
     risks = {
         "user_funds": list(_USER_FUND_RISKS),
         "system": list(_SYSTEM_RISKS) if saas else list(_SYSTEM_RISKS[:3]),
@@ -88,7 +96,7 @@ def get_token_policy(*, for_admin: bool = False) -> dict[str, Any]:
         "deployment_mode": deployment_mode_label(),
         "is_saas": saas,
         "agent_live_trading_enabled": agent_live_trading_enabled(),
-        "allowed_scopes": sorted(ALL_SCOPES if for_admin else USER_SCOPES),
+        "allowed_scopes": sorted(allowed_scopes),
         "c_scope_admin_only": True,
         "default_paper_only": True,
         "default_max_order_notional": _positive_env_float("AGENT_DEFAULT_MAX_ORDER_NOTIONAL", 1000),
@@ -110,7 +118,12 @@ def _normalize_expiry(days: int | None) -> datetime | None:
     return datetime.now(timezone.utc) + timedelta(days=d)
 
 
-def _parse_issue_body(body: dict[str, Any], *, allow_c_scope: bool) -> dict[str, Any]:
+def _parse_issue_body(
+    body: dict[str, Any],
+    *,
+    allow_c_scope: bool,
+    allow_t_scope: bool = True,
+) -> dict[str, Any]:
     name = (body.get("name") or "").strip() or f"agent-{int(datetime.utcnow().timestamp())}"
     scopes = parse_scopes(body.get("scopes")) or {"R"}
 
@@ -122,6 +135,13 @@ def _parse_issue_body(body: dict[str, Any], *, allow_c_scope: bool) -> dict[str,
                 http=403,
             )
         scopes = scopes & set(USER_SCOPES)
+
+    if not allow_t_scope and SCOPE_T in scopes:
+        raise TokenIssueError(
+            "T-scope (trading) tokens require trading access.",
+            code=403,
+            http=403,
+        )
 
     if not scopes:
         raise TokenIssueError("At least one scope is required.", code=400)
@@ -182,9 +202,19 @@ def _parse_issue_body(body: dict[str, Any], *, allow_c_scope: bool) -> dict[str,
     }
 
 
-def issue_agent_token(user_id: int, body: dict[str, Any], *, allow_c_scope: bool) -> dict[str, Any]:
+def issue_agent_token(
+    user_id: int,
+    body: dict[str, Any],
+    *,
+    allow_c_scope: bool,
+    allow_t_scope: bool = True,
+) -> dict[str, Any]:
     ensure_agent_gateway_schema()
-    parsed = _parse_issue_body(body, allow_c_scope=allow_c_scope)
+    parsed = _parse_issue_body(
+        body,
+        allow_c_scope=allow_c_scope,
+        allow_t_scope=allow_t_scope,
+    )
 
     full_token, prefix, token_hash = generate_token()
 
@@ -301,3 +331,114 @@ def list_agent_audit(user_id: int, limit: int = 100) -> list[dict[str, Any]]:
         rows = cur.fetchall() or []
         cur.close()
     return rows
+
+
+def list_admin_agent_records(
+    kind: str, *, page: int = 1, page_size: int | None = 20,
+    search: str = "", user_id: int | None = None,
+    scope: str = "", status: str = "",
+    paper_only: bool | None = None, method: str = "", result: str = "",
+) -> dict[str, Any]:
+    """Platform-wide metadata for human administrators, never token secrets.
+
+    Keep this separate from the tenant-scoped self-service functions above.
+    Route authorization must run before calling this administrative service.
+    """
+    if kind == "tokens":
+        table, name = "qd_agent_tokens", "name"
+        columns = """
+            r.id, r.user_id, u.username, r.name, r.token_prefix, r.scopes,
+            r.markets, r.instruments, r.paper_only, r.rate_limit_per_min,
+            r.max_order_notional, r.max_daily_notional,
+            CASE WHEN r.status = 'active' AND r.expires_at <= CURRENT_TIMESTAMP
+                 THEN 'expired' ELSE r.status END AS status,
+            r.expires_at, r.last_used_at, r.created_at
+        """
+    elif kind == "audit":
+        table, name = "qd_agent_audit", "agent_name"
+        columns = """
+            r.id, r.user_id, u.username, r.agent_token_id, r.agent_name,
+            r.route, r.method, r.scope_class, r.status_code,
+            r.idempotency_key, r.duration_ms, r.created_at
+        """
+    else:
+        raise ValueError("Unknown agent record kind")
+
+    ensure_agent_gateway_schema()
+    page = max(1, int(page))
+    if page_size is not None:
+        page_size = max(1, min(int(page_size), 500))
+    conditions, params = [], []
+    if user_id is not None:
+        conditions.append("r.user_id = %s")
+        params.append(int(user_id))
+    search = search.strip()
+    if search:
+        escaped = search.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        conditions.append(
+            f"(u.username ILIKE %s OR r.{name} ILIKE %s OR CAST(r.user_id AS TEXT) = %s)"
+        )
+        params.extend([f"%{escaped}%", f"%{escaped}%", search])
+        if kind == "audit":
+            conditions[-1] = conditions[-1][:-1] + " OR r.route ILIKE %s)"
+            params.append(f"%{escaped}%")
+    if scope:
+        conditions.append("%s = ANY(string_to_array(r.scopes, ','))" if kind == "tokens" else "r.scope_class = %s")
+        params.append(scope)
+    if kind == "tokens":
+        if status:
+            conditions.append("(CASE WHEN r.status = 'active' AND r.expires_at <= CURRENT_TIMESTAMP "
+                              "THEN 'expired' ELSE r.status END) = %s")
+            params.append(status)
+        if paper_only is not None:
+            conditions.append("r.paper_only = %s")
+            params.append(paper_only)
+    else:
+        if method:
+            conditions.append("r.method = %s")
+            params.append(method)
+        if result == "429":
+            conditions.append("r.status_code = %s")
+            params.append(429)
+        elif result:
+            conditions.append("r.status_code >= %s AND r.status_code < %s")
+            lower = int(result[0]) * 100
+            params.extend([lower, lower + 100])
+    source = f"FROM {table} r LEFT JOIN qd_users u ON u.id = r.user_id"
+    where = " WHERE " + " AND ".join(conditions) if conditions else ""
+    with get_db_connection() as db:
+        cur = db.cursor()
+        try:
+            cur.execute(f"SELECT COUNT(*) AS total {source}{where}", tuple(params))
+            total = int(cur.fetchone()["total"])
+            query = f"SELECT {columns} {source}{where} ORDER BY r.id DESC"
+            if page_size is not None:
+                query += " LIMIT %s OFFSET %s"
+                params.extend([page_size, (page - 1) * page_size])
+            cur.execute(query, tuple(params))
+            items = cur.fetchall() or []
+        finally:
+            cur.close()
+    return {"items": items, "total": total, "page": page, "page_size": page_size or total}
+
+
+def revoke_admin_agent_token(actor_user_id: int, token_id: int) -> bool:
+    """Revoke any owner's token after the route verifies the human admin role."""
+    ensure_agent_gateway_schema()
+    with get_db_connection() as db:
+        cur = db.cursor()
+        try:
+            cur.execute(
+                "UPDATE qd_agent_tokens SET status = 'revoked' WHERE id = %s RETURNING user_id",
+                (int(token_id),),
+            )
+            row = cur.fetchone()
+            db.commit()
+        finally:
+            cur.close()
+    if row:
+        logger.info(
+            "agent token revoked by admin actor_user_id=%s token_id=%s owner_user_id=%s",
+            actor_user_id, token_id, row["user_id"],
+        )
+    return bool(row)

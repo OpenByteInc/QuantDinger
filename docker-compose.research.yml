@@ -1,0 +1,8 @@
+# Compatibility overlay for deployments that previously provisioned keys via environment.
+# Default installations use the generated credentials in the base Compose file.
+services:
+  research-init:
+    environment:
+      RESEARCH_TOKEN: ${RESEARCH_TOKEN:-}
+      RESEARCH_READ_PASSWORD: ${RESEARCH_READ_PASSWORD:-}
+      RESEARCH_DB_PASSWORD: ${RESEARCH_DB_PASSWORD:-}

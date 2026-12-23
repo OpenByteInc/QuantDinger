@@ -1,5 +1,6 @@
 """Symbol search helpers for the market API."""
 
+import json
 import re
 import time
 from typing import Iterable
@@ -8,7 +9,9 @@ from app.data.market_symbols_seed import (
     get_hot_symbols as seed_get_hot_symbols,
     search_symbols as seed_search_symbols,
 )
+from app.services.market.data_scope import US_SEARCH_VENUES, us_listing_symbol
 from app.services.symbol_name import persist_seed_name
+from app.services.market.instrument_products import classify_instrument_product
 from app.services.market_context import (
     canonical_crypto_symbol,
     default_crypto_exchange_id,
@@ -38,6 +41,8 @@ def dedupe_symbol_results(items: Iterable[dict], limit: int) -> list:
         name = (item.get("name") or "").strip()
         if not market or not symbol:
             continue
+        if market == "USStock" and not us_listing_symbol(symbol):
+            continue
         exchange_id = normalize_exchange_id(item.get("exchange_id") or item.get("exchange"))
         market_type = normalize_market_type(item.get("market_type"), market=market)
         instrument_id = str(item.get("instrument_id") or item.get("instrumentId") or "").strip()
@@ -56,6 +61,11 @@ def dedupe_symbol_results(items: Iterable[dict], limit: int) -> list:
             "instrument_id": instrument_id,
             "settle_currency": settle_currency,
             "asset_class": asset_class,
+            "product_type": str(item.get("product_type") or "crypto").strip().lower(),
+            "api_family": str(item.get("api_family") or market_type or "spot").strip().lower(),
+            "underlying_market": str(item.get("underlying_market") or "").strip(),
+            "underlying_symbol": str(item.get("underlying_symbol") or "").strip().upper(),
+            "product_meta": _json_object(item.get("product_meta")),
         })
         if len(out) >= limit:
             break
@@ -81,8 +91,26 @@ def search_market_symbols(
         exchange_id = normalize_exchange_id(exchange_id) or default_crypto_exchange_id()
         if exchange_id not in SUPPORTED_CRYPTO_EXCHANGE_IDS:
             return []
-        market_type = normalize_market_type(market_type, market=market)
-        out = _search_cached_crypto_symbols(keyword, limit, exchange_id, market_type)
+        requested_market_type = str(market_type or "").strip()
+        if requested_market_type:
+            normalized_market_type = normalize_market_type(requested_market_type, market=market)
+            out = _search_cached_crypto_symbols(keyword, limit, exchange_id, normalized_market_type)
+        else:
+            result_groups = [
+                _search_cached_crypto_symbols(
+                    keyword,
+                    limit,
+                    exchange_id,
+                    candidate_market_type,
+                )
+                for candidate_market_type in ("spot", "swap")
+            ]
+            out = [
+                group[index]
+                for index in range(max((len(group) for group in result_groups), default=0))
+                for group in result_groups
+                if index < len(group)
+            ]
         return dedupe_symbol_results(out, limit)
 
     out = dedupe_symbol_results(
@@ -109,7 +137,7 @@ def find_market_symbol(
     """Return an exact symbol match from local seed or supported external sources."""
     market = (market or "").strip()
     symbol = (symbol or "").strip().upper()
-    if not market or not symbol:
+    if not market or not symbol or (market == "USStock" and not us_listing_symbol(symbol)):
         return None
 
     if market == "Crypto":
@@ -134,6 +162,35 @@ def find_market_symbol(
         )
 
     return _first_exact_match(rows, market, symbol)
+
+
+def get_crypto_symbol_capabilities(symbol: str, *, exchange_id: str = "") -> dict:
+    """Return exact spot/swap catalog contexts for one exchange symbol."""
+    canonical_symbol = canonical_crypto_symbol(symbol)
+    exchange_id = normalize_exchange_id(exchange_id) or default_crypto_exchange_id()
+    if not canonical_symbol or exchange_id not in SUPPORTED_CRYPTO_EXCHANGE_IDS:
+        return {
+            "symbol": canonical_symbol,
+            "exchange_id": exchange_id,
+            "market_types": [],
+            "contexts": [],
+        }
+
+    contexts = []
+    for market_type in ("spot", "swap"):
+        rows = dedupe_symbol_results(
+            _search_cached_crypto_symbols(canonical_symbol, 10, exchange_id, market_type),
+            10,
+        )
+        exact = _first_exact_match(rows, "Crypto", canonical_symbol)
+        if exact:
+            contexts.append(exact)
+    return {
+        "symbol": canonical_symbol,
+        "exchange_id": exchange_id,
+        "market_types": [item["market_type"] for item in contexts],
+        "contexts": contexts,
+    }
 
 
 def find_available_crypto_symbol(
@@ -210,9 +267,8 @@ def _search_crypto_exchange(
     if limit <= 0:
         return []
     try:
-        import ccxt  # type: ignore
-        from app.data_sources.crypto import apply_public_ccxt_endpoint_config, resolve_ccxt_for_live_trading
-        from app.config.data_sources import CCXTConfig
+        from app.config.data_sources import CryptoPublicConfig
+        from app.data_sources.native_crypto import create_native_crypto_client
 
         now = time.time()
         exchange_id = normalize_exchange_id(exchange_id) or default_crypto_exchange_id()
@@ -222,16 +278,12 @@ def _search_crypto_exchange(
         if cached.get("data") and now - float(cached.get("ts") or 0) < 14400:
             markets = cached["data"]
         else:
-            ccxt_id, options = resolve_ccxt_for_live_trading(exchange_id, market_type)
-            exchange_cls = getattr(ccxt, ccxt_id)
-            config = {
-                "enableRateLimit": True,
-                "timeout": max(int(CCXTConfig.TIMEOUT or 0), 30000),
-            }
-            if options:
-                config["options"] = options
-            config = apply_public_ccxt_endpoint_config(config, exchange_id)
-            ex = exchange_cls(config)
+            ex = create_native_crypto_client(
+                exchange_id,
+                market_type,
+                timeout_ms=max(int(CryptoPublicConfig.TIMEOUT or 0), 30000),
+                proxy=CryptoPublicConfig.PROXY,
+            )
             ex.load_markets()
             markets = []
             for sym, info in ex.markets.items():
@@ -241,6 +293,13 @@ def _search_crypto_exchange(
                 if not is_target_type:
                     continue
                 canonical_symbol = canonical_crypto_symbol(sym)
+                profile = classify_instrument_product(
+                    info,
+                    exchange_id=exchange_id,
+                    market_type=market_type,
+                    symbol=canonical_symbol,
+                    instrument_id=str(info.get("id") or sym),
+                )
                 markets.append({
                     "symbol": canonical_symbol,
                     "base": info.get("base", ""),
@@ -249,7 +308,7 @@ def _search_crypto_exchange(
                     "market_type": market_type,
                     "instrument_id": str(info.get("id") or sym),
                     "settle_currency": str(info.get("settle") or info.get("quote") or "").upper(),
-                    "asset_class": _classify_asset(info),
+                    **profile.as_dict(),
                 })
             _crypto_markets_cache[cache_key] = {"data": markets, "ts": now}
             _persist_crypto_markets(markets, exchange_id, market_type)
@@ -289,7 +348,8 @@ def _search_cached_crypto_symbols(
             cur.execute(
                 """
                 SELECT market, symbol, name, exchange AS exchange_id, market_type,
-                       instrument_id, settle_currency, asset_class
+                       instrument_id, settle_currency, asset_class, product_type,
+                       api_family, underlying_market, underlying_symbol, product_meta
                 FROM qd_market_symbols
                 WHERE market = 'Crypto' AND is_active = 1
                   AND exchange = ? AND market_type = ?
@@ -326,14 +386,22 @@ def _persist_crypto_markets(markets: list, exchange_id: str, market_type: str) -
                     """
                     INSERT INTO qd_market_symbols (
                         market, symbol, name, exchange, market_type, instrument_id,
-                        settle_currency, currency, asset_class, is_active, is_hot, sort_order
+                        settle_currency, currency, asset_class, product_type, api_family,
+                        underlying_market, underlying_symbol, product_meta, metadata_updated_at,
+                        is_active, is_hot, sort_order
                     )
-                    VALUES ('Crypto', ?, ?, ?, ?, ?, ?, ?, ?, 1, 0, 0)
+                    VALUES ('Crypto', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?::jsonb, NOW(), 1, 0, 0)
                     ON CONFLICT (market, symbol, exchange, market_type, instrument_id) DO UPDATE
                       SET name = EXCLUDED.name,
                           settle_currency = EXCLUDED.settle_currency,
                           currency = EXCLUDED.currency,
                           asset_class = EXCLUDED.asset_class,
+                          product_type = EXCLUDED.product_type,
+                          api_family = EXCLUDED.api_family,
+                          underlying_market = EXCLUDED.underlying_market,
+                          underlying_symbol = EXCLUDED.underlying_symbol,
+                          product_meta = EXCLUDED.product_meta,
+                          metadata_updated_at = NOW(),
                           is_active = 1
                     """,
                     (
@@ -345,6 +413,11 @@ def _persist_crypto_markets(markets: list, exchange_id: str, market_type: str) -
                         item.get("settle_currency") or "",
                         item.get("settle_currency") or "",
                         item.get("asset_class") or "crypto",
+                        item.get("product_type") or "crypto",
+                        item.get("api_family") or market_type,
+                        item.get("underlying_market") or "",
+                        item.get("underlying_symbol") or "",
+                        json.dumps(item.get("product_meta") or {}, ensure_ascii=False),
                     ),
                 )
             db.commit()
@@ -354,16 +427,29 @@ def _persist_crypto_markets(markets: list, exchange_id: str, market_type: str) -
 
 
 def _classify_asset(info: dict) -> str:
+    profile = classify_instrument_product(info)
     raw = info.get("info") if isinstance(info.get("info"), dict) else {}
-    inst_category = str(raw.get("instCategory") or "").strip()
-    fields = " ".join(str(raw.get(key) or "") for key in (
-        "symbolType", "underlyingType", "assetClass", "category", "contractType", "businessType"
-    )).lower()
-    if inst_category == "3" or any(token in fields for token in ("stock", "xstock", "equity")):
-        return "equity"
-    if str(raw.get("isRwa") or "").strip().upper() == "YES":
+    if (
+        str(raw.get("isRwa") or "").strip().upper() == "YES"
+        and not any(
+            token in " ".join(str(value or "") for value in raw.values()).lower()
+            for token in ("stock", "xstock", "equity")
+        )
+    ):
         return "rwa"
-    return "crypto"
+    return profile.asset_class
+
+
+def _json_object(value):
+    if isinstance(value, dict):
+        return dict(value)
+    if isinstance(value, str) and value.strip():
+        try:
+            parsed = json.loads(value)
+        except (TypeError, ValueError, json.JSONDecodeError):
+            return {}
+        return dict(parsed) if isinstance(parsed, dict) else {}
+    return {}
 
 
 def _df_records(df) -> list:
@@ -450,7 +536,7 @@ def _search_us_yahoo(keyword: str, limit: int) -> list:
             exchange = str(quote.get("exchange") or "").upper()
             if not symbol or not name:
                 continue
-            if exchange in {"HKG", "SHH", "SHZ"} or symbol.endswith((".HK", ".SS", ".SZ")):
+            if exchange not in US_SEARCH_VENUES or not us_listing_symbol(symbol):
                 continue
             out.append({"market": "USStock", "symbol": symbol, "name": name})
             persist_seed_name("USStock", symbol, name)
@@ -463,7 +549,8 @@ def _search_us_yahoo(keyword: str, limit: int) -> list:
 
 
 def _search_external_symbols(market: str, keyword: str, limit: int, existing: set) -> list:
-    cache_key = f"symbol_search:{market}:{keyword.strip().upper()}:{limit}"
+    namespace = "symbol_search:us-listings-v2" if market == "USStock" else "symbol_search"
+    cache_key = f"{namespace}:{market}:{keyword.strip().upper()}:{limit}"
     cached = _market_cache.get(cache_key)
     if isinstance(cached, list):
         return [r for r in cached if r.get("symbol") not in existing][:limit]

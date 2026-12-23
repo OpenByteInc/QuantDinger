@@ -10,7 +10,7 @@ from app.openapi.blueprint import HumanBlueprint as Blueprint
 from app.utils.auth import login_required
 from app.utils.broker_session import BrokerSessionRegistry
 from app.utils.logger import get_logger
-from app.utils.local_brokers import desktop_broker_cloud_reject_message, local_desktop_brokers_allowed
+from app.utils.local_brokers import desktop_broker_cloud_reject_message, futu_local_broker_allowed
 from app.services.futu_trading import FutuClient, FutuConfig
 from app.services.futu_trading.config import normalize_trade_env, normalize_trade_market
 
@@ -90,7 +90,7 @@ def connect():
     security_firm, acc_id, unlock_password (optional).
     """
     try:
-        if not local_desktop_brokers_allowed():
+        if not futu_local_broker_allowed():
             return jsonify({
                 "success": False,
                 "error": desktop_broker_cloud_reject_message("futu"),
@@ -137,7 +137,7 @@ def disconnect():
 def probe():
     """Connect (or reuse session) and return permissions / account probe (no orders)."""
     try:
-        if not local_desktop_brokers_allowed():
+        if not futu_local_broker_allowed():
             return jsonify({
                 "success": False,
                 "error": desktop_broker_cloud_reject_message("futu"),

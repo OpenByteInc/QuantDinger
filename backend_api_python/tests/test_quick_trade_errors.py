@@ -1,5 +1,7 @@
 """Tests for quick trade exchange error normalization."""
 
+import pytest
+
 from app.services.quick_trade.errors import (
     exchange_error_user_message,
     merge_balance_leg_errors,
@@ -52,6 +54,43 @@ def test_http_451_is_reported_as_a_region_restriction():
         parse_trade_error_hint("HTTP 451 Service unavailable from a restricted location")
         == "quickTrade.errorHints.regionRestricted"
     )
+
+
+def test_binance_tradfi_agreement_error_is_not_misclassified_as_rate_limit():
+    error = (
+        "binanceusdm {\"code\":-4411,\"msg\":\"Please sign TradFi-Perps agreement contract fapi.\","
+        "\"rateLimits\":[{\"rateLimitType\":\"ORDERS\"}]}"
+    )
+
+    assert (
+        parse_trade_error_hint(error)
+        == "quickTrade.errorHints.binanceTradFiAgreement"
+    )
+
+
+def test_rate_limit_metadata_alone_is_not_a_rate_limit_error():
+    assert parse_trade_error_hint('{"rateLimits":[{"rateLimitType":"ORDERS"}]}') == ""
+
+
+def test_actual_rate_limit_error_is_still_recognized():
+    assert (
+        parse_trade_error_hint("HTTP 429 Too many requests")
+        == "quickTrade.errorHints.rateLimit"
+    )
+
+
+@pytest.mark.parametrize("message,expected", [
+    ("Connection timed out", "quickTrade.errorHints.networkError"),
+    ("Unknown venue error", ""),
+    ("ReduceOnly Order is rejected.", "quickTrade.errorHints.positionConflict"),
+    ("-4164 Order's notional must be no smaller than 50 (unless you choose reduce only).", "quickTrade.errorHints.invalidSize"),
+    ("Order's position side does not match user's setting.", "quickTrade.errorHints.positionConflict"),
+    ("HTTP 429 Too many requests", "quickTrade.errorHints.rateLimit"),
+])
+def test_adapter_debug_fields_do_not_override_venue_error(message, expected):
+    error = message + " | debug: side=BUY positionSide=SHORT reduceOnly=true minNotional=50"
+    assert parse_trade_error_hint(error) == expected
+
 
 def test_symbols_match_exchange_native_suffixes():
     assert symbols_match("ETH/USDT", "ETH-USDT-SWAP")

@@ -73,7 +73,7 @@ def test_agent_response_language_follows_every_ui_locale():
         ("ar-SA", "أنشئ مؤشرًا قابلاً للتنفيذ لهذا الرمز"),
     ],
 )
-def test_agent_fallback_executes_indicator_workflow_in_ui_languages(locale, message):
+def test_agent_fallback_keeps_indicator_requests_read_only_in_ui_languages(locale, message):
     plan = _fallback_agent_intent(
         message,
         False,
@@ -81,10 +81,10 @@ def test_agent_fallback_executes_indicator_workflow_in_ui_languages(locale, mess
         locale,
     )
 
-    assert plan["intent"] == "strategy_build"
-    assert plan["should_execute"] is True
-    assert plan["target_type"] == "indicator"
-    assert plan["workflow"] == "indicator_ide"
+    assert plan["intent"] == "general"
+    assert plan["should_execute"] is False
+    assert plan["target_type"] == "none"
+    assert plan["workflow"] == "chat"
 
 
 def test_agent_intent_preserves_strategy_instrument_context():
@@ -96,12 +96,6 @@ def test_agent_intent_preserves_strategy_instrument_context():
         "market_type": "swap",
         "instrument_id": "SOL-USDT-SWAP",
     }
-    fallback = _fallback_agent_intent(
-        "Create a runnable Python strategy",
-        False,
-        context,
-        "en-US",
-    )
     normalized = _normalize_agent_intent(
         {
             "intent": "strategy_build",
@@ -116,12 +110,11 @@ def test_agent_intent_preserves_strategy_instrument_context():
         "en-US",
     )
 
-    for plan in (fallback, normalized):
-        assert plan["entities"]["timeframe"] == "4h"
-        assert plan["entities"]["timeframes"] == ["4h"]
-        assert plan["entities"]["exchange_id"] == "okx"
-        assert plan["entities"]["market_type"] == "swap"
-        assert plan["entities"]["instrument_id"] == "SOL-USDT-SWAP"
+    assert normalized["entities"]["timeframe"] == "4h"
+    assert normalized["entities"]["timeframes"] == ["4h"]
+    assert normalized["entities"]["exchange_id"] == "okx"
+    assert normalized["entities"]["market_type"] == "swap"
+    assert normalized["entities"]["instrument_id"] == "SOL-USDT-SWAP"
 
 
 def test_agent_intent_preserves_every_requested_strategy_timeframe():
@@ -152,7 +145,6 @@ def test_explicit_single_timeframe_does_not_inherit_selected_chart_timeframe():
         "timeframe": "4h",
         "timeframes": ["4h"],
     }
-    fallback = _fallback_agent_intent(message, False, context, "en-US")
     normalized = _normalize_agent_intent(
         {
             "intent": "strategy_build",
@@ -167,9 +159,8 @@ def test_explicit_single_timeframe_does_not_inherit_selected_chart_timeframe():
         "en-US",
     )
 
-    for plan in (fallback, normalized):
-        assert plan["entities"]["timeframes"] == ["1m"]
-        assert plan["entities"]["timeframe"] == "1m"
+    assert normalized["entities"]["timeframes"] == ["1m"]
+    assert normalized["entities"]["timeframe"] == "1m"
 
 
 def test_stream_recovery_replaces_partial_provider_output(monkeypatch):
@@ -221,6 +212,45 @@ def test_stream_output_limit_keeps_partial_without_regeneration(monkeypatch):
     assert events[1][0] == "warning"
     assert events[1][1]["truncated"] is True
     assert calls["fixed"] == 0
+
+
+@pytest.mark.parametrize("recovered", ["Recovered answer", "   "])
+def test_stream_without_visible_text_recovers_once(monkeypatch, recovered):
+    calls = []
+
+    class FakeLLMService:
+        def stream_llm_api(self, *args, **kwargs):
+            yield " "
+
+        def call_llm_api(self, *args, **kwargs):
+            calls.append(kwargs)
+            return recovered
+
+    monkeypatch.setattr(ai_chat, "LLMService", FakeLLMService)
+    events = _stream_llm_with_recovery([{"role": "user", "content": "hello"}])
+    assert next(events) == ("delta", {"text": " "})
+    if recovered.strip():
+        assert list(events) == [("replace", {"text": recovered, "recovered": True})]
+    else:
+        with pytest.raises(LLMAPIError) as raised:
+            list(events)
+        assert raised.value.error_type == "empty_response"
+        assert not raised.value.retryable
+    assert calls == [{"temperature": 0.35, "use_json_mode": False}]
+
+
+@pytest.mark.parametrize("workflow", ["chat", "research"])
+def test_read_only_plan_never_accepts_execution_flags(workflow):
+    plan = _normalize_agent_intent({
+        "intent": "market_analysis",
+        "workflow": workflow,
+        "should_execute": True,
+        "next_action": "execute_workflow",
+    }, "Analyze BTC", False, {}, "en-US")
+
+    assert plan["workflow"] == workflow
+    assert plan["should_execute"] is False
+    assert plan["next_action"] == "answer_chat"
 
 
 def test_stream_non_retryable_error_does_not_regenerate(monkeypatch):

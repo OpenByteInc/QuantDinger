@@ -44,7 +44,6 @@ You may **not**, without written permission:
 - Use QuantDinger trademarks/branding in a way that **suggests endorsement**, sponsorship, affiliation, or official status when it is not true.
 - Redistribute a **modified** version of the software while keeping QuantDinger branding in a way that could confuse users about the origin.
 - **Modify, adapt, recolor, distort, crop, or create derivative works** of the QuantDinger logo or other brand assets.
-- **Replace/alter/remove** QuantDinger branding in a redistribution **while still using the QuantDinger name/logo/brand** (including in-app UI branding), unless you have a commercial license.
 - Use QuantDinger branding to market a competing product/service as “official”, “certified”, or “approved” by QuantDinger.
 - Register or use confusingly similar names/domains/social accounts that may mislead users.
 
@@ -55,23 +54,20 @@ You may **not**, without written permission:
 If you fork and distribute a modified version:
 
 - **Do not** use “QuantDinger” as the primary product name.
-- **Do not modify** QuantDinger logos/brand assets. If you do not have a commercial license, you should **remove QuantDinger branding and rebrand** your distribution to avoid confusion.
+- **Do not modify** QuantDinger logos/brand assets. You should **remove QuantDinger branding and rebrand** your distribution to avoid confusion.
 - Keep required Apache 2.0 notices (LICENSE/NOTICE) and do not misrepresent authorship.
 
 If you distribute an **unmodified** build, you may keep QuantDinger branding, but you must not imply that your organization is the official owner unless authorized.
 
 ---
 
-## 6) Commercial license, permission & sponsorship
+## 6) Trademark permission and optional services
 
-If you need any of the following, please contact us for a **commercial license / written permission**:
+You may use the code commercially, including white-label and hosted deployments, under Apache 2.0 without payment or registration. Use your own branding and preserve required legal notices. Ask for written permission before using our marks beyond the uses described above.
 
-- Keeping QuantDinger branding in a redistributed modified version
-- **Changing/replacing/removing** QuantDinger branding in the UI/distribution (as agreed)
-- Modifying/removing copyright display as agreed
-- White-labeling / OEM / enterprise deployments
+[Deployment registration](https://quantdinger.com/#license) is voluntary and for internal records only. It grants no trademark rights, endorsement, investment credentials or security certification.
 
-Commercial licensing can include:
+[Optional paid services](https://quantdinger.com/#services) include:
 
 - **Operations support**: deployment, upgrades, incident support, maintenance guidance
 - **Consulting services**: architecture review, performance tuning, strategy workflow consulting

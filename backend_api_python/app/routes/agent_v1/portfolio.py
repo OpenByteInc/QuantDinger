@@ -1,13 +1,9 @@
-"""Portfolio (read-only summary, class R).
-
-Surfaces the calling tenant's manual positions in a stable shape suitable
-for agent reasoning.  We only read from `qd_user_positions`-style tables that
-already exist; we do NOT expose alerts/monitors here (those are a separate W
-class addition for a future phase).
-"""
+"""Read-only portfolio snapshots for the calling tenant."""
 from __future__ import annotations
 
-from app.utils.agent_auth import SCOPE_R, agent_required, current_user_id
+from flask import request
+from app.services.asset_overview.storage import load, manual_rows
+from app.utils.agent_auth import SCOPE_R, agent_required, current_user_id, instrument_allowed, market_allowed
 from app.utils.db import get_db_connection
 from app.utils.logger import get_logger
 
@@ -22,28 +18,15 @@ logger = get_logger(__name__)
 def positions():
     """Manual portfolio positions for the calling tenant."""
     try:
-        with get_db_connection() as db:
-            cur = db.cursor()
-            cur.execute(
-                """
-                SELECT id, market, symbol, quantity, avg_price, currency,
-                       notes, created_at, updated_at
-                FROM qd_user_positions
-                WHERE user_id = %s
-                ORDER BY id DESC
-                """,
-                (current_user_id(),),
-            )
-            rows = cur.fetchall() or []
-            cur.close()
-        return envelope(rows)
+        uid = current_user_id()
+        if request.args.get("view") == "overview":
+            if not market_allowed("*") or not instrument_allowed("*"):
+                return error(403, "cross-market snapshot requires unrestricted read access", http=403)
+            return envelope(load(uid, agent=True))
+        return envelope(manual_rows(uid))
     except Exception as exc:
-        # Tenants without the table get an empty list rather than a 500.
-        msg = str(exc).lower()
-        if "does not exist" in msg or "undefinedtable" in msg:
-            return envelope([])
         logger.error(f"agent_v1/portfolio failed: {exc}", exc_info=True)
-        return error(500, "portfolio query failed", details=str(exc), http=500)
+        return error(500, "portfolio query failed", http=500)
 
 
 @agent_v1_bp.route("/portfolio/paper-orders", methods=["GET"])
@@ -68,4 +51,4 @@ def paper_orders():
         return envelope(rows)
     except Exception as exc:
         logger.error(f"agent_v1/paper_orders failed: {exc}", exc_info=True)
-        return error(500, "paper orders query failed", details=str(exc), http=500)
+        return error(500, "paper orders query failed", http=500)

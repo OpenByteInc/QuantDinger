@@ -38,7 +38,7 @@ These files mix multiple responsibilities and should be decomposed gradually:
 | `app/routes/strategy_notifications.py` | strategy notification endpoints | notification service facade |
 | `app/routes/quick_trade.py` | HTTP, credential handling, exchange selection, order formatting | route facade plus quick-trade service |
 | `app/routes/ai_chat.py` | memory, skills, tools, chat, streaming | separate AI route modules |
-| `app/routes/settings.py` | schema, config values, brand, connection testing | settings service plus config schemas |
+| `app/routes/settings.py` | HTTP auth, config values, save and connection testing | route facade; field definitions and restart policy live in `app/services/settings/schema/` |
 | `app/services/trading_executor.py` | signal loops, order placement, sync, persistence | executor core, order intents, locks, recorders |
 | `app/services/backtest.py` | data loading, strategy execution, simulation, metrics | backtest pipeline components |
 | `app/services/pending_order_worker.py` | worker loop plus dispatch and sync details | worker shell, dispatcher, reconciliation |
@@ -53,6 +53,12 @@ These files mix multiple responsibilities and should be decomposed gradually:
 - Streaming routes must define timeout, heartbeat, and cancellation behavior.
 
 ## Service Layer Rules
+
+Administrator setting definitions are grouped in `services/settings/schema/`
+by product, AI, trading, research, operations and billing. Keep group order,
+defaults and policy exports stable when moving fields. Request-specific flags
+must not mutate the shared schema; authentication and authorization stay on the
+HTTP handlers. Existing imports from `routes.settings` remain compatible.
 
 - Services own use-case flow and can coordinate repositories/adapters.
 - Services should accept plain Python values, not Flask request objects.

@@ -108,7 +108,7 @@ def source_service(monkeypatch):
     )
     monkeypatch.setattr(
         strategy_sources,
-        "compile_strategy_v2",
+        "inspect_strategy_v2",
         lambda code: SimpleNamespace(manifest=SimpleNamespace(metadata=lambda: {"strategyType": "single"})),
     )
     return service
@@ -136,6 +136,18 @@ def test_strategy_source_compile_and_create(client, monkeypatch, source_service)
     assert source_service.created["visibility"] == "private"
     assert source_service.created["status"] == "draft"
     assert source_service.created["metadata"]["contract"] == "v2"
+
+
+def test_strategy_source_compile_requires_write_scope(client, monkeypatch, source_service):
+    _authorize(monkeypatch, "R")
+
+    response = client.post(
+        "/api/agent/v1/strategy-sources/compile",
+        headers=_headers(),
+        json={"code": "def initialize(context):\n    pass\n"},
+    )
+
+    assert response.status_code == 403
 
 
 def test_strategy_authoring_contract_is_source_owned(client, monkeypatch):

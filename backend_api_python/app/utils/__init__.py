@@ -1,6 +1,4 @@
-"""
-工具模块
-"""
+"""Shared application utilities."""
 from app.utils.logger import get_logger
 from app.utils.cache import CacheManager
 from app.utils.http import get_retry_session

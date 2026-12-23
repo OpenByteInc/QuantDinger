@@ -5,8 +5,7 @@ import os
 import json
 import hashlib
 import requests
-from datetime import datetime, timedelta
-from typing import Tuple, Optional, Dict, Any
+from typing import Tuple, Dict, Any
 from itsdangerous import BadSignature, SignatureExpired, URLSafeTimedSerializer
 from app.config.settings import Config
 from app.utils.db import get_db_connection
@@ -46,6 +45,10 @@ def get_security_service():
     if _security_service is None:
         _security_service = SecurityService()
     return _security_service
+
+
+class VerificationCodeRateLimitError(Exception):
+    """The atomic verification-code reservation exceeded its quota."""
 
 
 class SecurityService:
@@ -251,33 +254,62 @@ class SecurityService:
             with get_db_connection() as db:
                 cur = db.cursor()
                 
-                # Count failed attempts in the time window
-                window_start = datetime.now() - timedelta(minutes=window_minutes)
+                # Use the database clock for timestamps written by the database.
                 cur.execute(
                     """
-                    SELECT COUNT(*) as count, MAX(attempt_time) as last_attempt
-                    FROM qd_login_attempts
-                    WHERE identifier = ? AND identifier_type = ? 
-                    AND success = FALSE AND attempt_time > ?
+                    WITH recent_failures AS (
+                        SELECT attempt_time
+                        FROM qd_login_attempts
+                        WHERE identifier = ?
+                          AND identifier_type = ?
+                          AND success = FALSE
+                          AND attempt_time > NOW() - make_interval(mins => ?)
+                    ),
+                    threshold_events AS (
+                        SELECT current_attempt.attempt_time AS block_started_at
+                        FROM recent_failures current_attempt
+                        WHERE (
+                            SELECT COUNT(*)
+                            FROM recent_failures prior_attempt
+                            WHERE prior_attempt.attempt_time BETWEEN
+                                current_attempt.attempt_time - make_interval(mins => ?)
+                                AND current_attempt.attempt_time
+                        ) >= ?
+                    )
+                    SELECT
+                        GREATEST(
+                            0,
+                            COALESCE(
+                                EXTRACT(EPOCH FROM (
+                                    MAX(block_started_at)
+                                    + make_interval(mins => ?)
+                                    - NOW()
+                                )),
+                                0
+                            )
+                        )::INTEGER AS remaining_seconds
+                    FROM threshold_events
                     """,
-                    (identifier, identifier_type, window_start)
+                    (
+                        identifier,
+                        identifier_type,
+                        window_minutes + block_minutes,
+                        window_minutes,
+                        max_attempts,
+                        block_minutes,
+                    )
                 )
                 row = cur.fetchone()
+                db.rollback()
                 cur.close()
                 
                 if not row:
                     return False, 0
                 
-                failed_count = row['count'] or 0
-                last_attempt = row['last_attempt']
+                remaining = int(row.get('remaining_seconds') or 0)
                 
-                if failed_count >= max_attempts:
-                    # Check if still in block period
-                    if last_attempt:
-                        block_until = last_attempt + timedelta(minutes=block_minutes)
-                        if datetime.now() < block_until:
-                            remaining = int((block_until - datetime.now()).total_seconds())
-                            return True, remaining
+                if remaining > 0:
+                    return True, remaining
                 
                 return False, 0
                 
@@ -369,48 +401,111 @@ class SecurityService:
     # =========================================================================
     
     def can_send_verification_code(self, email: str, ip_address: str) -> Tuple[bool, str]:
-        """
-        Check if we can send a verification code to this email from this IP.
-        
-        Returns:
-            (allowed, message)
-        """
+        """Preflight only; code creation rechecks under transaction-level locks."""
         try:
             with get_db_connection() as db:
                 cur = db.cursor()
-                
-                # Check email rate limit (one code per minute per email)
-                rate_limit_time = datetime.now() - timedelta(seconds=self.code_rate_limit_seconds)
-                cur.execute(
-                    """
-                    SELECT COUNT(*) as count FROM qd_verification_codes
-                    WHERE email = ? AND created_at > ?
-                    """,
-                    (email, rate_limit_time)
-                )
-                row = cur.fetchone()
-                if row and row['count'] > 0:
-                    return False, f'Please wait {self.code_rate_limit_seconds} seconds before requesting another code'
-                
-                # Check IP hourly limit
-                hour_ago = datetime.now() - timedelta(hours=1)
-                cur.execute(
-                    """
-                    SELECT COUNT(*) as count FROM qd_verification_codes
-                    WHERE ip_address = ? AND created_at > ?
-                    """,
-                    (ip_address, hour_ago)
-                )
-                row = cur.fetchone()
-                if row and row['count'] >= self.code_ip_hourly_limit:
-                    return False, 'Too many verification code requests from this IP. Try again later.'
-                
+                result = self.check_verification_code_limits(cur, email, ip_address)
+                db.rollback()
                 cur.close()
-                return True, 'allowed'
-                
+                return result
         except Exception as e:
             logger.error(f"Failed to check verification code rate limit: {e}")
-            return True, 'allowed'  # Fail open on DB errors
+            return False, 'Verification code protection is temporarily unavailable. Try again later.'
+
+    def check_verification_code_limits(self, cur, email: str, ip_address: str) -> Tuple[bool, str]:
+        """Check persisted reservations using the caller's transaction."""
+        cur.execute(
+            """
+            SELECT COUNT(*) as count FROM qd_verification_codes
+            WHERE LOWER(email) = ?
+              AND created_at > NOW() - make_interval(secs => ?)
+            """,
+            (email.strip().lower(), self.code_rate_limit_seconds),
+        )
+        if cur.fetchone()['count'] > 0:
+            return False, f'Please wait {self.code_rate_limit_seconds} seconds before requesting another code'
+        cur.execute(
+            """
+            SELECT COUNT(*) as count FROM qd_verification_codes
+            WHERE ip_address = ?
+              AND created_at > NOW() - INTERVAL '1 hour'
+            """,
+            (str(ip_address or '').strip() or 'unknown',),
+        )
+        if cur.fetchone()['count'] >= self.code_ip_hourly_limit:
+            return False, 'Too many verification code requests from this IP. Try again later.'
+        return True, 'allowed'
+
+    def lock_verification_code_slot(self, cur, email: str, ip_address: str) -> None:
+        """Serialize email then IP across processes until code insertion commits."""
+        for namespace, key in ((2401, email.strip().lower()), (2402, ip_address)):
+            cur.execute("SELECT pg_advisory_xact_lock(?, hashtext(?))", (namespace, key))
+        allowed, message = self.check_verification_code_limits(cur, email, ip_address)
+        if not allowed:
+            raise VerificationCodeRateLimitError(message)
+
+    def reserve_registration_slot(
+        self,
+        ip_address: str,
+        user_agent: str = None,
+        email: str = None,
+    ) -> Tuple[bool, str]:
+        """Atomically reserve one account-creation slot for an IP address.
+
+        Verification-code throttling alone is insufficient because a client can
+        request codes through several egress addresses and submit every final
+        registration through one address.  The same hourly setting therefore
+        also caps completed account-creation attempts per registration IP.
+        """
+        ip = str(ip_address or '').strip()
+        if not ip:
+            return False, 'Unable to verify the registration source. Try again later.'
+
+        try:
+            with get_db_connection() as db:
+                cur = db.cursor()
+                lock_key = f'registration-rate:{ip}'
+                cur.execute(
+                    "SELECT pg_advisory_xact_lock(hashtext(?))",
+                    (lock_key,),
+                )
+
+                cur.execute(
+                    """
+                    SELECT COUNT(*) as count FROM qd_security_logs
+                    WHERE action = 'registration_rate_slot'
+                      AND ip_address = ?
+                      AND created_at > NOW() - INTERVAL '1 hour'
+                    """,
+                    (ip,),
+                )
+                row = cur.fetchone()
+                registration_count = int((row or {}).get('count') or 0)
+                if registration_count >= self.code_ip_hourly_limit:
+                    db.rollback()
+                    cur.close()
+                    return False, 'Too many accounts created from this IP. Try again later.'
+
+                details = {
+                    'email_hash': hashlib.sha256(
+                        str(email or '').strip().lower().encode('utf-8')
+                    ).hexdigest()
+                }
+                cur.execute(
+                    """
+                    INSERT INTO qd_security_logs
+                    (user_id, action, ip_address, user_agent, details)
+                    VALUES (?, 'registration_rate_slot', ?, ?, ?)
+                    """,
+                    (None, ip, user_agent, json.dumps(details)),
+                )
+                db.commit()
+                cur.close()
+                return True, 'allowed'
+        except Exception as e:
+            logger.error(f"Failed to reserve registration rate-limit slot: {e}")
+            return False, 'Registration protection is temporarily unavailable. Try again later.'
     
     # =========================================================================
     # Password Strength Validation
@@ -455,23 +550,27 @@ class SecurityService:
             Number of records deleted
         """
         deleted = 0
-        cutoff = datetime.now() - timedelta(days=days)
-        
         try:
             with get_db_connection() as db:
                 cur = db.cursor()
                 
                 # Clean old login attempts
                 cur.execute(
-                    "DELETE FROM qd_login_attempts WHERE attempt_time < ?",
-                    (cutoff,)
+                    """
+                    DELETE FROM qd_login_attempts
+                    WHERE attempt_time < NOW() - make_interval(days => ?)
+                    """,
+                    (days,)
                 )
                 deleted += cur.rowcount or 0
                 
                 # Clean expired verification codes
                 cur.execute(
-                    "DELETE FROM qd_verification_codes WHERE expires_at < ?",
-                    (cutoff,)
+                    """
+                    DELETE FROM qd_verification_codes
+                    WHERE expires_at < NOW() - make_interval(days => ?)
+                    """,
+                    (days,)
                 )
                 deleted += cur.rowcount or 0
                 

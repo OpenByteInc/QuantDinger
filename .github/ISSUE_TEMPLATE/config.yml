@@ -1,0 +1,17 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Contribute from your local editor
+    url: https://github.com/OpenByteInc/QuantDinger/blob/main/docs/getting-started/FIRST_PR.md
+    about: Fork the repository, make a change, test it and open a pull request.
+  - name: Contribute with a coding assistant
+    url: https://github.com/OpenByteInc/QuantDinger/blob/main/docs/llm-guides/README.md
+    about: Choose a scoped contribution, see an example prompt and run focused checks.
+  - name: Roadmap ideas and architecture discussions
+    url: https://github.com/OpenByteInc/QuantDinger/discussions
+    about: Discuss broad product directions before implementation.
+  - name: Public roadmap
+    url: https://github.com/OpenByteInc/QuantDinger/blob/main/ROADMAP.md
+    about: Review current priorities, planning stages, and contribution rules.
+  - name: Security reports
+    url: https://github.com/OpenByteInc/QuantDinger/security/policy
+    about: Report vulnerabilities privately instead of opening a public issue.

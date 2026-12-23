@@ -35,8 +35,9 @@ INSTALL_DIR="${1:-${QUANTDINGER_INSTALL_DIR:-$HOME/quantdinger}}"
 INSTALL_REF="${QUANTDINGER_INSTALL_REF:-main}"
 GITHUB_RAW="https://raw.githubusercontent.com/OpenByteInc/QuantDinger/${INSTALL_REF}"
 COMPOSE_FILE="docker-compose.yml"
-BACKEND_ENV="backend.env"
-ROOT_ENV=".env"
+ENV_FILE=".env"
+ENV_TEMPLATE=".env.example"
+LEGACY_ENV="backend.env"
 
 COMPOSE_CMD=""
 ADMIN_USER_VALUE=""
@@ -49,6 +50,7 @@ POSTGRES_PASSWORD_VALUE=""
 IMAGE_PREFIX_VALUE=""
 SECRET_KEY_VALUE=""
 ADMIN_CREDENTIALS_REUSED="false"
+ENV_EXISTED_BEFORE_INSTALL="false"
 
 say() {
     printf '%b\n' "$1"
@@ -134,6 +136,31 @@ env_get() {
     esac
 }
 
+postgres_password_from_url() {
+    database_url="$1"
+    case "$database_url" in
+        postgres://*:*@*|postgresql://*:*@*)
+            credentials=${database_url#*://}
+            credentials=${credentials%%@*}
+            printf '%s' "${credentials#*:}"
+            ;;
+    esac
+}
+
+postgres_password_from_container() {
+    docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' quantdinger-db 2>/dev/null \
+        | sed -n 's/^POSTGRES_PASSWORD=//p' \
+        | head -n 1
+}
+
+has_existing_postgres_volume() {
+    project_name="${COMPOSE_PROJECT_NAME:-$(basename "$INSTALL_DIR" | tr '[:upper:]' '[:lower:]' | tr -cd 'a-z0-9_-')}"
+    [[ -n "$project_name" ]] || project_name="quantdinger"
+    [[ -n "$(docker volume ls -q \
+        --filter "label=com.docker.compose.project=${project_name}" \
+        --filter "label=com.docker.compose.volume=postgres_data" 2>/dev/null)" ]]
+}
+
 env_set() {
     file="$1"
     key="$2"
@@ -174,6 +201,77 @@ env_set_quoted() {
     key="$2"
     value="$3"
     env_set "$file" "$key" "$(dotenv_quote "$value")"
+}
+
+sync_env_missing() {
+    target="$1"
+    template="$2"
+    legacy="${3:-}"
+    if [ ! -f "$target" ]; then
+        if [ -n "$legacy" ] && [ -f "$legacy" ]; then
+            cp -p "$legacy" "$target"
+            say "Created ${target} from legacy ${legacy}."
+            legacy=""
+        else
+            cp "$template" "$target"
+            say "Created ${target} from ${template}."
+        fi
+    fi
+
+    additions="${target}.additions.$$"
+    legacy_source="/dev/null"
+    if [ -n "$legacy" ] && [ -f "$legacy" ]; then
+        legacy_source="$legacy"
+    fi
+
+    awk '
+        function assignment_key(line, value) {
+            value = line
+            sub(/^[[:space:]]*export[[:space:]]+/, "", value)
+            if (value !~ /^[A-Za-z_][A-Za-z0-9_]*[[:space:]]*=/) return ""
+            sub(/[[:space:]]*=.*/, "", value)
+            return value
+        }
+        FILENAME == ARGV[1] {
+            key = assignment_key($0)
+            if (key != "") seen[key] = 1
+            next
+        }
+        {
+            key = assignment_key($0)
+            if (key != "" && !seen[key]) {
+                print $0
+                seen[key] = 1
+            }
+        }
+    ' "$target" "$legacy_source" "$template" > "$additions"
+
+    if [ ! -s "$additions" ]; then
+        rm -f "$additions"
+        say "Environment is up to date: ${target}"
+        return 0
+    fi
+
+    if [ -s "$target" ]; then
+        backup="${target}.bak.$(date -u +%Y%m%dT%H%M%SZ)"
+        backup_index=1
+        while [ -e "$backup" ]; do
+            backup="${target}.bak.$(date -u +%Y%m%dT%H%M%SZ).${backup_index}"
+            backup_index=$((backup_index + 1))
+        done
+        cp -p "$target" "$backup"
+        say "Environment backup created: ${backup}"
+    fi
+    {
+        if [ -s "$target" ]; then
+            printf '\n'
+        fi
+        printf '# Added automatically during QuantDinger install/update\n'
+        cat "$additions"
+    } >> "$target"
+    count=$(wc -l < "$additions" | tr -d '[:space:]')
+    rm -f "$additions"
+    say "Added ${count} missing environment key(s) to ${target}; existing values were preserved."
 }
 
 has_edge_whitespace() {
@@ -222,26 +320,44 @@ check_prerequisites() {
 prepare_directory() {
     mkdir -p "$INSTALL_DIR"
     cd "$INSTALL_DIR"
+    if [[ -f "$ENV_FILE" || -f "$LEGACY_ENV" ]]; then
+        ENV_EXISTED_BEFORE_INSTALL="true"
+    fi
 }
 
 download_files() {
-    say "${YELLOW}Downloading compose and backend environment template...${NC}"
+    say "${YELLOW}Downloading compose and unified environment template...${NC}"
     curl -fsSL "${GITHUB_RAW}/docker-compose.ghcr.yml" -o "$COMPOSE_FILE"
-    if [ ! -f "$BACKEND_ENV" ]; then
-        curl -fsSL "${GITHUB_RAW}/backend_api_python/env.example" -o "$BACKEND_ENV"
-    fi
-    touch "$ROOT_ENV"
+    curl -fsSL "${GITHUB_RAW}/.env.example" -o "$ENV_TEMPLATE"
+    sync_env_missing "$ENV_FILE" "$ENV_TEMPLATE" "$LEGACY_ENV"
 }
 
 collect_settings() {
-    existing_user=$(env_get "$BACKEND_ENV" "ADMIN_USER")
-    existing_email=$(env_get "$BACKEND_ENV" "ADMIN_EMAIL")
-    existing_password=$(env_get "$BACKEND_ENV" "ADMIN_PASSWORD")
-    existing_frontend_port=$(env_get "$ROOT_ENV" "FRONTEND_PORT")
-    existing_mobile_port=$(env_get "$ROOT_ENV" "MOBILE_PORT")
-    existing_backend_port=$(env_get "$ROOT_ENV" "BACKEND_PORT")
-    existing_pg_password=$(env_get "$ROOT_ENV" "POSTGRES_PASSWORD")
-    existing_image_prefix=$(env_get "$ROOT_ENV" "IMAGE_PREFIX")
+    existing_user=$(env_get "$ENV_FILE" "ADMIN_USER")
+    existing_email=$(env_get "$ENV_FILE" "ADMIN_EMAIL")
+    existing_password=$(env_get "$ENV_FILE" "ADMIN_PASSWORD")
+    existing_frontend_port=$(env_get "$ENV_FILE" "FRONTEND_PORT")
+    existing_mobile_port=$(env_get "$ENV_FILE" "MOBILE_PORT")
+    existing_backend_port=$(env_get "$ENV_FILE" "BACKEND_PORT")
+    existing_pg_password=$(env_get "$ENV_FILE" "POSTGRES_PASSWORD")
+    if [[ -z "$existing_pg_password" ]]; then
+        existing_pg_password=$(postgres_password_from_container || true)
+        if [[ -n "$existing_pg_password" ]]; then
+            say "${YELLOW}Recovered the existing PostgreSQL credential from the current container.${NC}"
+        fi
+    fi
+    if [[ -z "$existing_pg_password" ]]; then
+        existing_database_url=$(env_get "$ENV_FILE" "DATABASE_URL")
+        existing_pg_password=$(postgres_password_from_url "$existing_database_url")
+        if [[ -n "$existing_pg_password" ]]; then
+            say "${YELLOW}Recovered the existing PostgreSQL credential from DATABASE_URL.${NC}"
+        fi
+    fi
+    if [[ -z "$existing_pg_password" ]] \
+        && { [[ "$ENV_EXISTED_BEFORE_INSTALL" = "true" ]] || has_existing_postgres_volume; }; then
+        fail "The existing installation has no recoverable PostgreSQL password. Refusing to generate a replacement because it could disconnect existing data. Restore POSTGRES_PASSWORD in ${ENV_FILE} before continuing."
+    fi
+    existing_image_prefix=$(env_get "$ENV_FILE" "IMAGE_PREFIX")
 
     existing_user_length=${#existing_user}
     existing_password_length=${#existing_password}
@@ -321,7 +437,7 @@ collect_settings() {
         IMAGE_PREFIX_VALUE=""
     fi
 
-    existing_secret=$(env_get "$BACKEND_ENV" "SECRET_KEY")
+    existing_secret=$(env_get "$ENV_FILE" "SECRET_KEY")
     if [ -n "$existing_secret" ] && [ "$existing_secret" != "quantdinger-secret-key-change-me" ] && [ "${#existing_secret}" -ge 10 ]; then
         SECRET_KEY_VALUE="$existing_secret"
     else
@@ -330,20 +446,18 @@ collect_settings() {
 }
 
 write_settings() {
-    env_set_quoted "$BACKEND_ENV" "SECRET_KEY" "$SECRET_KEY_VALUE"
-    env_set_quoted "$BACKEND_ENV" "ADMIN_USER" "$ADMIN_USER_VALUE"
-    env_set_quoted "$BACKEND_ENV" "ADMIN_PASSWORD" "$ADMIN_PASSWORD_VALUE"
-    env_set_quoted "$BACKEND_ENV" "ADMIN_EMAIL" "$ADMIN_EMAIL_VALUE"
-    env_set_quoted "$BACKEND_ENV" "FRONTEND_URL" "http://localhost:${FRONTEND_PORT_VALUE},http://localhost:${MOBILE_PORT_VALUE}"
+    env_set_quoted "$ENV_FILE" "SECRET_KEY" "$SECRET_KEY_VALUE"
+    env_set_quoted "$ENV_FILE" "ADMIN_USER" "$ADMIN_USER_VALUE"
+    env_set_quoted "$ENV_FILE" "ADMIN_PASSWORD" "$ADMIN_PASSWORD_VALUE"
+    env_set_quoted "$ENV_FILE" "ADMIN_EMAIL" "$ADMIN_EMAIL_VALUE"
+    env_set "$ENV_FILE" "FRONTEND_PORT" "$FRONTEND_PORT_VALUE"
+    env_set "$ENV_FILE" "MOBILE_PORT" "$MOBILE_PORT_VALUE"
+    env_set "$ENV_FILE" "BACKEND_PORT" "$BACKEND_PORT_VALUE"
+    env_set "$ENV_FILE" "POSTGRES_PASSWORD" "$POSTGRES_PASSWORD_VALUE"
+    env_set "$ENV_FILE" "IMAGE_PREFIX" "$IMAGE_PREFIX_VALUE"
+    env_set "$ENV_FILE" "FRONTEND_URL" "http://localhost:${FRONTEND_PORT_VALUE},http://localhost:${MOBILE_PORT_VALUE}"
 
-    env_set "$ROOT_ENV" "FRONTEND_PORT" "$FRONTEND_PORT_VALUE"
-    env_set "$ROOT_ENV" "MOBILE_PORT" "$MOBILE_PORT_VALUE"
-    env_set "$ROOT_ENV" "BACKEND_PORT" "$BACKEND_PORT_VALUE"
-    env_set "$ROOT_ENV" "POSTGRES_PASSWORD" "$POSTGRES_PASSWORD_VALUE"
-    env_set "$ROOT_ENV" "IMAGE_PREFIX" "$IMAGE_PREFIX_VALUE"
-    env_set "$ROOT_ENV" "FRONTEND_URL" "http://localhost:${FRONTEND_PORT_VALUE},http://localhost:${MOBILE_PORT_VALUE}"
-
-    chmod 600 "$BACKEND_ENV" "$ROOT_ENV" 2>/dev/null || true
+    chmod 600 "$ENV_FILE" 2>/dev/null || true
 }
 
 start_stack() {
@@ -383,7 +497,7 @@ verify_settings_storage() {
 
     say "${RED}The backend runtime user cannot write /app/.env.${NC}"
     say "Inspect the host file and container ownership with:"
-    say "  ls -ln ${INSTALL_DIR}/${BACKEND_ENV}"
+    say "  ls -ln ${INSTALL_DIR}/${ENV_FILE}"
     say "  ${COMPOSE_CMD} -f ${COMPOSE_FILE} exec -T -u 10001:10001 backend ls -ln /app/.env"
     fail "Installation stopped because system settings cannot be saved"
 }
@@ -432,7 +546,7 @@ print_summary() {
     say "  cd ${INSTALL_DIR}"
     say "  ${COMPOSE_CMD} -f ${COMPOSE_FILE} ps"
     say "  ${COMPOSE_CMD} -f ${COMPOSE_FILE} logs -f backend"
-    say "  ${COMPOSE_CMD} -f ${COMPOSE_FILE} pull && ${COMPOSE_CMD} -f ${COMPOSE_FILE} up -d"
+    say "  Rerun this installer to update images and append newly added .env keys safely."
     say ""
     say "${YELLOW}Trading involves substantial risk. Start with paper trading and small test accounts.${NC}"
 }

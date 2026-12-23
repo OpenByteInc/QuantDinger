@@ -20,9 +20,11 @@
 # Environment & Secrets
 # ========================
 .env
+.env.bak.*
 .env.local
 .env.*.local
 backend.env
+backend.env.bak.*
 backend_api_python/.env
 .codex-review/
 
@@ -36,6 +38,16 @@ agent-tools/
 .codex/
 .codex-logs/
 .agents/
+!/.agents/
+/.agents/*
+!/.agents/skills/
+/.agents/skills/*
+!/.agents/skills/quantdinger-contribute/
+/.agents/skills/quantdinger-contribute/*
+!/.agents/skills/quantdinger-contribute/SKILL.md
+!/.agents/skills/quantdinger-contribute/agents/
+/.agents/skills/quantdinger-contribute/agents/*
+!/.agents/skills/quantdinger-contribute/agents/openai.yaml
 .local_tools/
 outputs/
 .pytest_cache/
@@ -61,6 +73,10 @@ venv/
 .venv/
 env/
 backend_api_python/.test_deps/
+backend_api_python/.coverage
+backend_api_python/.coverage.*
+backend_api_python/coverage*.xml
+backend_api_python/htmlcov/
 
 # ========================
 # Node (if any remain)
@@ -83,6 +99,11 @@ _i18n_*.txt
 backend_api_python/logs/
 backend_api_python/dist/
 
+# Local engineering notes, acceptance evidence, and generated audit reports.
+# Product and contributor documentation belongs in the repository-level docs/ tree.
+backend_api_python/docs/
+backend_api_python/reports/
+
 # MCP server build artifacts (PyPI release output, never committed)
 mcp_server/dist/
 mcp_server/build/
@@ -95,3 +116,12 @@ backend_api_python/data/memory/
 # Docker
 # ========================
 docker-compose.override.yml
+
+# Local design references, image generation notes, and visual QA output
+/docs/design-references/
+*.prompt.txt
+/audits/
+/design-qa*/
+/screenshots/
+/playwright-report/
+/test-results/

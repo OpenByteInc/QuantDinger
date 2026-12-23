@@ -39,6 +39,8 @@ def credential_id_from_exchange_config(exchange_config: Optional[Dict[str, Any]]
 def inst_id_for_symbol(symbol: str, market_type: str, exchange_id: str = "") -> str:
     """Best-effort instId for OKX-style venues."""
     canon = normalize_strategy_symbol(symbol) or str(symbol or "").strip()
+    if str(exchange_id or "").strip().lower() in {"alpaca", "ibkr", "tiger", "webull", "forthright"}:
+        return canon
     if not canon or "/" not in canon:
         return ""
     base, quote = canon.split("/", 1)
@@ -109,6 +111,8 @@ def resolve_leg_context(
     mt_norm = mt if mt not in ("futures", "future", "perp", "perpetual") else "swap"
     if not mt_norm:
         mt_norm = "swap"
+    if exchange_id == "alpaca":
+        mt_norm = "spot"
 
     iid = str(inst_id or "").strip()
     if not iid and symbol:

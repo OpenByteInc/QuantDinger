@@ -4,14 +4,26 @@ User Service - Multi-user management
 Handles user CRUD operations, password hashing, and role management.
 """
 import hashlib
+import hmac
 import re
-import time
 import os
+from contextlib import contextmanager
+from functools import lru_cache
 from typing import Optional, Dict, Any, List
 from app.utils.db import get_db_connection
 from app.utils.logger import get_logger
 
 logger = get_logger(__name__)
+
+
+@contextmanager
+def _password_write_connection():
+    """Redact database row details before the connection layer logs errors."""
+    with get_db_connection() as db:
+        try:
+            yield db
+        except Exception as exc:
+            raise RuntimeError(f"Password storage failed ({type(exc).__name__})") from None
 
 # IANA timezone id subset check (e.g. Asia/Shanghai, America/New_York)
 _TIMEZONE_ID_RE = re.compile(r'^[A-Za-z0-9_/+\-.]+$')
@@ -23,38 +35,61 @@ try:
     HAS_BCRYPT = True
 except ImportError:
     HAS_BCRYPT = False
-    logger.warning("bcrypt not installed. Using SHA256 for password hashing (less secure).")
+    logger.warning("bcrypt not installed. Using PBKDF2-SHA256 for password hashing.")
 
 
 _DEFAULT_WATCHLIST = [
     ("Crypto", "BTC/USDT", "Bitcoin"),
     ("Crypto", "ETH/USDT", "Ethereum"),
     ("Crypto", "SOL/USDT", "Solana"),
+    ("Crypto", "BNB/USDT", "BNB"),
     ("USStock", "AAPL", "Apple"),
     ("USStock", "NVDA", "NVIDIA"),
     ("USStock", "TSLA", "Tesla"),
     ("USStock", "MSFT", "Microsoft"),
+    ("USStock", "AMZN", "Amazon"),
+    ("USStock", "SPY", "SPDR S&P 500 ETF Trust"),
+    ("USStock", "QQQ", "Invesco QQQ Trust"),
+    ("HKStock", "00700", "Tencent"),
+    ("HKStock", "09988", "Alibaba"),
+    ("HKStock", "03690", "Meituan"),
+    ("HKStock", "01810", "Xiaomi"),
+    ("CNStock", "600519", "Kweichow Moutai"),
+    ("CNStock", "600036", "China Merchants Bank"),
+    ("CNStock", "300750", "CATL"),
+    ("Forex", "EURUSD", "Euro / US Dollar"),
+    ("Forex", "USDJPY", "US Dollar / Japanese Yen"),
+    ("Forex", "XAUUSD", "Gold / US Dollar"),
 ]
 
 
 def _seed_default_watchlist(db, user_id: int):
     """Insert a starter watchlist for brand-new users (FTUE)."""
     cur = db.cursor()
-    for market, symbol, name in _DEFAULT_WATCHLIST:
-        cur.execute(
-            """
-            INSERT INTO qd_watchlist (
-                user_id, market, symbol, name, exchange_id, market_type,
-                instrument_id, created_at, updated_at
+    inserted = 0
+    try:
+        for market, symbol, _name in _DEFAULT_WATCHLIST:
+            cur.execute(
+                """
+                INSERT INTO qd_watchlist (user_id, asset_id, created_at, updated_at)
+                SELECT ?, a.id, NOW(), NOW()
+                FROM qd_market_assets a
+                WHERE a.market = ? AND UPPER(a.symbol) = UPPER(?) AND a.is_active = 1
+                  AND (a.market <> 'Crypto' OR a.product_type = 'crypto')
+                ORDER BY CASE WHEN a.product_type = 'crypto' THEN 0 ELSE 1 END, a.id
+                LIMIT 1
+                ON CONFLICT (user_id, asset_id) DO NOTHING
+                """,
+                (user_id, market, symbol),
             )
-            VALUES (?, ?, ?, ?, ?, ?, '', NOW(), NOW())
-            ON CONFLICT (user_id, market, symbol) DO NOTHING
-            """,
-            (user_id, market, symbol, name, "", "spot"),
-        )
-    db.commit()
-    cur.close()
-    logger.info(f"Seeded {len(_DEFAULT_WATCHLIST)} default watchlist items for user {user_id}")
+            inserted += max(0, cur.rowcount)
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
+    finally:
+        cur.close()
+    logger.info(f"Seeded {inserted} default watchlist items for user {user_id}")
 
 
 class UserService:
@@ -65,53 +100,41 @@ class UserService:
     BOOTSTRAP_DEFAULT_PASSWORD = '123456'
     
     # Available roles (ordered by privilege level)
-    ROLES = ['viewer', 'user', 'manager', 'admin']
+    ROLES = ['viewer', 'user', 'admin']
     
     # Role permissions mapping
     ROLE_PERMISSIONS = {
         'viewer': ['dashboard', 'view'],
         'user': ['dashboard', 'view', 'indicator', 'backtest', 'strategy', 'portfolio'],
-        'manager': ['dashboard', 'view', 'indicator', 'backtest', 'strategy', 'portfolio', 'settings'],
         'admin': ['dashboard', 'view', 'indicator', 'backtest', 'strategy', 'portfolio', 'settings', 'user_manage', 'credentials'],
     }
+
+    @classmethod
+    def normalize_role(cls, role: Any) -> str:
+        """Map legacy role values to the current role model."""
+        normalized = str(role or 'user').strip().lower()
+        if normalized == 'manager':
+            return 'user'
+        return normalized
+
+    @classmethod
+    def normalize_user_record(cls, user: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+        """Return a user record that never exposes a retired role value."""
+        if not user:
+            return user
+        normalized = dict(user)
+        normalized['role'] = cls.normalize_role(normalized.get('role'))
+        return normalized
     
     def ensure_password_changed_column(self) -> None:
-        """Add password_changed_at if missing (idempotent)."""
-        if UserService._password_changed_column_ready:
-            return
-        try:
-            with get_db_connection() as db:
-                cur = db.cursor()
-                cur.execute(
-                    """
-                    SELECT 1 FROM information_schema.columns
-                    WHERE table_name = 'qd_users' AND column_name = 'password_changed_at'
-                    """
-                )
-                if not cur.fetchone():
-                    cur.execute(
-                        "ALTER TABLE qd_users ADD COLUMN password_changed_at TIMESTAMP NULL"
-                    )
-                    # Existing accounts: assume they already passed initial setup.
-                    cur.execute(
-                        """
-                        UPDATE qd_users
-                        SET password_changed_at = COALESCE(updated_at, created_at, NOW())
-                        WHERE password_changed_at IS NULL
-                        """
-                    )
-                    db.commit()
-                    logger.info("Added password_changed_at column to qd_users (existing rows backfilled)")
-                cur.close()
-            UserService._password_changed_column_ready = True
-        except Exception as e:
-            logger.warning(f"ensure_password_changed_column failed: {e}")
+        """Compatibility hook; canonical schema changes run in migrations."""
+        UserService._password_changed_column_ready = True
 
     def mark_password_changed(self, user_id: int) -> None:
         """Record that the user has set a non-initial password."""
         self.ensure_password_changed_column()
         try:
-            with get_db_connection() as db:
+            with _password_write_connection() as db:
                 cur = db.cursor()
                 cur.execute(
                     """
@@ -163,13 +186,22 @@ class UserService:
 
     @classmethod
     def _configured_admin_password_is_default(cls) -> bool:
-        return cls._is_bootstrap_default_plain_password(cls._configured_admin_password())
+        password = cls._configured_admin_password()
+        return not password.strip() or cls._is_bootstrap_default_plain_password(password)
+
+    @staticmethod
+    @lru_cache(maxsize=256)
+    def is_unsafe_bootstrap_password_hash(password_hash: str) -> bool:
+        """Cache by hash so a password rotation immediately changes the result."""
+        return bool(password_hash) and UserService().verify_password(
+            UserService.BOOTSTRAP_DEFAULT_PASSWORD, password_hash,
+        )
 
     def _password_hash_matches_bootstrap_default(self, password_hash: str) -> bool:
         password_hash = str(password_hash or '').strip()
         if not password_hash:
             return False
-        return self.verify_password(self.BOOTSTRAP_DEFAULT_PASSWORD, password_hash)
+        return self.is_unsafe_bootstrap_password_hash(password_hash)
 
     def _initial_password_state(self, password_hash: str, password_changed_at: Any) -> str:
         """
@@ -211,7 +243,8 @@ class UserService:
                 cur.execute(
                     """
                     UPDATE qd_users
-                    SET password_hash = ?, password_changed_at = NOW(), updated_at = NOW()
+                    SET password_hash = ?, password_changed_at = NOW(), updated_at = NOW(),
+                        token_version = COALESCE(token_version, 1) + 1
                     WHERE id = ?
                     """,
                     (new_hash, user_id),
@@ -437,7 +470,7 @@ class UserService:
             return {'synced': True, 'user_id': admin_id, 'email': email}
         except Exception as e:
             logger.warning(f"sync_admin_email_from_config failed: {e}")
-            return {'synced': False, 'reason': 'error', 'message': str(e)}
+            return {'synced': False, 'reason': 'error'}
 
     def get_first_user_id(self) -> Optional[int]:
         """Return the lowest user id (bootstrap / first account created on install)."""
@@ -486,8 +519,7 @@ class UserService:
             if state == 'must_change':
                 return True
             if state == 'sync_env_password':
-                self._sync_bootstrap_admin_password_from_env(int(user_id), password_hash)
-                return False
+                return not self._sync_bootstrap_admin_password_from_env(int(user_id), password_hash)
             if state == 'mark_changed':
                 self.mark_password_changed(int(user_id))
             return False
@@ -495,38 +527,62 @@ class UserService:
             logger.warning(f"must_change_initial_password failed for user {user_id}: {e}")
             return False
 
+    @staticmethod
+    def _password_bytes(password: str) -> bytes:
+        if not isinstance(password, str) or len(password) > 1024:
+            raise ValueError("Invalid password")
+        try:
+            return password.encode('utf-8')
+        except UnicodeError:
+            raise ValueError("Invalid password") from None
+
     def hash_password(self, password: str) -> str:
-        """Hash password using bcrypt (preferred) or SHA256 (fallback)"""
-        if HAS_BCRYPT:
+        """Hash passwords using bcrypt or a computationally expensive PBKDF2 fallback."""
+        encoded = self._password_bytes(password)
+        if len(password) < 6:
+            raise ValueError("Password must be at least 6 characters")
+        if HAS_BCRYPT and len(encoded) <= 72:
             salt = bcrypt.gensalt(rounds=12)
-            return bcrypt.hashpw(password.encode('utf-8'), salt).decode('utf-8')
+            return bcrypt.hashpw(encoded, salt).decode('utf-8')
         else:
-            # Fallback to SHA256 with salt
             salt = os.urandom(16).hex()
-            hashed = hashlib.sha256((password + salt).encode('utf-8')).hexdigest()
-            return f"sha256${salt}${hashed}"
+            hashed = hashlib.pbkdf2_hmac('sha256', encoded, salt.encode('ascii'), 600_000).hex()
+            return f"pbkdf2_sha256$600000${salt}${hashed}"
     
     def verify_password(self, password: str, password_hash: str) -> bool:
         """Verify password against hash"""
-        if password_hash.startswith('$2b$') or password_hash.startswith('$2a$'):
+        if not isinstance(password_hash, str):
+            return False
+        try:
+            encoded = self._password_bytes(password)
+        except ValueError:
+            return False
+        if password_hash.startswith(('$2b$', '$2a$')):
             # bcrypt hash
-            if HAS_BCRYPT:
+            if HAS_BCRYPT and len(encoded) <= 72:
                 try:
-                    return bcrypt.checkpw(password.encode('utf-8'), password_hash.encode('utf-8'))
+                    return bcrypt.checkpw(encoded, password_hash.encode('utf-8'))
                 except Exception:
                     return False
             return False
-        elif password_hash.startswith('sha256$'):
-            # SHA256 fallback hash
-            parts = password_hash.split('$')
-            if len(parts) != 3:
-                return False
-            salt = parts[1]
-            stored_hash = parts[2]
-            computed = hashlib.sha256((password + salt).encode('utf-8')).hexdigest()
-            return computed == stored_hash
+        elif password_hash.startswith('pbkdf2_sha256$'):
+            return self._verify_pbkdf2_password(encoded, password_hash)
         return False
-    
+
+    @staticmethod
+    def _verify_pbkdf2_password(encoded: bytes, password_hash: str) -> bool:
+        try:
+            _, rounds, salt, stored_hash = password_hash.split('$')
+            rounds = int(rounds)
+            if not 600_000 <= rounds <= 2_000_000:
+                return False
+            if not re.fullmatch(r'[0-9a-f]{32}', salt) or not re.fullmatch(r'[0-9a-f]{64}', stored_hash):
+                return False
+            computed = hashlib.pbkdf2_hmac('sha256', encoded, salt.encode('ascii'), rounds).hex()
+            return hmac.compare_digest(computed, stored_hash)
+        except ValueError:
+            return False
+
     def get_user_by_id(self, user_id: int) -> Optional[Dict[str, Any]]:
         """Get user by ID"""
         try:
@@ -572,7 +628,7 @@ class UserService:
                 )
                 row = cur.fetchone()
                 cur.close()
-                return row
+                return self.normalize_user_record(row)
         except Exception as e:
             logger.error(f"get_user_by_id failed: {e}")
             return None
@@ -592,7 +648,7 @@ class UserService:
                 )
                 row = cur.fetchone()
                 cur.close()
-                return row
+                return self.normalize_user_record(row)
         except Exception as e:
             logger.error(f"get_user_by_username failed: {e}")
             return None
@@ -614,7 +670,7 @@ class UserService:
                 )
                 row = cur.fetchone()
                 cur.close()
-                return row
+                return self.normalize_user_record(row)
         except Exception as e:
             logger.error(f"get_user_by_email failed: {e}")
             return None
@@ -640,6 +696,9 @@ class UserService:
             return None
         
         password_hash = user.get('password_hash', '')
+
+        if user.get('role') == 'admin' and self._is_bootstrap_default_plain_password(password):
+            return None
         
         # Check if user has no password (code-login user)
         if not password_hash or password_hash.strip() == '':
@@ -725,6 +784,56 @@ class UserService:
         except Exception as e:
             logger.error(f"increment_token_version failed: {e}")
             return 1
+
+    def get_client_token_version(self, user_id: int, client_type: str) -> int:
+        """Return the current version for one client session slot."""
+        try:
+            with get_db_connection() as db:
+                cur = db.cursor()
+                cur.execute(
+                    """
+                    SELECT token_version
+                    FROM qd_user_client_sessions
+                    WHERE user_id = ? AND client_type = ?
+                    """,
+                    (user_id, client_type),
+                )
+                row = cur.fetchone()
+                cur.close()
+                return int(row.get('token_version') or 0) if row else 0
+        except Exception as e:
+            logger.error(f"get_client_token_version failed: {e}")
+            return 0
+
+    def increment_client_token_version(self, user_id: int, client_type: str) -> int:
+        """Replace the active session in one client slot and return its version."""
+        try:
+            with get_db_connection() as db:
+                cur = db.cursor()
+                cur.execute(
+                    """
+                    INSERT INTO qd_user_client_sessions (
+                        user_id, client_type, token_version, updated_at
+                    )
+                    VALUES (?, ?, 1, NOW())
+                    ON CONFLICT (user_id, client_type) DO UPDATE
+                    SET token_version = qd_user_client_sessions.token_version + 1,
+                        updated_at = NOW()
+                    RETURNING token_version
+                    """,
+                    (user_id, client_type),
+                )
+                row = cur.fetchone()
+                db.commit()
+                cur.close()
+                version = int(row.get('token_version') or 0) if row else 0
+                if version < 1:
+                    raise RuntimeError("Client session version was not returned")
+                logger.info("Incremented %s client token version for user %s", client_type, user_id)
+                return version
+        except Exception as e:
+            logger.error(f"increment_client_token_version failed: {e}")
+            return 0
     
     def create_user(self, data: Dict[str, Any] = None, **kwargs) -> Optional[int]:
         """
@@ -759,9 +868,8 @@ class UserService:
         if len(username) < 3 or len(username) > 50:
             raise ValueError("Username must be 3-50 characters")
         
-        # Password validation only if provided
-        if password and len(password) < 6:
-            raise ValueError("Password must be at least 6 characters")
+        if password not in (None, ''):
+            self._password_bytes(password)
         
         # Check if username already exists
         existing = self.get_user_by_username(username)
@@ -781,7 +889,7 @@ class UserService:
             role = 'user'
         
         try:
-            with get_db_connection() as db:
+            with _password_write_connection() as db:
                 cur = db.cursor()
                 cur.execute(
                     """
@@ -822,7 +930,7 @@ class UserService:
 
                 return user_id
         except Exception as e:
-            logger.error(f"create_user failed: {e}")
+            logger.error("create_user failed (%s)", type(e).__name__)
             raise
     
     def update_user(self, user_id: int, data: Dict[str, Any]) -> bool:
@@ -891,38 +999,45 @@ class UserService:
             # If user has no password (code-login user), allow setting password without old password
             if not password_hash or password_hash.strip() == '':
                 logger.info(f"Setting initial password for code-login user: {user_id}")
-                return self.reset_password(user_id, new_password)
-            
-            # For users with existing password, verify old password
-            if not self.verify_password(old_password, password_hash):
+            elif not self.verify_password(old_password, password_hash):
                 return False
-        
-        return self.reset_password(user_id, new_password)
-    
-    def reset_password(self, user_id: int, new_password: str) -> bool:
-        """Reset user password (admin operation, no old password required)"""
-        if len(new_password) < 6:
-            raise ValueError("Password must be at least 6 characters")
-        
-        password_hash = self.hash_password(new_password)
-        
-        try:
-            self.ensure_password_changed_column()
-            with get_db_connection() as db:
-                cur = db.cursor()
+
+        new_hash = self.hash_password(new_password)
+        return self._store_password_hash(user_id, new_hash, expected_hash=password_hash)
+
+    def _store_password_hash(self, user_id: int, password_hash: str, expected_hash: Optional[str] = None) -> bool:
+        """Save the hash and revoke sessions in the same database transaction."""
+        self.ensure_password_changed_column()
+        with _password_write_connection() as db:
+            cur = db.cursor()
+            try:
+                condition = ' AND password_hash = ?' if expected_hash is not None else ''
+                values = (password_hash, user_id, expected_hash) if expected_hash is not None else (password_hash, user_id)
                 cur.execute(
                     """
                     UPDATE qd_users
-                    SET password_hash = ?, password_changed_at = NOW(), updated_at = NOW()
+                    SET password_hash = ?,
+                        password_changed_at = NOW(),
+                        token_version = COALESCE(token_version, 1) + 1,
+                        updated_at = NOW()
                     WHERE id = ?
-                    """,
-                    (password_hash, user_id),
+                    """ + condition,
+                    values,
                 )
+                updated = cur.rowcount == 1
                 db.commit()
+                return updated
+            finally:
                 cur.close()
-                return True
+
+    def reset_password(self, user_id: int, new_password: str) -> bool:
+        """Reset user password (admin operation, no old password required)"""
+        password_hash = self.hash_password(new_password)
+
+        try:
+            return self._store_password_hash(user_id, password_hash)
         except Exception as e:
-            logger.error(f"reset_password failed: {e}")
+            logger.error("reset_password failed (%s)", type(e).__name__)
             return False
     
     def update_password(self, user_id: int, new_password: str) -> bool:
@@ -943,8 +1058,14 @@ class UserService:
             return False
     
     @staticmethod
-    def _build_user_list_filter(search: str = None, user_id: int = None) -> tuple:
-        """WHERE clause + params for admin user list (supports exact user id)."""
+    def _build_user_list_filter(
+        search: str = None,
+        user_id: int = None,
+        role: str = None,
+        status: str = None,
+        vip_status: str = None,
+    ) -> tuple:
+        """Build the parameterized filters shared by user listing and export."""
         clauses = []
         params = []
         if user_id is not None:
@@ -968,9 +1089,34 @@ class UserService:
                 part_params.append(f"%{raw}%")
             clauses.append("(" + " OR ".join(parts) + ")")
             params.extend(part_params)
+
+        normalized_role = str(role or '').strip().lower()
+        if normalized_role in UserService.ROLES:
+            clauses.append("role = ?")
+            params.append(normalized_role)
+
+        normalized_status = str(status or '').strip().lower()
+        if normalized_status in {'active', 'disabled'}:
+            clauses.append("status = ?")
+            params.append(normalized_status)
+
+        normalized_vip_status = str(vip_status or '').strip().lower()
+        if normalized_vip_status == 'active':
+            clauses.append("vip_expires_at IS NOT NULL AND vip_expires_at > NOW()")
+        elif normalized_vip_status == 'inactive':
+            clauses.append("(vip_expires_at IS NULL OR vip_expires_at <= NOW())")
+
         if not clauses:
             return "", []
         return "WHERE " + " AND ".join(clauses), params
+
+    @staticmethod
+    def _build_user_list_order(sort_by: str = None, sort_order: str = None) -> str:
+        """Return an allowlisted ORDER BY clause for the admin user list."""
+        if str(sort_by or '').strip().lower() != 'credits':
+            return "id DESC"
+        direction = 'ASC' if str(sort_order or '').strip().lower() == 'asc' else 'DESC'
+        return f"credits {direction}, id DESC"
 
     def list_users(
         self,
@@ -978,6 +1124,11 @@ class UserService:
         page_size: int = 20,
         search: str = None,
         user_id: int = None,
+        role: str = None,
+        status: str = None,
+        vip_status: str = None,
+        sort_by: str = None,
+        sort_order: str = None,
     ) -> Dict[str, Any]:
         """List all users with pagination and optional search"""
         offset = (page - 1) * page_size
@@ -986,7 +1137,14 @@ class UserService:
             with get_db_connection() as db:
                 cur = db.cursor()
                 
-                where_clause, params = self._build_user_list_filter(search, user_id)
+                where_clause, params = self._build_user_list_filter(
+                    search=search,
+                    user_id=user_id,
+                    role=role,
+                    status=status,
+                    vip_status=vip_status,
+                )
+                order_clause = self._build_user_list_order(sort_by, sort_order)
                 
                 # Get total count
                 count_sql = f"SELECT COUNT(*) as count FROM qd_users {where_clause}"
@@ -1029,11 +1187,11 @@ class UserService:
                            created_at, updated_at
                     FROM qd_users
                     {where_clause}
-                    ORDER BY id DESC
+                    ORDER BY {order_clause}
                     LIMIT ? OFFSET ?
                 """
                 cur.execute(query_sql, tuple(params + [page_size, offset]))
-                users = cur.fetchall()
+                users = [self.normalize_user_record(user) for user in cur.fetchall()]
                 cur.close()
                 
                 return {
@@ -1047,13 +1205,29 @@ class UserService:
             logger.error(f"list_users failed: {e}")
             return {'items': [], 'total': 0, 'page': 1, 'page_size': page_size, 'total_pages': 0}
 
-    def list_all_users_for_export(self, search: str = None, user_id: int = None) -> List[Dict[str, Any]]:
+    def list_all_users_for_export(
+        self,
+        search: str = None,
+        user_id: int = None,
+        role: str = None,
+        status: str = None,
+        vip_status: str = None,
+        sort_by: str = None,
+        sort_order: str = None,
+    ) -> List[Dict[str, Any]]:
         """List all users for export with the same fields as the admin user table."""
         try:
             with get_db_connection() as db:
                 cur = db.cursor()
 
-                where_clause, params = self._build_user_list_filter(search, user_id)
+                where_clause, params = self._build_user_list_filter(
+                    search=search,
+                    user_id=user_id,
+                    role=role,
+                    status=status,
+                    vip_status=vip_status,
+                )
+                order_clause = self._build_user_list_order(sort_by, sort_order)
 
                 query_sql = f"""
                     SELECT id, username, email, nickname, avatar, status, role,
@@ -1090,10 +1264,10 @@ class UserService:
                            created_at, updated_at
                     FROM qd_users
                     {where_clause}
-                    ORDER BY id DESC
+                    ORDER BY {order_clause}
                 """
                 cur.execute(query_sql, tuple(params))
-                users = cur.fetchall() or []
+                users = [self.normalize_user_record(user) for user in (cur.fetchall() or [])]
                 cur.close()
                 return users
         except Exception as e:
@@ -1102,7 +1276,8 @@ class UserService:
     
     def get_user_permissions(self, role: str) -> List[str]:
         """Get permissions for a role"""
-        return self.ROLE_PERMISSIONS.get(role, self.ROLE_PERMISSIONS['viewer'])
+        normalized_role = self.normalize_role(role)
+        return self.ROLE_PERMISSIONS.get(normalized_role, self.ROLE_PERMISSIONS['viewer'])
     
     def ensure_admin_exists(self):
         """
@@ -1116,27 +1291,33 @@ class UserService:
                 cur.execute("SELECT COUNT(*) as count FROM qd_users")
                 count = cur.fetchone()['count']
                 cur.close()
-                
-                if count == 0:
-                    # Create admin using env credentials
-                    from app.config.settings import Config
-                    admin_user = os.getenv('ADMIN_USER', Config.ADMIN_USER)
-                    admin_password = os.getenv('ADMIN_PASSWORD', Config.ADMIN_PASSWORD)
-                    admin_email = os.getenv('ADMIN_EMAIL', 'admin@example.com')
 
-                    self.create_user({
-                        'username': admin_user,
-                        'password': admin_password,
-                        'email': admin_email,
-                        'nickname': 'Administrator',
-                        'role': 'admin',
-                        'status': 'active',
-                        'email_verified': True  # Admin email is pre-verified
-                    })
-                    logger.info(f"Created admin user: {admin_user} ({admin_email})")
-                else:
-                    self.sync_bootstrap_admin_credentials_from_env()
-                    self.sync_admin_email_from_config(overwrite_existing=False)
+            # Do not call helpers that acquire another pooled connection while
+            # the startup read transaction is still open.
+            if count == 0:
+                from app.config.settings import Config
+                admin_user = os.getenv('ADMIN_USER', Config.ADMIN_USER)
+                admin_password = os.getenv('ADMIN_PASSWORD', Config.ADMIN_PASSWORD)
+                admin_email = os.getenv('ADMIN_EMAIL', 'admin@example.com')
+
+                if not admin_password.strip() or self._is_bootstrap_default_plain_password(admin_password):
+                    raise ValueError(
+                        "Set a unique ADMIN_PASSWORD or run scripts/bootstrap_env.py before creating the administrator"
+                    )
+
+                self.create_user({
+                    'username': admin_user,
+                    'password': admin_password,
+                    'email': admin_email,
+                    'nickname': 'Administrator',
+                    'role': 'admin',
+                    'status': 'active',
+                    'email_verified': True
+                })
+                logger.info(f"Created admin user: {admin_user} ({admin_email})")
+            else:
+                self.sync_bootstrap_admin_credentials_from_env()
+                self.sync_admin_email_from_config(overwrite_existing=False)
         except Exception as e:
             logger.error(f"ensure_admin_exists failed: {e}")
 

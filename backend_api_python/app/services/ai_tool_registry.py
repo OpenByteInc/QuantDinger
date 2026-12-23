@@ -78,6 +78,30 @@ TOOLS: tuple[ToolDefinition, ...] = (
         priority=100,
     ),
     ToolDefinition(
+        id="market_query.plan",
+        category="market",
+        label_zh="行情需求规划",
+        label_en="Market query planning",
+        description_zh="把自然语言问题归一为标的、周期、指标、回看长度和数据新鲜度要求。",
+        description_en="Normalize a natural-language question into instruments, timeframes, metrics, lookback and freshness requirements.",
+        requires=("user_question",),
+        produces=("market_query_plan",),
+        risk_level="read",
+        priority=101,
+    ),
+    ToolDefinition(
+        id="technical_analysis.compute",
+        category="market",
+        label_zh="技术证据计算",
+        label_en="Technical evidence calculation",
+        description_zh="基于已完成OHLCV计算指标、枢轴支撑阻力、量价关系与突破确认。",
+        description_en="Compute indicators, pivot levels, volume-price evidence and breakout confirmation from closed OHLCV bars.",
+        requires=("ohlcv", "market_query_plan"),
+        produces=("technical_evidence",),
+        risk_level="read",
+        priority=99,
+    ),
+    ToolDefinition(
         id="settings.preflight",
         category="operations",
         label_zh="部署配置检查",
@@ -254,8 +278,8 @@ MCP_AGENT_TOOLS: tuple[ToolDefinition, ...] = (
         category="strategy",
         label_zh="运行概览",
         label_en="Runtime overview",
-        description_zh="读取当前租户的运行中策略、持仓、挂单和模拟订单概览。",
-        description_en="Read running strategies, positions, pending orders, and paper-order overview.",
+        description_zh="读取系统概览、实盘和模拟资产、策略运行健康状态及本地订单记录。",
+        description_en="Read system summary, live and paper assets, deployment health and local order records.",
         route="/api/agent/v1/runtime/overview",
         produces=("runtime_overview",),
         risk_level="read",
@@ -355,7 +379,8 @@ MCP_AGENT_TOOLS: tuple[ToolDefinition, ...] = (
         route="/api/agent/v1/strategy-sources/compile",
         requires=("code_or_source_id",),
         produces=("strategy_manifest",),
-        risk_level="read",
+        risk_level="write_draft",
+        read_only=False,
         priority=93,
     ),
     ToolDefinition(
@@ -563,8 +588,8 @@ MCP_AGENT_TOOLS: tuple[ToolDefinition, ...] = (
         category="portfolio",
         label_zh="列出组合持仓",
         label_en="List portfolio positions",
-        description_zh="读取手动组合持仓，用于监控和风险分析。",
-        description_en="Read manual portfolio positions for monitoring and risk analysis.",
+        description_zh="读取手动持仓，或通过 overview 获取实盘资产快照和风险提示。",
+        description_en="Read manual positions or use overview for the live portfolio snapshot and risk flags.",
         route="/api/agent/v1/portfolio/positions",
         produces=("positions",),
         risk_level="read",
@@ -582,25 +607,34 @@ MCP_AGENT_TOOLS: tuple[ToolDefinition, ...] = (
         risk_level="read",
         priority=75,
     ),
-    ToolDefinition(
-        id="mcp.cancel_open_paper_orders",
-        category="trading",
-        label_zh="Agent trading emergency stop",
-        label_en="Agent trading emergency stop",
-        description_zh="Compatibility alias for the tenant emergency stop: cancel agent orders and revoke T tokens.",
-        description_en="Compatibility alias for the tenant emergency stop: cancel agent orders and revoke T tokens.",
-        route="/api/agent/v1/quick-trade/kill-switch",
-        requires=("confirm_cancel",),
-        produces=("emergency_stop_result",),
-        risk_level="runtime_control",
-        read_only=False,
-        priority=88,
-        safety="Requires explicit user approval. Review every reported live cancellation failure.",
-    ),
+
 )
 
 
 _MCP_EXTENSION_ROUTES = {
+    "get_capabilities": "/api/agent/v1/capabilities",
+    "get_strategy_command": "/api/agent/v1/strategies/{strategy_id}/commands/{command_id}",
+    "search_assets": "/api/agent/v1/research/assets",
+    "get_asset_capabilities": "/api/agent/v1/assets/{asset_id}/capabilities",
+    "get_fundamentals": "/api/agent/v1/fundamentals",
+    "list_ai_models": "/api/agent/v1/billing/ai-models",
+    "list_ai_usage": "/api/agent/v1/billing/ai-usage",
+    "validate_factor_expression": "/api/agent/v1/research/custom-factors/validate",
+    "save_custom_factor": "/api/agent/v1/research/custom-factors",
+    "archive_custom_factor": "/api/agent/v1/research/custom-factors/{factor_id}",
+    "submit_factor_study": "/api/agent/v1/research/factor-studies",
+    "list_factor_runs": "/api/agent/v1/research/factor-runs",
+    "get_factor_run": "/api/agent/v1/research/factor-runs/{run_id}",
+    "list_backtest_runs": "/api/agent/v1/backtest/runs",
+    "get_backtest_evidence": "/api/agent/v1/backtest/runs/{run_id}/evidence",
+    "compare_backtest_runs": "/api/agent/v1/backtest/compare",
+    "submit_backtest_batch": "/api/agent/v1/backtest/batch",
+    "get_backtest_run": "/api/agent/v1/backtest/runs/{run_id}",
+    "get_job_result": "/api/agent/v1/jobs/{job_id}/result",
+    "get_evolution_parameter_space": "/api/agent/v1/research/evolution/parameter-space",
+    "estimate_evolution": "/api/agent/v1/research/evolution/estimate",
+    "submit_evolution": "/api/agent/v1/research/evolution",
+
     "emergency_stop_trading": "/api/agent/v1/quick-trade/kill-switch",
     "cancel_job": "/api/agent/v1/jobs/{job_id}/cancel",
     "link_indicator_config": "/api/agent/v1/indicators/link-config",
@@ -609,6 +643,7 @@ _MCP_EXTENSION_ROUTES = {
     "list_universe_members": "/api/agent/v1/research/universes/{universe_id}/members",
     "list_factors": "/api/agent/v1/research/factors",
     "get_factor": "/api/agent/v1/research/factors/{factor_id}",
+    "submit_factor_benchmark": "/api/agent/v1/research/factor-benchmarks",
     "list_watchlist": "/api/agent/v1/research/watchlist",
     "add_watchlist": "/api/agent/v1/research/watchlist",
     "remove_watchlist": "/api/agent/v1/research/watchlist",
@@ -627,11 +662,18 @@ _MCP_EXTENSION_ROUTES = {
     "run_signal_alert": "/api/agent/v1/notifications/signal-alerts/{task_id}/run",
 }
 _MCP_EXTENSION_WRITES = {
+    "submit_backtest_batch",
+    "save_custom_factor",
+    "archive_custom_factor",
+    "submit_factor_study",
+    "submit_evolution",
+
     "emergency_stop_trading",
     "cancel_job",
     "link_indicator_config",
     "add_watchlist",
     "remove_watchlist",
+    "submit_factor_benchmark",
     "create_signal_alert",
     "update_signal_alert",
     "set_signal_alert_status",
@@ -645,10 +687,16 @@ MCP_AGENT_TOOLS = MCP_AGENT_TOOLS + tuple(
             "research" if name in {
                 "list_universes", "get_universe", "list_universe_members",
                 "list_factors", "get_factor", "list_watchlist", "add_watchlist",
-                "remove_watchlist",
+                "remove_watchlist", "submit_factor_benchmark", "submit_factor_study",
+                "validate_factor_expression", "save_custom_factor", "archive_custom_factor",
+                "list_factor_runs", "get_factor_run", "get_evolution_parameter_space",
+                "estimate_evolution", "submit_evolution",
             }
             else "notifications" if "signal_alert" in name
-            else "jobs" if name == "cancel_job"
+            else "jobs" if name in {"cancel_job", "get_job_result"}
+            else "backtest" if name in {"list_backtest_runs", "get_backtest_run", "get_backtest_evidence", "compare_backtest_runs", "submit_backtest_batch"}
+            else "market" if name in {"search_assets", "get_asset_capabilities", "get_fundamentals"}
+            else "system" if name in {"get_capabilities", "list_ai_models", "list_ai_usage"}
             else "indicator" if name == "link_indicator_config"
             else "trading"
         ),

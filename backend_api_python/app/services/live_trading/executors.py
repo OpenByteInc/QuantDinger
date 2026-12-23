@@ -7,6 +7,21 @@ from typing import Any, Dict, Optional
 
 from app.services.live_trading.base import LiveOrderResult, LiveTradingError
 from app.services.live_trading.contracts import ExchangeOrderAdapter, FillSnapshot, OrderIntent
+from app.services.live_trading.fill_evidence import positive_number
+from app.services.pending_orders.error_classification import (
+    classify_exchange_order_error,
+    is_exchange_price_band_error,
+)
+from app.services.pending_orders.sent_order_recovery import normalize_live_order_status
+from app.services.pending_orders.order_retry import submit_with_safe_retry
+from app.services.live_trading.ws_order_transport import WebSocketOrderUnknown
+
+
+def _is_unknown_submit_outcome(exc: LiveTradingError) -> bool:
+    """Keep sent-but-unacknowledged orders in reconciliation instead of retrying."""
+    return isinstance(exc, WebSocketOrderUnknown) or (
+        classify_exchange_order_error(exc).get("category") == "transport"
+    )
 
 
 @dataclass(frozen=True)
@@ -37,6 +52,15 @@ class OrderExecutionResult:
     def rejected(cls, error: Any) -> "OrderExecutionResult":
         return cls(success=False, status="rejected", error=str(error or "order rejected"))
 
+    @classmethod
+    def submit_unknown(cls, error: Any) -> "OrderExecutionResult":
+        return cls(
+            success=False,
+            status="unknown",
+            error=str(error or "submit outcome unknown"),
+            raw={"submit_outcome": "unknown"},
+        )
+
 
 class MarketOrderExecutor:
     """Submit a normalized market order through an adapter."""
@@ -49,27 +73,50 @@ class MarketOrderExecutor:
 
     def execute(self, intent: OrderIntent) -> OrderExecutionResult:
         try:
-            result = self.adapter.place_market_order(intent)
+            result = submit_with_safe_retry(
+                lambda: self.adapter.place_market_order(intent),
+                retry_exception_types=(LiveTradingError,),
+            )
+        except LiveTradingError as exc:
+            if _is_unknown_submit_outcome(exc):
+                unknown = OrderExecutionResult.submit_unknown(exc)
+                return replace(
+                    unknown,
+                    raw={**unknown.raw, "client_order_id": str(intent.client_order_id or "")},
+                )
+            return OrderExecutionResult.rejected(exc)
+        try:
             fill = self.adapter.wait_for_fill(
                 intent,
                 order_id=result.exchange_order_id,
                 max_wait_sec=self.max_wait_sec,
             )
             if fill:
+                quantity, average = _execution_pair(result, fill)
                 return OrderExecutionResult(
                     success=True,
                     exchange_id=str(result.exchange_id or ""),
                     exchange_order_id=str(result.exchange_order_id or ""),
-                    filled_qty=float(fill.filled_qty or result.filled or 0.0),
-                    avg_price=float(fill.avg_price or result.avg_price or 0.0),
+                    filled_qty=quantity,
+                    avg_price=average,
                     status=fill.status or "submitted",
                     raw={"place": dict(result.raw or {}), "fill": dict(fill.raw or {})},
                     fees_by_ccy=dict(fill.fees_by_ccy or {}),
                 )
-            status = "filled" if float(result.filled or 0.0) > 0 else "submitted"
+            placed_fill = max(0.0, float(result.filled or 0.0))
+            requested = max(0.0, float(intent.quantity or 0.0))
+            if requested > 0 and placed_fill >= requested * 0.999999:
+                status = "filled"
+            elif placed_fill > 0:
+                status = "partial"
+            else:
+                status = "submitted"
             return OrderExecutionResult.from_live_order(result, status=status)
-        except LiveTradingError as exc:
-            return OrderExecutionResult.rejected(exc)
+        except Exception as exc:
+            return replace(
+                OrderExecutionResult.from_live_order(result),
+                raw={"place": dict(result.raw or {}), "reconciliation_error": str(exc)},
+            )
 
 
 class RestingLimitExecutor:
@@ -84,10 +131,19 @@ class RestingLimitExecutor:
         if float(intent.price or 0.0) <= 0:
             return OrderExecutionResult.rejected("limit_price_required")
         try:
-            result = self.adapter.place_limit_order(intent)
+            result = submit_with_safe_retry(
+                lambda: self.adapter.place_limit_order(intent),
+                retry_exception_types=(LiveTradingError,),
+            )
             status = "filled" if float(result.filled or 0.0) >= float(intent.quantity or 0.0) > 0 else "submitted"
             return OrderExecutionResult.from_live_order(result, status=status)
         except LiveTradingError as exc:
+            if _is_unknown_submit_outcome(exc):
+                unknown = OrderExecutionResult.submit_unknown(exc)
+                return replace(
+                    unknown,
+                    raw={**unknown.raw, "client_order_id": str(intent.client_order_id or "")},
+                )
             return OrderExecutionResult.rejected(exc)
 
 
@@ -110,56 +166,70 @@ class LimitThenMarketExecutor:
     def execute(self, intent: OrderIntent) -> OrderExecutionResult:
         if float(intent.price or 0.0) <= 0:
             return MarketOrderExecutor(self.adapter).execute(intent)
+        result = None
+        fill = None
         try:
-            result = self.adapter.place_limit_order(intent)
+            result = submit_with_safe_retry(
+                lambda: self.adapter.place_limit_order(intent),
+                retry_exception_types=(LiveTradingError,),
+            )
             fill = self.adapter.wait_for_fill(
                 intent,
                 order_id=result.exchange_order_id,
                 max_wait_sec=self.max_wait_sec,
             )
-            limit_filled = float(fill.filled_qty or 0.0) if fill else 0.0
+            limit_filled = max(float(result.filled or 0.0), float(fill.filled_qty or 0.0) if fill else 0.0)
             if _is_complete(fill, requested_qty=float(intent.quantity or 0.0)):
-                return OrderExecutionResult(
-                    success=True,
-                    exchange_id=str(result.exchange_id or ""),
-                    exchange_order_id=str(result.exchange_order_id or ""),
-                    filled_qty=float(fill.filled_qty or 0.0),
-                    avg_price=float(fill.avg_price or 0.0),
-                    status=fill.status or "filled",
-                    raw=dict(fill.raw or result.raw or {}),
-                    fees_by_ccy=dict(fill.fees_by_ccy or {}),
-                )
+                return _limit_result(result, fill)
+            if fill and normalize_live_order_status(fill.status) == "rejected":
+                return _limit_result(result, fill)
             if not self.fallback_to_market:
-                return OrderExecutionResult(
-                    success=True,
-                    exchange_id=str(result.exchange_id or ""),
-                    exchange_order_id=str(result.exchange_order_id or ""),
-                    filled_qty=limit_filled,
-                    avg_price=float(fill.avg_price or 0.0) if fill else 0.0,
-                    status=(fill.status if fill else "") or "submitted",
-                    raw={"limit_place": dict(result.raw or {}), "limit_fill": dict((fill.raw if fill else {}) or {})},
-                    fees_by_ccy=dict((fill.fees_by_ccy if fill else {}) or {}),
-                )
+                return _limit_result(result, fill)
             self.adapter.cancel_order(intent, order_id=result.exchange_order_id)
+            confirmed = self.adapter.wait_for_fill(
+                intent, order_id=result.exchange_order_id, max_wait_sec=self.max_wait_sec,
+            )
+            if confirmed is None or float(confirmed.filled_qty or 0.0) < limit_filled:
+                return _limit_result(result, fill, pending=True)
+            fill = confirmed
+            limit_filled = float(fill.filled_qty or 0.0)
+            if normalize_live_order_status(fill.status) == "rejected":
+                return _limit_result(result, fill)
+            if normalize_live_order_status(fill.status) not in ("filled", "cancelled"):
+                return _limit_result(result, fill, pending=True)
+            if limit_filled > 0 and float(fill.avg_price or 0.0) <= 0:
+                return _limit_result(result, fill, pending=True)
             remaining_qty = max(0.0, float(intent.quantity or 0.0) - limit_filled)
-            if remaining_qty <= 0:
-                return OrderExecutionResult(
-                    success=True,
-                    exchange_id=str(result.exchange_id or ""),
-                    exchange_order_id=str(result.exchange_order_id or ""),
-                    filled_qty=limit_filled,
-                    avg_price=float(fill.avg_price or 0.0) if fill else 0.0,
-                    status=(fill.status if fill else "") or "submitted",
-                    raw={"limit_place": dict(result.raw or {}), "limit_fill": dict((fill.raw if fill else {}) or {})},
-                    fees_by_ccy=dict((fill.fees_by_ccy if fill else {}) or {}),
-                )
+            if remaining_qty <= 0 or _is_complete(fill, requested_qty=float(intent.quantity or 0.0)):
+                return _limit_result(result, fill)
             market_intent = replace(
                 intent,
                 quantity=remaining_qty,
                 price=0.0,
                 client_order_id=intent.fallback_client_order_id or intent.client_order_id,
+                quote_amount=max(0.0, float(intent.quote_amount or 0.0) - limit_filled * float(fill.avg_price or 0.0)),
             )
+            if float(intent.quote_amount or 0.0) > 0 and market_intent.quote_amount <= 0:
+                return _limit_result(result, fill)
             market = MarketOrderExecutor(self.adapter).execute(market_intent)
+            if not market.success:
+                if market.status == "unknown":
+                    return replace(
+                        market,
+                        filled_qty=limit_filled,
+                        avg_price=float(fill.avg_price or 0.0) if fill else 0.0,
+                        fees_by_ccy=dict((fill.fees_by_ccy if fill else {}) or {}),
+                        raw={
+                            **dict(market.raw or {}),
+                            "limit_place": dict(result.raw or {}),
+                            "limit_fill": dict((fill.raw if fill else {}) or {}),
+                        },
+                    )
+                settled_limit = _limit_result(result, fill)
+                return replace(
+                    settled_limit,
+                    raw={**settled_limit.raw, "market_error": market.error},
+                )
             total_qty = limit_filled + float(market.filled_qty or 0.0)
             limit_avg = float(fill.avg_price or 0.0) if fill else 0.0
             market_avg = float(market.avg_price or 0.0)
@@ -184,19 +254,77 @@ class LimitThenMarketExecutor:
                     "limit_fill": dict((fill.raw if fill else {}) or {}),
                     "limit_summary": {
                         "exchange_order_id": str(result.exchange_order_id or ""),
+                        "fees_by_ccy": dict((fill.fees_by_ccy if fill else {}) or {}),
                         "filled_qty": limit_filled,
                         "avg_price": limit_avg,
                     },
                     "market": dict(market.raw or {}),
                     "market_summary": {
                         "exchange_order_id": str(market.exchange_order_id or ""),
+                        "fees_by_ccy": dict(market.fees_by_ccy or {}),
                         "filled_qty": float(market.filled_qty or 0.0),
                         "avg_price": market_avg,
                     },
                 },
             )
-        except LiveTradingError as exc:
-            return OrderExecutionResult.rejected(exc)
+        except Exception as exc:
+            if result is not None:
+                deferred = _limit_result(result, fill, pending=True)
+                return replace(deferred, raw={**deferred.raw, "reconciliation_error": str(exc)})
+            if isinstance(exc, LiveTradingError):
+                if _is_unknown_submit_outcome(exc):
+                    unknown = OrderExecutionResult.submit_unknown(exc)
+                    return replace(
+                        unknown,
+                        raw={**unknown.raw, "client_order_id": str(intent.client_order_id or "")},
+                    )
+                if self.fallback_to_market and is_exchange_price_band_error(exc):
+                    market_intent = replace(
+                        intent,
+                        price=0.0,
+                        client_order_id=intent.fallback_client_order_id or intent.client_order_id,
+                    )
+                    market = MarketOrderExecutor(self.adapter).execute(market_intent)
+                    return replace(
+                        market,
+                        raw={
+                            "limit_error": str(exc),
+                            "market": dict(market.raw or {}),
+                        },
+                    )
+                return OrderExecutionResult.rejected(exc)
+            raise
+
+
+def _execution_pair(result: LiveOrderResult, fill: Optional[FillSnapshot]) -> tuple[float, float]:
+    """Keep quantity and average from the same cumulative execution snapshot."""
+    placed = float(result.filled or 0.0)
+    observed = float(fill.filled_qty or 0.0) if fill else 0.0
+    if fill is not None and observed >= placed:
+        average = positive_number(fill.avg_price) or 0.0
+        if observed == placed and not average:
+            average = positive_number(result.avg_price) or 0.0
+        return observed, average
+    return placed, positive_number(result.avg_price) or 0.0
+
+
+def _limit_result(result: LiveOrderResult, fill: Optional[FillSnapshot], *, pending: bool = False) -> OrderExecutionResult:
+    quantity, average = _execution_pair(result, fill)
+    return OrderExecutionResult(
+        success=True,
+        exchange_id=str(result.exchange_id or ""),
+        exchange_order_id=str(result.exchange_order_id or ""),
+        filled_qty=quantity,
+        avg_price=average,
+        status="submitted" if pending else (fill.status if fill else "") or "submitted",
+        fees_by_ccy=dict(fill.fees_by_ccy or {}) if fill else {},
+        raw={
+            "limit_place": dict(result.raw or {}),
+            "limit_fill": dict(fill.raw or {}) if fill else {},
+            "limit_summary": {"exchange_order_id": str(result.exchange_order_id or ""),
+                              "filled_qty": quantity, "avg_price": average},
+        },
+    )
 
 
 def _is_complete(fill: Optional[FillSnapshot], *, requested_qty: float) -> bool:
@@ -216,7 +344,9 @@ def _weighted_avg(*fills: tuple[float, float]) -> float:
     notional = 0.0
     for qty, price in fills:
         q = max(0.0, float(qty or 0.0))
-        p = max(0.0, float(price or 0.0))
+        p = positive_number(price) or 0.0
+        if q > 0 and not p:
+            return 0.0
         notional += q * p
     return notional / total_qty if notional > 0 else 0.0
 
@@ -226,11 +356,9 @@ def _merge_fee_breakdowns(*items: Dict[str, float]) -> Dict[str, float]:
     for item in items:
         for currency, amount in (item or {}).items():
             try:
-                fee = abs(float(amount or 0.0))
+                fee = float(amount or 0.0)
             except (TypeError, ValueError):
                 fee = 0.0
-            if fee <= 0:
-                continue
             key = str(currency or "").strip().upper() or "UNKNOWN"
             merged[key] = merged.get(key, 0.0) + fee
     return merged

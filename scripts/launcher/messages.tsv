@@ -1,0 +1,33 @@
+engine	1/4  Checking Docker Desktop	1/4  检查 Docker Desktop
+install	Install Docker Desktop with Compose v2, then open Start again.	请先安装带 Compose v2 的 Docker Desktop，再双击启动。
+offline	Docker did not become ready. Open Docker Desktop and retry.	Docker 未就绪，请打开 Docker Desktop 后重试。
+local	Select a local Docker Desktop Linux engine first.	请先切换到本地 Docker Desktop Linux 引擎。
+busy	Another action is running. If it was interrupted, see the launcher guide.	另一项操作正在运行。若上次被中断，请查看启动指南。
+empty	No desktop installation yet. Run Start first.	尚未创建桌面部署，请先运行启动程序。
+config	2/4  Checking configuration and local ports	2/4  检查配置和本地端口
+port	Port unavailable	端口被占用
+conflict	An existing QuantDinger deployment was detected. Use its own management commands.	检测到其他 QuantDinger 部署，请使用该部署原有的管理命令。
+release	Checking the latest stable backend release	检测后端最新稳定版
+pull	3/4  Pinning and downloading prebuilt images. The first download may take a while.	3/4  锁定并下载预构建镜像，首次下载需要一些时间。
+boot	4/4  Starting services and checking the web app and API	4/4  启动服务并检查网页和 API
+ready	Ready	已就绪
+admin	Initial username: quantdinger. Press Y to reveal the temporary password here. Change it after signing in.	初始用户名为 quantdinger。输入 Y 在本机显示初始密码，登录后请及时修改。
+timeout	The app is not ready. Run Diagnostics before retrying.	应用尚未就绪，请先运行诊断。
+stopped	Stopped. Data and configuration retained.	服务已停止，数据与配置已保留。
+confirm	This stops services. Pause live strategies and check pending orders and jobs first. Type YES to continue.	此操作会停止服务。请先暂停实盘策略，核对未完成订单与任务。输入 YES 继续。
+backup	Saving a cold backup. Keep this folder private and encrypted.	正在生成停机备份。请妥善保管备份目录并加密存储。
+saved	Backup complete. Services remain stopped.	备份完成，服务保持停止。
+restore	Enter a backup ID to restore into new volumes. Review trading state before restarting.	输入要恢复的备份编号，数据将写入新卷。重启前请核对交易状态。
+restored	Restored into new volumes. Services remain stopped. Starting can resume jobs or trading.	已恢复到新数据卷，服务保持停止。再次启动可能恢复任务或交易。
+update	Update to this backend release and refresh web/mobile images? Type YES to back up and continue.	更新到此后端版本并刷新网页和移动端镜像？输入 YES 备份并继续。
+version	Installed backend	当前后端
+stable	Latest stable backend	最新稳定后端
+invalid	Invalid or missing deployment files. Check the launcher guide. No data will be reset.	部署文件缺失或无效，请查看启动指南。不会重置数据。
+failed	Action failed. Check Docker, free disk space and registry access. Run Diagnostics and see the guide.	操作失败，请检查 Docker、磁盘空间与镜像网络。运行诊断并查阅指南。
+diagnose	Diagnostics · service status, ports and health only	诊断 · 仅显示服务状态、端口和健康检查结果
+open	Open QuantDinger	打开 QuantDinger
+cancel	Cancelled	已取消
+maintenance	Choose a maintenance action	选择维护操作
+actions	Start|Update|Stop|Diagnostics|Backup|Restore	启动|更新|停止|诊断|备份|恢复
+again	Press Enter to close	按回车键关闭
+wrong	Use the launcher profile only. Check for conflicting Docker, Compose or port settings.	请使用启动器管理的配置，检查冲突的 Docker、Compose 或端口设置。

@@ -13,6 +13,11 @@ from app.celery_app import celery_app
 SUPPORTED_KINDS = frozenset(
     {
         "backtest",
+        "backtest_batch",
+        "factor_benchmark",
+        "factor_benchmark_human",
+        "factor_research",
+        "strategy_evolution",
     }
 )
 
@@ -27,6 +32,25 @@ def _execute(kind: str, payload: dict, on_progress):
         from app.routes.agent_v1.backtests import _run_backtest
 
         return _run_backtest(request_payload, on_progress)
+    if kind == "backtest_batch":
+        from app.services.backtest_batch import run_backtest_batch
+        return run_backtest_batch(request_payload, on_progress)
+    if kind == "factor_benchmark":
+        from app.routes.agent_v1.research import _run_factor_benchmark
+
+        return _run_factor_benchmark(request_payload, on_progress)
+    if kind == "factor_research":
+        from app.routes.backtest_center import _run_factor_research_job
+
+        return _run_factor_research_job(request_payload, on_progress)
+    if kind == "factor_benchmark_human":
+        from app.routes.backtest_center import _run_factor_benchmark_job
+
+        return _run_factor_benchmark_job(request_payload, on_progress)
+    if kind == "strategy_evolution":
+        from app.routes.strategy_evolution import _run_evolution_job
+
+        return _run_evolution_job(request_payload, on_progress)
 
     raise ValueError(f"Unsupported durable agent job kind: {kind}")
 
@@ -38,24 +62,28 @@ def execute_agent_job(job_id: str) -> None:
     row = agent_jobs.get_job_for_worker(job_id)
     if row is None:
         raise ValueError(f"Agent job does not exist: {job_id}")
-    if row.get("status") in {"succeeded", "cancelled"}:
+    if row.get("status") in {"succeeded", "failed", "cancelled"}:
         return
 
     kind = str(row.get("kind") or "")
     if not supports_kind(kind):
         raise ValueError(f"Unsupported durable agent job kind: {kind}")
 
-    agent_jobs._set_status(job_id, "running", started_at=datetime.utcnow())
+    if not agent_jobs._set_status(job_id, "running", started_at=datetime.utcnow()):
+        return
     agent_jobs._publish_progress(job_id, {"phase": "running", "ts": time.time()})
     try:
         request_payload = row.get("request") or {}
         if isinstance(request_payload, str):
             request_payload = json.loads(request_payload)
-        result = _execute(
-            kind,
-            dict(request_payload),
-            lambda event: agent_jobs._publish_progress(job_id, event),
-        )
+        def _progress(event):
+            if kind == "backtest_batch":
+                agent_jobs._record_batch_completion(job_id, event)
+            if agent_jobs.is_job_terminated(job_id):
+                raise agent_jobs.JobCancelledError("JOB_CANCELLED")
+            agent_jobs._publish_progress(job_id, event)
+
+        result = _execute(kind, dict(request_payload), _progress)
         if agent_jobs._set_result(job_id, result):
             agent_jobs._publish_progress(
                 job_id,
@@ -63,22 +91,27 @@ def execute_agent_job(job_id: str) -> None:
                 terminal=True,
             )
         else:
-            agent_jobs._publish_progress(
-                job_id,
-                {"phase": "cancelled", "ts": time.time()},
-                terminal=True,
-            )
+            agent_jobs._publish_terminal_state(job_id)
+    except agent_jobs.JobCancelledError:
+        agent_jobs._publish_terminal_state(job_id)
     except Exception as exc:
+        failure = getattr(exc, "details", None)
+        event = {"phase": "failed", "error": str(exc)[:500], "ts": time.time()}
+        if isinstance(failure, dict):
+            event["failure"] = failure
         if agent_jobs._set_failure(job_id, str(exc)):
             agent_jobs._publish_progress(
                 job_id,
-                {"phase": "failed", "error": str(exc)[:500], "ts": time.time()},
+                event,
                 terminal=True,
             )
         else:
-            agent_jobs._publish_progress(
-                job_id,
-                {"phase": "cancelled", "ts": time.time()},
-                terminal=True,
-            )
+            agent_jobs._publish_terminal_state(job_id)
         raise
+
+
+@celery_app.task(name="quantdinger.tasks.expire_agent_jobs")
+def expire_agent_jobs() -> int:
+    from app.utils.agent_jobs import expire_billed_jobs
+
+    return expire_billed_jobs()

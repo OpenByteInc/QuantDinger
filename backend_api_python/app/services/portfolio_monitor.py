@@ -9,7 +9,6 @@ import json
 import os
 import threading
 import time
-import traceback
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Any, Dict, List, Optional
 
@@ -18,9 +17,14 @@ from app.utils.logger import get_logger
 from app.services.fast_analysis import get_fast_analysis_service
 from app.services.signal_notifier import SignalNotifier
 from app.services.kline import KlineService
-from app.services.billing_service import get_billing_service
 from app.services.portfolio_monitor_i18n import get_alert_message, get_alert_title
 from app.services.portfolio_monitor_notifications import resolve_notification_delivery
+from app.services.portfolio_monitor_report import (
+    collect_professional_reports,
+    get_professional_report,
+    render_professional_html,
+    render_professional_telegram,
+)
 from app.utils.json_helpers import safe_json_loads
 from app.utils.resource_guard import is_fd_cooldown_active, fd_cooldown_remaining
 
@@ -114,6 +118,20 @@ def _monitor_report_texts(language: str = "") -> Dict[str, str]:
         "generated_at": "Generated at",
         "disclaimer": "For research reference only. Not investment advice.",
         "analysis_failed": "Analysis failed",
+        "professional_report": "Professional Analysis Report",
+        "market_bias": "Market bias",
+        "data_quality": "Data quality",
+        "data_coverage": "Coverage",
+        "data_freshness": "Freshness",
+        "conclusion_strength": "Conclusion strength",
+        "analysis_dimensions": "Analysis dimensions",
+        "scenario_analysis": "Scenario analysis",
+        "risk_plan": "Risk plan",
+        "stop_loss": "Stop loss",
+        "take_profit": "Take profit",
+        "risk_reward": "Net risk/reward",
+        "recommended_position": "Recommended position",
+        "estimated_cost": "Estimated cost",
     }
     overrides = {
         "zh-CN": {
@@ -127,6 +145,11 @@ def _monitor_report_texts(language: str = "") -> Dict[str, str]:
             "risk_report": "风险评估", "overview_report": "市场概览", "click_expand": "展开查看",
             "user_focus": "用户关注点", "generated_at": "生成时间", "disclaimer": "仅供研究参考，不构成投资建议。",
             "analysis_failed": "分析失败",
+            "professional_report": "专业分析报告", "market_bias": "市场倾向", "data_quality": "数据质量",
+            "data_coverage": "数据覆盖率", "data_freshness": "数据新鲜度", "conclusion_strength": "结论强度",
+            "analysis_dimensions": "分析维度", "scenario_analysis": "情景分析", "risk_plan": "风险计划",
+            "stop_loss": "止损", "take_profit": "止盈", "risk_reward": "净风险收益比",
+            "recommended_position": "建议仓位", "estimated_cost": "预估成本",
         },
         "zh-TW": {
             "title": "AI 定時分析報告", "subtitle": "由 QuantDinger 快速 AI 分析引擎生成", "kicker": "定時 AI 監控",
@@ -139,6 +162,11 @@ def _monitor_report_texts(language: str = "") -> Dict[str, str]:
             "risk_report": "風險評估", "overview_report": "市場概覽", "click_expand": "展開查看",
             "user_focus": "使用者關注點", "generated_at": "生成時間", "disclaimer": "僅供研究參考，不構成投資建議。",
             "analysis_failed": "分析失敗",
+            "professional_report": "專業分析報告", "market_bias": "市場傾向", "data_quality": "資料品質",
+            "data_coverage": "資料覆蓋率", "data_freshness": "資料新鮮度", "conclusion_strength": "結論強度",
+            "analysis_dimensions": "分析維度", "scenario_analysis": "情境分析", "risk_plan": "風險計畫",
+            "stop_loss": "停損", "take_profit": "停利", "risk_reward": "淨風險報酬比",
+            "recommended_position": "建議部位", "estimated_cost": "預估成本",
         },
         "ja": {"buy": "強気", "sell": "弱気", "hold": "中立", "ai_recommendations": "AI 見通し", "ai_decision": "AI 見通し"},
         "ko": {"buy": "강세", "sell": "약세", "hold": "중립", "ai_recommendations": "AI 전망", "ai_decision": "AI 전망"},
@@ -214,6 +242,23 @@ def _bump_monitor_schedule(
         logger.error(f"_bump_monitor_schedule failed for monitor #{monitor_id}: {e}")
 
 
+def _monitor_equities(rows):
+    from app.services.market.equity_quotes import EQUITIES
+    from app.services.portfolio.pricing import fetch_price_map
+
+    return fetch_price_map((r["market"], r.get("symbol")) for r in rows if r.get("market") in EQUITIES)
+
+
+def _monitor_price(service, prices, market, symbol):
+    from app.services.market.equity_quotes import EQUITIES
+
+    if market in EQUITIES:
+        quote = prices.get(f"{market}:{symbol}") or {}
+    else:
+        quote = service.get_realtime_price(market, symbol)
+    return 0 if quote.get("stale") else float(quote.get("price") or 0)
+
+
 def _get_positions_for_monitor(position_ids: List[int] = None, user_id: int = None) -> List[Dict[str, Any]]:
     """Get positions, optionally filtered by IDs and user_id."""
     try:
@@ -245,6 +290,9 @@ def _get_positions_for_monitor(position_ids: List[int] = None, user_id: int = No
             cur.close()
 
         positions = []
+        from app.services.market.entitlements import market_owner
+        with market_owner(effective_user_id):
+            prices = _monitor_equities(rows)
         for row in rows:
             market = row.get('market')
             symbol = row.get('symbol')
@@ -253,13 +301,14 @@ def _get_positions_for_monitor(position_ids: List[int] = None, user_id: int = No
             side = row.get('side') or 'long'
             group_name = row.get('group_name')
             
-            # Get current price (use realtime price API)
-            current_price = 0
             try:
-                price_data = kline_service.get_realtime_price(market, symbol)
-                current_price = float(price_data.get('price') or 0)
+                with market_owner(effective_user_id):
+                    current_price = _monitor_price(kline_service, prices, market, symbol)
             except Exception:
-                pass
+                current_price = 0
+            if not current_price > 0:
+                logger.warning("Skipping unpriced position in monitor (%s)", market)
+                continue
             
             # Calculate PnL
             if side == 'long':
@@ -338,13 +387,15 @@ def _analyze_single_position(pos: Dict[str, Any], language: str, user_id: int = 
             'fundamental_score': scores.get('fundamental', 50),
             'sentiment_score': scores.get('sentiment', 50),
             'key_reasons': analysis_result.get('reasons', []),
-            'error': analysis_result.get('error')
+            'professional_report': analysis_result.get('professional_report'),
+            'ai_usage': analysis_result.get('ai_usage'),
+            'error': 'analysis_failed' if analysis_result.get('error') else None,
         }
         logger.info(f"Fast analysis completed for {market}:{symbol}: {analysis_result.get('decision', 'N/A')}")
         return result
-    except Exception as e:
-        logger.error(f"Failed to analyze {market}:{symbol}: {e}")
-        return {'market': market, 'symbol': symbol, 'name': name, 'error': str(e)}
+    except Exception:
+        logger.exception("Portfolio position analysis failed")
+        return {'market': market, 'symbol': symbol, 'name': name, 'error': 'analysis_failed'}
 
 
 def _run_ai_analysis(positions: List[Dict[str, Any]], config: Dict[str, Any], user_id: int = None) -> Dict[str, Any]:
@@ -380,11 +431,12 @@ def _run_ai_analysis(positions: List[Dict[str, Any]], config: Dict[str, Any], us
                 idx = future_to_idx[future]
                 try:
                     unique_analyses[idx] = future.result()
-                except Exception as e:
+                except Exception:
+                    logger.exception("Portfolio analysis worker failed")
                     pos = unique_positions[idx]
                     unique_analyses[idx] = {
                         'market': pos.get('market'), 'symbol': pos.get('symbol'),
-                        'name': pos.get('name') or pos.get('symbol'), 'error': str(e)
+                        'name': pos.get('name') or pos.get('symbol'), 'error': 'analysis_failed',
                     }
 
         # Map back: each position gets its own copy with position-specific P&L.
@@ -408,7 +460,6 @@ def _run_ai_analysis(positions: List[Dict[str, Any]], config: Dict[str, Any], us
                 for j, p in enumerate(positions)
                 if f"{p.get('market')}|{p.get('symbol')}" == key
             )
-            cur_price = float(base.get('current_price') or 0)
             combined_pnl = sum(
                 float(p.get('pnl') or 0)
                 for j, p in enumerate(positions)
@@ -449,10 +500,9 @@ def _run_ai_analysis(positions: List[Dict[str, Any]], config: Dict[str, Any], us
             'timestamp': _now_ts()
         }
 
-    except Exception as e:
-        logger.error(f"_run_ai_analysis failed: {e}")
-        logger.error(traceback.format_exc())
-        return {'success': False, 'error': str(e), 'timestamp': _now_ts()}
+    except Exception:
+        logger.exception("Portfolio analysis failed")
+        return {'success': False, 'error': 'analysis_failed', 'timestamp': _now_ts()}
 
 
 def _build_comprehensive_report(
@@ -582,6 +632,26 @@ def _build_html_report(
         .qd-footer .time { margin-bottom: 4px; }
         .qd-footer .disclaimer { opacity: 0.8; }
         .qd-error { margin: 14px 16px; border: 1px solid rgba(239,68,68,0.3); border-radius: 8px; padding: 12px; background: rgba(239,68,68,0.08); color: #b91c1c; font-size: 13px; }
+        @media (prefers-color-scheme: dark) {
+            .qd-report { background: #171717; color: #f5f5f5; border-color: #343434; }
+            .qd-header { border-color: #343434; background: linear-gradient(135deg, #262626, #1c1c1c); }
+            .qd-header h1, .qd-section-title, .qd-stat-card .value, .qd-pos-symbol .name,
+            .qd-pos-stats .stat .value, .qd-pos-reasoning .label,
+            .qd-collapsible-header .title { color: #f5f5f5; }
+            .qd-header .subtitle, .qd-header-panel .label, .qd-stat-card .label,
+            .qd-rec-card .label, .qd-pos-symbol .market, .qd-pos-decision .confidence,
+            .qd-pos-stats .stat .label, .qd-footer { color: #a3a3a3; }
+            .qd-header-panel, .qd-stat-card, .qd-rec-card, .qd-position,
+            .qd-pos-stats .stat, .qd-collapsible-content { background: #242424; border-color: #343434; }
+            .qd-section, .qd-pos-header, .qd-pos-reasoning, .qd-collapsible-header {
+                background: #202020; border-color: #343434;
+            }
+            .qd-pos-stats { background: #404040; }
+            .qd-pos-reasoning .text, .qd-collapsible-content { color: #d4d4d4; }
+            .qd-rec-card.buy { background: linear-gradient(180deg, rgba(34,197,94,.12), #242424 74%); }
+            .qd-rec-card.sell { background: linear-gradient(180deg, rgba(239,68,68,.13), #242424 74%); }
+            .qd-rec-card.hold { background: linear-gradient(180deg, rgba(234,179,8,.13), #242424 74%); }
+        }
         @media (max-width: 600px) {
             .qd-report { padding: 10px; border-radius: 0; }
             .qd-header { display: block; padding: 16px; }
@@ -718,7 +788,7 @@ def _build_html_report(
                             </div>
                         </div>
                     </div>
-                    <div class="qd-error">{texts['analysis_failed']}: {pa.get('error')}</div>
+                    <div class="qd-error">{texts['analysis_failed']}</div>
                 </div>
             '''
             continue
@@ -806,14 +876,19 @@ def _build_html_report(
                     </div>
         '''
         
-        # Reasoning summary
-        if reasoning:
+        professional_report = get_professional_report(pa)
+
+        # Legacy summaries remain available for historical analysis payloads.
+        if reasoning and not professional_report:
             html += f'''
                     <div class="qd-pos-reasoning">
                         <div class="label">{texts['reasoning']}</div>
                         <div class="text">{reasoning[:500]}{'...' if len(reasoning) > 500 else ''}</div>
                     </div>
             '''
+
+        if professional_report:
+            html += render_professional_html(professional_report, texts)
         
         # Generate unique ID for collapsible sections (use symbol hash to avoid special chars)
         section_id_base = hashlib.md5(
@@ -822,7 +897,7 @@ def _build_html_report(
         ).hexdigest()[:8]
         
         # Collapsible: Trader Analysis
-        if trader_reasoning:
+        if trader_reasoning and not professional_report:
             trader_id = f"trader_{section_id_base}"
             html += f'''
                     <div class="qd-collapsible">
@@ -836,7 +911,7 @@ def _build_html_report(
             '''
         
         # Collapsible: Market Overview
-        if overview_report:
+        if overview_report and not professional_report:
             overview_id = f"overview_{section_id_base}"
             html += f'''
                     <div class="qd-collapsible">
@@ -850,7 +925,7 @@ def _build_html_report(
             '''
         
         # Collapsible: Risk Assessment
-        if risk_report:
+        if risk_report and not professional_report:
             risk_id = f"risk_{section_id_base}"
             html += f'''
                     <div class="qd-collapsible">
@@ -942,6 +1017,14 @@ def _build_telegram_report(
         reasoning = str(pa.get('reasoning') or '').strip()
         if reasoning:
             lines.append(reasoning[:150] + ('...' if len(reasoning) > 150 else ''))
+        professional_report = get_professional_report(pa)
+        if professional_report:
+            lines.extend(
+                render_professional_telegram(
+                    professional_report,
+                    _monitor_report_texts(language),
+                )[1:]
+            )
 
     if held:
         lines.extend(["", "<b>Holdings</b>"])
@@ -988,6 +1071,14 @@ def _build_batch_telegram_report(
             label = analysis.get('name') or analysis.get('symbol') or '-'
             price = float(analysis.get('current_price') or 0)
             section_lines.append(f"{label}: {labels.get(decision, decision)}, ${price:,.2f}, conf {analysis.get('confidence', 50)}%")
+            professional_report = get_professional_report(analysis)
+            if professional_report:
+                section_lines.extend(
+                    render_professional_telegram(
+                        professional_report,
+                        _monitor_report_texts(language),
+                    )[1:]
+                )
 
     buy_count = len([p for p in all_analyses if p.get('final_decision') == 'BUY'])
     sell_count = len([p for p in all_analyses if p.get('final_decision') == 'SELL'])
@@ -1069,7 +1160,6 @@ def _send_batch_notification(
     channels = resolved_nc.get('channels') or ['browser']
     targets = resolved_nc.get('targets', {})
 
-    is_zh = language.startswith('zh')
     names = ', '.join(r.get('_meta', {}).get('monitor_name', '?') for r in successful)
     title = f"Scheduled Report: {names}"
     if len(title) > 255:
@@ -1077,6 +1167,12 @@ def _send_batch_notification(
 
     html_report = _build_batch_html_report(successful, language)
     telegram_report = _build_batch_telegram_report(successful, language)
+    professional_reports = [
+        report
+        for item in successful
+        for report in collect_professional_reports(item.get('position_analyses') or [])
+    ]
+    report_version = 'professional_report_v1' if professional_reports else 'legacy_monitor_report_v1'
 
     try:
         notifier = SignalNotifier()
@@ -1093,7 +1189,12 @@ def _send_batch_notification(
                             VALUES (?, NULL, ?, ?, ?, ?, ?, ?, NOW())
                             """,
                             (user_id, 'PORTFOLIO', 'ai_monitor', 'browser', title, html_report,
-                             json.dumps({'batch': True, 'count': len(successful)}, ensure_ascii=False, default=str)),
+                             json.dumps({
+                                 'batch': True,
+                                 'count': len(successful),
+                                 'report_version': report_version,
+                                 'professional_reports': professional_reports,
+                             }, ensure_ascii=False, default=str)),
                         )
                         db.commit()
                         cur.close()
@@ -1120,6 +1221,8 @@ def _send_batch_notification(
                             payload={
                                 'type': 'portfolio_monitor_batch',
                                 'monitors': [r.get('_meta', {}).get('monitor_name') for r in successful],
+                                'report_version': report_version,
+                                'professional_reports': professional_reports,
                                 'html_report': html_report,
                             },
                             token_override=targets.get('webhook_token') or None,
@@ -1207,6 +1310,12 @@ def _send_monitor_notification(
         
         # Generate reports for different channels
         html_report = result.get('analysis', '')  # This is already HTML from _build_html_report
+        result['professional_reports'] = collect_professional_reports(position_analyses or [])
+        result['report_version'] = (
+            'professional_report_v1'
+            if result['professional_reports']
+            else 'legacy_monitor_report_v1'
+        )
         
         # Generate Telegram-specific report if we have the data
         telegram_report = ''
@@ -1271,6 +1380,8 @@ def _send_monitor_notification(
                             payload={
                                 'type': 'portfolio_monitor',
                                 'monitor_name': monitor_name,
+                                'report_version': result.get('report_version'),
+                                'professional_reports': result.get('professional_reports', []),
                                 'result': result,
                                 'html_report': html_report
                             },
@@ -1345,10 +1456,15 @@ def run_single_monitor(
             try:
                 with get_db_connection() as db:
                     cur = db.cursor()
-                    wl_sql = "SELECT 1 FROM qd_watchlist WHERE user_id = ? AND UPPER(symbol) = ?"
+                    wl_sql = """
+                        SELECT 1
+                        FROM qd_watchlist w
+                        JOIN qd_market_assets a ON a.id = w.asset_id
+                        WHERE w.user_id = ? AND UPPER(a.symbol) = ?
+                    """
                     wl_args: list = [monitor_user_id, target_sym]
                     if target_mkt:
-                        wl_sql += " AND market = ?"
+                        wl_sql += " AND a.market = ?"
                         wl_args.append(target_mkt)
                     wl_sql += " LIMIT 1"
                     cur.execute(wl_sql, tuple(wl_args))
@@ -1402,38 +1518,6 @@ def run_single_monitor(
             _bump_monitor_schedule(monitor_id, interval_minutes, skip_result, skipped=True)
             return skip_result
 
-        # Billing check before running monitor analysis.
-        billing = get_billing_service()
-        symbol_count = len(positions)
-        per_symbol_cost = billing.get_feature_cost('ai_analysis')
-        total_cost = per_symbol_cost * symbol_count
-
-        if total_cost > 0 and billing.is_billing_enabled():
-            user_credits = billing.get_user_credits(monitor_user_id)
-            if user_credits < total_cost:
-                logger.warning(
-                    f"Monitor #{monitor_id} skipped: insufficient credits "
-                    f"({user_credits} < {total_cost} for {symbol_count} symbols)"
-                )
-                skip_result = {
-                    'success': False,
-                    'error': f'Insufficient credits: need {total_cost}, have {user_credits}',
-                    'skipped': True,
-                    'timestamp': _now_ts(),
-                }
-                _bump_monitor_schedule(monitor_id, interval_minutes, skip_result, skipped=True)
-                return skip_result
-            for i in range(symbol_count):
-                pos = positions[i]
-                ok, msg = billing.check_and_consume(
-                    user_id=monitor_user_id,
-                    feature='ai_analysis',
-                    reference_id=f"monitor_{monitor_id}_{pos.get('symbol', '')}"
-                )
-                if not ok:
-                    logger.warning(f"Monitor #{monitor_id} billing failed at symbol #{i+1}: {msg}")
-                    break
-
         if monitor_type == 'ai':
             result = _run_ai_analysis(positions, config, user_id=monitor_user_id)
         else:
@@ -1474,10 +1558,9 @@ def run_single_monitor(
             )
 
         return result
-    except Exception as e:
-        logger.error(f"run_single_monitor failed: {e}")
-        logger.error(traceback.format_exc())
-        return {'success': False, 'error': str(e)}
+    except Exception:
+        logger.exception("Portfolio monitor execution failed")
+        return {'success': False, 'error': 'monitor_execution_failed'}
 
 
 def _check_position_alerts():
@@ -1498,7 +1581,8 @@ def _check_position_alerts():
                        a.notification_config, a.is_triggered, a.last_triggered_at, a.repeat_interval,
                        p.entry_price, p.quantity, p.side, p.name as position_name
                 FROM qd_position_alerts a
-                LEFT JOIN qd_manual_positions p ON a.position_id = p.id
+                LEFT JOIN qd_manual_positions p
+                  ON a.position_id = p.id AND a.user_id = p.user_id
                 WHERE a.is_active = 1
                 ORDER BY a.updated_at ASC, a.id ASC
                 LIMIT ?
@@ -1514,7 +1598,40 @@ def _check_position_alerts():
                 MAX_ALERTS_PER_MONITOR_TICK,
             )
         
+        eligible = []
         for alert in alerts:
+            try:
+                if alert.get("is_triggered"):
+                    interval = int(alert.get("repeat_interval") or 0)
+                    last = alert.get("last_triggered_at")
+                    if interval <= 0 or not last:
+                        continue
+                    if last.tzinfo is None:
+                        last = last.replace(tzinfo=timezone.utc)
+                    if (now - last).total_seconds() < interval:
+                        continue
+                eligible.append(alert)
+            except (AttributeError, TypeError, ValueError):
+                logger.warning("Invalid position alert schedule for %s", alert.get("id"))
+
+        from app.services.market.entitlements import market_owner, binding
+        groups, owners = {}, {}
+        for alert in eligible:
+            owner = int(alert.get("user_id") or 0)
+            groups.setdefault(owner, []).append(alert)
+        batches = {}
+        for owner, rows in groups.items():
+            with market_owner(owner):
+                for row in rows:
+                    key = (owner, row.get("market"))
+                    if key not in owners:
+                        owners[key] = owner if binding(key[1]) else None
+                    batches.setdefault(owners[key], []).append(row)
+        prices_by_owner = {}
+        for owner, rows in batches.items():
+            with market_owner(owner):
+                prices_by_owner[owner] = _monitor_equities(rows)
+        for alert in eligible:
             try:
                 alert_id = alert.get('id')
                 alert_user_id = int(alert.get('user_id') or 1)
@@ -1522,33 +1639,18 @@ def _check_position_alerts():
                 threshold = float(alert.get('threshold') or 0)
                 market = alert.get('market')
                 symbol = alert.get('symbol')
-                is_triggered = bool(alert.get('is_triggered'))
-                last_triggered_at = alert.get('last_triggered_at')  # datetime or None
-                repeat_interval = int(alert.get('repeat_interval') or 0)
                 notification_config = safe_json_loads(alert.get('notification_config'), {})
-                
-                # Check if we can trigger (not triggered yet, or repeat interval passed)
-                can_trigger = not is_triggered
-                if is_triggered and repeat_interval > 0 and last_triggered_at:
-                    # Convert last_triggered_at to timezone-aware if needed
-                    if last_triggered_at.tzinfo is None:
-                        last_triggered_at = last_triggered_at.replace(tzinfo=timezone.utc)
-                    elapsed_seconds = (now - last_triggered_at).total_seconds()
-                    if elapsed_seconds >= repeat_interval:
-                        can_trigger = True
-                
-                if not can_trigger:
-                    continue
-                
+
                 # Get current price (use realtime price API)
                 current_price = 0
                 try:
-                    price_key = f"{str(market or '').strip().lower()}:{str(symbol or '').strip().upper()}"
+                    scope = owners.get((alert_user_id, market))
+                    price_key = f"{scope}:{str(market or '').strip().lower()}:{str(symbol or '').strip().upper()}"
                     if price_key in price_cache:
                         current_price = price_cache[price_key]
                     else:
-                        price_data = kline_service.get_realtime_price(market, symbol)
-                        current_price = float(price_data.get('price') or 0)
+                        with market_owner(scope):
+                            current_price = _monitor_price(kline_service, prices_by_owner[scope], market, symbol)
                         price_cache[price_key] = current_price
                 except Exception:
                     price_cache[price_key] = 0
@@ -1704,9 +1806,6 @@ def notify_strategy_signal_for_positions(market: str, symbol: str, signal_type: 
             return
         
         # User has positions in this symbol - send notification
-        notifier = SignalNotifier()
-        now = _now_ts()
-        
         for pos in positions:
             pos_user_id = int(pos.get('user_id') or 1)
             pos_name = pos.get('name') or symbol
@@ -1838,6 +1937,8 @@ def start_monitor_service():
     _stop_event.clear()
     _monitor_thread = threading.Thread(target=_monitor_loop, daemon=True, name="PortfolioMonitor")
     _monitor_thread.start()
+    from app.services.asset_overview.scheduler import start
+    start(_stop_event)
     logger.info("Portfolio monitor service started")
 
 

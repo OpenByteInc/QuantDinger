@@ -25,12 +25,11 @@ TOP_CRYPTO_SYMBOLS = [
 ]
 
 
-def fetch_crypto_prices_ccxt() -> List[Dict[str, Any]]:
-    """Fetch crypto prices using CCXT (system's existing data source)."""
+def fetch_crypto_prices_native() -> List[Dict[str, Any]]:
+    """Fetch crypto prices using native exchange public REST APIs."""
     try:
-        from app.data_sources.crypto import CryptoDataSource
-
-        crypto_source = CryptoDataSource()
+        from app.data_sources import DataSourceFactory
+        from app.services.market_context import default_crypto_exchange_id
 
         symbols = [
             "BTC/USDT", "ETH/USDT", "BNB/USDT", "SOL/USDT", "XRP/USDT",
@@ -39,16 +38,19 @@ def fetch_crypto_prices_ccxt() -> List[Dict[str, Any]]:
         ]
 
         result = []
+        ticks = DataSourceFactory.get_tickers(
+            "Crypto", symbols, exchange_id=default_crypto_exchange_id(), market_type="spot",
+        )
         for symbol in symbols:
             try:
-                ticker = crypto_source.get_ticker(symbol)
-                if ticker:
+                ticker = ticks.get(symbol)
+                if ticker and not ticker.get("stale") and safe_float(ticker.get("last") or ticker.get("close")) > 0:
                     base = symbol.split("/")[0]
                     result.append({
                         "symbol": base,
                         "name": base,
                         "price": safe_float(ticker.get("last") or ticker.get("close")),
-                        "change_24h": safe_float(ticker.get("percentage", 0)),
+                        "change_24h": safe_float(ticker.get("percentage", ticker.get("changePercent", 0))),
                         "change_7d": 0,
                         "market_cap": 0,
                         "volume_24h": safe_float(ticker.get("quoteVolume", 0)),
@@ -61,7 +63,7 @@ def fetch_crypto_prices_ccxt() -> List[Dict[str, Any]]:
 
         return result
     except Exception as e:
-        logger.error("Failed to fetch crypto prices via CCXT: %s", e)
+        logger.error("Failed to fetch crypto prices via native exchange API: %s", e)
         return []
 
 
@@ -118,11 +120,11 @@ def fetch_crypto_prices_yfinance() -> List[Dict[str, Any]]:
 
 
 def fetch_crypto_prices(*, fast: bool = False) -> List[Dict[str, Any]]:
-    """Fetch top crypto prices — try CCXT → yfinance → CoinGecko."""
+    """Fetch top crypto prices through native exchange REST, yfinance, then CoinGecko."""
     if not fast:
-        result = fetch_crypto_prices_ccxt()
+        result = fetch_crypto_prices_native()
         if result and len(result) >= 5:
-            logger.info("Fetched %d crypto prices via CCXT", len(result))
+            logger.info("Fetched %d crypto prices via native exchange REST", len(result))
             return result
 
     result = fetch_crypto_prices_yfinance()

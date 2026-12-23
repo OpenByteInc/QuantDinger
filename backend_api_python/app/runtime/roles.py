@@ -12,6 +12,9 @@ class ProcessRole(str, Enum):
     TRADING = "trading"
     SCHEDULER = "scheduler"
     CELERY = "celery"
+    KAFKA_AUDIT = "kafka-audit"
+    STRATEGY_DISPATCHER = "strategy-dispatcher"
+    STRATEGY_EVALUATOR = "strategy-evaluator"
 
 
 def current_process_role() -> ProcessRole:
@@ -24,7 +27,5 @@ def current_process_role() -> ProcessRole:
 
 
 def strategy_commands_enabled() -> bool:
-    raw = os.getenv("STRATEGY_COMMANDS_ENABLED")
-    if raw is None:
-        return current_process_role() is ProcessRole.API
-    return raw.strip().lower() in {"1", "true", "yes", "on"}
+    """API workers must never start an unfenced copy of a trading runtime."""
+    return current_process_role() is ProcessRole.API

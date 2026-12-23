@@ -403,7 +403,6 @@ def load_strategy_broker_activity_summary(strategy_id: int) -> Dict[str, float]:
         "adr_payment": 0.0, "margin_interest_payment": 0.0, "other_broker_payment": 0.0,
     }
     try:
-        ensure_alpaca_activity_schema()
         with get_db_connection() as db:
             cur = db.cursor()
             cur.execute(
@@ -438,8 +437,9 @@ def sync_running_alpaca_activities() -> int:
             cur.execute(
                 """
                 SELECT id, user_id FROM qd_strategies_trading
-                WHERE status = 'running' AND execution_mode = 'live'
+                WHERE execution_mode = 'live'
                   AND market_category = 'USStock'
+                  AND (status = 'running' OR updated_at >= NOW() - INTERVAL '90 days')
                 """
             )
             rows = cur.fetchall() or []

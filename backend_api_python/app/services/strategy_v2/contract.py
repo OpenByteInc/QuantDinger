@@ -4,11 +4,19 @@ from __future__ import annotations
 
 import ast
 import hashlib
+import os
+from copy import deepcopy
 from dataclasses import dataclass
+from datetime import date, datetime
+from functools import lru_cache
 from types import SimpleNamespace
 from typing import Any, Callable, Iterable, Mapping
 
-from app.utils.safe_exec import build_safe_builtins, safe_exec_with_validation
+from app.utils.safe_exec import (
+    build_safe_builtins,
+    safe_discover_strategy_isolated,
+    safe_exec_with_validation,
+)
 from app.services.factors import FactorError, get_factor
 from app.services.strategy_direction import (
     direction_mode_from_manifest,
@@ -23,7 +31,12 @@ from .instruments import (
     normalize_pool_reference,
     parse_instrument,
 )
-from .frequencies import FREQUENCY_SECONDS, unique_frequencies
+from .protection import ProtectionSpec
+from .frequencies import (
+    FREQUENCY_SECONDS as FREQUENCY_SECONDS,
+    SUPPORTED_SUBSCRIPTION_FREQUENCIES,
+    unique_frequencies,
+)
 from .models import (
     InstrumentSpec,
     ScheduleSpec,
@@ -31,6 +44,9 @@ from .models import (
     SubscriptionSpec,
     UniverseSpec,
 )
+
+
+PLATFORM_MAX_LEVERAGE = 100.0
 
 
 V2_HANDLER_NAMES = (
@@ -41,11 +57,31 @@ V2_HANDLER_NAMES = (
     "on_rebalance",
 )
 
+STRATEGY_COMPILE_TIMEOUT_SECONDS = 10
+STRATEGY_COMPILE_MEMORY_MB = 512
+MAX_STRATEGY_SOURCE_BYTES = 512 * 1024
+
 
 class StrategyV2ContractError(ValueError):
     def __init__(self, code: str):
         super().__init__(code)
         self.code = code
+
+
+class _IsolatedDiscoveryFailure(RuntimeError):
+    def __init__(self, result: dict[str, Any]):
+        self.result = result
+        super().__init__(str(result.get("error") or "strategyV2.compileFailed"))
+
+
+def strategy_source_code_hash(code: str) -> str:
+    """Return the canonical fingerprint used for a Strategy V2 source version.
+
+    Compilation ignores surrounding whitespace, so persistence and readiness
+    checks must do the same or an unchanged saved source can appear untested.
+    """
+    normalized = str(code or "").strip()
+    return hashlib.sha256(normalized.encode("utf-8")).hexdigest()
 
 
 class StateNamespace(SimpleNamespace):
@@ -79,10 +115,17 @@ class CompiledStrategyV2:
     namespace: dict[str, Any]
     state: StateNamespace
     manifest: StrategyManifest
+    discovered_handlers: tuple[str, ...] = ()
+    discovery_snapshot: dict[str, Any] | None = None
 
     def handler(self, name: str) -> Callable[..., Any] | None:
         value = self.namespace.get(name)
         return value if callable(value) else None
+
+    def has_handler(self, name: str) -> bool:
+        return str(name) in self.discovered_handlers or callable(
+            self.namespace.get(str(name))
+        )
 
 
 class DiscoveryContext:
@@ -147,9 +190,9 @@ class DiscoveryContext:
         self.warmup_bars = max(0, int(bars or 0))
 
     def allow_leverage(self, max_leverage: object = 1) -> None:
-        value = max(1.0, float(max_leverage or 1.0))
+        value = min(PLATFORM_MAX_LEVERAGE, max(1.0, float(max_leverage or 1.0)))
         self.leverage_allowed = value > 1.0
-        self.max_leverage = value
+        self.max_leverage = value if self.leverage_allowed else 1.0
 
     def set_metadata(self, *args: Any, **values: Any) -> None:
         if len(args) == 1 and isinstance(args[0], Mapping):
@@ -182,55 +225,132 @@ class _ScheduleBindings:
         self.context.schedules.append(ScheduleSpec("monthly", callback, time=time, monthday=int(monthday)))
 
 
-def compile_strategy_v2(code: str) -> CompiledStrategyV2:
+def compile_strategy_v2(
+    code: str,
+    *,
+    discovery_snapshot: Mapping[str, Any] | None = None,
+) -> CompiledStrategyV2:
+    """Compile handlers only inside the isolated runtime process.
+
+    Request, scheduler, and trading workers should use ``inspect_strategy_v2``.
+    Outside the runtime worker this function intentionally returns the same
+    metadata-only result for backward-compatible callers.
+    """
+    load_runtime_namespace = os.getenv("QD_STRATEGY_RUNTIME_WORKER") == "1"
+    return _compile_strategy_v2(
+        code,
+        load_runtime_namespace=load_runtime_namespace,
+        discovery_snapshot=discovery_snapshot,
+    )
+
+
+def inspect_strategy_v2(code: str) -> CompiledStrategyV2:
+    """Return the validated manifest without loading user functions in-process."""
+    return _compile_strategy_v2(
+        code,
+        load_runtime_namespace=False,
+        discovery_snapshot=None,
+    )
+
+
+def _compile_strategy_v2(
+    code: str,
+    *,
+    load_runtime_namespace: bool,
+    discovery_snapshot: Mapping[str, Any] | None,
+) -> CompiledStrategyV2:
     raw = str(code or "").strip()
     if not raw:
         raise StrategyV2ContractError("strategyV2.codeRequired")
+    if len(raw.encode("utf-8")) > MAX_STRATEGY_SOURCE_BYTES:
+        raise StrategyV2ContractError(
+            f"strategyV2.codeTooLarge:{MAX_STRATEGY_SOURCE_BYTES // 1024}KiB"
+        )
     _validate_dataframe_truthiness(raw)
     _validate_strategy_api_calls(raw)
+    _validate_safe_module_top_level(raw)
+
+    if discovery_snapshot is not None:
+        expected_hash = strategy_source_code_hash(raw)
+        if str(discovery_snapshot.get("codeHash") or "") != expected_hash:
+            raise StrategyV2ContractError("strategyV2.discoverySnapshotMismatch")
+        discovery_result = deepcopy(discovery_snapshot.get("response") or {})
+    else:
+        try:
+            discovery_result = _discover_strategy_isolated_cached(
+                raw,
+                STRATEGY_COMPILE_TIMEOUT_SECONDS,
+                STRATEGY_COMPILE_MEMORY_MB,
+            )
+        except _IsolatedDiscoveryFailure as exc:
+            discovery_result = exc.result
+    if not discovery_result.get("success"):
+        raise StrategyV2ContractError(
+            str(discovery_result.get("error") or "strategyV2.compileFailed")
+        )
+    discovery = _decode_discovery_value(deepcopy(discovery_result.get("result") or {}))
 
     context = DiscoveryContext()
     state = StateNamespace()
-    schedules = _ScheduleBindings(context)
-    discovery_log = _DiscoveryLogger()
-    namespace: dict[str, Any] = {
-        "__builtins__": build_safe_builtins(),
-        "g": state,
-        "run_daily": schedules.daily,
-        "run_weekly": schedules.weekly,
-        "run_monthly": schedules.monthly,
-        "get_index_stocks": lambda value, **_: [normalize_index_reference(value)],
-        "get_universe_stocks": lambda *_args, **_kwargs: [],
-        "get_position": lambda *_args, **_kwargs: SimpleNamespace(
-            amount=0.0,
-            avg_cost=0.0,
-            last_price=0.0,
-        ),
-        "get_positions": lambda *_args, **_kwargs: {},
-        "get_order_status": lambda *_args, **_kwargs: {
-            "status": "unknown",
-            "filled_quantity": 0.0,
-            "filled_notional": 0.0,
-            "fee": 0.0,
-        },
-        "cancel_order": lambda *_args, **_kwargs: False,
-        "consume_last_exit_reason": lambda *_args, **_kwargs: "",
-        "get_history": lambda *_args, **_kwargs: [],
-        "history": lambda *_args, **_kwargs: [],
-        "is_trade": lambda *_args, **_kwargs: False,
-        "log": discovery_log,
-    }
-    result = safe_exec_with_validation(raw, namespace, namespace, timeout=10)
-    if not result.get("success"):
-        raise StrategyV2ContractError(str(result.get("error") or "strategyV2.compileFailed"))
-
-    initialize = namespace.get("initialize")
-    if not callable(initialize):
-        raise StrategyV2ContractError("strategyV2.initializeRequired")
-    try:
-        initialize(context)
-    except Exception as exc:
-        raise StrategyV2ContractError(f"strategyV2.initializeFailed:{exc}") from exc
+    namespace = _static_module_namespace(raw)
+    if load_runtime_namespace:
+        schedules = _ScheduleBindings(context)
+        discovery_log = _DiscoveryLogger()
+        namespace.update({
+            "__builtins__": build_safe_builtins(),
+            "g": state,
+            "run_daily": schedules.daily,
+            "run_weekly": schedules.weekly,
+            "run_monthly": schedules.monthly,
+            "get_index_stocks": lambda value, **_: [normalize_index_reference(value)],
+            "get_universe_stocks": lambda *_args, **_kwargs: [],
+            "get_position": lambda *_args, **_kwargs: SimpleNamespace(
+                amount=0.0,
+                avg_cost=0.0,
+                last_price=0.0,
+            ),
+            "get_positions": lambda *_args, **_kwargs: {},
+            "get_order_status": lambda *_args, **_kwargs: {
+                "status": "unknown",
+                "filled_quantity": 0.0,
+                "filled_notional": 0.0,
+                "fee": 0.0,
+            },
+            "cancel_order": lambda *_args, **_kwargs: False,
+            "consume_last_exit_reason": lambda *_args, **_kwargs: "",
+            "get_history": lambda *_args, **_kwargs: [],
+            "history": lambda *_args, **_kwargs: [],
+            "is_trade": lambda *_args, **_kwargs: False,
+            "log": discovery_log,
+        })
+        result = safe_exec_with_validation(
+            raw,
+            namespace,
+            namespace,
+            timeout=STRATEGY_COMPILE_TIMEOUT_SECONDS,
+        )
+        if not result.get("success"):
+            raise StrategyV2ContractError(
+                str(result.get("error") or "strategyV2.compileFailed")
+            )
+        if not callable(namespace.get("initialize")):
+            raise StrategyV2ContractError("strategyV2.initializeRequired")
+    for name, value in dict(discovery.get("state") or {}).items():
+        setattr(state, str(name), value)
+    for item in list(discovery.get("calls") or []):
+        call_name = str(item.get("name") or "")
+        method = getattr(context, call_name, None)
+        if not callable(method):
+            raise StrategyV2ContractError("strategyV2.discoveryResultInvalid")
+        method(*(item.get("args") or []), **(item.get("kwargs") or {}))
+    for item in list(discovery.get("schedules") or []):
+        context.schedules.append(ScheduleSpec(
+            frequency=str(item.get("frequency") or ""),
+            callback=str(item.get("callback") or "scheduled"),
+            time=str(item.get("time") or ""),
+            weekday=item.get("weekday"),
+            monthday=item.get("monthday"),
+        ))
 
     if not context.instruments and not context.universe_reference:
         raise StrategyV2ContractError("strategyV2.universeRequired")
@@ -240,7 +360,7 @@ def compile_strategy_v2(code: str) -> CompiledStrategyV2:
     unsupported = [
         item
         for item in frequencies
-        if item not in FREQUENCY_SECONDS
+        if item not in SUPPORTED_SUBSCRIPTION_FREQUENCIES
     ]
     if unsupported:
         raise StrategyV2ContractError(
@@ -256,7 +376,12 @@ def compile_strategy_v2(code: str) -> CompiledStrategyV2:
             f"strategyV2.frequencyNotSubscribed:{undeclared_frequencies[0]}"
         )
 
-    handlers = tuple(name for name in V2_HANDLER_NAMES if callable(namespace.get(name)))
+    discovered_handlers = tuple(
+        str(name) for name in (discovery.get("handlers") or ())
+    )
+    handlers = tuple(
+        name for name in V2_HANDLER_NAMES if name in discovered_handlers
+    )
     if not any(name in handlers for name in ("handle_data", "on_rebalance")) and not context.schedules:
         raise StrategyV2ContractError("strategyV2.handlerRequired")
 
@@ -284,13 +409,13 @@ def compile_strategy_v2(code: str) -> CompiledStrategyV2:
         raise StrategyV2ContractError("strategyV2.directionModeInvalid")
     direction_mode = declared_direction_mode or infer_direction_mode_from_code(raw)
     if not direction_mode and context.instruments and all(
-        item.market_type != "swap" for item in context.instruments
+        item.market_type != "swap" and item.market != "Futures" for item in context.instruments
     ):
         direction_mode = "long_only"
     direction_mode = normalize_direction_mode(direction_mode)
     manifest = StrategyManifest(
         api_version=2,
-        code_hash=hashlib.sha256(raw.encode("utf-8")).hexdigest(),
+        code_hash=strategy_source_code_hash(raw),
         strategy_type=strategy_type,
         universe=UniverseSpec(
             kind="dynamic" if context.universe_reference else "static",
@@ -309,7 +434,215 @@ def compile_strategy_v2(code: str) -> CompiledStrategyV2:
         direction_mode=direction_mode,
         metadata_fields=dict(context.metadata),
     )
-    return CompiledStrategyV2(raw, namespace, state, manifest)
+    return CompiledStrategyV2(
+        raw,
+        namespace,
+        state,
+        manifest,
+        discovered_handlers=discovered_handlers,
+        discovery_snapshot={
+            "codeHash": strategy_source_code_hash(raw),
+            "response": deepcopy(discovery_result),
+        },
+    )
+
+
+def _static_module_namespace(code: str) -> dict[str, Any]:
+    """Extract literal module constants without executing strategy source."""
+    try:
+        tree = ast.parse(code)
+    except SyntaxError:
+        return {}
+    values: dict[str, Any] = {}
+    for node in tree.body:
+        if isinstance(node, ast.Assign):
+            value = _literal_static_value(node.value, values)
+            if value is _STATIC_VALUE_MISSING:
+                continue
+            for target in node.targets:
+                _bind_static_target(target, value, values)
+        elif isinstance(node, ast.AnnAssign) and node.value is not None:
+            value = _literal_static_value(node.value, values)
+            if value is not _STATIC_VALUE_MISSING:
+                _bind_static_target(node.target, value, values)
+    return values
+
+
+_STATIC_VALUE_MISSING = object()
+
+
+def _literal_static_value(
+    node: ast.AST,
+    values: Mapping[str, Any],
+) -> Any:
+    if isinstance(node, ast.Name):
+        return deepcopy(values.get(node.id, _STATIC_VALUE_MISSING))
+    if not _is_safe_static_value(node):
+        return _STATIC_VALUE_MISSING
+    try:
+        return ast.literal_eval(node)
+    except (TypeError, ValueError):
+        return _STATIC_VALUE_MISSING
+
+
+def _bind_static_target(
+    target: ast.AST,
+    value: Any,
+    values: dict[str, Any],
+) -> None:
+    if isinstance(target, ast.Name):
+        values[target.id] = deepcopy(value)
+        return
+    if isinstance(target, (ast.Tuple, ast.List)) and isinstance(value, (tuple, list)):
+        if len(target.elts) == len(value):
+            for item, item_value in zip(target.elts, value):
+                _bind_static_target(item, item_value, values)
+
+
+@lru_cache(maxsize=64)
+def _discover_strategy_isolated_cached(
+    code: str,
+    timeout: float,
+    max_memory_mb: int,
+) -> dict[str, Any]:
+    """Reuse successful immutable discovery snapshots for repeated backtests."""
+    result = safe_discover_strategy_isolated(
+        code,
+        timeout=timeout,
+        max_memory_mb=max_memory_mb,
+    )
+    if not result.get("success"):
+        raise _IsolatedDiscoveryFailure(result)
+    return result
+
+
+def _validate_safe_module_top_level(code: str) -> None:
+    """Keep parent-side module loading declarative and allocation-bounded."""
+    try:
+        tree = ast.parse(code)
+    except SyntaxError:
+        return
+
+    for node in tree.body:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            if node.decorator_list:
+                raise StrategyV2ContractError("strategyV2.topLevelDecoratorNotAllowed")
+            defaults = list(node.args.defaults) + [
+                value for value in node.args.kw_defaults if value is not None
+            ]
+            if any(not _is_safe_static_value(value) for value in defaults):
+                raise StrategyV2ContractError("strategyV2.functionDefaultMustBeLiteral")
+            annotations = [
+                argument.annotation
+                for argument in (
+                    list(node.args.posonlyargs)
+                    + list(node.args.args)
+                    + list(node.args.kwonlyargs)
+                    + ([node.args.vararg] if node.args.vararg else [])
+                    + ([node.args.kwarg] if node.args.kwarg else [])
+                )
+                if argument.annotation is not None
+            ]
+            if node.returns is not None:
+                annotations.append(node.returns)
+            if any(not _is_safe_annotation(value) for value in annotations):
+                raise StrategyV2ContractError("strategyV2.functionAnnotationInvalid")
+            continue
+        if isinstance(node, (ast.Import, ast.ImportFrom)):
+            continue
+        if isinstance(node, ast.Expr):
+            if isinstance(node.value, ast.Constant) and isinstance(node.value.value, str):
+                continue
+            raise StrategyV2ContractError("strategyV2.topLevelExecutableNotAllowed")
+        if isinstance(node, ast.Assign):
+            if (
+                any(not _is_safe_assignment_target(target) for target in node.targets)
+                or not _is_safe_static_value(node.value)
+            ):
+                raise StrategyV2ContractError("strategyV2.topLevelValueMustBeLiteral")
+            continue
+        if isinstance(node, ast.AnnAssign):
+            if (
+                not _is_safe_assignment_target(node.target)
+                or not _is_safe_annotation(node.annotation)
+                or (node.value is not None and not _is_safe_static_value(node.value))
+            ):
+                raise StrategyV2ContractError("strategyV2.topLevelValueMustBeLiteral")
+            continue
+        if isinstance(node, ast.Pass):
+            continue
+        raise StrategyV2ContractError("strategyV2.topLevelExecutableNotAllowed")
+
+
+def _is_safe_static_value(node: ast.AST) -> bool:
+    if isinstance(node, ast.Name):
+        return True
+    if isinstance(node, ast.Constant):
+        return isinstance(node.value, (str, bytes, int, float, complex, bool, type(None)))
+    if isinstance(node, (ast.List, ast.Tuple, ast.Set)):
+        return all(_is_safe_static_value(item) for item in node.elts)
+    if isinstance(node, ast.Dict):
+        return all(
+            key is not None
+            and _is_safe_static_value(key)
+            and _is_safe_static_value(value)
+            for key, value in zip(node.keys, node.values)
+        )
+    if isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.UAdd, ast.USub)):
+        return isinstance(node.operand, ast.Constant) and isinstance(
+            node.operand.value,
+            (int, float, complex),
+        )
+    return False
+
+
+def _is_safe_assignment_target(node: ast.AST) -> bool:
+    if isinstance(node, ast.Name):
+        return True
+    if isinstance(node, (ast.Tuple, ast.List)):
+        return all(_is_safe_assignment_target(item) for item in node.elts)
+    return False
+
+
+def _is_safe_annotation(node: ast.AST) -> bool:
+    if isinstance(node, ast.Name):
+        return True
+    if isinstance(node, ast.Constant):
+        return isinstance(node.value, (str, type(None)))
+    if isinstance(node, ast.Attribute):
+        return _is_safe_annotation(node.value)
+    if isinstance(node, ast.Subscript):
+        return _is_safe_annotation(node.value) and _is_safe_annotation(node.slice)
+    if isinstance(node, (ast.Tuple, ast.List)):
+        return all(_is_safe_annotation(item) for item in node.elts)
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.BitOr):
+        return _is_safe_annotation(node.left) and _is_safe_annotation(node.right)
+    return False
+
+
+def _decode_discovery_value(value: Any) -> Any:
+    if isinstance(value, list):
+        return [_decode_discovery_value(item) for item in value]
+    if not isinstance(value, dict):
+        return value
+    kind = value.get("__quantdinger_strategy_type__")
+    if kind == "tuple":
+        return tuple(_decode_discovery_value(item) for item in value.get("items") or [])
+    if kind == "set":
+        return {_decode_discovery_value(item) for item in value.get("items") or []}
+    if kind == "namespace":
+        return SimpleNamespace(**{
+            str(key): _decode_discovery_value(item)
+            for key, item in dict(value.get("values") or {}).items()
+        })
+    if kind == "datetime":
+        return datetime.fromisoformat(str(value.get("value") or ""))
+    if kind == "date":
+        return date.fromisoformat(str(value.get("value") or ""))
+    return {
+        str(key): _decode_discovery_value(item)
+        for key, item in value.items()
+    }
 
 
 def canonical_source_metadata(
@@ -317,7 +650,7 @@ def canonical_source_metadata(
     metadata: dict[str, Any] | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """Compile source code and persist only the current runtime contract."""
-    manifest = compile_strategy_v2(code).manifest.metadata()
+    manifest = inspect_strategy_v2(code).manifest.metadata()
     canonical = dict(metadata or {})
     canonical.pop("apiVersion", None)
     canonical.pop("api_version", None)
@@ -341,6 +674,35 @@ _ORDER_API_ARGUMENTS = {
     "order_target": ("symbol", "amount"),
     "order_target_value": ("symbol", "value"),
     "order_target_percent": ("symbol", "percent"),
+}
+
+_ORDER_API_OPTION_NAMES = {
+    "client_order_id",
+    "execution_algo",
+    "limit_price",
+    "maker_offset_bps",
+    "maker_wait_sec",
+    "order_type",
+    "position_side",
+    "price",
+    "protection",
+    "reason",
+    "stop_loss_pct",
+    "stop_loss_price",
+    "take_profit_pct",
+    "take_profit_price",
+    "exit_fraction",
+    "stop_loss_exit_fraction",
+    "take_profit_exit_fraction",
+    "trailing_exit_fraction",
+    "time_limit_exit_fraction",
+    "time_limit_seconds",
+    "trailing_activation_pct",
+    "trailing_activation_points",
+    "trailing_rebase_on_scale_in",
+    "trailing_stop_pct",
+    "trailing_stop_points",
+    "type",
 }
 
 _UNSUPPORTED_STRATEGY_API_NAMES = {
@@ -455,6 +817,10 @@ def _validate_strategy_api_calls(code: str) -> None:
             )
         if call_name in _ORDER_API_ARGUMENTS and call_owner in {"", "context"}:
             _validate_order_call(node, call_name, static_values)
+        elif call_name == "set_default_protection" and call_owner in {"", "context"}:
+            if node.args:
+                raise StrategyV2ContractError("strategyV2.apiCallInvalid:set_default_protection:keywordOnly")
+            validate_protection_keys(_call_keywords(node), call_name)
         elif call_name in {"get_history", "history"} and call_owner == "":
             _validate_get_history_call(node, call_name, static_values)
         elif call_name == "history" and call_owner == "data":
@@ -527,12 +893,61 @@ def _validate_strategy_api_calls(code: str) -> None:
                     )
 
 
+def handler_calls(function: ast.FunctionDef | ast.AsyncFunctionDef) -> list[ast.Call]:
+    calls: list[ast.Call] = []
+
+    class FunctionBodyVisitor(ast.NodeVisitor):
+        def visit_Call(self, node: ast.Call) -> None:  # noqa: N802
+            calls.append(node)
+            self.generic_visit(node)
+
+        def visit_FunctionDef(self, _node: ast.FunctionDef) -> None:  # noqa: N802
+            return
+
+        def visit_AsyncFunctionDef(self, _node: ast.AsyncFunctionDef) -> None:  # noqa: N802
+            return
+
+        def visit_Lambda(self, _node: ast.Lambda) -> None:  # noqa: N802
+            return
+
+    visitor = FunctionBodyVisitor()
+    for statement in function.body:
+        visitor.visit(statement)
+    return calls
+
+
+def _known_mapping(values: object) -> Mapping:
+    if isinstance(values, ast.Dict):
+        return {
+            key.value: value for key, value in zip(values.keys, values.values)
+            if isinstance(key, ast.Constant)
+        }
+    return values if isinstance(values, Mapping) else {}
+
+
+def validate_protection_keys(values: object, api: str) -> None:
+    """Validate known literal keys during compilation and dynamic keys before queueing."""
+    rules = _known_mapping(values)
+    unknown = set(rules) - set(ProtectionSpec.__dataclass_fields__) - {"trailing"}
+    trailing = _known_mapping(rules.get("trailing"))
+    for key in set(trailing) - {"pct", "points", "activation_pct", "activation_points"}:
+        unknown.add(f"trailing.{key}")
+    if unknown:
+        raise StrategyV2ContractError(
+            f"strategyV2.apiCallInvalid:{api}:unsupportedArgument:{min(map(str, unknown))}"
+        )
+
+
 def _validate_initialize_context_params(tree: ast.AST) -> None:
     for node in tree.body if isinstance(tree, ast.Module) else ():
         if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) or node.name != "initialize":
             continue
         positional = [*node.args.posonlyargs, *node.args.args]
         context_name = positional[0].arg if positional else "context"
+        for call in handler_calls(node):
+            name, owner = _api_call_identity(call)
+            if name == "set_default_protection" and owner in {"", context_name}:
+                raise StrategyV2ContractError("strategyV2.aiDefaultProtectionInitializeUnsupported")
         for child in ast.walk(node):
             if (
                 isinstance(child, ast.Attribute)
@@ -715,6 +1130,13 @@ def _validate_order_call(
 ) -> None:
     required = _ORDER_API_ARGUMENTS[call_name]
     keywords = _call_keywords(node)
+    if "protection" in keywords:
+        validate_protection_keys(keywords["protection"], call_name)
+    unsupported = sorted(set(keywords) - set(required) - _ORDER_API_OPTION_NAMES)
+    if unsupported:
+        raise StrategyV2ContractError(
+            f"strategyV2.apiCallInvalid:{call_name}:unsupportedArgument:{unsupported[0]}"
+        )
     if len(node.args) > 2:
         raise StrategyV2ContractError(
             f"strategyV2.apiCallInvalid:{call_name}:expectedSymbolAndValue"

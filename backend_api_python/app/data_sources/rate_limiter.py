@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import logging
 import random
+import threading
 import time
 from functools import wraps
 from typing import Any, Callable, Optional, Tuple, Type
@@ -85,24 +86,24 @@ class RateLimiter:
         self.jitter_min = jitter_min
         self.jitter_max = jitter_max
         self._last_request_time: Optional[float] = None
+        self._lock = threading.Lock()
 
     def wait(self) -> float:
         """Wait until the next request is allowed and return slept seconds."""
-        wait_time = 0.0
-        if self._last_request_time is not None:
-            elapsed = time.time() - self._last_request_time
-            if elapsed < self.min_interval:
-                wait_time = self.min_interval - elapsed
-                time.sleep(wait_time)
-
-        jitter = random.uniform(self.jitter_min, self.jitter_max)
-        time.sleep(jitter)
-        wait_time += jitter
-        self._last_request_time = time.time()
+        with self._lock:
+            now = time.monotonic()
+            slot = now if self._last_request_time is None else max(
+                now, self._last_request_time + self.min_interval,
+            )
+            slot += random.uniform(self.jitter_min, self.jitter_max)
+            self._last_request_time = slot
+        wait_time = max(0.0, slot - time.monotonic())
+        time.sleep(wait_time)
         return wait_time
 
     def reset(self) -> None:
-        self._last_request_time = None
+        with self._lock:
+            self._last_request_time = None
 
 
 def retry_with_backoff(
@@ -112,11 +113,13 @@ def retry_with_backoff(
     exponential_base: float = 2.0,
     exceptions: Tuple[Type[Exception], ...] = (Exception,),
     on_retry: Optional[Callable[[int, Exception], None]] = None,
+    retry_if: Optional[Callable[..., bool]] = None,
 ):
     """Retry a callable with exponential backoff.
 
     File-descriptor exhaustion is never retried because retries create more
     sockets and log writes, making the failure mode worse.
+    If supplied, retry_if receives the error and the original call arguments.
     """
 
     def decorator(func: Callable) -> Callable:
@@ -135,11 +138,14 @@ def retry_with_backoff(
                         logger.error(
                             "[retry] %s aborted: process file descriptors are exhausted: %s",
                             func.__name__,
-                            exc,
+                            type(exc).__name__,
                         )
                         raise ResourceExhaustedError(
                             f"{func.__name__} aborted: process file descriptors exhausted"
                         ) from exc
+
+                    if retry_if is not None and not retry_if(exc, *args, **kwargs):
+                        raise
 
                     if attempt >= max_attempts:
                         logger.error(
@@ -159,7 +165,7 @@ def retry_with_backoff(
                         func.__name__,
                         attempt,
                         max_attempts,
-                        exc,
+                        type(exc).__name__,
                         delay,
                     )
 
@@ -177,21 +183,9 @@ def retry_with_backoff(
     return decorator
 
 
-_eastmoney_limiter = RateLimiter(min_interval=2.0, jitter_min=1.0, jitter_max=3.0)
 _tencent_limiter = RateLimiter(min_interval=1.0, jitter_min=0.5, jitter_max=1.5)
-_akshare_limiter = RateLimiter(min_interval=2.0, jitter_min=1.5, jitter_max=3.5)
-
-
-def get_eastmoney_limiter() -> RateLimiter:
-    """Return the Eastmoney rate limiter."""
-    return _eastmoney_limiter
 
 
 def get_tencent_limiter() -> RateLimiter:
     """Return the Tencent rate limiter."""
     return _tencent_limiter
-
-
-def get_akshare_limiter() -> RateLimiter:
-    """Return the AkShare rate limiter."""
-    return _akshare_limiter

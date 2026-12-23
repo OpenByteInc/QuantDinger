@@ -3,16 +3,36 @@
 from __future__ import annotations
 
 import json
+import os
+from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
 from app.utils.db import get_db_connection
 from app.utils.logger import get_logger
+from app.utils.structured_redaction import (
+    contains_structured_secret,
+    preserve_masked_secrets,
+    redact_structured_secrets,
+    strip_structured_secrets,
+)
 
 
 logger = get_logger(__name__)
 _service: Optional["StrategyService"] = None
 MIN_STRATEGY_INVESTMENT_AMOUNT = 10.0
 MAX_STRATEGY_INVESTMENT_AMOUNT = 1_000_000.0
+
+
+class StrategyLimitExceeded(Exception):
+    def __init__(self, limit: int, running: int):
+        super().__init__("strategyV2.strategyLimitExceeded")
+        self.limit = int(limit)
+        self.running = int(running)
+
+
+class StrategyDeleteBlocked(Exception):
+    def __init__(self):
+        super().__init__("strategyV2.stopBeforeDelete")
 
 
 def _strip_legacy_risk_pct_basis(value: Any) -> Any:
@@ -44,28 +64,11 @@ def get_strategy_service() -> "StrategyService":
     return _service
 
 
-_SECRET_KEYS = {
-    "api_key", "apikey", "secret_key", "secretkey", "secret", "passphrase",
-    "password", "private_key", "privatekey", "access_token", "accesstoken",
-    "refresh_token", "refreshtoken", "bot_token", "bottoken", "webhook_secret",
-    "webhooksecret", "signing_secret", "signingsecret", "client_secret", "clientsecret",
-    "spot_broker_id", "spotbrokerid", "futures_broker_id", "futuresbrokerid",
-    "broker_id", "brokerid", "broker_code", "brokercode", "channel_api_code",
-    "channelapicode", "channel_code", "channelcode", "bybit_referer", "broker_referer", "brokerreferer",
-    "gate_channel_id", "gatechannelid", "htx_spot_source", "htxspotsource",
-}
-
-
-def _secret_key(key: Any) -> bool:
-    return str(key or "").replace("-", "_").lower() in _SECRET_KEYS
-
-
-def _has_secret(value: Any) -> bool:
-    if isinstance(value, dict):
-        return any((_secret_key(key) and item not in (None, "", False)) or _has_secret(item) for key, item in value.items())
-    if isinstance(value, list):
-        return any(_has_secret(item) for item in value)
-    return False
+_STRATEGY_SECRET_KEYS = frozenset({
+    "spotbrokerid", "futuresbrokerid", "brokerid", "brokercode",
+    "channelapicode", "channelcode", "bybitreferer", "brokerreferer",
+    "gatechannelid", "htxspotsource",
+})
 
 
 def reject_inline_strategy_secrets(exchange_config: Any) -> None:
@@ -73,27 +76,16 @@ def reject_inline_strategy_secrets(exchange_config: Any) -> None:
         return
     if exchange_config.get("credential_id") or exchange_config.get("credentials_id"):
         return
-    if _has_secret(exchange_config):
+    if contains_structured_secret(exchange_config, extra_keys=_STRATEGY_SECRET_KEYS):
         raise ValueError("INLINE_STRATEGY_SECRETS_NOT_ALLOWED")
 
 
 def strip_strategy_secrets(value: Any) -> Any:
-    if isinstance(value, dict):
-        return {key: strip_strategy_secrets(item) for key, item in value.items() if not _secret_key(key)}
-    if isinstance(value, list):
-        return [strip_strategy_secrets(item) for item in value]
-    return value
+    return strip_structured_secrets(value, extra_keys=_STRATEGY_SECRET_KEYS)
 
 
 def redact_strategy_secrets(value: Any) -> Any:
-    if isinstance(value, dict):
-        return {
-            key: ("***" if _secret_key(key) and item not in (None, "", False) else redact_strategy_secrets(item))
-            for key, item in value.items()
-        }
-    if isinstance(value, list):
-        return [redact_strategy_secrets(item) for item in value]
-    return value
+    return redact_structured_secrets(value, extra_keys=_STRATEGY_SECRET_KEYS)
 
 
 def redact_strategy_row(row: Dict[str, Any] | None) -> Dict[str, Any] | None:
@@ -117,24 +109,142 @@ class StrategyService:
         row = self.get_strategy(strategy_id)
         return str((row or {}).get("strategy_type") or "")
 
-    def update_strategy_status(self, strategy_id: int, status: str, user_id: int | None = None) -> bool:
+    def update_strategy_status(
+        self, strategy_id: int, status: str, user_id: int | None = None, *, expected_deployment: dict | None = None,
+    ) -> bool:
         if status not in {"running", "stopped"}:
             raise ValueError("strategyV2.invalidStatus")
-        where = "id = ?"
-        values: list[Any] = [status, int(strategy_id)]
-        if user_id is not None:
-            where += " AND user_id = ?"
-            values.append(int(user_id))
         with get_db_connection() as db:
             cur = db.cursor()
+            where = "id = ?"
+            lookup_values: list[Any] = [int(strategy_id)]
+            if user_id is not None:
+                where += " AND user_id = ?"
+                lookup_values.append(int(user_id))
+            if expected_deployment is not None:
+                # Recheck the exact revision authorized by the Agent before taking the row lock.
+                where += " AND execution_mode = ? AND updated_at = ? AND status = ?"
+                lookup_values.extend((
+                    expected_deployment["execution_mode"], expected_deployment["updated_at"], "stopped",
+                ))
+            if status == "stopped":
+                cur.execute(
+                    f"UPDATE qd_strategies_trading SET status=?, updated_at=NOW() WHERE {where}",
+                    (status, *lookup_values),
+                )
+                changed = int(cur.rowcount or 0)
+                db.commit()
+                if changed > 0:
+                    cur.close()
+                    return True
+                cur.execute(
+                    f"SELECT status FROM qd_strategies_trading WHERE {where}",
+                    tuple(lookup_values),
+                )
+                current = cur.fetchone() or {}
+                cur.close()
+                return str(current.get("status") or "") == status
             cur.execute(
-                f"UPDATE qd_strategies_trading SET status = ?, updated_at = NOW() WHERE {where}",
+                f"""
+                SELECT id, user_id, status, desired_runtime_epoch
+                FROM qd_strategies_trading
+                WHERE {where}
+                FOR UPDATE
+                """,
+                tuple(lookup_values),
+            )
+            strategy = cur.fetchone() or {}
+            if not strategy:
+                cur.close()
+                return False
+            current_status = str(strategy.get("status") or "")
+            if current_status != "running":
+                owner_id = int(strategy["user_id"])
+                cur.execute(
+                    "SELECT vip_expires_at, vip_plan, vip_is_lifetime FROM qd_users WHERE id=? FOR UPDATE",
+                    (owner_id,),
+                )
+                owner = cur.fetchone() or {}
+                limit = max(1, int(float(os.getenv("FREE_USER_STRATEGY_LIMIT", "5") or 5)))
+                vip_expires = owner.get("vip_expires_at")
+                if isinstance(vip_expires, str) and vip_expires:
+                    try:
+                        vip_expires = datetime.fromisoformat(vip_expires.replace("Z", "+00:00"))
+                    except ValueError:
+                        vip_expires = None
+                if vip_expires is not None and vip_expires.tzinfo is None:
+                    vip_expires = vip_expires.replace(tzinfo=timezone.utc)
+                is_vip = bool(owner.get("vip_is_lifetime")) or bool(
+                    vip_expires and vip_expires > datetime.now(timezone.utc)
+                )
+                if is_vip:
+                    cur.execute("SELECT strategy_limit FROM qd_billing_plans WHERE code=?", (str(owner.get("vip_plan") or ""),))
+                    plan = cur.fetchone() or {}
+                    if plan.get("strategy_limit") is not None:
+                        limit = max(1, int(plan["strategy_limit"]))
+                cur.execute(
+                    "SELECT COUNT(*) AS count FROM qd_strategies_trading WHERE user_id=? AND status='running' AND id<>?",
+                    (owner_id, int(strategy_id)),
+                )
+                running = int((cur.fetchone() or {}).get("count") or 0)
+                if running >= limit:
+                    db.rollback()
+                    cur.close()
+                    raise StrategyLimitExceeded(limit, running)
+            if current_status == "running":
+                cur.execute(
+                    "UPDATE qd_strategies_trading SET status=?, updated_at=NOW() WHERE id=?",
+                    (status, int(strategy_id)),
+                )
+            else:
+                cur.execute(
+                    """
+                    UPDATE qd_strategies_trading
+                    SET status=?,
+                        desired_runtime_epoch=GREATEST(COALESCE(desired_runtime_epoch, 0), 0) + 1,
+                        runtime_requested_at=NOW(),
+                        updated_at=NOW()
+                    WHERE id=?
+                    """,
+                    (status, int(strategy_id)),
+                )
+            changed = int(cur.rowcount or 0)
+            db.commit()
+            cur.close()
+        return changed > 0
+
+    def request_strategy_runtime_restart(
+        self,
+        strategy_id: int,
+        user_id: int | None = None,
+    ) -> bool:
+        """Advance the desired runtime generation without changing business state."""
+        with get_db_connection() as db:
+            cur = db.cursor()
+            where = "id = ?"
+            values: list[Any] = [int(strategy_id)]
+            if user_id is not None:
+                where += " AND user_id = ?"
+                values.append(int(user_id))
+            cur.execute(
+                f"SELECT status FROM qd_strategies_trading WHERE {where} FOR UPDATE",
+                tuple(values),
+            )
+            strategy = cur.fetchone() or {}
+            if str(strategy.get("status") or "") != "running":
+                cur.close()
+                return False
+            cur.execute(
+                f"""
+                UPDATE qd_strategies_trading
+                SET desired_runtime_epoch=GREATEST(COALESCE(desired_runtime_epoch, 0), 0) + 1,
+                    runtime_requested_at=NOW(),
+                    updated_at=NOW()
+                WHERE {where}
+                """,
                 tuple(values),
             )
             changed = int(cur.rowcount or 0)
-            if changed == 0:
-                cur.execute(f"SELECT 1 FROM qd_strategies_trading WHERE {where} LIMIT 1", tuple(values[1:]))
-                changed = 1 if cur.fetchone() else 0
             db.commit()
             cur.close()
         return changed > 0
@@ -166,17 +276,35 @@ class StrategyService:
         from app.services.strategy_v2 import get_strategy_v2_deployment_service
 
         changes = self._deployment_payload(payload)
+        existing_config = existing.get("trading_config") or {}
+        existing_risk = existing_config.get("deployment_risk") or {}
+        existing_notifications = existing.get("notification_config") or {}
+        existing_targets = existing_notifications.get("targets") or {}
+        if isinstance(changes.get("notificationTargets"), dict):
+            changes["notificationTargets"] = preserve_masked_secrets(
+                changes["notificationTargets"],
+                existing_targets,
+            )
         merged = {
-            "sourceId": (existing.get("trading_config") or {}).get("script_source_id"),
+            "sourceId": existing_config.get("script_source_id"),
             "name": existing.get("strategy_name"),
             "initialCapital": existing.get("initial_capital"),
             "executionMode": existing.get("execution_mode"),
             "leverage": existing.get("leverage"),
             "leverageEnabled": float(existing.get("leverage") or 1) > 1,
-            "params": (existing.get("trading_config") or {}).get("params") or {},
-            "directionMode": (existing.get("trading_config") or {}).get("direction_mode") or "",
-            "positionSide": (existing.get("trading_config") or {}).get("position_side") or "",
-            "accountRisk": (existing.get("trading_config") or {}).get("account_risk") or {},
+            "params": existing_config.get("params") or {},
+            "notificationChannels": existing_notifications.get("channels") or [],
+            "notificationTargets": existing_targets,
+            "directionMode": existing_config.get("direction_mode") or "",
+            "positionSide": existing_config.get("position_side") or "",
+            "equityTakeProfitPct": existing_risk.get(
+                "equity_take_profit_pct",
+                existing_config.get("equity_take_profit_pct", 0),
+            ),
+            "equityStopLossPct": existing_risk.get(
+                "equity_stop_loss_pct",
+                existing_config.get("equity_stop_loss_pct", 0),
+            ),
         }
         merged.update({key: value for key, value in changes.items() if value is not None})
         get_strategy_v2_deployment_service().save(
@@ -215,11 +343,126 @@ class StrategyService:
             values.append(int(user_id))
         with get_db_connection() as db:
             cur = db.cursor()
-            cur.execute(f"DELETE FROM qd_strategies_trading WHERE {where}", tuple(values))
-            changed = int(cur.rowcount or 0)
-            db.commit()
-            cur.close()
+            try:
+                cur.execute(
+                    f"SELECT id FROM qd_strategies_trading WHERE {where} FOR UPDATE",
+                    tuple(values),
+                )
+                if not cur.fetchone():
+                    db.rollback()
+                    return False
+
+                cur.execute(
+                    """
+                    SELECT 1
+                    FROM qd_strategy_runtime_leases
+                    WHERE strategy_id = ? AND lease_expires_at >= NOW()
+                    LIMIT 1
+                    """,
+                    (int(strategy_id),),
+                )
+                active_lease = bool(cur.fetchone())
+                if active_lease:
+                    raise StrategyDeleteBlocked()
+
+                cur.execute(
+                    """
+                    UPDATE qd_strategy_commands
+                    SET status = 'cancelled',
+                        completed_at = COALESCE(completed_at, NOW()),
+                        updated_at = NOW(),
+                        error_message = CASE
+                            WHEN error_message = '' THEN 'strategy_deleted'
+                            ELSE error_message
+                        END
+                    WHERE strategy_id = ?
+                      AND (
+                        status = 'pending'
+                        OR (status = 'processing' AND lease_expires_at < NOW())
+                      )
+                    """,
+                    (int(strategy_id),),
+                )
+                cur.execute(
+                    """
+                    SELECT 1
+                    FROM qd_strategy_commands
+                    WHERE strategy_id = ?
+                      AND status = 'processing'
+                      AND COALESCE(lease_expires_at, NOW()) >= NOW()
+                    LIMIT 1
+                    """,
+                    (int(strategy_id),),
+                )
+                if cur.fetchone():
+                    raise StrategyDeleteBlocked()
+
+                self._cleanup_strategy_references(cur, int(strategy_id))
+                cur.execute(f"DELETE FROM qd_strategies_trading WHERE {where}", tuple(values))
+                changed = int(cur.rowcount or 0)
+                db.commit()
+            except Exception:
+                db.rollback()
+                raise
+            finally:
+                cur.close()
         return changed > 0
+
+    @staticmethod
+    def _cleanup_strategy_references(cur, strategy_id: int) -> None:
+        cur.execute(
+            """
+            UPDATE qd_execution_events AS event
+            SET processed_at = COALESCE(event.processed_at, NOW()),
+                process_error = 'strategy_deleted',
+                next_attempt_at = NOW()
+            WHERE event.processed_at IS NULL
+              AND EXISTS (
+                SELECT 1
+                FROM qd_live_order_bindings AS binding
+                WHERE binding.strategy_id = ?
+                  AND binding.credential_id = event.credential_id
+                  AND LOWER(binding.exchange_id) = LOWER(event.exchange_id)
+                  AND (
+                    (event.exchange_order_id <> '' AND binding.exchange_order_id = event.exchange_order_id)
+                    OR (event.client_order_id <> '' AND binding.client_order_id = event.client_order_id)
+                  )
+              )
+            """,
+            (strategy_id,),
+        )
+        cur.execute(
+            """
+            DELETE FROM pending_orders
+            WHERE strategy_id = ?
+               OR (NULLIF(payload_json, '')::jsonb ->> 'strategy_id') = ?
+            """,
+            (strategy_id, str(strategy_id)),
+        )
+        cur.execute("DELETE FROM qd_live_order_bindings WHERE strategy_id = ?", (strategy_id,))
+        cur.execute(
+            """
+            DELETE FROM strategy_runtime_locks
+            WHERE strategy_run_id IN (
+                SELECT id FROM strategy_runs WHERE strategy_id = ?
+            )
+            """,
+            (strategy_id,),
+        )
+        for table in (
+            "strategy_order_fills",
+            "strategy_order_intents",
+            "strategy_runtime_state",
+            "strategy_runtime_events",
+            "strategy_runs",
+            "qd_strategy_commands",
+            "qd_strategy_runtime_leases",
+        ):
+            cur.execute(f"DELETE FROM {table} WHERE strategy_id = ?", (strategy_id,))
+
+        cur.execute("UPDATE qd_backtest_runs SET strategy_id = NULL WHERE strategy_id = ?", (strategy_id,))
+        cur.execute("UPDATE qd_backtest_trades SET strategy_id = NULL WHERE strategy_id = ?", (strategy_id,))
+        cur.execute("UPDATE qd_indicator_codes SET source_strategy_id = NULL WHERE source_strategy_id = ?", (strategy_id,))
 
     def batch_start_strategies(self, strategy_ids: List[int], user_id: int | None = None) -> Dict[str, Any]:
         return self._batch_status(strategy_ids, "running", user_id)
@@ -228,15 +471,29 @@ class StrategyService:
         return self._batch_status(strategy_ids, "stopped", user_id)
 
     def batch_delete_strategies(self, strategy_ids: List[int], user_id: int | None = None) -> Dict[str, Any]:
-        deleted = [int(item) for item in strategy_ids if self.delete_strategy(int(item), user_id=user_id)]
-        return {"success": len(deleted) == len(strategy_ids), "deleted_ids": deleted}
+        deleted: list[int] = []
+        failed: list[dict[str, Any]] = []
+        for item in strategy_ids:
+            strategy_id = int(item)
+            try:
+                if self.delete_strategy(strategy_id, user_id=user_id):
+                    deleted.append(strategy_id)
+                else:
+                    failed.append({"id": strategy_id, "error": "strategyV2.strategyNotFound"})
+            except StrategyDeleteBlocked as exc:
+                failed.append({"id": strategy_id, "error": str(exc)})
+        return {
+            "success": not failed,
+            "deleted_ids": deleted,
+            "failed_ids": failed,
+        }
 
     def get_exchange_symbols(self, exchange_config: Dict[str, Any], user_id: int = 1) -> Dict[str, Any]:
         from app.services.exchange_execution import resolve_exchange_config
         from app.services.live_trading.factory import create_client
 
         resolved = resolve_exchange_config(exchange_config, user_id=user_id)
-        client = create_client(resolved, market_type=str(resolved.get("market_type") or "swap"))
+        client = create_client(resolved, market_type=str(resolved.get("market_type") or "swap"), user_id=user_id)
         markets = client.get_markets() if hasattr(client, "get_markets") else []
         return {"success": True, "data": markets}
 
@@ -247,11 +504,14 @@ class StrategyService:
 
             reject_inline_strategy_secrets(exchange_config)
             resolved = resolve_exchange_config(exchange_config, user_id=user_id)
-            client = create_client(resolved, market_type=str(resolved.get("market_type") or "swap"))
+            client = create_client(resolved, market_type=str(resolved.get("market_type") or "swap"), user_id=user_id)
             data = client.get_account_summary() if hasattr(client, "get_account_summary") else {}
+            if not isinstance(data, dict) or data.get("success") is False:
+                return {"success": False, "message": "strategyV2.connectionFailed", "data": data}
             return {"success": True, "message": "strategyV2.connectionOk", "data": data}
         except Exception as exc:
-            return {"success": False, "message": str(exc), "data": None}
+            logger.warning('Strategy exchange connection failed (%s)', type(exc).__name__)
+            return {"success": False, "message": "strategyV2.connectionFailed", "data": None}
 
     def _batch_status(self, strategy_ids: List[int], status: str, user_id: int | None) -> Dict[str, Any]:
         success_ids: list[int] = []
@@ -278,8 +538,8 @@ class StrategyService:
         allowed = {
             "sourceId", "name", "initialCapital", "executionMode", "credentialId",
             "leverageEnabled", "leverage", "params", "notificationChannels",
-            "notificationTargets", "directionMode", "positionSide",
-            "accountRisk",
+            "notificationTargets", "directionMode", "positionSide", "aiDecisionFilter",
+            "equityTakeProfitPct", "equityStopLossPct",
         }
         unsupported = set(payload) - allowed - {"user_id"}
         if unsupported:

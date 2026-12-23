@@ -3,6 +3,17 @@ from types import SimpleNamespace
 
 import pytest
 
+
+@pytest.fixture(autouse=True)
+def empty_ai_catalog(monkeypatch):
+    from app.services import ai_token_catalog
+    from app.services import ai_token_meter
+    monkeypatch.setattr(ai_token_meter, 'runtime_catalog', lambda: None)
+    monkeypatch.setattr(ai_token_catalog, 'load_catalog', lambda: {'channels': [], 'selected_channel': ''})
+
+import requests
+
+from app.utils.redaction import redact_secrets
 from app.services.llm import LLMAPIError, LLMProvider, LLMService
 import app.utils.config_loader as config_loader
 from app.utils.config_loader import clear_config_cache, load_addon_config
@@ -85,6 +96,7 @@ def test_atlascloud_openai_compatible_call_skips_response_format(monkeypatch):
 
     monkeypatch.setattr("app.services.llm.requests.post", fake_post)
     service = LLMService(provider="atlascloud")
+    monkeypatch.setattr(service, "get_max_tokens", lambda: 16384)
 
     out = service._call_openai_compatible(
         [{"role": "user", "content": "hello"}],
@@ -104,7 +116,8 @@ def test_atlascloud_openai_compatible_call_skips_response_format(monkeypatch):
     assert "response_format" not in captured["json"]
 
 
-def test_google_gemini_uses_uniform_max_tokens(monkeypatch):
+@pytest.mark.parametrize('use_json_mode', [False, True])
+def test_google_gemini_uses_uniform_max_tokens(monkeypatch, use_json_mode):
     captured = {}
 
     class FakeResponse:
@@ -114,7 +127,10 @@ def test_google_gemini_uses_uniform_max_tokens(monkeypatch):
         def json(self):
             return {
                 "candidates": [
-                    {"content": {"parts": [{"text": "{\"ok\": true}"}]}}
+                    {"content": {"parts": [
+                        {"text": "Internal thought", "thought": True},
+                        {"text": "{\"ok\": "}, {"text": "true}"},
+                    ]}}
                 ]
             }
 
@@ -129,15 +145,20 @@ def test_google_gemini_uses_uniform_max_tokens(monkeypatch):
 
     out = service._call_google_gemini(
         [{"role": "user", "content": "hello"}],
-        "gemini-1.5-flash",
+        "models/gemini-3.5-flash-lite",
         0.7,
         "google-key",
         "https://generativelanguage.googleapis.com/v1beta",
         30,
+        use_json_mode=use_json_mode,
     )
 
     assert out == "{\"ok\": true}"
-    assert captured["json_payload"]["generationConfig"]["maxOutputTokens"] == 16384
+    assert captured['url'].endswith('/models/gemini-3.5-flash-lite:generateContent')
+    config = captured['json_payload']['generationConfig']
+    assert config['maxOutputTokens'] == 16384
+    assert 'temperature' not in config
+    assert config.get('responseMimeType') == ('application/json' if use_json_mode else None)
 
 
 @pytest.mark.parametrize(
@@ -216,7 +237,7 @@ def test_openai_compatible_stream_uses_uniform_max_tokens(monkeypatch):
     )
 
     assert chunks == []
-    assert captured["json_payload"]["max_tokens"] == 16384
+    assert captured["json_payload"]["max_completion_tokens"] == 16384
 
 
 def test_openai_compatible_stream_rejects_provider_error_frame(monkeypatch):
@@ -673,7 +694,8 @@ def test_litellm_sdk_error_is_wrapped(monkeypatch):
     assert exc_info.value.retryable is True
 
 
-def test_litellm_response_content(monkeypatch):
+@pytest.mark.parametrize("wrap_up", [False, True])
+def test_litellm_response_content(monkeypatch, wrap_up):
     captured = {}
 
     class FakeLiteLLM:
@@ -685,7 +707,9 @@ def test_litellm_response_content(monkeypatch):
             )
 
     monkeypatch.setitem(sys.modules, "litellm", FakeLiteLLM)
+    monkeypatch.setattr("app.services.llm.is_agent_wrap_up_call", lambda: wrap_up)
     service = LLMService(provider="litellm")
+    monkeypatch.setattr(service, "get_max_tokens", lambda: 16384)
 
     out = service._call_litellm(
         [{"role": "user", "content": "hello"}],
@@ -699,3 +723,304 @@ def test_litellm_response_content(monkeypatch):
 
     assert out == "hello"
     assert captured["max_tokens"] == 16384
+    assert "temperature" not in captured
+    for key in ("num_retries", "max_retries"):
+        assert captured.get(key) == (0 if wrap_up else None)
+
+
+def test_google_gemini_sends_api_key_in_header_not_url(monkeypatch):
+    """The Gemini key must never sit in the request URL: requests embeds URLs in
+    its exception messages, which the service logs."""
+    captured = {}
+
+    class FakeResponse:
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return {"candidates": [{"content": {"parts": [{"text": "ok"}]}}]}
+
+    service = LLMService(provider="google")
+
+    def fake_post(url, **kwargs):
+        captured["url"] = url
+        captured["headers"] = kwargs.get("headers") or {}
+        return FakeResponse()
+
+    monkeypatch.setattr(service, "_llm_post", fake_post)
+
+    service._call_google_gemini(
+        [{"role": "user", "content": "hello"}],
+        "gemini-1.5-flash",
+        0.7,
+        "super-secret-key",
+        "https://generativelanguage.googleapis.com/v1beta",
+        30,
+    )
+
+    assert "super-secret-key" not in captured["url"]
+    assert "key=" not in captured["url"]
+    assert captured["headers"]["x-goog-api-key"] == "super-secret-key"
+
+
+def test_redact_secrets_scrubs_query_keys_and_bearer_tokens():
+    message = (
+        "HTTPSConnectionPool(host='generativelanguage.googleapis.com', port=443): "
+        "Max retries exceeded with url: /v1beta/models/gemini-1.5-flash:generateContent"
+        "?key=AIzaSyD-EXAMPLE-KEY (Caused by NewConnectionError) "
+        "headers={'Authorization': 'Bearer sk-abc123DEF456ghi'}"
+    )
+
+    scrubbed = redact_secrets(message)
+
+    assert "AIzaSyD-EXAMPLE-KEY" not in scrubbed
+    assert "sk-abc123DEF456ghi" not in scrubbed
+    assert "key=<redacted>" in scrubbed
+    assert "Bearer <redacted>" in scrubbed
+    # Non-secret context is preserved for debugging.
+    assert "Max retries exceeded" in scrubbed
+
+
+def test_redact_secrets_passes_through_harmless_text():
+    assert redact_secrets("") == ""
+    assert redact_secrets(None) == ""
+    assert redact_secrets("plain failure") == "plain failure"
+
+
+def test_call_llm_api_redacts_http_error_before_reraising(monkeypatch):
+    secret = "AIzaSyD-HTTP-SECRET"
+    service = LLMService(provider="google")
+    monkeypatch.setattr(service, "is_configured", lambda provider=None: True)
+    monkeypatch.setattr(service, "get_api_key", lambda provider=None: secret)
+    monkeypatch.setattr(
+        service,
+        "get_base_url",
+        lambda provider=None: "https://generativelanguage.googleapis.com/v1beta",
+    )
+
+    def fail_call(*args, **kwargs):
+        request = requests.Request(
+            "POST",
+            f"https://generativelanguage.googleapis.com/v1beta/models/test?key={secret}",
+        ).prepare()
+        response = requests.Response()
+        response.status_code = 500
+        response._content = f'{{"error":"key={secret}"}}'.encode()
+        response.request = request
+        raise requests.exceptions.HTTPError(
+            f"500 Server Error for url: {request.url}",
+            request=request,
+            response=response,
+        )
+
+    monkeypatch.setattr(service, "_call_google_gemini", fail_call)
+
+    with pytest.raises(LLMAPIError) as exc_info:
+        service.call_llm_api(
+            [{"role": "user", "content": "hello"}],
+            model="gemini-test",
+            use_fallback=False,
+            try_alternative_providers=False,
+        )
+
+    message = str(exc_info.value)
+    assert secret not in message
+    assert "key=<redacted>" in message
+    assert exc_info.value.__cause__ is None
+    assert exc_info.value.status_code == 500
+
+
+def test_call_llm_api_redacts_request_error_before_reraising(monkeypatch):
+    secret = "sk-request-secret-123"
+    service = LLMService(provider="google")
+    monkeypatch.setattr(service, "is_configured", lambda provider=None: True)
+    monkeypatch.setattr(service, "get_api_key", lambda provider=None: secret)
+    monkeypatch.setattr(
+        service,
+        "get_base_url",
+        lambda provider=None: "https://generativelanguage.googleapis.com/v1beta",
+    )
+    monkeypatch.setattr(
+        service,
+        "_call_google_gemini",
+        lambda *args, **kwargs: (_ for _ in ()).throw(
+            requests.exceptions.ConnectionError(
+                f"failed ?api_key={secret} Authorization: Bearer {secret}"
+            )
+        ),
+    )
+
+    with pytest.raises(LLMAPIError) as exc_info:
+        service.call_llm_api(
+            [{"role": "user", "content": "hello"}],
+            model="gemini-test",
+            use_fallback=False,
+            try_alternative_providers=False,
+        )
+
+    message = str(exc_info.value)
+    assert secret not in message
+    assert "api_key=<redacted>" in message
+    assert "Bearer <redacted>" in message
+    assert exc_info.value.__cause__ is None
+    assert exc_info.value.retryable is True
+
+
+class _FakeHttpGetResponse:
+    def __init__(self, status_code, payload=None, text=""):
+        self.status_code = status_code
+        self._payload = payload
+        self.text = text
+
+    def json(self):
+        if self._payload is None:
+            raise ValueError("not json")
+        return self._payload
+
+
+def test_test_connection_requires_configured_key(monkeypatch):
+    service = LLMService(provider="openrouter")
+    monkeypatch.setattr(service, "get_api_key", lambda provider=None: "")
+
+    ok, detail = service.test_connection()
+
+    assert ok is False
+    assert "not configured" in detail
+
+
+def test_test_connection_uses_authenticated_endpoint_for_openrouter(monkeypatch):
+    captured = {}
+    service = LLMService(provider="openrouter")
+    monkeypatch.setattr(service, "get_api_key", lambda provider=None: "openrouter-key")
+    monkeypatch.setattr(service, "get_base_url", lambda provider=None: "https://openrouter.ai/api/v1")
+
+    def fake_get(url, headers=None, timeout=None):
+        captured.update({"url": url, "headers": headers, "timeout": timeout})
+        return _FakeHttpGetResponse(200, {"data": {}})
+
+    monkeypatch.setattr("app.services.llm.requests.get", fake_get)
+
+    ok, detail = service.test_connection()
+
+    assert ok is True
+    # /models is public on OpenRouter, so it cannot validate a key.
+    assert captured["url"] == "https://openrouter.ai/api/v1/auth/key"
+    assert captured["headers"]["Authorization"] == "Bearer openrouter-key"
+    assert "reachable" in detail
+
+
+def test_test_connection_flags_openrouter_provisioning_key(monkeypatch):
+    service = LLMService(provider="openrouter")
+    monkeypatch.setattr(service, "get_api_key", lambda provider=None: "provisioning-key")
+    monkeypatch.setattr(service, "get_base_url", lambda provider=None: "https://openrouter.ai/api/v1")
+    monkeypatch.setattr(
+        "app.services.llm.requests.get",
+        lambda *args, **kwargs: _FakeHttpGetResponse(200, {"data": {"is_provisioning_key": True}}),
+    )
+
+    ok, detail = service.test_connection()
+
+    assert ok is False
+    # Such a key passes /auth/key but chat completions reject it with 401.
+    assert "provisioning/management" in detail
+
+
+def test_test_connection_reports_http_failure(monkeypatch):
+    secret = "sk-response-secret-123"
+    service = LLMService(provider="openrouter")
+    monkeypatch.setattr(service, "get_api_key", lambda provider=None: secret)
+    monkeypatch.setattr(service, "get_base_url", lambda provider=None: "https://openrouter.ai/api/v1")
+    monkeypatch.setattr(
+        "app.services.llm.requests.get",
+        lambda *args, **kwargs: _FakeHttpGetResponse(
+            401,
+            None,
+            f'{{"error":"unauthorized ?api_key={secret}"}}',
+        ),
+    )
+
+    ok, detail = service.test_connection()
+
+    assert ok is False
+    assert "HTTP 401" in detail
+    assert secret not in detail
+    assert "api_key=<redacted>" in detail
+
+
+def test_test_connection_never_puts_google_key_in_url(monkeypatch):
+    captured = {}
+    service = LLMService(provider="google")
+    monkeypatch.setattr(service, "get_api_key", lambda provider=None: "google-key")
+    monkeypatch.setattr(
+        service,
+        "get_base_url",
+        lambda provider=None: "https://generativelanguage.googleapis.com/v1beta",
+    )
+
+    def fake_get(url, headers=None, timeout=None):
+        captured.update({"url": url, "headers": headers})
+        return _FakeHttpGetResponse(200, {})
+
+    monkeypatch.setattr("app.services.llm.requests.get", fake_get)
+
+    ok, _ = service.test_connection()
+
+    assert ok is True
+    assert captured["headers"]["x-goog-api-key"] == "google-key"
+    assert "google-key" not in captured["url"]
+
+
+def _openrouter_service_with(monkeypatch, default_model="deepseek/deepseek-v4.1-flash"):
+    service = LLMService(provider="openrouter")
+    monkeypatch.setattr(service, "get_api_key", lambda provider=None: "openrouter-key")
+    monkeypatch.setattr(
+        service, "get_base_url", lambda provider=None: "https://openrouter.ai/api/v1"
+    )
+    monkeypatch.setattr(service, "get_default_model", lambda provider=None: default_model)
+    return service
+
+
+def test_model_fallback_is_recorded_when_primary_model_fails(monkeypatch):
+    attempted = []
+    service = _openrouter_service_with(monkeypatch)
+
+    def fake_call(messages, model, *args, **kwargs):
+        attempted.append(model)
+        if model == "does/not-exist":
+            raise LLMAPIError(
+                "OpenRouter API 400 (model=does/not-exist): not a valid model ID",
+                status_code=400,
+            )
+        return "generated code"
+
+    monkeypatch.setattr(service, "_call_openai_compatible", fake_call)
+
+    out = service.call_llm_api(
+        [{"role": "user", "content": "hi"}],
+        model="does/not-exist",
+        use_json_mode=False,
+        try_alternative_providers=False,
+    )
+
+    assert out == "generated code"
+    assert attempted == ["does/not-exist", "deepseek/deepseek-v4.1-flash"]
+    # The caller must be able to tell that a different model answered.
+    assert service.last_model_used == "deepseek/deepseek-v4.1-flash"
+    assert service.last_provider_used == "openrouter"
+    assert service.model_fallback_used is True
+
+
+def test_model_fallback_flag_is_false_when_primary_model_answers(monkeypatch):
+    service = _openrouter_service_with(monkeypatch)
+    monkeypatch.setattr(service, "_call_openai_compatible", lambda *args, **kwargs: "generated code")
+
+    out = service.call_llm_api(
+        [{"role": "user", "content": "hi"}],
+        model="deepseek/deepseek-v4.1-flash",
+        use_json_mode=False,
+        try_alternative_providers=False,
+    )
+
+    assert out == "generated code"
+    assert service.last_model_used == "deepseek/deepseek-v4.1-flash"
+    assert service.model_fallback_used is False

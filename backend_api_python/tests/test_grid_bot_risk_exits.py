@@ -7,8 +7,8 @@ correspond to anything meaningful for the user. Grid bots get
 
 * Treats ``stop_loss_pct`` / ``take_profit_pct`` as *equity drawdown* vs
   initial capital.
-* Adds an "out-of-grid" breakout protection driven by
-  ``grid_oob_buffer_pct`` (default 5%).
+* Applies the buffered out-of-grid close only when the configured boundary
+  action is ``stop_loss``. Pause and hold are handled by the grid engine.
 * Always closes BOTH legs in one call when triggered, returning a list of
   close_long + close_short signals.
 """
@@ -17,6 +17,7 @@ from __future__ import annotations
 import pytest
 
 from app.services.trading_executor import TradingExecutor
+from app.services.grid.runner import GridRestingRunner
 
 
 def _make_executor() -> TradingExecutor:
@@ -66,6 +67,50 @@ def test_live_equity_uses_latest_prices_for_every_strategy_position(monkeypatch)
     assert equity == 1090.0
 
 
+def test_live_equity_keeps_lifetime_pnl_across_strategy_runs(monkeypatch):
+    captured = {}
+
+    class Cursor:
+        def execute(self, sql, params=None):
+            captured["sql"] = sql
+            captured["params"] = params
+
+        def fetchone(self):
+            return {"realized_pnl": -50.0}
+
+        def close(self):
+            return None
+
+    class Connection:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def cursor(self):
+            return Cursor()
+
+    ex = _make_executor()
+    monkeypatch.setattr(ex, "_load_strategy", lambda _strategy_id: {"execution_mode": "live"})
+    monkeypatch.setattr(
+        "app.services.trading_executor.get_db_connection",
+        lambda: Connection(),
+    )
+
+    equity = ex._calculate_current_equity(
+        9,
+        1000.0,
+        current_positions=[],
+        strategy_run_id=77,
+    )
+
+    assert equity == 950.0
+    assert "strategy_run_id" not in captured["sql"]
+    assert "occurred_at" not in captured["sql"]
+    assert captured["params"] == (9, 9, 9)
+
+
 def test_generic_stop_loss_is_noop_for_grid_bot(monkeypatch):
     ex = _make_executor()
     cfg = {
@@ -91,7 +136,11 @@ def test_grid_out_of_bounds_up_closes_both_legs(monkeypatch):
     ex = _make_executor()
     cfg = {
         "bot_type": "grid",
-        "bot_params": {"upperPrice": 100.0, "lowerPrice": 80.0},
+        "bot_params": {
+            "upperPrice": 100.0,
+            "lowerPrice": 80.0,
+            "boundaryAction": "stop_loss",
+        },
         "grid_oob_buffer_pct": 5,  # 5% above upper => trigger at 105
     }
     monkeypatch.setattr(ex, "_get_current_positions", lambda *a, **k: [
@@ -114,7 +163,11 @@ def test_grid_out_of_bounds_down_closes_both_legs(monkeypatch):
     ex = _make_executor()
     cfg = {
         "bot_type": "grid",
-        "bot_params": {"upperPrice": 100.0, "lowerPrice": 80.0},
+        "bot_params": {
+            "upperPrice": 100.0,
+            "lowerPrice": 80.0,
+            "boundaryAction": "stop_loss",
+        },
         "grid_oob_buffer_pct": 5,  # 5% below lower => trigger at 76
     }
     monkeypatch.setattr(ex, "_get_current_positions", lambda *a, **k: [
@@ -129,6 +182,37 @@ def test_grid_out_of_bounds_down_closes_both_legs(monkeypatch):
     assert len(exits) == 1
     assert exits[0]['type'] == 'close_long'
     assert exits[0]['reason'] == 'grid_out_of_bounds_down'
+
+
+@pytest.mark.parametrize("boundary_action", ["pause", "hold"])
+def test_grid_out_of_bounds_does_not_close_when_boundary_action_keeps_positions(
+    monkeypatch,
+    boundary_action,
+):
+    ex = _make_executor()
+    cfg = {
+        "bot_type": "grid",
+        "bot_params": {
+            "upperPrice": 100.0,
+            "lowerPrice": 80.0,
+            "boundaryAction": boundary_action,
+        },
+        "grid_oob_buffer_pct": 5,
+    }
+    monkeypatch.setattr(ex, "_get_current_positions", lambda *a, **k: [
+        {"side": "long", "entry_price": 90.0, "size": 1.0, "symbol": "BTC/USDT"},
+    ])
+
+    exits = ex._grid_bot_risk_exits(
+        strategy_id=1,
+        symbol="BTC/USDT",
+        current_price=75.0,
+        trading_config=cfg,
+        timeframe_seconds=60,
+        initial_capital=10000.0,
+    )
+
+    assert exits == []
 
 
 def test_grid_equity_drawdown_triggers_stop(monkeypatch):
@@ -228,9 +312,66 @@ def test_grid_no_exit_when_no_positions(monkeypatch):
     ex = _make_executor()
     cfg = {"bot_type": "grid", "stop_loss_pct": 5}
     monkeypatch.setattr(ex, "_get_current_positions", lambda *a, **k: [])
+    monkeypatch.setattr(ex, "_calculate_current_equity", lambda *a, **k: 10000.0)
 
     exits = ex._grid_bot_risk_exits(
         strategy_id=1, symbol="BTC/USDT", current_price=50.0,
         trading_config=cfg, timeframe_seconds=60, initial_capital=10000.0,
     )
     assert exits == []
+
+
+def test_grid_stops_after_realized_loss_when_exchange_is_already_flat(monkeypatch):
+    ex = _make_executor()
+    cfg = {"bot_type": "grid", "stop_loss_pct": 30}
+    monkeypatch.setattr(ex, "_get_current_positions", lambda *a, **k: [])
+    monkeypatch.setattr(ex, "_calculate_current_equity", lambda *a, **k: 6500.0)
+
+    exits = ex._grid_bot_risk_exits(
+        strategy_id=1,
+        symbol="BTC/USDT",
+        current_price=50.0,
+        trading_config=cfg,
+        timeframe_seconds=60,
+        initial_capital=10000.0,
+        strategy_run_id=18,
+    )
+
+    assert len(exits) == 1
+    assert exits[0]["type"] == "stop"
+    assert exits[0]["reason"] == "grid_equity_stop_loss"
+    assert exits[0]["equity"] == 6500.0
+    assert exits[0]["equity_pct"] == pytest.approx(-0.35)
+
+
+def test_grid_runner_accepts_stop_only_risk_exit_without_placing_order(monkeypatch):
+    class Engine:
+        stop_requested = False
+        _paused_entries = False
+        _stop_requested = False
+        _stop_reason = ""
+
+        def set_runtime_params(self, _params):
+            return None
+
+        def cancel_entry_orders_on_exchange(self):
+            return None
+
+        def _enqueue_market(self, *_args, **_kwargs):
+            raise AssertionError("already-flat risk exit must not place another order")
+
+    runner = object.__new__(GridRestingRunner)
+    runner.strategy_id = 1
+    runner._started = True
+    runner._runtime_params = {}
+    runner._engine = Engine()
+    runner._risk_exit_fn = lambda _price: [
+        {"type": "stop", "reason": "grid_equity_stop_loss"}
+    ]
+    monkeypatch.setattr("app.services.grid.runner.prepare_bot_market_guards", lambda *a, **k: None)
+    monkeypatch.setattr("app.services.grid.runner.append_strategy_log", lambda *a, **k: None)
+
+    runner.tick(100.0)
+
+    assert runner._engine._stop_requested is True
+    assert runner._engine._stop_reason == "grid risk exit: grid_equity_stop_loss"

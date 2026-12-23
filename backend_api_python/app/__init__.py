@@ -6,15 +6,39 @@ import math
 import os
 from datetime import date, datetime
 from pathlib import Path
+from urllib.parse import quote, urlsplit
 
 try:
     from dotenv import load_dotenv
 
     _backend_dir = Path(__file__).resolve().parents[1]
-    load_dotenv(_backend_dir / ".env", override=False)
-    load_dotenv(_backend_dir.parent / ".env", override=False)
+    _env_path = os.environ.get("QUANTDINGER_ENV_FILE")
+    if _env_path:
+        load_dotenv(_env_path, override=False)
+    elif _backend_dir.name == "backend_api_python":
+        load_dotenv(_backend_dir.parent / ".env", override=False)
+    else:
+        load_dotenv(_backend_dir / ".env", override=False)
 except Exception:
     pass
+
+
+def _configure_first_start_database(env):
+    """Resolve only the local Compose placeholder after the first .env is loaded."""
+    if env.get("QD_COMPOSE_INLINE_DB") != "" or not env.get("POSTGRES_PASSWORD"):
+        return
+    user = env.get("POSTGRES_USER", "quantdinger")
+    database = env.get("POSTGRES_DB", "quantdinger")
+    url = urlsplit(env.get("DATABASE_URL", ""))
+    if (url.scheme == "postgresql" and url.netloc == f"{user}:@postgres:5432"
+            and url.username == user and url.password == "" and url.hostname == "postgres"
+            and url.path == f"/{database}" and not url.query and not url.fragment):
+        password = quote(env["POSTGRES_PASSWORD"], safe="")
+        env["DATABASE_URL"] = url._replace(netloc=f"{user}:{password}@postgres:5432").geturl()
+
+
+# Health probes also load the application outside the container entrypoint.
+_configure_first_start_database(os.environ)
 
 from flask import Flask
 from flask.json.provider import DefaultJSONProvider
@@ -150,6 +174,10 @@ def create_app(config_name='default', *, register_http_routes: bool = True):
         from app.routes import register_routes
 
         register_routes(app)
+        from app.services.ai_usage_receipt import init_ai_usage_receipts
+        init_ai_usage_receipts(app)
+        from app.services.ai_model_selection import init_ai_model_selection
+        init_ai_model_selection(app)
     run_startup_hooks(app)
 
     return app

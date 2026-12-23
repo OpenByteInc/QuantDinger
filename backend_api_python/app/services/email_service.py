@@ -7,8 +7,8 @@ import string
 import smtplib
 from email.mime.text import MIMEText
 from email.mime.multipart import MIMEMultipart
-from datetime import datetime, timedelta
-from typing import Tuple, Optional
+from typing import Tuple
+from app.services.notifications.email_templates import render_verification_email
 from app.utils.db import get_db_connection
 from app.utils.logger import get_logger
 
@@ -68,7 +68,7 @@ class EmailService:
         """Generate a random numeric verification code"""
         return ''.join(random.choices(string.digits, k=self.code_length))
     
-    def create_verification_code(self, email: str, code_type: str, 
+    def create_verification_code(self, email: str, code_type: str,
                                   ip_address: str = None) -> Tuple[bool, str]:
         """
         Create and store a new verification code.
@@ -81,12 +81,16 @@ class EmailService:
         Returns:
             (success, code_or_message)
         """
+        from app.services.security_service import get_security_service, VerificationCodeRateLimitError
+
+        email = email.strip().lower()
+        ip_address = str(ip_address or '').strip() or 'unknown'
         try:
             code = self.generate_code()
-            expires_at = datetime.now() + timedelta(minutes=self.code_expire_minutes)
-            
             with get_db_connection() as db:
                 cur = db.cursor()
+
+                get_security_service().lock_verification_code_slot(cur, email, ip_address)
                 
                 # Invalidate any existing unused codes of the same type for this email
                 cur.execute(
@@ -103,15 +107,27 @@ class EmailService:
                     """
                     INSERT INTO qd_verification_codes 
                     (email, code, type, expires_at, ip_address)
-                    VALUES (?, ?, ?, ?, ?)
+                    VALUES (
+                        ?, ?, ?,
+                        NOW() + make_interval(mins => ?),
+                        ?
+                    )
                     """,
-                    (email, code, code_type, expires_at, ip_address)
+                    (
+                        email,
+                        code,
+                        code_type,
+                        self.code_expire_minutes,
+                        ip_address,
+                    )
                 )
                 db.commit()
                 cur.close()
             
             return True, code
             
+        except VerificationCodeRateLimitError:
+            raise
         except Exception as e:
             logger.error(f"Failed to create verification code: {e}")
             return False, 'Failed to generate verification code'
@@ -131,71 +147,96 @@ class EmailService:
         try:
             with get_db_connection() as db:
                 cur = db.cursor()
-                
-                # Check if locked due to too many failed attempts
-                lock_window = datetime.now() - timedelta(minutes=self.code_lock_minutes)
+
                 cur.execute(
                     """
-                    SELECT COUNT(*) as cnt FROM qd_verification_codes
+                    SELECT COALESCE(SUM(attempts), 0) AS failed_attempts
+                    FROM qd_verification_codes
                     WHERE email = ? AND type = ?
-                    AND attempts >= ? AND last_attempt_at > ?
-                    AND used_at IS NULL
+                      AND last_attempt_at > NOW() - make_interval(mins => ?)
                     """,
-                    (email, code_type, self.code_max_attempts, lock_window.isoformat())
+                    (email, code_type, self.code_lock_minutes)
                 )
-                lock_row = cur.fetchone()
-                if lock_row and lock_row['cnt'] > 0:
+                failure_row = cur.fetchone() or {}
+                failed_attempts = int(failure_row.get('failed_attempts') or 0)
+                if failed_attempts >= self.code_max_attempts:
+                    db.rollback()
                     cur.close()
                     return False, f'Too many failed attempts. Please try again in {self.code_lock_minutes} minutes'
                 
-                # Find latest unused code for this email/type
+                # Lock the latest code so concurrent guesses cannot race the
+                # attempt counter. Expiration is derived from created_at using
+                # the same database clock that wrote it.
                 cur.execute(
                     """
-                    SELECT id, code as stored_code, expires_at, attempts FROM qd_verification_codes
+                    SELECT
+                        id,
+                        code as stored_code,
+                        attempts,
+                        created_at + make_interval(mins => ?) > NOW() AS is_valid
+                    FROM qd_verification_codes
                     WHERE email = ? AND type = ? AND used_at IS NULL
                     ORDER BY created_at DESC
                     LIMIT 1
+                    FOR UPDATE
                     """,
-                    (email, code_type)
+                    (self.code_expire_minutes, email, code_type)
                 )
                 row = cur.fetchone()
                 
                 if not row:
+                    db.rollback()
                     cur.close()
                     return False, 'Invalid verification code'
                 
                 code_id = row['id']
                 stored_code = row['stored_code']
-                attempts = row['attempts'] or 0
+                attempts = int(row['attempts'] or 0)
+
+                if attempts >= self.code_max_attempts:
+                    db.rollback()
+                    cur.close()
+                    return False, f'Too many failed attempts. Please try again in {self.code_lock_minutes} minutes'
+
+                if not row.get('is_valid'):
+                    db.rollback()
+                    cur.close()
+                    return False, 'Verification code has expired'
                 
                 # Check if code matches
                 if stored_code != code:
-                    # Increment attempt counter
-                    new_attempts = attempts + 1
                     cur.execute(
                         """
-                        UPDATE qd_verification_codes 
-                        SET attempts = ?, last_attempt_at = NOW()
+                        UPDATE qd_verification_codes
+                        SET attempts = COALESCE(attempts, 0) + 1,
+                            last_attempt_at = NOW()
                         WHERE id = ?
+                        RETURNING attempts
                         """,
-                        (new_attempts, code_id)
+                        (code_id,)
+                    )
+                    attempt_row = cur.fetchone() or {}
+                    new_attempts = int(attempt_row.get('attempts') or (attempts + 1))
+                    cur.execute(
+                        """
+                        SELECT COALESCE(SUM(attempts), 0) AS failed_attempts
+                        FROM qd_verification_codes
+                        WHERE email = ? AND type = ?
+                          AND last_attempt_at > NOW() - make_interval(mins => ?)
+                        """,
+                        (email, code_type, self.code_lock_minutes)
+                    )
+                    failure_row = cur.fetchone() or {}
+                    failed_attempts = int(
+                        failure_row.get('failed_attempts') or new_attempts
                     )
                     db.commit()
                     cur.close()
                     
-                    remaining = self.code_max_attempts - new_attempts
+                    remaining = self.code_max_attempts - failed_attempts
                     if remaining <= 0:
                         return False, f'Too many failed attempts. Please try again in {self.code_lock_minutes} minutes'
                     return False, f'Invalid verification code. {remaining} attempts remaining'
-                
-                # Check expiration
-                expires_at = row['expires_at']
-                if isinstance(expires_at, str):
-                    expires_at = datetime.fromisoformat(expires_at)
-                
-                if datetime.now() > expires_at:
-                    cur.close()
-                    return False, 'Verification code has expired'
                 
                 # Mark as used
                 cur.execute(
@@ -215,7 +256,7 @@ class EmailService:
     # Email Sending
     # =========================================================================
     
-    def send_email(self, to_email: str, subject: str, html_body: str) -> Tuple[bool, str]:
+    def send_email(self, to_email: str, subject: str, html_body: str, *, text_body: str = None) -> Tuple[bool, str]:
         """
         Send an email.
         
@@ -237,11 +278,10 @@ class EmailService:
             msg['From'] = self.smtp_from
             msg['To'] = to_email
             
-            # Plain text version (fallback)
-            text_body = html_body.replace('<br>', '\n').replace('<br/>', '\n')
-            # Simple HTML tag removal for plain text
-            import re
-            text_body = re.sub('<[^<]+?>', '', text_body)
+            if text_body is None:
+                import re
+                text_body = html_body.replace('<br>', '\n').replace('<br/>', '\n')
+                text_body = re.sub('<[^<]+?>', '', text_body)
             
             part1 = MIMEText(text_body, 'plain', 'utf-8')
             part2 = MIMEText(html_body, 'html', 'utf-8')
@@ -274,8 +314,8 @@ class EmailService:
             logger.error(f"Email error: {e}")
             return False, 'Failed to send email'
     
-    def send_verification_code(self, email: str, code_type: str, 
-                                ip_address: str = None) -> Tuple[bool, str]:
+    def send_verification_code(self, email: str, code_type: str,
+                                ip_address: str = None, *, language: str = "en-US") -> Tuple[bool, str]:
         """
         Generate and send a verification code email.
         
@@ -292,62 +332,10 @@ class EmailService:
         if not success:
             return False, code_or_msg
         
-        code = code_or_msg
-        
-        # Prepare email content based on type
-        if code_type == 'register':
-            subject = 'QuantDinger - Verification Code for Registration'
-            action_text = 'complete your registration'
-        elif code_type == 'login':
-            subject = 'QuantDinger - Quick Login Verification Code'
-            action_text = 'log in to your account'
-        elif code_type == 'reset_password':
-            subject = 'QuantDinger - Password Reset Verification Code'
-            action_text = 'reset your password'
-        elif code_type == 'change_password':
-            subject = 'QuantDinger - Verification Code for Password Change'
-            action_text = 'change your password'
-        elif code_type == 'change_email':
-            subject = 'QuantDinger - Verification Code for Email Change'
-            action_text = 'change your email address'
-        else:
-            subject = 'QuantDinger - Verification Code'
-            action_text = 'complete the verification'
-        
-        html_body = f"""
-        <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto; padding: 20px;">
-            <div style="text-align: center; margin-bottom: 30px;">
-                <h1 style="color: #1890ff; margin: 0;">QuantDinger</h1>
-                <p style="color: #666; margin-top: 5px;">AI-Driven Quantitative Insights</p>
-            </div>
-            
-            <div style="background: #f5f5f5; border-radius: 8px; padding: 30px; text-align: center;">
-                <p style="color: #333; font-size: 16px; margin: 0 0 20px 0;">
-                    Your verification code to {action_text} is:
-                </p>
-                <div style="background: #fff; border: 2px solid #1890ff; border-radius: 8px; padding: 20px; display: inline-block;">
-                    <span style="font-size: 32px; font-weight: bold; letter-spacing: 8px; color: #1890ff;">{code}</span>
-                </div>
-                <p style="color: #999; font-size: 14px; margin-top: 20px;">
-                    This code will expire in {self.code_expire_minutes} minutes.
-                </p>
-            </div>
-            
-            <div style="margin-top: 30px; padding: 20px; background: #fff8e6; border-radius: 8px;">
-                <p style="color: #d48806; font-size: 14px; margin: 0;">
-                    <strong>Security Notice:</strong> If you did not request this code, 
-                    please ignore this email. Do not share this code with anyone.
-                </p>
-            </div>
-            
-            <div style="text-align: center; margin-top: 30px; color: #999; font-size: 12px;">
-                <p>&copy; QuantDinger. All rights reserved.</p>
-            </div>
-        </div>
-        """
-        
-        # Send email
-        return self.send_email(email, subject, html_body)
+        subject, html_body, text_body = render_verification_email(
+            code_or_msg, code_type, self.code_expire_minutes, language,
+        )
+        return self.send_email(email, subject, html_body, text_body=text_body)
     
     # =========================================================================
     # Email Validation

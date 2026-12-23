@@ -2,11 +2,19 @@
 
 <!-- What does this PR do? -->
 
+## Related issue
+
+<!-- Use "Closes #123" for a complete scoped issue or "Part of #123" for an epic slice. -->
+
+-
+
 ## Changes
 
 - 
 
 ## Test plan
+
+<!-- Include the exact commands, outcomes and any missing checks. Describe how you verified the change. Remove private data from examples. -->
 
 - [ ] Tested locally with `docker compose up -d --build`
 - [ ] Backend logs show no errors
@@ -21,3 +29,9 @@
 ## Screenshots (if UI change)
 
 <!-- Paste before/after screenshots -->
+
+## Roadmap contribution (if applicable)
+
+- [ ] A maintainer confirmed the claimed scope before implementation
+- [ ] This PR implements one reviewable slice rather than an entire epic
+- [ ] User-facing behavior and compatibility notes are documented

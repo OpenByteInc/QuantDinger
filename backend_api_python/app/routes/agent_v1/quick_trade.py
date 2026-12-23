@@ -1,22 +1,14 @@
-"""Trading (class T) — paper-only by default, hard-gated for live execution.
-
-Live execution from agents requires *all* of the following:
-  1. Token has scope `T`.
-  2. Token has `paper_only=false` (operator must flip explicitly).
-  3. Server-side env `AGENT_LIVE_TRADING_ENABLED=true` (deployment kill switch).
-
-Until live is unlocked, this endpoint records orders to `qd_agent_paper_orders`
-using the latest market price as the simulated fill — so AI workflows can
-exercise the round trip without ever touching exchange credentials.
-"""
+"""Paper tokens use the local ledger. Live tokens require both trading switches."""
 from __future__ import annotations
 
-import os
+import math
 import time
 import uuid
 from typing import Any
 
+from app.services.agent_token_service import agent_live_trading_enabled
 from app.services.kline import KlineService
+from app.services.settings.capabilities import is_live_trading_enabled
 from app.utils.agent_auth import (
     SCOPE_T, agent_required, current_token, current_user_id,
     instrument_allowed, market_allowed, paper_only, with_idempotency,
@@ -27,18 +19,19 @@ from app.utils.logger import get_logger
 from flask import request
 
 from . import agent_v1_bp
-from ._helpers import envelope, error, get_json_or_400
+from ._helpers import public_request_error, envelope, error, get_json_or_400
 
 logger = get_logger(__name__)
 _kline = KlineService()
 _ORDER_FIELDS = {
     "market", "symbol", "side", "qty", "order_type", "limit_price",
     "credential_id", "market_type", "leverage", "margin_mode", "tp_price", "sl_price",
+    "trailing_stop_pct", "trailing_activation_pct",
 }
 
 
 def _live_trading_kill_switch() -> bool:
-    return os.getenv("AGENT_LIVE_TRADING_ENABLED", "false").lower() in ("1", "true", "yes")
+    return is_live_trading_enabled() and agent_live_trading_enabled()
 
 
 def _last_price(market: str, symbol: str) -> float | None:
@@ -257,6 +250,12 @@ def _place_live_order(*, body: dict, user_id: int) -> dict:
     if reject is not None:
         raise ValueError("Quick Trade currently supports crypto exchange API keys only.")
 
+    from app.services.quick_trade.protection_policy import validate_manual_protection
+    protection = validate_manual_protection(body, exchange_id=exchange_id, market_type=market_type)
+    tp_price, sl_price = protection["tp_price"], protection["sl_price"]
+    trailing_stop_pct = protection["trailing_stop_pct"]
+    trailing_activation_pct = protection["trailing_activation_pct"]
+
     client = create_exchange_client(exchange_config, market_type=market_type)
 
     if market_type == "swap":
@@ -302,8 +301,16 @@ def _place_live_order(*, body: dict, user_id: int) -> dict:
     commission_ccy = ""
     commission_quote = None
     exchange_status = ""
+    enrich = {"fee_status": "pending", "fees_by_ccy": {}}
     if exchange_order_id:
-        enrich = enrich_fill(client, order_id=exchange_order_id, symbol=symbol, market_type=market_type)
+        enrich = enrich_fill(
+            client,
+            order_id=exchange_order_id,
+            symbol=symbol,
+            market_type=market_type,
+            max_wait_sec=0.25,
+            initial_order=raw,
+        )
         if enrich.get("filled", 0.0) > 0:
             filled = float(enrich["filled"])
         if enrich.get("avg_price", 0.0) > 0:
@@ -311,37 +318,23 @@ def _place_live_order(*, body: dict, user_id: int) -> dict:
         commission = float(enrich.get("fee") or 0.0)
         commission_ccy = str(enrich.get("fee_ccy") or "")
         exchange_status = str(enrich.get("status") or "")
-        from app.services.live_trading.fee_quote import fee_to_quote
-        commission_quote = fee_to_quote(
-            client,
-            symbol=symbol,
-            fee=commission,
-            fee_ccy=commission_ccy,
-            fill_price=avg_fill,
-        )
+        from app.services.quick_trade.fee_reconciliation import fee_update_from_fill
+        fee_update = fee_update_from_fill(client, symbol, enrich, fallback_price=avg_fill)
+        if fee_update:
+            commission = fee_update["commission"]
+            commission_ccy = fee_update["commission_ccy"]
+            commission_quote = fee_update["commission_quote"]
+        else:
+            from app.services.live_trading.fee_quote import fee_to_quote
+            commission_quote = fee_to_quote(
+                client,
+                symbol=symbol,
+                fee=commission,
+                fee_ccy=commission_ccy,
+                fill_price=avg_fill,
+            )
 
-    tp_price = float(body.get("tp_price") or body.get("tpPrice") or 0)
-    sl_price = float(body.get("sl_price") or body.get("slPrice") or 0)
-    protection_result = []
-    protection_error = ""
-    try:
-        protection_result = attach_quick_trade_protection(
-            client,
-            symbol=symbol,
-            side=side,
-            filled_qty=filled,
-            avg_price=avg_fill,
-            tp_price=tp_price,
-            sl_price=sl_price,
-            market_type=market_type,
-            exchange_config=exchange_config,
-            leverage=leverage,
-            margin_mode=margin_mode,
-            client_order_id=f"{client_order_id}p",
-        )
-    except Exception as protection_exc:
-        protection_error = str(protection_exc)
-
+    protection_status = ("dispatching" if filled > 0 and avg_fill > 0 else "pending_fill") if (tp_price > 0 or sl_price > 0 or trailing_stop_pct > 0) else "not_requested"
     status = quick_order_status(
         requested_qty=qty,
         filled_qty=filled,
@@ -352,10 +345,14 @@ def _place_live_order(*, body: dict, user_id: int) -> dict:
         "client_order_id": client_order_id,
         "requested_base_qty": qty,
         "exchange_status": exchange_status,
-        "native_protection": protection_result,
-        "native_protection_error": protection_error,
-        "protected_filled_qty": filled if protection_result else 0.0,
+        **protection,
+        "protection_status": protection_status,
+        "native_protection": [],
+        "native_protection_error": "",
+        "protected_filled_qty": filled if protection_status == "attached" else 0.0,
         "margin_mode": margin_mode,
+        "fees_by_ccy": dict(enrich.get("fees_by_ccy") or {}),
+        "fee_status": str(enrich.get("fee_status") or "pending"),
     }
 
     trade_id = _record_quick_trade(
@@ -383,6 +380,16 @@ def _place_live_order(*, body: dict, user_id: int) -> dict:
         commission_quote=commission_quote,
     )
 
+    from app.services.quick_trade.protection_submission import finish_recorded_protection
+    protection_status, protection_error = finish_recorded_protection(
+        trade_id, raw_record["_quick_trade"], client, submit=attach_quick_trade_protection,
+        symbol=symbol, side=side, filled_qty=filled, avg_price=avg_fill,
+        tp_price=tp_price, sl_price=sl_price, market_type=market_type,
+        exchange_config=exchange_config, leverage=leverage, margin_mode=margin_mode,
+        client_order_id=f"{client_order_id}p", trailing_stop_pct=trailing_stop_pct,
+        trailing_activation_pct=trailing_activation_pct,
+    )
+
     return {
         "trade_id": trade_id,
         "exchange_order_id": exchange_order_id,
@@ -395,7 +402,7 @@ def _place_live_order(*, body: dict, user_id: int) -> dict:
         "filled": filled,
         "avg_price": avg_fill,
         "status": status,
-        "protection_status": "failed" if protection_error else ("attached" if protection_result else "not_requested"),
+        "protection_status": protection_status,
         "protection_error": protection_error,
         "paper": False,
     }
@@ -424,7 +431,7 @@ def place_order():
         return error(400, "side must be 'buy' or 'sell'")
     try:
         qty_f = float(qty)
-        if qty_f <= 0:
+        if isinstance(qty, bool) or not math.isfinite(qty_f) or qty_f <= 0:
             raise ValueError
     except Exception:
         return error(400, "qty must be a positive number")
@@ -437,6 +444,13 @@ def place_order():
         except (TypeError, ValueError):
             return error(400, "limit_price is required for limit orders")
 
+    from app.services.quick_trade.protection_policy import protection_error_code, protection_values
+    try:
+        protection = protection_values(body)
+        if paper_only() and any(protection.values()):
+            return error(400, "quickTrade.protection.unsupported", http=400)
+    except ValueError as exc:
+        return error(400, protection_error_code(exc), http=400)
     body = dict(body)
     body["qty"] = qty_f
     body["order_type"] = order_type
@@ -453,13 +467,12 @@ def place_order():
                 "previous": existing.get("result"),
             }, message="idempotent replay")
 
-    # Live trading is hard-gated. Even with paper_only=false on the token, the
-    # operator must enable AGENT_LIVE_TRADING_ENABLED to actually route to
-    # exchange clients — keeping a final environment-level kill switch.
+    # Live trading is hard-gated. Even with paper_only=false on the token, both
+    # deployment switches must allow live execution before exchange clients are used.
     if not paper_only() and not _live_trading_kill_switch():
         return error(
             501,
-            "Live agent trading is disabled by AGENT_LIVE_TRADING_ENABLED",
+            "Live agent trading requires LIVE_TRADING_ENABLED and AGENT_LIVE_TRADING_ENABLED",
             http=501,
         )
 
@@ -479,14 +492,17 @@ def place_order():
                 http=403,
             )
         try:
-            result = _place_live_order(body=body, user_id=current_user_id())
+            from app.services.quick_trade.order_safety import quick_trade_execution_key
+            from app.services.live_trading.execution_lock import trade_execution_lock
+            with trade_execution_lock(quick_trade_execution_key(body, user_id=current_user_id())):
+                result = _place_live_order(body=body, user_id=current_user_id())
         except ValueError as exc:
             _finish_live_notional("failed")
-            return error(400, str(exc), http=400)
+            return error(400, public_request_error(exc), http=400)
         except Exception as exc:
             _finish_live_notional("failed")
             logger.error(f"agent_v1 live quick_trade failed: {exc}", exc_info=True)
-            return error(500, "live quick_trade failed", details=str(exc), http=500)
+            return error(500, "live quick_trade failed", http=500)
         _finish_live_notional("executed")
         result["notional_policy"] = limit_state
         record_completed_job(
@@ -575,7 +591,7 @@ def kill_switch():
             live_failures.append({
                 "trade_id": row.get("id"),
                 "exchange_order_id": row.get("exchange_order_id"),
-                "error": str(exc)[:300],
+                "error": "cancel_failed",
             })
 
     with get_db_connection() as db:

@@ -17,13 +17,14 @@ logger = get_logger(__name__)
 _trading_executor = None
 _pending_order_worker = None
 _execution_stream_supervisor = None
+_watchlist_quote_collector = None
 
 
 def get_trading_executor():
     """Return a local executor or the durable API command proxy."""
     global _trading_executor
     if _trading_executor is None:
-        if current_process_role() is ProcessRole.API and strategy_commands_enabled():
+        if strategy_commands_enabled():
             from app.services.strategy_command_client import StrategyCommandClient
 
             _trading_executor = StrategyCommandClient()
@@ -73,9 +74,6 @@ def start_portfolio_monitor():
 
 def start_pending_order_worker():
     """Start the pending order worker."""
-    if os.getenv("ENABLE_PENDING_ORDER_WORKER", "true").lower() != "true":
-        logger.info("Pending order worker is disabled. Set ENABLE_PENDING_ORDER_WORKER=true to enable.")
-        return
     try:
         get_pending_order_worker().start()
     except Exception as e:
@@ -105,21 +103,22 @@ def start_execution_stream_supervisor():
 
 
 def start_usdt_order_worker():
-    """Start the USDT order background worker."""
+    """Start the shared USDT/USDC order background worker."""
     raw_enabled = os.getenv("USDT_PAY_ENABLED", "")
-    enabled = raw_enabled.strip().lower() in ("1", "true", "yes")
+    usdc_enabled = os.getenv("USDC_PAY_ENABLED", "")
+    enabled = any(value.strip().lower() in ("1", "true", "yes") for value in (raw_enabled, usdc_enabled))
     enabled_chains = os.getenv("USDT_PAY_ENABLED_CHAINS", "")
     poll_interval = os.getenv("USDT_WORKER_POLL_INTERVAL", "30")
 
     logger.info(
-        "USDT pay boot check: USDT_PAY_ENABLED=%r (parsed=%s) chains=%r poll=%ss",
-        raw_enabled, enabled, enabled_chains, poll_interval,
+        "Crypto pay boot check: USDT_PAY_ENABLED=%r USDC_PAY_ENABLED=%r (parsed=%s) chains=%r poll=%ss",
+        raw_enabled, usdc_enabled, enabled, enabled_chains, poll_interval,
     )
     if not enabled:
         logger.info(
-            "USDT order worker NOT started; USDT_PAY_ENABLED is %r. "
-            "Set USDT_PAY_ENABLED=true in .env and restart the container.",
-            raw_enabled,
+            "Crypto order worker NOT started; USDT_PAY_ENABLED=%r USDC_PAY_ENABLED=%r. "
+            "Enable a supported payment currency and restart the scheduler worker.",
+            raw_enabled, usdc_enabled,
         )
         return
     if _is_debug_reloader_parent():
@@ -143,9 +142,6 @@ def start_usdt_order_worker():
 
 def restore_running_strategies():
     """Restore running strategies on startup."""
-    if os.getenv("DISABLE_RESTORE_RUNNING_STRATEGIES", "false").lower() == "true":
-        logger.info("Startup strategy restore is disabled via DISABLE_RESTORE_RUNNING_STRATEGIES")
-        return
     if _is_debug_reloader_parent():
         return
     try:
@@ -222,7 +218,13 @@ def run_startup_hooks(app: Flask) -> None:
         logger.info("No process-local background services for role=%s", role.value)
         return
     with app.app_context():
-        if role in {ProcessRole.TRADING, ProcessRole.SCHEDULER}:
+        if role in {
+            ProcessRole.TRADING,
+            ProcessRole.SCHEDULER,
+            ProcessRole.KAFKA_AUDIT,
+            ProcessRole.STRATEGY_DISPATCHER,
+            ProcessRole.STRATEGY_EVALUATOR,
+        }:
             logger.info("Process services are controlled by the %s entrypoint", role.value)
             return
         _start_trading_support_services()
@@ -230,11 +232,34 @@ def run_startup_hooks(app: Flask) -> None:
         restore_running_strategies()
 
 
-def _start_trading_support_services() -> None:
+def _start_trading_support_services(*, lease_guard=None) -> None:
     """Start exchange-facing services that belong with the trading runtime."""
+    worker = get_pending_order_worker()
+    worker.lease_guard = lease_guard
+    if not worker.start():
+        raise RuntimeError("Pending order worker failed to start")
     start_execution_stream_supervisor()
-    start_pending_order_worker()
     start_grid_fill_poller()
+    global _watchlist_quote_collector
+    from app.services.market.quote_collector import WatchlistQuoteCollector
+
+    if _watchlist_quote_collector is None:
+        _watchlist_quote_collector = WatchlistQuoteCollector(lease_guard=lease_guard)
+    _watchlist_quote_collector.lease_guard = lease_guard
+    _watchlist_quote_collector.start()
+
+
+def stop_trading_support_services() -> None:
+    """Stop exchange consumers before relinquishing their process lease."""
+    from app.services.grid.poller import get_grid_fill_poller
+
+    get_grid_fill_poller().stop()
+    if _watchlist_quote_collector is not None:
+        _watchlist_quote_collector.stop()
+    if _pending_order_worker is not None:
+        _pending_order_worker.stop()
+    if _execution_stream_supervisor is not None:
+        _execution_stream_supervisor.stop()
 
 
 def _start_scheduler_services(*, include_celery_managed: bool = False) -> None:

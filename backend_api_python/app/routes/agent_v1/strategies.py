@@ -13,7 +13,7 @@ from app.utils.logger import get_logger
 from flask import request
 
 from . import agent_v1_bp
-from ._helpers import clip_int, envelope, error, get_json_or_400
+from ._helpers import public_request_error, clip_int, envelope, error, get_json_or_400
 from ._security import redact_strategy_row
 
 logger = get_logger(__name__)
@@ -42,7 +42,7 @@ def list_strategies():
         rows = _strategy_service.list_strategies(user_id=current_user_id()) or []
     except Exception as exc:
         logger.error(f"agent_v1/strategies list failed: {exc}", exc_info=True)
-        return error(500, "list_strategies failed", details=str(exc), http=500)
+        return error(500, "list_strategies failed", http=500)
 
     limit = clip_int(request.args.get("limit"), default=50, lo=1, hi=200)
     return envelope([_project(r) for r in rows[:limit]])
@@ -56,7 +56,7 @@ def get_strategy(strategy_id: int):
         row = _strategy_service.get_strategy(strategy_id, user_id=current_user_id())
     except Exception as exc:
         logger.error(f"agent_v1/strategies get failed: {exc}", exc_info=True)
-        return error(500, "get_strategy failed", details=str(exc), http=500)
+        return error(500, "get_strategy failed", http=500)
     if not row:
         return error(404, "Strategy not found", http=404)
     return envelope(redact_strategy_row(row))
@@ -83,10 +83,10 @@ def create_strategy():
         payload["user_id"] = current_user_id()
         new_id = _strategy_service.create_strategy(payload)
     except ValueError as ve:
-        return error(400, str(ve))
+        return error(400, public_request_error(ve))
     except Exception as exc:
         logger.error(f"agent_v1/strategies create failed: {exc}", exc_info=True)
-        return error(500, "create_strategy failed", details=str(exc), http=500)
+        return error(500, "create_strategy failed", http=500)
 
     row = _strategy_service.get_strategy(int(new_id), user_id=current_user_id())
     return envelope({"strategy_id": int(new_id), "strategy": _project(row)}, message="created")
@@ -103,10 +103,10 @@ def update_strategy(strategy_id: int):
     try:
         ok = _strategy_service.update_strategy(strategy_id, body, user_id=current_user_id())
     except ValueError as exc:
-        return error(400, str(exc))
+        return error(400, public_request_error(exc))
     except Exception as exc:
         logger.error(f"agent_v1/strategies update failed: {exc}", exc_info=True)
-        return error(500, "update_strategy failed", details=str(exc), http=500)
+        return error(500, "update_strategy failed", http=500)
 
     if not ok:
         return error(404, "Strategy not found or no fields updated", http=404)

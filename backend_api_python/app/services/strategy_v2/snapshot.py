@@ -6,10 +6,12 @@ import gzip
 import hashlib
 import json
 import os
+import tempfile
 from pathlib import Path
 from typing import Any
 
 import pandas as pd
+from .equity import MODEL_COLUMNS
 
 
 SNAPSHOT_COLUMNS = ("open", "high", "low", "close", "volume")
@@ -26,10 +28,14 @@ class MarketDataSnapshotStore:
         self.root.mkdir(parents=True, exist_ok=True)
         target = self.root / f"{snapshot_id}.json.gz"
         if not target.exists():
-            temporary = target.with_suffix(".tmp")
-            with gzip.open(temporary, "wb", compresslevel=6) as handle:
-                handle.write(payload)
-            os.replace(temporary, target)
+            with tempfile.NamedTemporaryFile(dir=self.root, prefix=f"{snapshot_id}.", suffix=".tmp", delete=False) as handle:
+                temporary = Path(handle.name)
+            try:
+                with gzip.open(temporary, "wb", compresslevel=6) as handle:
+                    handle.write(payload)
+                os.replace(temporary, target)
+            finally:
+                temporary.unlink(missing_ok=True)
         return {
             "snapshotId": snapshot_id,
             "snapshotFormat": "strategy-v2-ohlcv-json-gzip-v1",
@@ -56,7 +62,7 @@ class MarketDataSnapshotStore:
 
 
 def canonical_frame_bytes(frame: pd.DataFrame) -> bytes:
-    columns = [column for column in SNAPSHOT_COLUMNS if column in frame.columns]
+    columns = [column for column in (*SNAPSHOT_COLUMNS, *MODEL_COLUMNS) if column in frame.columns]
     normalized = frame.loc[:, columns].copy().sort_index()
     normalized = normalized[~normalized.index.duplicated(keep="last")]
     rows = []

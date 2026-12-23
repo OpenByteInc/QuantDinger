@@ -9,12 +9,22 @@ Pool tuning (all via env, safe defaults):
     DB_POOL_MAX               maxconn or "auto"             default auto
     DB_POOL_ACQUIRE_TIMEOUT   seconds to wait on exhaustion default 10
     DB_POOL_HEALTH_CHECK      "true" / "false"              default "true"
+    DB_IDLE_IN_TRANSACTION_TIMEOUT_MS server-side timeout    default 60000
+    DB_LOCK_TIMEOUT_MS        server-side lock wait timeout  default 10000
 """
 import os
 import time
 import threading
 from typing import Optional, Any, List, Dict
 from contextlib import contextmanager
+from contextvars import ContextVar
+
+from app.observability.db_metrics import (
+    DB_POOL_ACQUIRE_FAILURES,
+    DB_POOL_ACQUIRE_SECONDS,
+    DB_POOL_CONNECTIONS,
+    DB_POOL_UTILIZATION_RATIO,
+)
 from app.utils.logger import get_logger
 
 logger = get_logger(__name__)
@@ -73,6 +83,8 @@ DB_POOL_ACQUIRE_TIMEOUT = _env_int("DB_POOL_ACQUIRE_TIMEOUT", 10)
 DB_POOL_HEALTH_CHECK = _env_bool("DB_POOL_HEALTH_CHECK", True)
 DB_POOL_AUTO_CAP = _env_bool("DB_POOL_AUTO_CAP", True)
 DB_POOL_RESERVE_FOR_OTHER_CLIENTS = _env_int("DB_POOL_RESERVE_FOR_OTHER_CLIENTS", 20)
+DB_IDLE_IN_TRANSACTION_TIMEOUT_MS = _env_int("DB_IDLE_IN_TRANSACTION_TIMEOUT_MS", 60_000)
+DB_LOCK_TIMEOUT_MS = _env_int("DB_LOCK_TIMEOUT_MS", 10_000)
 DB_APPLICATION_NAME = os.getenv("DB_APPLICATION_NAME", "quantdinger_api").strip() or "quantdinger_api"
 
 
@@ -164,7 +176,11 @@ def _get_connection_pool():
                 # "idle in transaction" state when no explicit commit/rollback
                 # followed).  keepalives keep dead sockets from lingering in
                 # the pool when the PG side or a NAT drops them.
-                options="-c timezone=UTC",
+                options=(
+                    "-c timezone=UTC "
+                    f"-c idle_in_transaction_session_timeout={DB_IDLE_IN_TRANSACTION_TIMEOUT_MS} "
+                    f"-c lock_timeout={DB_LOCK_TIMEOUT_MS}"
+                ),
                 keepalives=1,
                 keepalives_idle=30,
                 keepalives_interval=10,
@@ -178,6 +194,7 @@ def _get_connection_pool():
                 f"acquire_timeout={DB_POOL_ACQUIRE_TIMEOUT}s, "
                 f"health_check={DB_POOL_HEALTH_CHECK})"
             )
+            _observe_pool_stats(_connection_pool)
         except Exception as e:
             logger.error(f"Failed to create PostgreSQL connection pool: {e}")
             raise
@@ -308,6 +325,23 @@ def _pool_max_config_label() -> str:
     return str(DB_POOL_MAX_CONFIGURED) if DB_POOL_MAX_CONFIGURED is not None else "auto"
 
 
+def _rollback_open_transaction(conn) -> bool:
+    """Return a pooled connection to PostgreSQL's idle transaction state."""
+    if conn is None or getattr(conn, "closed", 0):
+        return False
+
+    try:
+        status_reader = getattr(conn, "get_transaction_status", None)
+        if callable(status_reader):
+            idle_status = psycopg2.extensions.TRANSACTION_STATUS_IDLE
+            if status_reader() == idle_status:
+                return True
+        conn.rollback()
+        return True
+    except Exception:
+        return False
+
+
 def _is_connection_healthy(conn) -> bool:
     """Quick health check: make sure the connection is not closed and can
     actually round-trip a trivial query.  Used only when DB_POOL_HEALTH_CHECK
@@ -318,14 +352,28 @@ def _is_connection_healthy(conn) -> bool:
     # psycopg2 sets .closed to nonzero when the connection is closed.
     if getattr(conn, "closed", 0):
         return False
+    if not _rollback_open_transaction(conn):
+        return False
+
+    probe_ok = False
+    cur = None
     try:
         cur = conn.cursor()
         cur.execute("SELECT 1")
         cur.fetchone()
-        cur.close()
-        return True
+        probe_ok = True
     except Exception:
-        return False
+        probe_ok = False
+    finally:
+        if cur is not None:
+            try:
+                cur.close()
+            except Exception:
+                probe_ok = False
+
+    # psycopg2 starts a transaction even for SELECT 1. Never let the health
+    # probe itself put a pooled connection into idle-in-transaction state.
+    return _rollback_open_transaction(conn) and probe_ok
 
 
 def _acquire_conn_with_wait(pg_pool):
@@ -338,7 +386,8 @@ def _acquire_conn_with_wait(pg_pool):
     if not HAS_PSYCOPG2:
         raise RuntimeError("psycopg2 is not installed. Cannot use PostgreSQL.")
 
-    deadline = time.monotonic() + max(1, DB_POOL_ACQUIRE_TIMEOUT)
+    started_at = time.monotonic()
+    deadline = started_at + max(1, DB_POOL_ACQUIRE_TIMEOUT)
     backoff = 0.05  # start at 50ms
     last_err: Optional[Exception] = None
     warned = False
@@ -349,6 +398,10 @@ def _acquire_conn_with_wait(pg_pool):
             last_err = e
             remaining = deadline - time.monotonic()
             if remaining <= 0:
+                DB_POOL_ACQUIRE_FAILURES.labels(
+                    application=DB_APPLICATION_NAME,
+                    reason="pool_exhausted",
+                ).inc()
                 logger.error(
                     "PostgreSQL pool exhausted: all %s connections are in use and waiting %ss "
                     "did not free any. stats=%s. Consider lowering request concurrency or "
@@ -375,6 +428,10 @@ def _acquire_conn_with_wait(pg_pool):
                 raise
             remaining = deadline - time.monotonic()
             if remaining <= 0:
+                DB_POOL_ACQUIRE_FAILURES.labels(
+                    application=DB_APPLICATION_NAME,
+                    reason="server_capacity",
+                ).inc()
                 logger.error(
                     "PostgreSQL server refused connections for %ss: too many clients already. "
                     "pool_stats=%s. Lower DB_POOL_MAX/request concurrency or raise PostgreSQL "
@@ -395,7 +452,11 @@ def _acquire_conn_with_wait(pg_pool):
             backoff = min(backoff * 2, 0.5)
             continue
 
-        if DB_POOL_HEALTH_CHECK and not _is_connection_healthy(conn):
+        connection_ready = _rollback_open_transaction(conn)
+        if connection_ready and DB_POOL_HEALTH_CHECK:
+            connection_ready = _is_connection_healthy(conn)
+
+        if not connection_ready:
             # Drop the dead connection and let the pool create a new one on
             # next attempt.  putconn(close=True) asks the pool to discard it.
             try:
@@ -404,10 +465,18 @@ def _acquire_conn_with_wait(pg_pool):
                 pass
             remaining = deadline - time.monotonic()
             if remaining <= 0:
+                DB_POOL_ACQUIRE_FAILURES.labels(
+                    application=DB_APPLICATION_NAME,
+                    reason="unhealthy_connection",
+                ).inc()
                 raise last_err or RuntimeError("DB pool returned only dead connections")
             time.sleep(min(backoff, max(0.0, remaining)))
             continue
 
+        DB_POOL_ACQUIRE_SECONDS.labels(application=DB_APPLICATION_NAME).observe(
+            max(0.0, time.monotonic() - started_at)
+        )
+        _observe_pool_stats(pg_pool)
         return conn
 
 
@@ -430,12 +499,26 @@ def _pool_stats(pg_pool) -> Dict[str, int]:
     }
 
 
+def _observe_pool_stats(pg_pool) -> None:
+    stats = _pool_stats(pg_pool)
+    application = DB_APPLICATION_NAME
+    for state in ("used", "idle", "opened", "max"):
+        value = stats.get(state, -1)
+        if value >= 0:
+            DB_POOL_CONNECTIONS.labels(application=application, state=state).set(value)
+    used = stats.get("used", -1)
+    capacity = stats.get("max", -1)
+    if used >= 0 and capacity > 0:
+        DB_POOL_UTILIZATION_RATIO.labels(application=application).set(used / capacity)
+
+
 class PostgresCursor:
     """PostgreSQL cursor wrapper with placeholder conversion for backward compatibility"""
     
     def __init__(self, cursor):
         self._cursor = cursor
         self._last_insert_id = None
+        self._rowcount = None
         # INSERT ... RETURNING: execute() peeks the first row for lastrowid; callers
         # that also cur.fetchone() must see the same row (not a second fetch from PG).
         self._buffered_row: Optional[Dict[str, Any]] = None
@@ -472,6 +555,8 @@ class PostgresCursor:
             args = (args,)
 
         self._buffered_row = None
+        self._last_insert_id = None
+        self._rowcount = None
 
         is_insert = query.strip().upper().startswith('INSERT')
         has_returning = 'RETURNING' in query.upper()
@@ -490,6 +575,8 @@ class PostgresCursor:
                     result = self._cursor.execute(q_with_id, args)
                 else:
                     result = self._cursor.execute(q_with_id)
+                # RELEASE SAVEPOINT replaces the native rowcount with -1.
+                self._rowcount = self._cursor.rowcount
                 try:
                     row = self._cursor.fetchone()
                     if row and 'id' in row:
@@ -520,14 +607,18 @@ class PostgresCursor:
                         pass
                 # Retry without RETURNING id.  Leaves _last_insert_id as None.
                 if args:
-                    return self._cursor.execute(query, args)
-                return self._cursor.execute(query)
+                    result = self._cursor.execute(query, args)
+                else:
+                    result = self._cursor.execute(query)
+                self._rowcount = self._cursor.rowcount
+                return result
 
         # Non-INSERT, or INSERT with caller-supplied RETURNING
         if args:
             result = self._cursor.execute(query, args)
         else:
             result = self._cursor.execute(query)
+        self._rowcount = self._cursor.rowcount
 
         if is_insert and has_returning:
             try:
@@ -547,6 +638,7 @@ class PostgresCursor:
         query = self._convert_placeholders(query)
         self._buffered_row = None
         self._last_insert_id = None
+        self._rowcount = None
         if HAS_PSYCOPG2:
             return execute_batch(self._cursor, query, args_list, page_size=1000)
         return self._cursor.executemany(query, args_list)
@@ -583,7 +675,7 @@ class PostgresCursor:
     @property
     def rowcount(self) -> int:
         """Get affected row count"""
-        return self._cursor.rowcount
+        return self._cursor.rowcount if self._rowcount is None else self._rowcount
 
 
 class PostgresConnection:
@@ -609,12 +701,81 @@ class PostgresConnection:
         """Return connection to pool.  Broken connections are discarded so
         we don't poison the pool with closed sockets.
         """
-        if self._pool and self._conn:
+        conn = self._conn
+        self._conn = None
+        if self._pool and conn:
             try:
-                broken = bool(getattr(self._conn, "closed", 0))
-                self._pool.putconn(self._conn, close=broken)
+                broken = bool(getattr(conn, "closed", 0))
+                if not broken and not _rollback_open_transaction(conn):
+                    broken = True
+                self._pool.putconn(conn, close=broken)
+                _observe_pool_stats(self._pool)
             except Exception as e:
                 logger.warning(f"Failed to return connection to pool: {e}")
+
+
+class _TransactionConnection:
+    """Keep legacy helper commits inside the owning transaction."""
+
+    def __init__(self, connection):
+        self.connection = connection
+        self.rollback_only = False
+        self.after_commit = []
+
+    def cursor(self):
+        return self.connection.cursor()
+
+    def commit(self):
+        pass
+
+    def rollback(self):
+        self.rollback_only = True
+
+    def close(self):
+        pass
+
+
+_active_transaction = ContextVar("postgres_active_transaction", default=None)
+
+
+def run_after_commit(callback, *args, **kwargs):
+    """Defer external effects until local accounting is durably committed."""
+    active = _active_transaction.get()
+    if active is None:
+        return callback(*args, **kwargs)
+    active.after_commit.append((callback, args, kwargs))
+    return True
+
+
+@contextmanager
+def get_pg_transaction():
+    """Atomically commit nested synchronous database helpers, or roll back all."""
+    active = _active_transaction.get()
+    if active is not None:
+        try:
+            yield active
+        except BaseException:
+            active.rollback_only = True
+            raise
+        return
+    with get_pg_connection() as connection:
+        transaction = _TransactionConnection(connection)
+        token = _active_transaction.set(transaction)
+        try:
+            yield transaction
+            if transaction.rollback_only:
+                raise RuntimeError("Database transaction marked for rollback")
+            connection.commit()
+        except BaseException:
+            connection.rollback()
+            raise
+        finally:
+            _active_transaction.reset(token)
+    for callback, args, kwargs in transaction.after_commit:
+        try:
+            callback(*args, **kwargs)
+        except Exception:
+            logger.exception("Post-commit action failed; periodic order reconciliation will retry")
 
 
 @contextmanager
@@ -626,6 +787,14 @@ def get_pg_connection():
     immediately fail the request; we wait up to DB_POOL_ACQUIRE_TIMEOUT
     seconds for a connection to be released.
     """
+    active = _active_transaction.get()
+    if active is not None:
+        try:
+            yield active
+        except BaseException:
+            active.rollback_only = True
+            raise
+        return
     pg_pool = _get_connection_pool()
     conn = None
     broken = False
@@ -650,7 +819,10 @@ def get_pg_connection():
     finally:
         if conn is not None:
             try:
+                if not broken and not _rollback_open_transaction(conn):
+                    broken = True
                 pg_pool.putconn(conn, close=broken)
+                _observe_pool_stats(pg_pool)
             except Exception:
                 pass
 

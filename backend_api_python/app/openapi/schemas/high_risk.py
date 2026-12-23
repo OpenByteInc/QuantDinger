@@ -5,12 +5,23 @@ from __future__ import annotations
 from marshmallow import Schema, ValidationError, fields, pre_load, validate, validates_schema
 
 
+class PasswordField(fields.String):
+    def _deserialize(self, value, attr, data, **kwargs):
+        value = super()._deserialize(value, attr, data, **kwargs)
+        try:
+            value.encode("utf-8")
+        except UnicodeError:
+            raise ValidationError("Not a valid string.") from None
+        return value
+
+
 class LoginRequestSchema(Schema):
     username = fields.String(validate=validate.Length(min=1, max=254))
     account = fields.String(validate=validate.Length(min=1, max=254))
-    password = fields.String(required=True, validate=validate.Length(min=1, max=1024))
+    password = PasswordField(required=True, validate=validate.Length(min=1, max=1024))
     turnstile_token = fields.String(allow_none=True, validate=validate.Length(max=4096))
     turnstile_clearance = fields.String(allow_none=True, validate=validate.Length(max=4096))
+    client_type = fields.String(load_default="pc", validate=validate.OneOf(["pc", "mobile"]))
 
     @validates_schema
     def validate_identity(self, data, **kwargs):
@@ -22,19 +33,20 @@ class RegisterRequestSchema(Schema):
     email = fields.Email(required=True, validate=validate.Length(max=254))
     code = fields.String(required=True, validate=validate.Length(min=1, max=32))
     username = fields.String(required=True, validate=validate.Length(min=3, max=30))
-    password = fields.String(required=True, validate=validate.Length(min=1, max=1024))
+    password = PasswordField(required=True, validate=validate.Length(min=1, max=1024))
     referral_code = fields.String(load_default="", validate=validate.Length(max=64))
+    client_type = fields.String(load_default="pc", validate=validate.OneOf(["pc", "mobile"]))
 
 
 class ResetPasswordRequestSchema(Schema):
     email = fields.Email(required=True, validate=validate.Length(max=254))
     code = fields.String(required=True, validate=validate.Length(min=1, max=32))
-    new_password = fields.String(required=True, validate=validate.Length(min=1, max=1024))
+    new_password = PasswordField(required=True, validate=validate.Length(min=1, max=1024))
 
 
 class ChangePasswordRequestSchema(Schema):
     code = fields.String(required=True, validate=validate.Length(min=1, max=32))
-    new_password = fields.String(required=True, validate=validate.Length(min=1, max=1024))
+    new_password = PasswordField(required=True, validate=validate.Length(min=1, max=1024))
 
 
 class StrategyIdQuerySchema(Schema):
@@ -59,6 +71,11 @@ class CredentialCreateRequestSchema(Schema):
     network = fields.String(load_default="", validate=validate.Length(max=32))
     market_scope = fields.String(load_default="", validate=validate.OneOf(["", "spot", "swap", "both"]))
     marketScope = fields.String(load_default="", validate=validate.Length(max=32))
+    bitget_account_mode = fields.String(
+        load_default="",
+        validate=validate.OneOf(["", "auto", "classic", "uta"]),
+    )
+    bitgetAccountMode = fields.String(load_default="", validate=validate.Length(max=32))
     ibkr_host = fields.String(load_default="127.0.0.1", validate=validate.Length(max=255))
     ibkr_port = fields.Integer(load_default=7497, validate=validate.Range(min=1, max=65535))
     ibkr_client_id = fields.Integer(load_default=7, validate=validate.Range(min=0, max=2147483647))
@@ -121,15 +138,15 @@ class CredentialCreateRequestSchema(Schema):
             raise ValidationError("secret_key is required", field_name="secret_key")
 
 
-class CredentialRenameRequestSchema(Schema):
-    id = fields.Integer(required=True, validate=validate.Range(min=1))
-    name = fields.String(required=True, validate=validate.Length(max=128))
-
-
 class BillingOrderRequestSchema(Schema):
+    amount_usd = fields.Decimal(allow_none=True, load_default=None, as_string=True)
     plan = fields.String(
         required=True,
-        validate=validate.OneOf(("monthly", "yearly", "lifetime")),
+        validate=validate.Length(min=1, max=64),
+    )
+    currency = fields.String(
+        load_default="USDT",
+        validate=validate.OneOf(("USDT", "USDC")),
     )
     chain = fields.String(
         allow_none=True,
@@ -141,6 +158,7 @@ class BillingOrderRequestSchema(Schema):
     def normalize_values(self, data, **kwargs):
         normalized = dict(data or {})
         normalized["plan"] = str(normalized.get("plan") or "").strip().lower()
+        normalized["currency"] = str(normalized.get("currency") or "USDT").strip().upper()
         if normalized.get("chain") not in (None, ""):
             normalized["chain"] = str(normalized["chain"]).strip().upper()
         else:
@@ -149,6 +167,7 @@ class BillingOrderRequestSchema(Schema):
 
 
 class QuickTradeOrderRequestSchema(Schema):
+    asset_id = fields.Integer(load_default=0, validate=validate.Range(min=0))
     credential_id = fields.Integer(required=True, validate=validate.Range(min=1))
     symbol = fields.String(required=True, validate=validate.Length(min=1, max=64))
     side = fields.String(required=True, validate=validate.OneOf(("buy", "sell")))
@@ -156,8 +175,11 @@ class QuickTradeOrderRequestSchema(Schema):
         load_default="market",
         validate=validate.OneOf(("market", "limit")),
     )
-    amount = fields.Float(required=True, validate=validate.Range(min=0, min_inclusive=False))
+    amount = fields.Float(load_default=0, validate=validate.Range(min=0))
+    quantity = fields.Float(load_default=0, validate=validate.Range(min=0))
     price = fields.Float(load_default=0, validate=validate.Range(min=0))
+    reference_price = fields.Float(load_default=0, validate=validate.Range(min=0))
+    reference_price_at_ms = fields.Integer(load_default=0, validate=validate.Range(min=0))
     leverage = fields.Integer(load_default=1, validate=validate.Range(min=1, max=125))
     market_type = fields.String(
         load_default="",
@@ -165,14 +187,33 @@ class QuickTradeOrderRequestSchema(Schema):
     )
     tp_price = fields.Float(load_default=0, validate=validate.Range(min=0))
     sl_price = fields.Float(load_default=0, validate=validate.Range(min=0))
+    trailing_stop_pct = fields.Float(
+        load_default=0, validate=validate.Range(min=0, max=1, max_inclusive=False),
+        metadata={"exclusiveMaximum": True, "description": "Decimal trailing ratio: 0.02 means 2%."},
+    )
+    trailing_activation_pct = fields.Float(load_default=0, validate=validate.Range(min=0))
     source = fields.String(load_default="manual", validate=validate.Length(max=64))
     margin_mode = fields.String(load_default="", validate=validate.Length(max=16))
     marginMode = fields.String(load_default="", validate=validate.Length(max=16))
+    instrument_id = fields.String(load_default="", validate=validate.Length(max=128))
+    product_type = fields.String(load_default="", validate=validate.Length(max=64))
+    api_family = fields.String(load_default="", validate=validate.Length(max=64))
+    resolve_product = fields.Boolean(load_default=False)
 
     @pre_load
     def normalize_values(self, data, **kwargs):
         normalized = dict(data or {})
-        for key in ("side", "order_type", "market_type", "margin_mode", "marginMode"):
+        from app.services.quick_trade.protection_policy import ALIASES, protection_error_code, protection_values
+        try:
+            values = protection_values(normalized)
+        except ValueError as exc:
+            raise ValidationError(protection_error_code(exc)) from exc
+        for key in ("trailing_stop_pct", "trailing_activation_pct"):
+            for alias in ALIASES[key]:
+                if alias in normalized:
+                    normalized[key] = values[key]
+                    normalized.pop(alias)
+        for key in ("side", "order_type", "market_type", "margin_mode", "marginMode", "product_type", "api_family"):
             if key in normalized:
                 normalized[key] = str(normalized[key] or "").strip().lower()
         return normalized
@@ -181,9 +222,21 @@ class QuickTradeOrderRequestSchema(Schema):
     def validate_limit_price(self, data, **kwargs):
         if data.get("order_type") == "limit" and float(data.get("price") or 0) <= 0:
             raise ValidationError("price must be greater than zero for limit orders", field_name="price")
+        quantity = float(data.get("quantity") or 0)
+        amount = float(data.get("amount") or 0)
+        is_spot = data.get("market_type") == "spot"
+        if amount > 0 and quantity > 0:
+            raise ValidationError("amount and quantity are mutually exclusive", field_name="quantity")
+        if amount <= 0 and not (is_spot and quantity > 0):
+            raise ValidationError("amount must be greater than zero", field_name="amount")
+        if quantity > 0 and not is_spot:
+            raise ValidationError("quantity is only supported for spot orders", field_name="quantity")
 
 
 class QuickTradeCloseRequestSchema(Schema):
+    asset_id = fields.Integer(load_default=0, validate=validate.Range(min=0))
+    order_type = fields.String(load_default="market", validate=validate.OneOf(("market", "limit")))
+    price = fields.Float(load_default=0, validate=validate.Range(min=0))
     credential_id = fields.Integer(required=True, validate=validate.Range(min=1))
     symbol = fields.String(required=True, validate=validate.Length(min=1, max=64))
     market_type = fields.String(
@@ -202,6 +255,10 @@ class QuickTradeCloseRequestSchema(Schema):
         validate=validate.OneOf(("", "long", "short")),
     )
     source = fields.String(load_default="manual", validate=validate.Length(max=64))
+    instrument_id = fields.String(load_default="", validate=validate.Length(max=128))
+    product_type = fields.String(load_default="", validate=validate.Length(max=64))
+    api_family = fields.String(load_default="", validate=validate.Length(max=64))
+    resolve_product = fields.Boolean(load_default=False)
 
     @pre_load
     def normalize_values(self, data, **kwargs):
@@ -210,6 +267,20 @@ class QuickTradeCloseRequestSchema(Schema):
             if key in normalized:
                 normalized[key] = str(normalized[key] or "").strip().lower()
         return normalized
+
+
+class QuickTradeCancelRequestSchema(Schema):
+    trade_id = fields.Integer(required=True, validate=validate.Range(min=1))
+
+
+class QuickTradeProtectionRequestSchema(Schema):
+    credential_id = fields.Integer(required=True, validate=validate.Range(min=1))
+    symbol = fields.String(required=True, validate=validate.Length(min=1, max=64))
+    position_side = fields.String(required=True, validate=validate.OneOf(("long", "short")))
+    action = fields.String(load_default="create", validate=validate.OneOf(("create", "cancel")))
+    kind = fields.String(load_default="tp", validate=validate.OneOf(("tp", "sl")))
+    price = fields.Float(load_default=0, validate=validate.Range(min=0))
+    order_id = fields.String(load_default="", validate=validate.Length(max=64))
 
 
 class UserInfoSchema(Schema):
@@ -231,16 +302,6 @@ class LoginResponseSchema(Schema):
     code = fields.Integer(required=True)
     msg = fields.String(required=True)
     data = fields.Nested(LoginDataSchema, allow_none=True)
-
-
-class StrategyStatusDataSchema(Schema):
-    status = fields.String(allow_none=True)
-
-
-class StrategyStatusResponseSchema(Schema):
-    code = fields.Integer(required=True)
-    msg = fields.String(required=True)
-    data = fields.Nested(StrategyStatusDataSchema, allow_none=True)
 
 
 class CredentialCreatedDataSchema(Schema):

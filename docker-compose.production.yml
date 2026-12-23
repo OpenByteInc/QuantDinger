@@ -1,4 +1,8 @@
 services:
+  env-sync:
+    environment:
+      QD_FIRST_START_HARDENED: "true"
+
   migration: &locked-backend
     user: "10001:10001"
     read_only: true
@@ -10,12 +14,22 @@ services:
     volumes:
       - backend_logs:/app/logs
       - backend_data:/app/data
-      - ./backend_api_python/.env:/app/.env:ro
+      - ./.env:/app/.env:ro
     mem_limit: ${MIGRATION_MEMORY_LIMIT:-512m}
     cpus: ${MIGRATION_CPU_LIMIT:-1.0}
 
   backend:
     <<: *locked-backend
+    user: "0:0"
+    cap_add:
+      - CHOWN
+      - FOWNER
+      - SETGID
+      - SETUID
+    volumes:
+      - backend_logs:/app/logs
+      - backend_data:/app/data
+      - ./.env:/app/.env
     mem_limit: ${BACKEND_MEMORY_LIMIT:-2g}
     cpus: ${BACKEND_CPU_LIMIT:-2.0}
 
@@ -33,6 +47,11 @@ services:
     <<: *locked-backend
     mem_limit: ${CELERY_WORKER_MEMORY_LIMIT:-2g}
     cpus: ${CELERY_WORKER_CPU_LIMIT:-2.0}
+
+  celery-backtest-worker:
+    <<: *locked-backend
+    mem_limit: ${CELERY_BACKTEST_WORKER_MEMORY_LIMIT:-3g}
+    cpus: ${CELERY_BACKTEST_WORKER_CPU_LIMIT:-2.0}
 
   celery-beat:
     <<: *locked-backend

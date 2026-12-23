@@ -20,6 +20,8 @@ Two surface areas are covered:
 
 from __future__ import annotations
 
+import pytest
+
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from typing import Any, Dict, List
@@ -301,7 +303,8 @@ def test_prefer_rpc_env_override_for_bep20(monkeypatch):
     assert _prefer_rpc("BEP20") is True
 
 
-def test_bep20_goes_straight_to_rpc_by_default(monkeypatch):
+@pytest.mark.parametrize("difference", [-1, 0, 1])
+def test_bep20_goes_straight_to_rpc_by_default(monkeypatch, difference):
     """The production path post-2025: BEP20 reconciliation never touches
     Etherscan because its free tier blocks BSC. Even when a key IS set,
     the explorer must not be called — wasted round-trip + noisy logs."""
@@ -340,6 +343,7 @@ def test_bep20_goes_straight_to_rpc_by_default(monkeypatch):
                     "jsonrpc": "2.0",
                     "id": 1,
                     "result": [
+                        {"transactionHash": "0xCLAIMED", "data": hex(target)},
                         {
                             "transactionHash": expected_tx,
                             "topics": [
@@ -347,7 +351,7 @@ def test_bep20_goes_straight_to_rpc_by_default(monkeypatch):
                                 "0x" + "0" * 24 + "1" * 40,
                                 _address_to_topic(address),
                             ],
-                            "data": hex(target),
+                            "data": hex(target + difference),
                             "blockNumber": hex(49_999_900),
                         }
                     ],
@@ -359,8 +363,11 @@ def test_bep20_goes_straight_to_rpc_by_default(monkeypatch):
         "requests.post", side_effect=fake_post
     ):
         finder = evm._make_finder("BEP20")
-        tx, note = finder(address, amount, datetime.now(timezone.utc) - timedelta(minutes=5))
+        tx, note = finder(address, amount, datetime.now(timezone.utc) - timedelta(minutes=5), {"excluded_tx_hashes": {"0xclaimed"}})
 
+    if difference:
+        assert tx is None
+        return
     assert tx is not None, f"RPC scan failed: {note}"
     assert tx.tx_hash == expected_tx
     assert tx.value_smallest_unit == target
@@ -394,6 +401,12 @@ def test_bep20_uses_explorer_when_admin_opts_in(monkeypatch):
                 "status": "1",
                 "message": "OK",
                 "result": [
+                    {"hash": "0xCLAIMED", "to": address, "value": str(target),
+                     "timeStamp": str(int(datetime.now(timezone.utc).timestamp()))},
+                    {"hash": "neighbor_below", "to": address, "value": str(target - 1),
+                     "timeStamp": str(int(datetime.now(timezone.utc).timestamp()))},
+                    {"hash": "neighbor_above", "to": address, "value": str(target + 1),
+                     "timeStamp": str(int(datetime.now(timezone.utc).timestamp()))},
                     {
                         "hash": expected_tx,
                         "to": address,
@@ -412,7 +425,7 @@ def test_bep20_uses_explorer_when_admin_opts_in(monkeypatch):
         "requests.post", side_effect=fake_post
     ):
         finder = evm._make_finder("BEP20")
-        tx, note = finder(address, amount, datetime.now(timezone.utc) - timedelta(minutes=1))
+        tx, note = finder(address, amount, datetime.now(timezone.utc) - timedelta(minutes=1), {"excluded_tx_hashes": {"0xclaimed"}})
 
     assert tx is not None, note
     assert tx.tx_hash == expected_tx

@@ -11,13 +11,21 @@ import base64
 import hashlib
 import hmac
 import logging
+import threading
 import time
-from decimal import Decimal, ROUND_DOWN
-from typing import Any, Dict, Optional, Tuple
+from decimal import Decimal
+from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 from urllib.parse import urlencode
 
-from app.services.live_trading.base import BaseRestClient, LiveOrderResult, LiveTradingError
+from app.services.live_trading.base import (
+    BaseRestClient,
+    LiveOrderResult,
+    LiveTradingError,
+    cancel_all_algo_orders_enabled,
+)
+from app.services.live_trading.ws_order_transport import submit_okx_order
 from app.utils.numeric_precision import floor_decimal_to_step, format_decimal
+from app.utils.exchange_request_budget import ExchangeRateLimitError
 
 logger = logging.getLogger(__name__)
 from app.services.live_trading.symbols import to_okx_swap_inst_id, to_okx_spot_inst_id
@@ -25,6 +33,18 @@ from app.services.live_trading.symbols import to_okx_swap_inst_id, to_okx_spot_i
 
 class OkxClient(BaseRestClient):
     _DEFAULT_BROKER_CODE = "56fa80b0ce8cBCDE"
+    _public_instrument_cache: Dict[
+        Tuple[str, str, str], Tuple[float, Dict[str, Any]]
+    ] = {}
+    _public_instrument_cache_lock = threading.RLock()
+    _account_instrument_cache: Dict[
+        Tuple[str, str, bool, str, str], Tuple[float, Dict[str, Any]]
+    ] = {}
+    _account_instrument_cache_lock = threading.RLock()
+    _account_config_cache: Dict[
+        Tuple[str, str, bool], Tuple[float, Dict[str, Any]]
+    ] = {}
+    _account_config_cache_lock = threading.RLock()
 
     @staticmethod
     def _ensure_header_safe_ascii(value: str, *, field: str) -> str:
@@ -174,7 +194,8 @@ class OkxClient(BaseRestClient):
         return floor_decimal_to_step(value, step)
 
     def _public_request(self, method: str, path: str, *, params: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
-        code, data, text = self._request(method, path, params=params, json_body=None, headers=None, data=None)
+        headers = {"x-simulated-trading": "1"} if self.simulated_trading else None
+        code, data, text = self._request(method, path, params=params, json_body=None, headers=headers, data=None)
         if code >= 400:
             raise LiveTradingError(f"OKX HTTP {code}: {text[:500]}")
         if isinstance(data, dict) and str(data.get("code") or "") not in ("0", ""):
@@ -192,7 +213,16 @@ class OkxClient(BaseRestClient):
             return {}
 
         key = f"{it}:{iid}"
+        shared_key = (self.base_url, it, iid)
         now = time.time()
+        with self._public_instrument_cache_lock:
+            shared_cached = self._public_instrument_cache.get(shared_key)
+        if shared_cached:
+            ts, obj = shared_cached
+            if obj and (now - float(ts or 0.0)) <= float(self._inst_cache_ttl_sec or 300.0):
+                self._inst_cache[key] = shared_cached
+                return obj
+
         cached = self._inst_cache.get(key)
         if cached:
             ts, obj = cached
@@ -204,7 +234,62 @@ class OkxClient(BaseRestClient):
         first: Dict[str, Any] = data[0] if isinstance(data, list) and data else {}
         if isinstance(first, dict) and first:
             self._inst_cache[key] = (now, first)
+            with self._public_instrument_cache_lock:
+                self._public_instrument_cache[shared_key] = (now, first)
         return first if isinstance(first, dict) else {}
+
+    def get_account_instrument(self, *, inst_type: str, inst_id: str) -> Dict[str, Any]:
+        """Fetch account-scoped instrument metadata used by WebSocket order entry."""
+        it = str(inst_type or "").strip().upper()
+        iid = str(inst_id or "").strip()
+        if not it or not iid:
+            return {}
+
+        key = f"ACCOUNT:{it}:{iid}"
+        shared_key = (self.base_url, self.api_key, self.simulated_trading, it, iid)
+        now = time.time()
+        with self._account_instrument_cache_lock:
+            shared_cached = self._account_instrument_cache.get(shared_key)
+        if shared_cached:
+            ts, obj = shared_cached
+            if obj and (now - float(ts or 0.0)) <= float(self._inst_cache_ttl_sec or 300.0):
+                self._inst_cache[key] = shared_cached
+                return obj
+
+        cached = self._inst_cache.get(key)
+        if cached:
+            ts, obj = cached
+            if obj and (now - float(ts or 0.0)) <= float(self._inst_cache_ttl_sec or 300.0):
+                return obj
+
+        raw = self._signed_request(
+            "GET",
+            "/api/v5/account/instruments",
+            params={"instType": it},
+        )
+        rows = (raw.get("data") or []) if isinstance(raw, dict) else []
+        match = next(
+            (row for row in rows if isinstance(row, dict) and str(row.get("instId") or "") == iid),
+            {},
+        )
+        if match:
+            self._inst_cache[key] = (now, match)
+            with self._account_instrument_cache_lock:
+                self._account_instrument_cache[shared_key] = (now, match)
+        return match if isinstance(match, dict) else {}
+
+    def prepare_ws_order_entry(self, *, symbol: str, market_type: str) -> None:
+        """Prime account instrument metadata before a latency-sensitive order."""
+        mt = str(market_type or "swap").strip().lower()
+        inst_id = to_okx_spot_inst_id(symbol) if mt == "spot" else to_okx_swap_inst_id(symbol)
+        inst_type = "SPOT" if mt == "spot" else "SWAP"
+        self.get_instrument(inst_type=inst_type, inst_id=inst_id)
+        self.get_account_instrument(
+            inst_type=inst_type,
+            inst_id=inst_id,
+        )
+        if mt != "spot":
+            self.get_account_config()
 
     def _normalize_order_size(self, *, inst_id: str, market_type: str, size: float) -> Tuple[Decimal, Optional[int]]:
         """
@@ -236,9 +321,10 @@ class OkxClient(BaseRestClient):
 
         # Convert base qty -> contracts for swaps if ctVal is provided.
         if mt != "spot":
-            ct_val = self._to_dec((inst or {}).get("ctVal") or "0")
-            if ct_val > 0:
-                req = req / ct_val
+            from app.services.live_trading.fill_accounting import contract_multiplier
+            canonical_symbol = iid.replace("-SWAP", "").replace("-", "/")
+            ct_val = Decimal(str(contract_multiplier(self, "okx", canonical_symbol)))
+            req = req / ct_val
 
         # Align to lot size step.
         if lot_sz > 0:
@@ -259,6 +345,39 @@ class OkxClient(BaseRestClient):
         if min_sz > 0 and req < min_sz:
             return (Decimal("0"), size_precision)
         return (req, size_precision)
+
+    def _normalize_price(
+        self,
+        *,
+        inst_id: str,
+        market_type: str,
+        price: float,
+    ) -> Tuple[Decimal, Optional[int]]:
+        """Align an order price to the instrument tick size."""
+        value = self._to_dec(price)
+        if value <= 0:
+            return (Decimal("0"), None)
+
+        inst_type = "SPOT" if str(market_type or "swap").strip().lower() == "spot" else "SWAP"
+        instrument: Dict[str, Any] = {}
+        try:
+            instrument = self.get_instrument(inst_type=inst_type, inst_id=str(inst_id or "")) or {}
+        except Exception:
+            instrument = {}
+
+        tick_size = self._to_dec(instrument.get("tickSz") or "0")
+        if tick_size > 0:
+            value = self._floor_to_step(value, tick_size)
+
+        price_precision = None
+        if tick_size > 0:
+            try:
+                exponent = tick_size.normalize().as_tuple().exponent
+                if isinstance(exponent, int):
+                    price_precision = min(max(0, -exponent), 18)
+            except Exception:
+                pass
+        return (value, price_precision)
 
     def _iso_ts(self) -> str:
         # OKX requires RFC3339 timestamp with milliseconds, e.g. 2020-12-08T09:08:57.715Z
@@ -289,7 +408,7 @@ class OkxClient(BaseRestClient):
         method: str,
         path: str,
         *,
-        json_body: Optional[Dict[str, Any]] = None,
+        json_body: Optional[Union[Dict[str, Any], List[Any]]] = None,
         params: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         """
@@ -298,6 +417,33 @@ class OkxClient(BaseRestClient):
 
         For GET requests with params, the query string must be part of request_path in the prehash.
         """
+        if (
+            str(method or "").upper() == "POST"
+            and path == "/api/v5/trade/order"
+            and isinstance(json_body, dict)
+        ):
+            ws_body = dict(json_body)
+            inst_id = str(ws_body.get("instId") or "").strip()
+            inst_type = "SWAP" if inst_id.endswith("-SWAP") else "SPOT"
+            instrument = self.get_account_instrument(inst_type=inst_type, inst_id=inst_id) if inst_id else {}
+            try:
+                inst_id_code = int(instrument.get("instIdCode") or 0)
+            except (TypeError, ValueError):
+                inst_id_code = 0
+            ws_result = None
+            if inst_id_code > 0:
+                ws_body.pop("instId", None)
+                ws_body["instIdCode"] = inst_id_code
+                ws_result = submit_okx_order(
+                    api_key=self.api_key,
+                    secret_key=self.secret_key,
+                    passphrase=self.passphrase,
+                    body=ws_body,
+                    simulated=self.simulated_trading,
+                )
+            if ws_result is not None:
+                return ws_result
+
         ts = self._iso_ts()
         body_str = self._json_dumps(json_body) if json_body is not None else ""
 
@@ -476,6 +622,87 @@ class OkxClient(BaseRestClient):
             params["instId"] = str(inst_id).strip()
         return self._signed_request("GET", "/api/v5/account/positions", params=params)
 
+    def _read_effective_leverage(
+        self, *, inst_id: str, mgn_mode: str = "cross", pos_side: str = ""
+    ) -> Optional[int]:
+        """Best-effort read of current leverage from an open position row."""
+        iid = str(inst_id or "").strip()
+        if not iid:
+            return None
+        try:
+            resp = self.get_positions(inst_id=iid, inst_type="SWAP")
+        except Exception:
+            return None
+        rows = (resp.get("data") or []) if isinstance(resp, dict) else []
+        mm = str(mgn_mode or "cross").strip().lower()
+        ps = str(pos_side or "").strip().lower()
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            if str(row.get("instId") or "") != iid:
+                continue
+            if str(row.get("mgnMode") or "").strip().lower() != mm:
+                continue
+            row_ps = str(row.get("posSide") or "").strip().lower()
+            if ps and row_ps and row_ps not in (ps, "net"):
+                continue
+            try:
+                lev = int(float(row.get("lever") or 0))
+            except (TypeError, ValueError):
+                continue
+            if lev > 0:
+                return lev
+        return None
+
+    def get_leverage_info(
+        self, *, inst_id: str, mgn_mode: str = "cross"
+    ) -> Dict[str, Any]:
+        """Read configured leverage for an instrument (works without open position)."""
+        params: Dict[str, Any] = {
+            "instId": str(inst_id or "").strip(),
+            "mgnMode": str(mgn_mode or "cross").strip().lower(),
+        }
+        return self._signed_request("GET", "/api/v5/account/leverage-info", params=params)
+
+    def _read_configured_leverage(
+        self, *, inst_id: str, mgn_mode: str = "cross", pos_side: str = ""
+    ) -> Optional[int]:
+        """Read current configuration directly, including when the account is flat."""
+        iid = str(inst_id or "").strip()
+        if not iid:
+            return None
+        mm = str(mgn_mode or "cross").strip().lower()
+        ps = str(pos_side or "").strip().lower()
+        try:
+            resp = self.get_leverage_info(inst_id=iid, mgn_mode=mm)
+        except Exception:
+            resp = {}
+        rows = (resp.get("data") or []) if isinstance(resp, dict) else []
+        fallback: Optional[int] = None
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            if str(row.get("instId") or "") != iid:
+                continue
+            try:
+                lev = int(float(row.get("lever") or 0))
+            except (TypeError, ValueError):
+                continue
+            if lev <= 0:
+                continue
+            row_ps = str(row.get("posSide") or "").strip().lower()
+            if ps and row_ps and row_ps not in (ps, "net", ""):
+                continue
+            if ps and row_ps == ps:
+                return lev
+            if fallback is None:
+                fallback = lev
+        if fallback is not None:
+            return fallback
+        return self._read_effective_leverage(
+            inst_id=inst_id, mgn_mode=mgn_mode, pos_side=pos_side
+        )
+
     def set_leverage(self, *, inst_id: str, lever: float, mgn_mode: str = "cross", pos_side: str = "") -> bool:
         """
         Set leverage for an instrument (best-effort).
@@ -486,6 +713,9 @@ class OkxClient(BaseRestClient):
           - lever
           - mgnMode: cross / isolated
           - posSide: net / long / short (required depending on posMode)
+
+        On OKX error 59669, preserve existing algo orders by default. Automatic
+        cancellation and bounded retries require the explicit cancellation opt-in.
         """
         iid = str(inst_id or "").strip()
         if not iid:
@@ -502,8 +732,6 @@ class OkxClient(BaseRestClient):
             mm = "cross"
 
         ps = str(pos_side or "").strip().lower()
-        # In net_mode, OKX requires posSide=net. In long_short_mode, requires long/short.
-        # Caller should pass already resolved posSide; but keep a safe fallback.
         if ps not in ("net", "long", "short"):
             try:
                 cfg = self.get_account_config() or {}
@@ -514,18 +742,104 @@ class OkxClient(BaseRestClient):
 
         cache_key = f"{iid}:{mm}:{ps}:{lv}"
         now = time.time()
-        cached = self._lev_cache.get(cache_key)
-        if cached:
-            ts, ok = cached
-            if ok and (now - float(ts or 0.0)) <= float(self._lev_cache_ttl_sec or 60.0):
-                return True
+
+        current_lev = self._read_configured_leverage(inst_id=iid, mgn_mode=mm, pos_side=ps)
+        if current_lev == lv:
+            logger.debug(
+                "OKX leverage already %sx on %s (%s/%s); skipping set-leverage.",
+                lv,
+                iid,
+                mm,
+                ps or "net",
+            )
+            self._lev_cache[cache_key] = (now, True)
+            return True
 
         body: Dict[str, Any] = {"instId": iid, "lever": str(lv), "mgnMode": mm}
         if ps:
             body["posSide"] = ps
-        response = self._signed_request(
-            "POST", "/api/v5/account/set-leverage", json_body=body
-        )
+
+        MAX_RETRIES = 3
+        for attempt in range(MAX_RETRIES + 1):
+            try:
+                response = self._signed_request(
+                    "POST", "/api/v5/account/set-leverage", json_body=body
+                )
+                break
+            except LiveTradingError as e:
+                error_text = str(e)
+                if "59669" in error_text or "Cancel cross-margin trailing" in error_text:
+                    if not cancel_all_algo_orders_enabled():
+                        if self._read_configured_leverage(
+                            inst_id=iid, mgn_mode=mm, pos_side=ps
+                        ) == lv:
+                            return True
+                        raise LiveTradingError(
+                            f"OKX error 59669: existing algo orders block leverage change on {iid}. "
+                            "Protective orders were preserved; review the account leverage and orders."
+                        ) from e
+                    if attempt >= MAX_RETRIES:
+                        if self._read_configured_leverage(
+                            inst_id=iid, mgn_mode=mm, pos_side=ps
+                        ) == lv:
+                            logger.info(
+                                "OKX 59669 on %s but configured leverage is already %sx; continuing.",
+                                iid,
+                                lv,
+                            )
+                            self._lev_cache[cache_key] = (now, True)
+                            response = {"data": [{"lever": str(lv)}]}
+                            break
+
+                        error_detail = (
+                            f"OKX error 59669 persists after {MAX_RETRIES + 1} attempts "
+                            f"(incl. retries) to cancel algo orders for {iid}. "
+                            "Please manually check and cancel any trailing stop, trigger, "
+                            "iceberg, TWAP, or chase orders on OKX for this instrument, "
+                            "then restart the strategy."
+                        )
+                        logger.error(error_detail)
+                        raise LiveTradingError(error_detail) from e
+
+                    backoff = 1.0 + attempt
+                    logger.warning(
+                        f"OKX error 59669 (attempt {attempt + 1}/{MAX_RETRIES + 1}): "
+                        f"algo orders blocking leverage change on {iid}. "
+                        f"Cancelling all algo orders and retrying in {backoff}s..."
+                    )
+
+                    # Cancel algo orders on this specific instrument first
+                    cancelled = self.cancel_all_algo_orders(inst_id=iid, inst_type="SWAP")
+                    logger.info(f"Cancelled {cancelled} algo order(s) for {iid}.")
+
+                    # Also try cancelling ALL algo orders across all instruments,
+                    # since OKX may block leverage changes for any instrument
+                    # The account-wide sweep can cancel protective orders on other
+                    # instruments (including a user's manual TP/SL), so it is opt-in.
+                    if (cancelled == 0 or attempt >= 1) and cancel_all_algo_orders_enabled():
+                        all_cancelled = self.cancel_all_algo_orders(inst_type="SWAP")
+                        logger.info(
+                            f"Cancelled {all_cancelled} algo order(s) across all instruments."
+                        )
+                        cancelled = max(cancelled, all_cancelled)
+
+                    if cancelled == 0:
+                        logger.warning(
+                            f"No algo orders found to cancel for {iid}, "
+                            "but OKX still reports 59669. This may indicate "
+                            "stale algo orders or a different instrument blocking "
+                            "the leverage change."
+                        )
+
+                    time.sleep(backoff)
+                else:
+                    raise
+        else:
+            # This shouldn't happen in practice, but guard against it
+            raise LiveTradingError(
+                f"OKX set_leverage failed after {MAX_RETRIES + 1} attempts on {iid}"
+            )
+
         rows = (response.get("data") or []) if isinstance(response, dict) else []
         first = rows[0] if isinstance(rows, list) and rows and isinstance(rows[0], dict) else {}
         effective_raw = first.get("lever") if isinstance(first, dict) else None
@@ -540,6 +854,7 @@ class OkxClient(BaseRestClient):
                 raise LiveTradingError(
                     f"OKX applied {effective}x instead of requested {lv}x leverage"
                 )
+
         self._lev_cache[cache_key] = (now, True)
         return True
 
@@ -552,7 +867,16 @@ class OkxClient(BaseRestClient):
         - posMode: "net_mode" or "long_short_mode"
         """
         key = "account_config"
+        shared_key = (self.base_url, self.api_key, self.simulated_trading)
         now = time.time()
+        with self._account_config_cache_lock:
+            shared_cached = self._account_config_cache.get(shared_key)
+        if shared_cached:
+            ts, obj = shared_cached
+            if obj and (now - float(ts or 0.0)) <= float(self._acct_cfg_cache_ttl_sec or 30.0):
+                self._acct_cfg_cache[key] = shared_cached
+                return obj
+
         cached = self._acct_cfg_cache.get(key)
         if cached:
             ts, obj = cached
@@ -564,6 +888,8 @@ class OkxClient(BaseRestClient):
         first: Dict[str, Any] = data[0] if isinstance(data, list) and data else {}
         if isinstance(first, dict) and first:
             self._acct_cfg_cache[key] = (now, first)
+            with self._account_config_cache_lock:
+                self._account_config_cache[shared_key] = (now, first)
         return first if isinstance(first, dict) else {}
 
     def _resolve_pos_side(self, *, requested_pos_side: str, market_type: str) -> str:
@@ -655,7 +981,37 @@ class OkxClient(BaseRestClient):
         if self.broker_code:
             body["tag"] = str(self.broker_code)
 
-        raw = self._signed_request("POST", "/api/v5/trade/order", json_body=body)
+        try:
+            raw = self._signed_request("POST", "/api/v5/trade/order", json_body=body)
+        except LiveTradingError as exc:
+            if mt == "spot" or not reduce_only or "51169" not in str(exc):
+                raise
+            self._acct_cfg_cache.pop("account_config", None)
+            base_url = getattr(self, "base_url", "")
+            api_key = getattr(self, "api_key", "")
+            if base_url and api_key:
+                with self._account_config_cache_lock:
+                    self._account_config_cache.pop(
+                        (base_url, api_key, bool(getattr(self, "simulated_trading", False))),
+                        None,
+                    )
+            refreshed_ps = self._resolve_pos_side(
+                requested_pos_side=pos_side,
+                market_type=mt,
+            )
+            if refreshed_ps == body.get("posSide"):
+                raise
+            body["posSide"] = refreshed_ps
+            if refreshed_ps == "net":
+                body["reduceOnly"] = "true"
+            else:
+                body.pop("reduceOnly", None)
+            logger.info(
+                "Retrying OKX reduce-only market order after position mode refresh: %s %s",
+                inst_id,
+                refreshed_ps,
+            )
+            raw = self._signed_request("POST", "/api/v5/trade/order", json_body=body)
         data = (raw.get("data") or []) if isinstance(raw, dict) else []
         first: Dict[str, Any] = data[0] if isinstance(data, list) and data else {}
         exchange_order_id = str(first.get("ordId") or first.get("clOrdId") or "")
@@ -701,13 +1057,20 @@ class OkxClient(BaseRestClient):
                     "Invalid size (below lot/min size): "
                     f"requested={format_decimal(sz_raw)}"
                 )
+            price_dec, price_precision = self._normalize_price(
+                inst_id=inst_id,
+                market_type=mt,
+                price=px,
+            )
+            if price_dec <= 0:
+                raise LiveTradingError("Invalid price (below instrument tick)")
             body: Dict[str, Any] = {
                 "instId": inst_id,
                 "tdMode": "cash",
                 "side": sd,
                 "ordType": "limit",
                 "sz": self._dec_str(sz_dec, strict_precision=sz_precision),
-                "px": str(px),
+                "px": self._dec_str(price_dec, strict_precision=price_precision),
             }
         else:
             inst_id = to_okx_swap_inst_id(symbol)
@@ -718,6 +1081,13 @@ class OkxClient(BaseRestClient):
                     "Invalid size (below lot/min size): "
                     f"requested={format_decimal(sz_raw)}"
                 )
+            price_dec, price_precision = self._normalize_price(
+                inst_id=inst_id,
+                market_type=mt,
+                price=px,
+            )
+            if price_dec <= 0:
+                raise LiveTradingError("Invalid price (below instrument tick)")
             td = (td_mode or "cross").lower()
             if td not in ("cross", "isolated"):
                 td = "cross"
@@ -728,7 +1098,7 @@ class OkxClient(BaseRestClient):
                 "posSide": ps,
                 "ordType": "limit",
                 "sz": self._dec_str(sz_dec, strict_precision=sz_precision),
-                "px": str(px),
+                "px": self._dec_str(price_dec, strict_precision=price_precision),
             }
             if reduce_only and ps == "net":
                 body["reduceOnly"] = "true"
@@ -758,6 +1128,151 @@ class OkxClient(BaseRestClient):
         else:
             raise LiveTradingError("OKX cancel_order requires ord_id or cl_ord_id")
         return self._signed_request("POST", "/api/v5/trade/cancel-order", json_body=body)
+
+    def get_algo_orders(self, *, ord_type: str = "", inst_type: str = "SWAP", inst_id: str = "") -> Dict[str, Any]:
+        """
+        Get outstanding algo orders (trigger, trailing stop, iceberg, TWAP, chase).
+
+        Endpoint: GET /api/v5/trade/orders-algo-pending
+        Args:
+            ord_type: Filter by order type (conditional, oco, trigger, move_order_stop,
+                      iceberg, twap, chase). Empty to return all types.
+            inst_type: SWAP / SPOT / FUTURES / OPTION (default: SWAP)
+            inst_id: Optional instrument ID filter (e.g. BTC-USDT-SWAP)
+        """
+        params: Dict[str, Any] = {"ordType": ord_type, "instType": inst_type}
+        if inst_id:
+            params["instId"] = str(inst_id).strip()
+        resp = self._signed_request("GET", "/api/v5/trade/orders-algo-pending", params=params)
+        return resp if isinstance(resp, dict) else {"raw": resp}
+
+    def cancel_algo_order(self, *, algo_id: str, inst_id: str, ord_type: str = "") -> Dict[str, Any]:
+        """
+        Cancel an algo order (trigger, trailing stop, iceberg, TWAP, chase).
+
+        OKX requires the body to be a JSON array. Trailing/iceberg/TWAP orders
+        use /trade/cancel-advance-algos; other algo types use /trade/cancel-algos.
+        """
+        payload = [{"algoId": str(algo_id), "instId": str(inst_id)}]
+        return self._cancel_algo_payload(payload, ord_type=ord_type)
+
+    def _cancel_algo_payload(
+        self,
+        payload: Sequence[Dict[str, str]],
+        *,
+        ord_type: str = "",
+    ) -> Dict[str, Any]:
+        items = [
+            {"algoId": str(item.get("algoId") or ""), "instId": str(item.get("instId") or "")}
+            for item in payload
+            if str(item.get("algoId") or "") and str(item.get("instId") or "")
+        ]
+        if not items:
+            raise LiveTradingError("OKX cancel algo payload is empty")
+
+        advanced_types = {"move_order_stop", "iceberg", "twap", "smart_iceberg"}
+        otype = str(ord_type or "").strip().lower()
+        endpoints: List[str] = []
+        if otype in advanced_types:
+            endpoints = ["/api/v5/trade/cancel-advance-algos", "/api/v5/trade/cancel-algos"]
+        elif otype:
+            endpoints = ["/api/v5/trade/cancel-algos", "/api/v5/trade/cancel-advance-algos"]
+        else:
+            endpoints = ["/api/v5/trade/cancel-algos", "/api/v5/trade/cancel-advance-algos"]
+
+        last_error: Optional[Exception] = None
+        for path in endpoints:
+            try:
+                return self._signed_request("POST", path, json_body=list(items))
+            except Exception as exc:
+                last_error = exc
+                logger.debug("OKX %s failed for ordType=%s: %s", path, otype or "*", exc)
+        assert last_error is not None
+        raise last_error
+
+    def cancel_all_algo_orders(self, *, inst_id: str = "", inst_type: str = "SWAP") -> int:
+        """
+        Cancel all outstanding algo orders, optionally filtered by instrument.
+
+        Args:
+            inst_id: Instrument ID filter (e.g. BTC-USDT-SWAP). Empty to cancel all.
+            inst_type: SWAP / SPOT / FUTURES / OPTION (default: SWAP)
+
+        Returns:
+            Number of algo orders successfully cancelled.
+        """
+        # Algo order types that block leverage adjustment per OKX error 59669
+        algo_types = ["conditional", "oco", "trigger", "move_order_stop", "iceberg", "twap", "chase"]
+
+        cancelled_count = 0
+        all_algo_ids: list[Dict[str, str]] = []
+
+        # Fetch all pending algo orders across all types
+        for algo_type in algo_types:
+            try:
+                resp = self.get_algo_orders(ord_type=algo_type, inst_type=inst_type, inst_id=inst_id)
+                data = (resp.get("data") or []) if isinstance(resp, dict) else []
+                for item in data:
+                    if isinstance(item, dict):
+                        all_algo_ids.append({
+                            "algoId": str(item.get("algoId") or ""),
+                            "instId": str(item.get("instId") or ""),
+                            "ordType": algo_type,
+                        })
+            except Exception as e:
+                logger.warning(f"Failed to fetch {algo_type} algo orders: {e}")
+
+        if not all_algo_ids:
+            logger.info("No outstanding algo orders found.")
+            return 0
+
+        logger.info(f"Found {len(all_algo_ids)} outstanding algo order(s). Cancelling...")
+
+        # Cancel in batches of 10 (OKX max). Group by ordType so the correct
+        # cancel endpoint can be selected for trailing/iceberg/TWAP orders.
+        by_type: Dict[str, List[Dict[str, str]]] = {}
+        for algo_info in all_algo_ids:
+            if not algo_info.get("algoId") or not algo_info.get("instId"):
+                logger.warning(f"Skipping algo order with missing algoId/instId: {algo_info}")
+                continue
+            by_type.setdefault(algo_info["ordType"], []).append(
+                {"algoId": algo_info["algoId"], "instId": algo_info["instId"]}
+            )
+
+        for otype, items in by_type.items():
+            for idx in range(0, len(items), 10):
+                batch = items[idx : idx + 10]
+                try:
+                    resp = self._cancel_algo_payload(batch, ord_type=otype)
+                    data = (resp.get("data") or []) if isinstance(resp, dict) else []
+                    batch_ok = 0
+                    for row in data:
+                        if not isinstance(row, dict):
+                            continue
+                        scode = str(row.get("sCode") or "")
+                        if scode in ("0", ""):
+                            batch_ok += 1
+                        else:
+                            logger.warning(
+                                "OKX refused algo cancel algoId=%s sCode=%s sMsg=%s",
+                                row.get("algoId"),
+                                scode,
+                                row.get("sMsg"),
+                            )
+                    if not data and str(resp.get("code") or "") == "0":
+                        batch_ok = len(batch)
+                    cancelled_count += batch_ok
+                    logger.info(
+                        "Cancelled %s/%s %s algo order(s) in batch",
+                        batch_ok,
+                        len(batch),
+                        otype,
+                    )
+                except Exception as e:
+                    logger.warning(f"Failed to cancel {otype} algo batch ({len(batch)}): {e}")
+
+        logger.info(f"Successfully cancelled {cancelled_count}/{len(all_algo_ids)} algo order(s).")
+        return cancelled_count
 
     def get_order(self, *, inst_id: str, ord_id: str = "", cl_ord_id: str = "") -> Dict[str, Any]:
         params: Dict[str, Any] = {"instId": str(inst_id)}
@@ -791,6 +1306,7 @@ class OkxClient(BaseRestClient):
         market_type: str = "swap",
         max_wait_sec: float = 3.0,
         poll_interval_sec: float = 0.5,
+        include_fees: bool = True,
     ) -> Dict[str, Any]:
         """
         Poll order detail / fills to obtain (best-effort) executed size and average price.
@@ -810,14 +1326,8 @@ class OkxClient(BaseRestClient):
         inst_id = to_okx_spot_inst_id(symbol) if mt == "spot" else to_okx_swap_inst_id(symbol)
         ct_val = Decimal("0")
         if mt != "spot":
-            try:
-                inst = self.get_instrument(inst_type="SWAP", inst_id=inst_id) or {}
-                ct_val = self._to_dec(inst.get("ctVal") or "0")
-            except Exception:
-                ct_val = Decimal("0")
-            if ct_val <= 0:
-                # Fallback: keep quantities unchanged if ctVal is unavailable (best-effort).
-                ct_val = Decimal("1")
+            from app.services.live_trading.fill_accounting import contract_multiplier
+            ct_val = Decimal(str(contract_multiplier(self, "okx", symbol)))
         end_ts = time.time() + float(max_wait_sec or 0.0)
         last_order: Dict[str, Any] = {}
         last_fills: Dict[str, Any] = {}
@@ -847,6 +1357,21 @@ class OkxClient(BaseRestClient):
                 filled = float(filled_base_dec or 0)
             except Exception:
                 filled = 0.0
+
+            if filled > 0 and avg_price > 0 and last_order.get('fee') not in (None, '') and last_order.get('feeCcy'):
+                fee = -float(last_order['fee'])
+                currency = str(last_order['feeCcy']).upper()
+                return dict(filled=filled, avg_price=avg_price, fee=fee, fee_ccy=currency,
+                    fees_by_ccy={currency: fee}, fee_status='actual' if fee else 'actual_zero',
+                    state=state, order=last_order, filled_unit='base')
+
+            if not include_fees:
+                remaining = end_ts - time.time()
+                if state in ("filled", "canceled", "cancelled") or remaining <= 0:
+                    return dict(filled=filled, avg_price=avg_price, fee=0.0, fee_ccy="",
+                        fees_by_ccy={}, fee_status="pending", state=state, order=last_order, filled_unit="base")
+                time.sleep(min(float(poll_interval_sec or 0.5), remaining))
+                continue
 
             # Prefer fills endpoint for fee (and more reliable avg/filled aggregation).
             try:
@@ -879,9 +1404,9 @@ class OkxClient(BaseRestClient):
                                 total_base += sz_base
                                 total_quote += sz_base * px
                                 got_any_fill = True
-                            if fee != 0.0:
-                                # OKX fees are often negative for costs; store absolute cost.
-                                abs_fee = abs(float(fee))
+                            if fee_v is not None and ccy:
+                                # OKX debits are negative and rebates are positive.
+                                abs_fee = -float(fee)
                                 total_fee += abs_fee
                                 if (not fee_ccy) and ccy:
                                     fee_ccy = ccy
@@ -892,7 +1417,7 @@ class OkxClient(BaseRestClient):
                 # If fills are present, they are the best source of fee/avg aggregation.
                 # However, OKX may lag in exposing fills right after an order is filled.
                 # To avoid losing commission, do not fall back early when we haven't seen any fills yet.
-                if got_any_fill and total_base > 0 and total_quote > 0:
+                if got_any_fill and total_base > 0 and total_quote > 0 and float(total_base) + 1e-12 >= filled:
                     return {
                         "filled": float(total_base),
                         "avg_price": float(total_quote / total_base),
@@ -904,6 +1429,8 @@ class OkxClient(BaseRestClient):
                         "fills": last_fills,
                         "filled_unit": "base",
                     }
+            except ExchangeRateLimitError:
+                end_ts = time.time()
             except Exception:
                 pass
 

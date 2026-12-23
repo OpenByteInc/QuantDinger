@@ -1,0 +1,4 @@
+#!/bin/bash
+set -eu
+root="$(cd "$(dirname "$0")/../../.." && pwd)"
+exec /usr/bin/open -a Terminal "$root/QuantDinger-Launcher.command"

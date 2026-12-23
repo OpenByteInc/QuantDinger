@@ -5,11 +5,27 @@ All market data adapters should normalize K-line rows to the shape defined here.
 """
 from abc import ABC, abstractmethod
 from typing import Dict, List, Any, Optional
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
+from math import isfinite
+import time
 
 from app.utils.logger import get_logger
 
 logger = get_logger(__name__)
+
+
+def usable_ticker_price(ticker: Any) -> float | None:
+    """A malformed or explicitly stale batch member must not affect sibling symbols."""
+    if not isinstance(ticker, dict) or ticker.get("stale"):
+        return None
+    value = ticker.get("last") or ticker.get("close")
+    if isinstance(value, bool):
+        return None
+    try:
+        price = float(value)
+    except (ValueError, TypeError, OverflowError):
+        return None
+    return price if isfinite(price) and price > 0 else None
 
 
 TIMEFRAME_SECONDS = {
@@ -23,6 +39,48 @@ TIMEFRAME_SECONDS = {
     '1D': 86400,
     '1W': 604800
 }
+
+
+def timeframe_seconds(value: Any) -> int:
+    """Return the fixed duration for a supported candle interval."""
+    raw = str(value or "").strip()
+    aliases = {
+        "1h": 3600,
+        "2h": 7200,
+        "4h": 14400,
+        "6h": 21600,
+        "8h": 28800,
+        "12h": 43200,
+        "1d": 86400,
+        "1w": 604800,
+    }
+    seconds = TIMEFRAME_SECONDS.get(raw)
+    if seconds is None:
+        seconds = aliases.get(raw.lower())
+    if seconds is None:
+        raise ValueError("marketData.unsupportedTimeframe")
+    return int(seconds)
+
+
+def filter_closed_klines(
+    klines: List[Dict[str, Any]],
+    timeframe: str,
+    *,
+    reference_time: Optional[int] = None,
+) -> List[Dict[str, Any]]:
+    """Return unique candles whose full interval has elapsed."""
+    interval = timeframe_seconds(timeframe)
+    cutoff = int(reference_time if reference_time is not None else time.time())
+    by_timestamp: Dict[int, Dict[str, Any]] = {}
+    for row in klines or []:
+        try:
+            opened_at = int(row.get("time"))
+        except (AttributeError, TypeError, ValueError):
+            continue
+        opened_at_seconds = opened_at // 1000 if opened_at > 10_000_000_000 else opened_at
+        if opened_at_seconds + interval <= cutoff:
+            by_timestamp[opened_at] = row
+    return [by_timestamp[timestamp] for timestamp in sorted(by_timestamp)]
 
 
 class BaseDataSource(ABC):
@@ -60,7 +118,7 @@ class BaseDataSource(ABC):
         Get latest ticker for a symbol (best-effort).
 
         This is an optional interface used by the strategy executor for fetching current price.
-        Implementations may return a dict compatible with CCXT `fetch_ticker` shape (e.g. {'last': ...}).
+        Implementations return a normalized ticker dict (for example, {'last': ...}).
         """
         raise NotImplementedError("get_ticker is not implemented for this data source")
     
@@ -71,16 +129,16 @@ class BaseDataSource(ABC):
         high: float,
         low: float,
         close: float,
-        volume: float
+        volume: float,
     ) -> Dict[str, Any]:
-        """Normalize one K-line row."""
+        """Normalize one K-line row while preserving provider price precision; volume keeps two decimals."""
         return {
             'time': timestamp,
-            'open': round(float(open_price), 4),
-            'high': round(float(high), 4),
-            'low': round(float(low), 4),
-            'close': round(float(close), 4),
-            'volume': round(float(volume), 2)
+            'open': float(open_price),
+            'high': float(high),
+            'low': float(low),
+            'close': float(close),
+            'volume': round(float(volume), 2),
         }
     
     def calculate_time_range(
@@ -173,4 +231,3 @@ class BaseDataSource(ABC):
                 )
         else:
             logger.warning(f"{self.name}: no data for {symbol}")
-

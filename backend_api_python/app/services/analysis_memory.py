@@ -8,10 +8,7 @@ Features:
 3. Track decision outcomes for learning
 """
 import json
-import time
-import hashlib
 from typing import Dict, Any, List, Optional
-from datetime import datetime, timedelta
 
 from app.utils.logger import get_logger
 from app.utils.db import get_db_connection
@@ -20,17 +17,56 @@ logger = get_logger(__name__)
 
 
 def _safe_json_parse(val, default=None):
-    """安全解析 JSON - 处理已是 Python 对象或字符串的情况"""
+    """Parse JSON text or return the value already decoded by the database driver."""
     if val is None:
         return default
     if isinstance(val, (dict, list)):
-        return val  # 已经是 Python 对象 (PostgreSQL JSONB 自动转换)
+        return val  # The driver may already have decoded the JSONB value.
     if isinstance(val, str):
         try:
             return json.loads(val)
         except (json.JSONDecodeError, TypeError):
             return default
     return default
+
+
+def _build_regime_performance(rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Aggregate decision distribution and realized outcome by recorded regime."""
+    groups: Dict[str, Dict[str, Any]] = {}
+    for row in rows or []:
+        raw = _safe_json_parse(row.get("raw_result"), {}) or {}
+        consensus = raw.get("consensus") if isinstance(raw, dict) else {}
+        consensus = consensus if isinstance(consensus, dict) else {}
+        risk_context = consensus.get("risk_context")
+        risk_context = risk_context if isinstance(risk_context, dict) else {}
+        regime = str(risk_context.get("trend") or consensus.get("market_regime") or "unknown").lower()
+        decision = str(row.get("decision") or "HOLD").upper()
+        group = groups.setdefault(regime, {
+            "market_regime": regime,
+            "total": 0,
+            "correct": 0,
+            "returns": [],
+            "decision_distribution": {"buy": 0, "sell": 0, "hold": 0},
+        })
+        group["total"] += 1
+        if row.get("was_correct") is True:
+            group["correct"] += 1
+        if row.get("actual_return_pct") is not None:
+            try:
+                group["returns"].append(float(row.get("actual_return_pct")))
+            except (TypeError, ValueError):
+                pass
+        key = decision.lower() if decision in {"BUY", "SELL", "HOLD"} else "hold"
+        group["decision_distribution"][key] += 1
+
+    output = []
+    for group in groups.values():
+        total = int(group["total"] or 0)
+        returns = group.pop("returns")
+        group["accuracy_pct"] = round(group.pop("correct") / total * 100, 2) if total else 0
+        group["avg_return_pct"] = round(sum(returns) / len(returns), 2) if returns else 0
+        output.append(group)
+    return sorted(output, key=lambda value: (-int(value["total"]), value["market_regime"]))
 
 
 class AnalysisMemory:
@@ -82,7 +118,6 @@ class AnalysisMemory:
                 cur.execute("""
                     DO $$
                     BEGIN
-                        -- 添加 user_id 列（如果不存在）
                         IF NOT EXISTS (
                             SELECT 1 FROM information_schema.columns 
                             WHERE table_name = 'qd_analysis_memory' AND column_name = 'user_id'
@@ -90,7 +125,6 @@ class AnalysisMemory:
                             ALTER TABLE qd_analysis_memory ADD COLUMN user_id INT;
                         END IF;
                         
-                        -- 添加 raw_result 列（如果不存在）
                         IF NOT EXISTS (
                             SELECT 1 FROM information_schema.columns 
                             WHERE table_name = 'qd_analysis_memory' AND column_name = 'raw_result'
@@ -161,6 +195,9 @@ class AnalysisMemory:
                     
                     CREATE INDEX IF NOT EXISTS idx_analysis_memory_user
                     ON qd_analysis_memory(user_id);
+
+                    CREATE INDEX IF NOT EXISTS idx_analysis_memory_user_created
+                    ON qd_analysis_memory(user_id, created_at DESC);
                 """)
                 
                 db.commit()
@@ -228,7 +265,15 @@ class AnalysisMemory:
             logger.error(f"Failed to store analysis memory: {e}", exc_info=True)
             return None
     
-    def get_recent(self, market: str, symbol: str, days: int = 7, limit: int = 5) -> List[Dict]:
+    def get_recent(
+        self,
+        market: str,
+        symbol: str,
+        days: int = 7,
+        limit: int = 5,
+        *,
+        user_id: int,
+    ) -> List[Dict]:
         """
         Get recent analysis history for a symbol.
         
@@ -245,6 +290,7 @@ class AnalysisMemory:
             with get_db_connection() as db:
                 cur = db.cursor()
                 days_int = int(days)
+                params = (market, symbol, int(user_id), days_int, limit)
                 cur.execute("""
                     SELECT 
                         id, decision, confidence, price_at_analysis,
@@ -253,10 +299,11 @@ class AnalysisMemory:
                         task_status, task_error, updated_at
                     FROM qd_analysis_memory
                     WHERE market = %s AND symbol = %s
+                    AND user_id = %s
                     AND created_at > NOW() - (%s || ' days')::interval
                     ORDER BY created_at DESC
                     LIMIT %s
-                """, (market, symbol, days_int, limit))
+                """, params)
                 
                 rows = cur.fetchall() or []
                 cur.close()
@@ -285,7 +332,7 @@ class AnalysisMemory:
             logger.error(f"Failed to get recent memories: {e}")
             return []
 
-    def get_all_history(self, user_id: int = None, page: int = 1, page_size: int = 20) -> Dict:
+    def get_all_history(self, *, user_id: int, page: int = 1, page_size: int = 20) -> Dict:
         """
         Get all analysis history with pagination.
         
@@ -297,31 +344,32 @@ class AnalysisMemory:
         Returns:
             Dict with items list and total count
         """
+        from app.professional_report.evidence_recovery import recover_report
+
         try:
             offset = (page - 1) * page_size
             
             with get_db_connection() as db:
                 cur = db.cursor()
                 
-                # Build WHERE clause based on user_id
-                where_clause = "WHERE user_id = %s" if user_id else ""
-                params_count = (user_id,) if user_id else ()
-                
                 # Get total count
-                cur.execute(f"SELECT COUNT(*) as cnt FROM qd_analysis_memory {where_clause}", params_count)
+                cur.execute(
+                    "SELECT COUNT(*) as cnt FROM qd_analysis_memory WHERE user_id = %s",
+                    (int(user_id),),
+                )
                 total_row = cur.fetchone()
                 total = total_row['cnt'] if total_row else 0
                 
                 # Get paginated results
-                params = (user_id, page_size, offset) if user_id else (page_size, offset)
-                cur.execute(f"""
+                params = (int(user_id), page_size, offset)
+                cur.execute("""
                     SELECT 
                         id, market, symbol, decision, confidence, price_at_analysis,
                         summary, reasons, scores, indicators_snapshot, raw_result,
                         created_at, validated_at, was_correct, actual_return_pct,
                         task_status, task_error, updated_at
                     FROM qd_analysis_memory
-                    {where_clause}
+                    WHERE user_id = %s
                     ORDER BY created_at DESC
                     LIMIT %s OFFSET %s
                 """, params)
@@ -342,7 +390,7 @@ class AnalysisMemory:
                         "reasons": _safe_json_parse(row['reasons'], []),
                         "scores": _safe_json_parse(row['scores'], {}),
                         "indicators": _safe_json_parse(row['indicators_snapshot'], {}),
-                        "full_result": _safe_json_parse(row['raw_result'], None),
+                        "full_result": recover_report(_safe_json_parse(row['raw_result'], None)),
                         "status": row.get('task_status') or 'completed',
                         "error_message": row.get('task_error') or '',
                         "created_at": row['created_at'].isoformat() if row['created_at'] else None,
@@ -362,7 +410,7 @@ class AnalysisMemory:
             logger.error(f"Failed to get all history: {e}")
             return {"items": [], "total": 0, "page": page, "page_size": page_size}
 
-    def delete_history(self, memory_id: int, user_id: int = None) -> bool:
+    def delete_history(self, memory_id: int, *, user_id: int) -> bool:
         """
         Delete a history record by ID.
         
@@ -376,11 +424,10 @@ class AnalysisMemory:
         try:
             with get_db_connection() as db:
                 cur = db.cursor()
-                if user_id:
-                    # Only delete if it belongs to the user
-                    cur.execute("DELETE FROM qd_analysis_memory WHERE id = %s AND user_id = %s", (memory_id, user_id))
-                else:
-                    cur.execute("DELETE FROM qd_analysis_memory WHERE id = %s", (memory_id,))
+                cur.execute(
+                    "DELETE FROM qd_analysis_memory WHERE id = %s AND user_id = %s",
+                    (int(memory_id), int(user_id)),
+                )
                 db.commit()
                 affected = cur.rowcount
                 cur.close()
@@ -428,6 +475,18 @@ class AnalysisMemory:
         except Exception as e:
             logger.error(f"Failed to create pending task: {e}")
             return None
+
+    def professional_task(self, memory_id: int, user_id: int):
+        with get_db_connection() as db:
+            cur = db.cursor()
+            cur.execute("""SELECT task_status, raw_result FROM qd_analysis_memory
+                           WHERE id = %s AND user_id = %s""", (memory_id, user_id))
+            row = cur.fetchone()
+            cur.close()
+        if not row:
+            return None, {}
+        result = _safe_json_parse(row["raw_result"])
+        return row["task_status"], result if isinstance(result, dict) else {}
 
     def finalize_pending_task(self, memory_id: int, result: Dict[str, Any]) -> bool:
         """Overwrite pending record with final analysis result."""
@@ -503,8 +562,15 @@ class AnalysisMemory:
             logger.error(f"Failed to mark task failed {memory_id}: {e}")
             return False
     
-    def get_similar_patterns(self, market: str, symbol: str, 
-                             current_indicators: Dict, limit: int = 3) -> List[Dict]:
+    def get_similar_patterns(
+        self,
+        market: str,
+        symbol: str,
+        current_indicators: Dict,
+        *,
+        user_id: int,
+        limit: int = 3,
+    ) -> List[Dict]:
         """
         Find historical analyses with similar technical patterns.
         
@@ -523,6 +589,7 @@ class AnalysisMemory:
             
             with get_db_connection() as db:
                 cur = db.cursor()
+                params = (market, symbol, int(user_id), limit * 5)
                 cur.execute("""
                     SELECT 
                         id, decision, confidence, price_at_analysis,
@@ -530,11 +597,12 @@ class AnalysisMemory:
                         created_at, was_correct, actual_return_pct
                     FROM qd_analysis_memory
                     WHERE market = %s AND symbol = %s
+                    AND user_id = %s
                     AND validated_at IS NOT NULL
                     AND was_correct IS NOT NULL
                     ORDER BY validated_at DESC NULLS LAST, created_at DESC
                     LIMIT %s
-                """, (market, symbol, limit * 5))
+                """, params)
                 
                 rows = cur.fetchall() or []
                 cur.close()
@@ -576,7 +644,9 @@ class AnalysisMemory:
             logger.error(f"Failed to get similar patterns: {e}")
             return []
 
-    def record_feedback(self, memory_id: int, feedback: str) -> bool:
+    def record_feedback(
+        self, memory_id: int, feedback: str, *, user_id: int
+    ) -> bool:
         """
         Record user feedback on an analysis.
         
@@ -587,14 +657,17 @@ class AnalysisMemory:
         try:
             with get_db_connection() as db:
                 cur = db.cursor()
+                params = (feedback, int(memory_id), int(user_id))
                 cur.execute("""
                     UPDATE qd_analysis_memory
                     SET user_feedback = %s, feedback_at = NOW()
                     WHERE id = %s
-                """, (feedback, memory_id))
+                    AND user_id = %s
+                """, params)
+                updated = cur.rowcount > 0
                 db.commit()
                 cur.close()
-                return True
+                return updated
         except Exception as e:
             logger.error(f"Failed to record feedback: {e}")
             return False
@@ -776,7 +849,12 @@ class AnalysisMemory:
         return stats
     
     def get_confidence_accuracy_by_bucket(
-        self, market: str = None, symbol: str = None, days: int = 90
+        self,
+        *,
+        user_id: int,
+        market: str = None,
+        symbol: str = None,
+        days: int = 90,
     ) -> Dict[str, float]:
         """
         Compute actual accuracy by confidence bucket for calibration.
@@ -786,8 +864,13 @@ class AnalysisMemory:
         try:
             with get_db_connection() as db:
                 cur = db.cursor()
-                where = ["validated_at IS NOT NULL", "was_correct IS NOT NULL", "confidence IS NOT NULL"]
-                params = []
+                where = [
+                    "user_id = %s",
+                    "validated_at IS NOT NULL",
+                    "was_correct IS NOT NULL",
+                    "confidence IS NOT NULL",
+                ]
+                params = [int(user_id)]
                 days_int = int(days)
                 if market:
                     where.append("market = %s")
@@ -820,7 +903,12 @@ class AnalysisMemory:
             return {}
 
     def get_adjusted_confidence(
-        self, raw_confidence: int, market: str = None, symbol: str = None
+        self,
+        raw_confidence: int,
+        *,
+        user_id: int,
+        market: str = None,
+        symbol: str = None,
     ) -> int:
         """
         Adjust confidence based on historical accuracy in that bucket.
@@ -834,7 +922,11 @@ class AnalysisMemory:
                 break
         if not bucket_key:
             return max(1, min(99, int(raw_confidence)))
-        acc_map = self.get_confidence_accuracy_by_bucket(market=market, symbol=symbol)
+        acc_map = self.get_confidence_accuracy_by_bucket(
+            user_id=int(user_id),
+            market=market,
+            symbol=symbol,
+        )
         acc = acc_map.get(bucket_key)
         if acc is None or acc <= 0:
             return max(1, min(99, int(raw_confidence)))
@@ -845,8 +937,14 @@ class AnalysisMemory:
         adjusted = int(raw_confidence * factor)
         return max(1, min(99, adjusted))
 
-    def get_performance_stats(self, market: str = None, symbol: str = None, 
-                              days: int = 30) -> Dict[str, Any]:
+    def get_performance_stats(
+        self,
+        *,
+        user_id: int,
+        market: str = None,
+        symbol: str = None,
+        days: int = 30,
+    ) -> Dict[str, Any]:
         """
         Get AI performance statistics.
         
@@ -857,8 +955,8 @@ class AnalysisMemory:
             with get_db_connection() as db:
                 cur = db.cursor()
                 
-                where_clauses = ["validated_at IS NOT NULL"]
-                params = []
+                where_clauses = ["user_id = %s", "validated_at IS NOT NULL"]
+                params = [int(user_id)]
                 
                 if market:
                     where_clauses.append("market = %s")
@@ -867,7 +965,7 @@ class AnalysisMemory:
                     where_clauses.append("symbol = %s")
                     params.append(symbol)
                 
-                days_int = int(days)
+                days_int = max(1, min(int(days), 365))
                 where_clauses.append("created_at > NOW() - (%s || ' days')::interval")
                 params.append(days_int)
                 
@@ -878,6 +976,7 @@ class AnalysisMemory:
                         COUNT(*) as total,
                         SUM(CASE WHEN was_correct = true THEN 1 ELSE 0 END) as correct,
                         AVG(actual_return_pct) as avg_return,
+                        AVG(confidence) as avg_confidence,
                         SUM(CASE WHEN decision = 'BUY' THEN 1 ELSE 0 END) as buy_count,
                         SUM(CASE WHEN decision = 'SELL' THEN 1 ELSE 0 END) as sell_count,
                         SUM(CASE WHEN decision = 'HOLD' THEN 1 ELSE 0 END) as hold_count,
@@ -888,6 +987,12 @@ class AnalysisMemory:
                 """, tuple(params) if params else None)
                 
                 row = cur.fetchone()
+                cur.execute(f"""
+                    SELECT decision, actual_return_pct, was_correct, raw_result
+                    FROM qd_analysis_memory
+                    WHERE {where_sql}
+                """, tuple(params) if params else None)
+                regime_rows = cur.fetchall() or []
                 cur.close()
                 
                 if not row or not row['total']:
@@ -901,10 +1006,15 @@ class AnalysisMemory:
                 total = row['total']
                 correct = row['correct'] or 0
                 
+                accuracy_pct = round((correct / total * 100) if total > 0 else 0, 2)
+                avg_return_pct = round(float(row['avg_return'] or 0), 2)
                 return {
                     "total_analyses": total,
-                    "accuracy_pct": round((correct / total * 100) if total > 0 else 0, 2),
-                    "avg_return_pct": round(float(row['avg_return'] or 0), 2),
+                    "accuracy_pct": accuracy_pct,
+                    "accuracy_rate": accuracy_pct,
+                    "avg_return_pct": avg_return_pct,
+                    "avg_return": avg_return_pct,
+                    "avg_confidence": round(float(row['avg_confidence'] or 0), 2),
                     "decision_distribution": {
                         "buy": row['buy_count'] or 0,
                         "sell": row['sell_count'] or 0,
@@ -914,7 +1024,8 @@ class AnalysisMemory:
                         (row['helpful_count'] / row['feedback_count'] * 100) 
                         if row['feedback_count'] and row['feedback_count'] > 0 else 0, 2
                     ),
-                    "period_days": days,
+                    "period_days": days_int,
+                    "regime_performance": _build_regime_performance(regime_rows),
                 }
                 
         except Exception as e:

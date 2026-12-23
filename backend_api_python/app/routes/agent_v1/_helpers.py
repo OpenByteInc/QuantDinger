@@ -4,6 +4,22 @@ from __future__ import annotations
 from typing import Any, Optional
 
 from flask import jsonify, request
+from app.utils.public_errors import STRATEGY_ERROR_CODES, public_error_message
+
+
+def public_request_error(exc):
+    allowed = STRATEGY_ERROR_CODES | {
+        'Task not found', 'Indicator not found', 'indicator_id is required', 'symbol is required',
+        'Indicator code is empty', 'No K-line data', 'Missing indicator_id', 'Missing symbol',
+        'Missing email notification target', 'Missing Telegram Chat ID', 'Missing Webhook URL',
+        'Indicator output must be a dict', 'strategyEvolution.parametersRequired',
+        'config must be an object', 'Unsupported evolution config fields', 'Unsupported evolution objective',
+        'autoPrune must be boolean', 'leverageEnabled must be boolean',
+        'run_ids must contain 2 to 20 distinct positive IDs', 'Invalid baseline_id or sort_by',
+        'source_id must be positive', 'strategy_id must be positive',
+        'end_date must not precede start_date', 'created_to must not precede created_from',
+    }
+    return public_error_message(exc, allowed, 'invalid_request')
 
 
 def envelope(data: Any, *, message: str = "ok", code: int = 0, status: int = 200) -> tuple:

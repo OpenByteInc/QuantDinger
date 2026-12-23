@@ -1,0 +1,3 @@
+interface:
+  display_name: "Contribute to QuantDinger"
+  short_description: "Turn a scoped change into a tested QuantDinger PR draft"

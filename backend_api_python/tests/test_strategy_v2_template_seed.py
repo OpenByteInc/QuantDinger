@@ -1,9 +1,11 @@
+import ast
 import json
 import re
 from pathlib import Path
 
 import pandas as pd
 
+from app.services.indicator_params import IndicatorParamsParser
 from app.services.strategy_v2 import StrategyV2BacktestRunner, compile_strategy_v2
 
 
@@ -25,7 +27,8 @@ def _seed_entries():
 def test_strategy_v2_seed_has_explicit_cta_and_portfolio_catalogs():
     entries = _seed_entries()
     assert len(entries) == 12
-    assert SEED_PATH.read_text(encoding="utf-8").count('"version":11') == 12
+    seed_sql = SEED_PATH.read_text(encoding="utf-8")
+    assert seed_sql.count('"source":"system_seed","version":15') == len(entries)
     assert sum(item["asset_type"] == "script" for item in entries) == 8
     assert sum(item["asset_type"] == "portfolio_strategy" for item in entries) == 4
 
@@ -39,9 +42,15 @@ def test_strategy_v2_seed_templates_compile_and_expose_parameters():
         schema = json.loads(item["schema"])
         params = schema.get("params") or []
         assert params, item["key"]
-        for param in params:
-            assert f'# @param {param["name"]} ' in item["code"]
-            assert f'context.params.get("{param["name"]}"' in item["code"]
+        defaults = {p["name"]: p["default"] for p in params}
+        declared = IndicatorParamsParser.parse_params(item["code"])
+        assert {p["name"]: p["default"] for p in declared} == defaults, item["key"]
+        fallbacks = {
+            ast.literal_eval(call.args[0]): ast.literal_eval(call.args[1])
+            for call in ast.walk(ast.parse(item["code"]))
+            if isinstance(call, ast.Call) and ast.unparse(call.func) == "context.params.get"
+        }
+        assert fallbacks == defaults, item["key"]
 
         manifest = compile_strategy_v2(item["code"]).manifest
         expected_type = "portfolio" if item["asset_type"] == "portfolio_strategy" else "cta"
@@ -51,46 +60,64 @@ def test_strategy_v2_seed_templates_compile_and_expose_parameters():
 def test_strategy_v2_seed_templates_declare_current_direction_contract():
     for item in _seed_entries():
         manifest = compile_strategy_v2(item["code"]).manifest
-        expected = "both" if item["key"] == "strategy_v2_double_ma" else "long_only"
+        expected = "one_way" if item["key"] == "strategy_v2_double_ma" else "long_only"
         assert manifest.direction_mode == expected, item["key"]
 
 
-def test_swap_seed_template_uses_explicit_hedge_legs():
+def test_swap_seed_template_uses_signed_one_way_position():
     entry = next(
         item for item in _seed_entries()
         if item["key"] == "strategy_v2_double_ma"
     )
 
-    assert 'get_position(g.symbol, position_side="long")' in entry["code"]
-    assert 'get_position(g.symbol, position_side="short")' in entry["code"]
-    assert 'position_side="long"' in entry["code"]
-    assert 'position_side="short"' in entry["code"]
+    assert 'get_position(g.symbol)' in entry["code"]
+    assert "position_side=" not in entry["code"]
     assert "dual_ma_close_short" in entry["code"]
     assert "dual_ma_open_long" in entry["code"]
 
 
-def test_stateful_seed_templates_are_restart_safe():
+def test_swap_seed_templates_advertise_account_mode_compatibility():
+    seed_sql = SEED_PATH.read_text(encoding="utf-8")
+
+    assert seed_sql.count('"positionModeCompatibility":["one_way","hedge"]') == 2
+    assert seed_sql.count('"account-mode-adaptive"') == 2
+    assert '"single-position"' in seed_sql
+
+
+def test_seed_templates_avoid_reconstructable_runtime_state():
     entries = {item["key"]: item["code"] for item in _seed_entries()}
 
     assert "position.avg_cost" in entries["strategy_v2_turtle"]
     assert "g.entry_price" not in entries["strategy_v2_turtle"]
-    assert "PERSIST_RUNTIME_STATE = True" in entries["strategy_v2_supertrend"]
+    assert "PERSIST_RUNTIME_STATE" not in entries["strategy_v2_supertrend"]
 
 
-def test_macd_kdj_default_exposure_is_safe_without_user_enabled_leverage():
-    entry = next(
-        item for item in _seed_entries()
-        if item["key"] == "strategy_v2_macd_kdj"
-    )
-    schema = json.loads(entry["schema"])
-    target = next(
-        param for param in schema["params"]
-        if param["name"] == "target_pct"
-    )
+def test_talib_seed_templates_use_explicit_081_contracts():
+    entries = {item["key"]: item["code"] for item in _seed_entries()}
+    seed_sql = SEED_PATH.read_text(encoding="utf-8")
 
-    assert target["default"] == 0.95
-    assert '# @param target_pct float 0.95 ' in entry["code"]
-    assert 'context.params.get("target_pct", 0.95)' in entry["code"]
+    assert 'indicator("talib:DONCHIAN"' in entries["strategy_v2_turtle"]
+    assert 'indicator("talib:ATR"' in entries["strategy_v2_turtle"]
+    assert 'indicator("talib:MACD"' in entries["strategy_v2_indicator_resonance"]
+    assert 'indicator("talib:RSI"' in entries["strategy_v2_indicator_resonance"]
+    assert 'indicator("talib:ADX"' in entries["strategy_v2_indicator_resonance"]
+    assert '"talib:KDJ"' in entries["strategy_v2_macd_kdj"]
+    assert '"talib:SUPERTREND"' in entries["strategy_v2_supertrend"]
+    assert seed_sql.count('"taLibVersion":"0.8.1"') == 4
+
+
+def test_seed_default_exposure_and_signal_frequency():
+    for item in _seed_entries():
+        defaults = {p["name"]: p["default"] for p in json.loads(item["schema"])["params"]}
+        manifest = compile_strategy_v2(item["code"]).manifest
+        expected = "4h" if item["key"] == "strategy_v2_double_ma" else "1d"
+        assert manifest.primary_frequency == expected, item["key"]
+        if item["asset_type"] == "portfolio_strategy":
+            assert 0 < defaults["max_weight"] <= 0.15
+        elif "Crypto" in manifest.markets:
+            assert 0 < defaults["target_pct"] <= 0.5
+        else:
+            assert 0 < defaults["target_pct"] <= 0.75
 
 
 def test_portfolio_templates_use_fixed_ten_symbol_universe():
@@ -146,3 +173,23 @@ def test_every_seed_template_completes_a_synthetic_v2_backtest():
         assert result["engine"]["version"] == "quantdinger-strategy-api-v2", item["key"]
         assert result["manifest"]["apiVersion"] == 2, item["key"]
         assert result["equityCurve"], item["key"]
+
+
+def test_weekly_portfolios_skip_sub_share_rebalances_on_stable_prices():
+    for item in _seed_entries():
+        if item["asset_type"] != "portfolio_strategy":
+            continue
+        manifest = compile_strategy_v2(item["code"]).manifest
+        frames = {}
+        for rank, instrument in enumerate(manifest.universe.instruments):
+            frame = _template_frame(rank)
+            price = 100.0 + pd.Series(range(len(frame)), index=frame.index) * 0.001
+            for column in ("open", "high", "low", "close"):
+                frame[column] = price
+            frames[instrument.key] = frame
+        frames["USStock:SPY"] = _template_frame(11)
+        result = StrategyV2BacktestRunner(
+            code=item["code"], frames=frames, initial_capital=10_000, commission=0.0005, slippage=0.0005,
+        ).run()
+        assert result["totalExecutions"] > 0, item["key"]
+        assert not any(event["statusReason"] == "minimum_trade_unit" for event in result["orderLedger"]), item["key"]

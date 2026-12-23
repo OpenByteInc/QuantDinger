@@ -12,6 +12,11 @@ from app.services.grid.resting_orders_repo import GridRestingOrder
 from app.services.grid.runtime_state import load_grid_resting_state
 
 
+@pytest.fixture(autouse=True)
+def isolated_order_schema(monkeypatch):
+    monkeypatch.setattr("app.services.grid.resting_orders_repo._ensure_table", lambda: None)
+
+
 def test_load_grid_resting_state_initial_flag():
     tc = {"script_runtime_state": {"grid_resting": {"initial_market_done": True}}}
     assert load_grid_resting_state(tc).get("initial_market_done") is True
@@ -38,105 +43,84 @@ def test_poller_select_orders_prioritizes_partial():
     assert selected[0].status == "partial"
 
 
-def test_poller_idempotent_skip_when_processed():
-    poller = GridFillPoller()
+@pytest.mark.parametrize('status', ['partial', 'filled', 'cancelled'])
+@pytest.mark.parametrize('fee', [0.0, 0.05, -0.01])
+def test_poller_passes_one_consistent_cumulative_snapshot(monkeypatch, status, fee):
+    from contextlib import nullcontext
+    from app.services.execution_streams.processor import ExecutionEventProcessor
+    worker = GridFillPoller()
     runner = MagicMock()
-    order = GridRestingOrder(
-        id=10,
-        strategy_id=1,
-        symbol="BTC/USDT",
-        quantity=1.0,
-        processed_fill_qty=1.0,
-        filled_quantity=1.0,
-        status="open",
-    )
-    with patch("app.services.grid.poller.query_grid_order_fill", return_value=(1.0, 100.0, "filled")):
-        with patch.object(poller._repo, "update_status") as upd:
-            poller._poll_order(runner, MagicMock(), order, "swap")
-            upd.assert_called()
-            args = upd.call_args
-        assert args[0][0] == 10
+    runner.exchange_config = {'exchange_id': 'gate'}
+    order = GridRestingOrder(id=13, strategy_id=1, symbol='BTC/USDT', quantity=1,
+                             price=100, exchange_order_id='gate-13')
+    monkeypatch.setattr('app.services.grid.poller.query_grid_order_fill', lambda *a, **k: (.25, 100, status))
+    def snapshot(*args, **kwargs):
+        kwargs['details'].update(fee=fee, fee_ccy='USDT', fee_status='actual_zero' if fee == 0 else 'actual')
+        return .5, 105
+    monkeypatch.setattr('app.services.grid.poller.wait_grid_market_fill', snapshot)
+    monkeypatch.setattr('app.utils.db.get_db_transaction', nullcontext)
+    monkeypatch.setattr('app.services.live_trading.fill_accounting.lock_strategy_fills', lambda *a: None)
+    project = MagicMock()
+    monkeypatch.setattr(ExecutionEventProcessor, '_project_grid', project)
+    worker._poll_order(runner, object(), order, 'swap')
+    event, binding = project.call_args.args
+    assert event['cumulative_quantity'] == .5
+    assert event['cumulative_average_price'] == 105
+    assert event['order_status'] == status
+    assert event['fees_cumulative'] is True
+    assert event['_snapshot_fees'].get('USDT', 0) == fee
+    assert binding['owner_id'] == 13
+    if status == 'cancelled':
+        runner.engine.sync_held_cell_exits.assert_called_once_with(105)
 
 
-def test_poller_dispatches_partial_fill_immediately():
-    poller = GridFillPoller()
+def test_terminal_status_without_quantity_does_not_invent_fill(monkeypatch):
+    worker = GridFillPoller()
     runner = MagicMock()
-    order = GridRestingOrder(
-        id=11,
-        strategy_id=1,
-        symbol="BTC/USDT",
-        price=100.0,
-        quantity=1.0,
-        processed_fill_qty=0.0,
-        filled_quantity=0.0,
-        status="open",
-    )
-
-    with patch("app.services.grid.poller.query_grid_order_fill", return_value=(0.4, 99.5, "partial")):
-        with patch.object(poller._repo, "update_status") as update:
-            poller._poll_order(runner, MagicMock(), order, "swap")
-
-    runner.engine.on_order_filled.assert_called_once_with(order, 0.4, 99.5)
-    assert update.call_args.kwargs["status"] == "partial"
-    assert update.call_args.kwargs["processed_fill_qty"] == pytest.approx(0.4)
+    order = GridRestingOrder(id=1, quantity=10)
+    monkeypatch.setattr('app.services.grid.poller.query_grid_order_fill', lambda *a, **k: (0, 0, 'filled'))
+    worker._poll_order(runner, object(), order, 'swap')
+    runner.engine.on_order_filled.assert_not_called()
 
 
-def test_poller_reconciles_cancelled_partial_fill():
-    poller = GridFillPoller()
+def test_pending_order_recovers_exchange_id_without_resubmit(monkeypatch):
+    from contextlib import nullcontext
+    from app.services.execution_streams.processor import ExecutionEventProcessor
+
+    worker = GridFillPoller()
     runner = MagicMock()
-    order = GridRestingOrder(
-        id=12,
-        strategy_id=1,
-        symbol="BTC/USDT",
-        price=100.0,
-        quantity=1.0,
-        processed_fill_qty=0.0,
-        filled_quantity=0.0,
-        status="open",
-    )
-
-    with patch("app.services.grid.poller.query_grid_order_fill", return_value=(0.25, 100.5, "cancelled")):
-        with patch.object(poller._repo, "update_status") as update:
-            poller._poll_order(runner, MagicMock(), order, "swap")
-
-    runner.engine.on_order_filled.assert_called_once_with(order, 0.25, 100.5)
-    runner.engine.sync_held_cell_exits.assert_called_once_with(100.5)
-    assert update.call_args.kwargs["status"] == "cancelled"
+    runner.exchange_config = {"exchange_id": "gate"}
+    order = GridRestingOrder(id=1, strategy_id=1, symbol="BTC/USDT", client_order_id="original-id")
+    def snapshot(*args, **kwargs):
+        assert kwargs["client_order_id"] == "original-id"
+        kwargs["details"]["exchange_order_id"] = "venue-123"
+        return 0, 0, "open"
+    monkeypatch.setattr("app.services.grid.poller.query_grid_order_fill", snapshot)
+    monkeypatch.setattr("app.utils.db.get_db_transaction", nullcontext)
+    monkeypatch.setattr("app.services.live_trading.fill_accounting.lock_strategy_fills", lambda *a: None)
+    project = MagicMock()
+    monkeypatch.setattr(ExecutionEventProcessor, "_project_grid", project)
+    assert worker._poll_order(runner, object(), order, "swap") == "open"
+    assert project.call_args.args[0]["exchange_order_id"] == "venue-123"
+    assert project.call_args.args[0]["cumulative_quantity"] == 0
 
 
-def test_poller_posts_exchange_fee_with_rest_fallback():
-    poller = GridFillPoller()
-    runner = MagicMock()
-    runner.exchange_config = {"exchange_id": "gate", "credential_id": 1}
-    order = GridRestingOrder(
-        id=13,
-        strategy_id=1,
-        symbol="BTC/USDT",
-        price=100.0,
-        quantity=1.0,
-        exchange_order_id="gate-13",
-        processed_fill_qty=0.0,
-        status="open",
-    )
-
-    def fake_wait(*args, **kwargs):
-        kwargs["details"].update(
-            {"fee": 0.05, "fee_ccy": "USDT", "filled": 1.0, "avg_price": 100.0}
-        )
-        return 1.0, 100.0
-
-    with patch("app.services.grid.poller.query_grid_order_fill", return_value=(1.0, 100.0, "filled")):
-        with patch("app.services.grid.poller.wait_grid_market_fill", side_effect=fake_wait):
-            with patch.object(poller._repo, "update_status"):
-                poller._poll_order(runner, MagicMock(), order, "swap")
-
-    runner.engine.on_order_filled.assert_called_once_with(
-        order,
-        1.0,
-        100.0,
-        commission=pytest.approx(0.05),
-        commission_ccy="USDT",
-        commission_quote=pytest.approx(0.05),
-        fee_status="actual",
-        fee_source="rest",
-    )
+def test_same_credential_never_reuses_spot_client_for_swap(monkeypatch):
+    from types import SimpleNamespace
+    from app.services.grid import poller as module
+    worker = GridFillPoller()
+    orders = [GridRestingOrder(id=1, strategy_id=1, symbol="ETH/USDT"),
+              GridRestingOrder(id=2, strategy_id=2, symbol="ETH/USDT")]
+    runners = {sid: SimpleNamespace(strategy_id=sid, user_id=1,
+        exchange_config={"credential_id": 7, "exchange_id": "gate"},
+        engine=SimpleNamespace(cfg=SimpleNamespace(market_type=market), trading_config={}))
+        for sid, market in [(1, "spot"), (2, "swap")]}
+    worker._repo = SimpleNamespace(list_open=lambda: orders, list_reconciliation=lambda: [])
+    monkeypatch.setattr(worker, "_select_orders", lambda rows: rows)
+    monkeypatch.setattr(module, "get_runner", lambda sid: runners[sid])
+    monkeypatch.setattr(module, "resolve_exchange_config", lambda cfg, **kw: cfg)
+    monkeypatch.setattr(module, "create_client", lambda cfg, market_type: market_type)
+    observed = []
+    monkeypatch.setattr(worker, "_poll_order", lambda runner, client, order, market: observed.append((client, market)))
+    worker._poll_once()
+    assert observed == [("spot", "spot"), ("swap", "swap")]

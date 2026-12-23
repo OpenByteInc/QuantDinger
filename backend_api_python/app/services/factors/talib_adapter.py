@@ -9,8 +9,16 @@ import numpy as np
 import pandas as pd
 
 
-MINIMUM_FUNCTION_COUNT = 129
+MINIMUM_FUNCTION_COUNT = 201
 
+TA_LIB_081_FUNCTIONS = frozenset({
+    "AC", "ADR", "AO", "CMF", "CMOU", "COPPOCK", "CUMSUM", "CVI",
+    "DONCHIAN", "DPO", "EFI", "ER", "ERI", "FOSC", "FRACTAL", "HA",
+    "HMA", "KC", "KDJ", "MARKETFI", "MASSI", "NVI", "PERCENTILE",
+    "PERCENTRANK", "PVI", "PVO", "PVT", "QSTICK", "RMA", "RVI", "RVOL",
+    "SMI", "SUPERTREND", "TSI", "VHF", "VORTEX", "VWAP", "VWMA", "WAD",
+    "ZLEMA",
+})
 
 class TalibFactorError(ValueError):
     def __init__(self, code: str):
@@ -41,32 +49,38 @@ def list_talib_factors() -> list[dict[str, Any]]:
         required_fields = tuple(sorted(_flatten_input_names(info.get("input_names") or {})))
         parameters = dict(info.get("parameters") or {})
         outputs = list(info.get("output_names") or [])
+        if len(outputs) > 1:
+            parameters["output"] = outputs[0]
         output.append({
             "factor_id": f"talib:{name.upper()}",
             "library_id": name.upper(),
             "version": str(getattr(talib, "__version__", "")),
+            "display_name": str(info.get("display_name") or name),
             "name_i18n_key": f"factor.talib.{name.lower()}.name",
             "description_i18n_key": f"factor.talib.{name.lower()}.description",
             "category": _category(group_by_name.get(name.upper(), "")),
             "factor_type": "technical",
             "provider": "ta-lib",
+            "introduced_in": "0.8.1" if name.upper() in TA_LIB_081_FUNCTIONS else "",
             "required_fields": list(required_fields),
             "default_params": parameters,
-            "parameter_schema": {
-                key: {"type": _parameter_type(value), "default": value}
-                for key, value in parameters.items()
-            },
+            "parameter_schema": _parameter_schema(parameters, outputs),
             "outputs": outputs,
+            "direction_hint": "neutral",
             "supported_contexts": ["cta", "portfolio"],
-            "default_warmup_bars": int(getattr(function, "lookback", 0) or 0),
+            "default_warmup_bars": _required_bars(function),
         })
     return output
 
 
 def assert_talib_catalog_ready() -> int:
-    count = len(list_talib_factors())
-    if count < MINIMUM_FUNCTION_COUNT:
-        raise TalibFactorError(f"factor.talibCatalogIncomplete:{count}")
+    catalog = list_talib_factors()
+    count = len(catalog)
+    available = {item["library_id"] for item in catalog}
+    missing = sorted(TA_LIB_081_FUNCTIONS - available)
+    if count < MINIMUM_FUNCTION_COUNT or missing:
+        suffix = f":{','.join(missing)}" if missing else ""
+        raise TalibFactorError(f"factor.talibCatalogIncomplete:{count}{suffix}")
     return count
 
 
@@ -88,8 +102,9 @@ def compute_talib_indicator(
         raise TalibFactorError(f"factor.missingFields:{','.join(missing)}")
     clean = frame.copy()
     clean.columns = [str(column).strip().lower() for column in clean.columns]
+    normalized = _normalized_parameters(function, params)
     try:
-        result = function(clean, **dict(params or {}))
+        result = function(clean, **normalized)
     except Exception as exc:
         raise TalibFactorError("factor.computeFailed") from exc
     outputs = list(function.info.get("output_names") or [])
@@ -122,9 +137,11 @@ def compute_talib_factor(
     *,
     output: str = "",
 ) -> float:
-    result = compute_talib_indicator(name, frame, params)
+    normalized = dict(params or {})
+    selected_from_params = normalized.pop("output", "")
+    result = compute_talib_indicator(name, frame, normalized)
     if isinstance(result, pd.DataFrame):
-        selected = str(output or "").strip()
+        selected = str(output or selected_from_params or "").strip()
         if not selected:
             selected = str(result.columns[0])
         if selected not in result.columns:
@@ -132,10 +149,29 @@ def compute_talib_factor(
         values = result[selected]
     else:
         values = result
-    clean = pd.to_numeric(values, errors="coerce").dropna()
-    if clean.empty:
+    clean = pd.to_numeric(values, errors="coerce")
+    if clean.empty or not np.isfinite(clean.iloc[-1]):
         raise TalibFactorError("factor.insufficientHistory")
     return float(clean.iloc[-1])
+
+
+def _required_bars(function: Any) -> int:
+    # TA-Lib returns the zero-based index of the first usable output.
+    lookback = int(function.lookback)
+    if lookback < 0:
+        raise TalibFactorError("factor.customInvalidParameter")
+    return lookback + 1
+
+
+def talib_warmup_bars(name: str, params: Mapping[str, Any] | None = None) -> int:
+    _, abstract = _load_talib()
+    library_id = str(name).split(":")[-1].upper()
+    try:
+        function = abstract.Function(library_id)
+        function.set_parameters(_normalized_parameters(function, params))
+        return _required_bars(function)
+    except Exception as exc:
+        raise TalibFactorError("factor.customInvalidParameter") from exc
 
 
 def _load_talib():
@@ -171,6 +207,45 @@ def _parameter_type(value: Any) -> str:
     if isinstance(value, float):
         return "number"
     return "string"
+
+
+def _parameter_schema(parameters: Mapping[str, Any], outputs: list[str]) -> dict[str, dict[str, Any]]:
+    schema = {}
+    for key, value in parameters.items():
+        if key == "output":
+            schema[key] = {"type": "enum", "default": value, "options": list(outputs)}
+            continue
+        item = {"type": _parameter_type(value), "default": value}
+        if item["type"] == "integer":
+            if key.endswith("matype"):
+                item.update({"minimum": 0, "maximum": 8, "step": 1})
+            else:
+                item.update({"minimum": min(value, 1), "maximum": 5000, "step": 1})
+        elif item["type"] == "number":
+            item.update({"step": 0.1})
+        schema[key] = item
+    return schema
+
+
+def _normalized_parameters(function: Any, params: Mapping[str, Any] | None) -> dict[str, Any]:
+    supported = function.info.get("parameters") or {}
+    normalized = dict(params or {})
+    normalized.pop("output", None)
+    aliases = {
+        "period": "timeperiod",
+        "fast_period": "fastperiod",
+        "slow_period": "slowperiod",
+        "signal_period": "signalperiod",
+    }
+    for source, target in aliases.items():
+        if source in normalized and target in supported:
+            value = normalized.pop(source)
+            normalized.setdefault(target, value)
+    # JSON round trips integral decimal parameters (e.g. BBANDS nbdevup) as ints.
+    for key, value in normalized.items():
+        if isinstance(supported.get(key), float) and type(value) is int:
+            normalized[key] = float(value)
+    return normalized
 
 
 def _category(group: str) -> str:

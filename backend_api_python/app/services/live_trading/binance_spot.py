@@ -4,6 +4,10 @@ Binance Spot (direct REST) client.
 
 from __future__ import annotations
 
+from app.utils.binance_request_guard import BinanceRateLimitError
+
+from app.services.live_trading.binance_fees import aggregate_commissions
+
 import hashlib
 import hmac
 import logging
@@ -13,6 +17,7 @@ from typing import Any, Dict, Optional, Tuple
 from urllib.parse import urlencode
 
 from app.services.live_trading.base import BaseRestClient, LiveOrderResult, LiveTradingError
+from app.services.live_trading.ws_order_transport import submit_binance_order
 from app.utils.numeric_precision import floor_decimal_to_step, format_decimal
 
 logger = logging.getLogger(__name__)
@@ -21,6 +26,12 @@ from app.services.live_trading.symbols import to_binance_futures_symbol
 
 class BinanceSpotClient(BaseRestClient):
     _BROKER_ID = "A2NAPZAC"
+
+    @staticmethod
+    def _fee_status(fees: Dict[str, float]) -> str:
+        if not fees:
+            return "pending"
+        return "actual" if any(abs(value) > 1e-18 for value in fees.values()) else "actual_zero"
 
     def __init__(self, *, api_key: str, secret_key: str, base_url: str = None, enable_demo_trading: bool = False, timeout_sec: float = 15.0, broker_id: str = ""):
         if not base_url:
@@ -154,11 +165,12 @@ class BinanceSpotClient(BaseRestClient):
         if st <= 0:
             return None
         try:
-            normalized = st.normalize()
-            step_str = str(normalized)
-            if "." in step_str:
-                return min(18, max(0, len(step_str.split(".")[1])))
-            return 0
+            # normalize() renders small steps in scientific notation ("1E-8"),
+            # so derive the decimal places from the exponent instead.
+            exp = st.normalize().as_tuple().exponent
+            if not isinstance(exp, int):
+                return None
+            return min(18, max(0, -exp))
         except Exception:
             return None
 
@@ -241,6 +253,16 @@ class BinanceSpotClient(BaseRestClient):
             p["timestamp"] = int(time.time() * 1000) + int(self._time_offset_ms)
             if "recvWindow" not in p:
                 p["recvWindow"] = 10000
+            if str(method or "").upper() == "POST" and path == "/api/v3/order":
+                ws_result = submit_binance_order(
+                    api_key=self.api_key,
+                    secret_key=self.secret_key,
+                    params=p,
+                    futures=False,
+                    demo="demo-api" in str(self.base_url or "").lower(),
+                )
+                if ws_result is not None:
+                    return ws_result
             qs = urlencode(p, doseq=True)
             p["signature"] = self._sign(qs)
             code, data, text = self._request(method, path, params=p, headers=self._signed_headers())
@@ -634,7 +656,11 @@ class BinanceSpotClient(BaseRestClient):
         lim = max(1, min(1000, lim))
         params["limit"] = lim
         data = self._signed_request("GET", "/api/v3/myTrades", params=params)
-        return data
+        if isinstance(data, list):
+            return data
+        if isinstance(data, dict) and isinstance(data.get("raw"), list):
+            return data["raw"]
+        return []
 
     def get_fee_for_order(self, *, symbol: str, order_id: str, max_retries: int = 3) -> Tuple[float, str]:
         """
@@ -661,7 +687,7 @@ class BinanceSpotClient(BaseRestClient):
                     fee = 0.0
                 ccy = str(t.get("commissionAsset") or "").strip()
                 if fee != 0.0:
-                    total_fee += abs(float(fee))
+                    total_fee += float(fee)
                     if (not fee_ccy) and ccy:
                         fee_ccy = ccy
             if total_fee > 0 or attempt >= max_retries - 1:
@@ -741,58 +767,81 @@ class BinanceSpotClient(BaseRestClient):
                 pass
 
             if filled > 0 and avg_price > 0:
-                fee, fee_ccy, fees = self._fetch_commission_for_order(symbol=symbol, order_id=order_id, filled=filled, avg_price=avg_price)
-                return {"filled": filled, "avg_price": avg_price, "fee": fee, "fee_ccy": fee_ccy, "fees_by_ccy": fees, "status": status, "order": last}
+                fee, fee_ccy, fees = self._fetch_commission_for_order(
+                    symbol=symbol,
+                    order_id=order_id,
+                    filled=filled,
+                    avg_price=avg_price,
+                    max_attempts=1 if float(max_wait_sec or 0.0) <= 0 else 3,
+                    warn_missing=float(max_wait_sec or 0.0) > 0,
+                )
+                return {"filled": filled, "avg_price": avg_price, "fee": fee, "fee_ccy": fee_ccy, "fees_by_ccy": fees, "fee_status": self._fee_status(fees), "status": status, "order": last}
             if status in ("FILLED", "CANCELED", "EXPIRED", "REJECTED"):
                 fee, fee_ccy, fees = 0.0, "", {}
                 if filled > 0:
-                    fee, fee_ccy, fees = self._fetch_commission_for_order(symbol=symbol, order_id=order_id, filled=filled, avg_price=avg_price)
-                return {"filled": filled, "avg_price": avg_price, "fee": fee, "fee_ccy": fee_ccy, "fees_by_ccy": fees, "status": status, "order": last}
+                    fee, fee_ccy, fees = self._fetch_commission_for_order(
+                        symbol=symbol,
+                        order_id=order_id,
+                        filled=filled,
+                        avg_price=avg_price,
+                        max_attempts=1 if float(max_wait_sec or 0.0) <= 0 else 3,
+                        warn_missing=float(max_wait_sec or 0.0) > 0,
+                    )
+                return {"filled": filled, "avg_price": avg_price, "fee": fee, "fee_ccy": fee_ccy, "fees_by_ccy": fees, "fee_status": self._fee_status(fees), "status": status, "order": last}
             if time.time() >= end_ts:
                 fee, fee_ccy, fees = 0.0, "", {}
                 if filled > 0:
-                    fee, fee_ccy, fees = self._fetch_commission_for_order(symbol=symbol, order_id=order_id, filled=filled, avg_price=avg_price)
-                return {"filled": filled, "avg_price": avg_price, "fee": fee, "fee_ccy": fee_ccy, "fees_by_ccy": fees, "status": status, "order": last}
+                    fee, fee_ccy, fees = self._fetch_commission_for_order(
+                        symbol=symbol,
+                        order_id=order_id,
+                        filled=filled,
+                        avg_price=avg_price,
+                        max_attempts=1 if float(max_wait_sec or 0.0) <= 0 else 3,
+                        warn_missing=float(max_wait_sec or 0.0) > 0,
+                    )
+                return {"filled": filled, "avg_price": avg_price, "fee": fee, "fee_ccy": fee_ccy, "fees_by_ccy": fees, "fee_status": self._fee_status(fees), "status": status, "order": last}
             time.sleep(float(poll_interval_sec or 0.5))
 
-    def _fetch_commission_for_order(self, *, symbol: str, order_id: str, filled: float, avg_price: float) -> Tuple[float, str, Dict[str, float]]:
+    def _fetch_commission_for_order(
+        self,
+        *,
+        symbol: str,
+        order_id: str,
+        filled: float,
+        avg_price: float,
+        max_attempts: int = 3,
+        warn_missing: bool = True,
+    ) -> Tuple[float, str, Dict[str, float]]:
         """Fetch authoritative per-fill commission from spot account trades."""
         oid = str(order_id or "").strip()
-        # Method 1: myTrades (up to 3 attempts with 1.5s delay)
-        for attempt in range(3):
+        attempts = max(1, int(max_attempts or 1))
+        for attempt in range(attempts):
             try:
                 trades = self.get_my_trades(symbol=symbol, order_id=oid, limit=200) if oid else []
                 if not isinstance(trades, list):
                     trades = []
-                fees: Dict[str, float] = {}
-                for t in trades:
-                    if not isinstance(t, dict):
-                        continue
-                    try:
-                        c = float(t.get("commission") or 0.0)
-                    except (ValueError, TypeError):
-                        c = 0.0
-                    ccy = str(t.get("commissionAsset") or "").strip()
-                    if c != 0.0:
-                        key = ccy.upper() if ccy else "UNKNOWN"
-                        fees[key] = fees.get(key, 0.0) + abs(c)
+                fees = aggregate_commissions(trades, oid, filled)
                 if fees:
                     fee_ccy = next(iter(fees)) if len(fees) == 1 else "MIXED"
                     total_fee = sum(fees.values()) if len(fees) == 1 else 0.0
                     logger.debug("BinanceSpot fee via myTrades: %s (order=%s)", fees, oid)
                     return total_fee, fee_ccy, fees
-                if attempt < 2:
+                if attempt < attempts - 1:
                     time.sleep(1.5)
+            except BinanceRateLimitError:
+                return 0.0, "", {}
             except Exception as e:
-                logger.warning("BinanceSpot myTrades fee query failed (attempt=%d): %s", attempt, e)
-                if attempt < 2:
+                log = logger.warning if warn_missing else logger.debug
+                log("BinanceSpot myTrades fee query failed (attempt=%d): %s", attempt, e)
+                if attempt < attempts - 1:
                     time.sleep(1.0)
 
         # /api/v3/account/commission only reports current rates. It cannot
         # reproduce an executed order's special/tax commission or discount
         # asset, so historical reconciliation must never persist an estimate.
         # The reconciliation worker retries myTrades until the fill is visible.
-        logger.warning(
+        log = logger.warning if warn_missing else logger.debug
+        log(
             "BinanceSpot myTrades has no authoritative fee yet for order=%s symbol=%s",
             oid,
             symbol,

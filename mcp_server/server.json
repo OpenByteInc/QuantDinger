@@ -1,0 +1,36 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.OpenByteInc/quantdinger",
+  "title": "QuantDinger",
+  "description": "Research factors, backtest strategies, inspect portfolios and submit authorized trading orders.",
+  "repository": {
+    "url": "https://github.com/OpenByteInc/QuantDinger",
+    "source": "github",
+    "subfolder": "mcp_server"
+  },
+  "version": "0.9.2",
+  "packages": [
+    {
+      "registryType": "pypi",
+      "identifier": "quantdinger-mcp",
+      "version": "0.9.2",
+      "runtimeHint": "uvx",
+      "transport": { "type": "stdio" },
+      "environmentVariables": [
+        {
+          "name": "QUANTDINGER_BASE_URL",
+          "description": "Root URL of your QuantDinger instance, without an API path. Use HTTPS outside loopback.",
+          "isRequired": true,
+          "format": "string"
+        },
+        {
+          "name": "QUANTDINGER_AGENT_TOKEN",
+          "description": "Scoped Agent Token issued by the selected instance in AI Research. Start with read access.",
+          "isRequired": true,
+          "isSecret": true,
+          "format": "string"
+        }
+      ]
+    }
+  ]
+}

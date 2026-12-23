@@ -22,7 +22,9 @@ from urllib.parse import urlencode, urlparse
 from app.services.live_trading.base import BaseRestClient, LiveOrderResult, LiveTradingError
 from app.services.live_trading import htx_v5
 from app.services.live_trading.symbols import to_htx_contract_code, to_htx_spot_symbol
+from app.services.pending_orders.error_classification import classify_exchange_order_error
 from app.utils.numeric_precision import floor_decimal_to_step
+from app.utils.exchange_request_budget import ExchangeRateLimitError
 
 logger = logging.getLogger(__name__)
 
@@ -205,9 +207,9 @@ class HtxClient(BaseRestClient):
         err = htx_v5.v5_err_message(raw)
         if htx_v5.is_single_asset_mode_unavailable(err):
             raise LiveTradingError(
-                "HTX V5 已暂停「单币种保证金」私有接口。请在 HTX App/Web → 合约 → 设置 中切换为「联合保证金」"
-                "（Multi-Assets Collateral），或确保无持仓/挂单后由系统调用 asset_mode=1 升级。"
-                f" 原始错误: {err}"
+                "HTX V5 private endpoints are unavailable in single-asset mode. "
+                "Select Multi-Assets Collateral in HTX futures settings. Switching to asset_mode=1 "
+                "requires no open positions or pending orders."
             )
         raise LiveTradingError(f"HTX V5 {path}: {err}")
 
@@ -322,7 +324,7 @@ class HtxClient(BaseRestClient):
         return None
 
     def switch_asset_mode(self, asset_mode: int) -> bool:
-        """POST /v5/account/asset_mode — 0=单币种(已逐步停用), 1=联合保证金 (HTX V5 推荐)."""
+        """Set the HTX V5 collateral mode (0 for legacy single-asset, 1 for multi-asset)."""
         raw = self._swap_private_request_raw(
             "POST", "/v5/account/asset_mode", json_body={"asset_mode": int(asset_mode)}
         )
@@ -528,17 +530,76 @@ class HtxClient(BaseRestClient):
             self._contract_cache[key] = (now, obj)
         return obj
 
+    def get_spot_symbol_info(self, *, symbol: str) -> Dict[str, Any]:
+        """Return native public spot precision and minimum-order metadata."""
+        native = to_htx_spot_symbol(symbol)
+        raw = self._spot_public_request("GET", "/v1/common/symbols")
+        rows = raw.get("data") if isinstance(raw, dict) else None
+        target = native.replace("-", "").replace("_", "").upper()
+        for item in rows if isinstance(rows, list) else []:
+            if not isinstance(item, dict):
+                continue
+            candidate = str(item.get("symbol") or "")
+            candidate = candidate.replace("-", "").replace("_", "").upper()
+            if candidate == target:
+                return item
+        return {}
+
     def _base_to_contracts(self, *, symbol: str, qty: float) -> int:
         req = self._to_dec(qty)
         if req <= 0:
             return 0
         info = self.get_contract_info(symbol=symbol) or {}
-        contract_size = self._to_dec(info.get("contract_size") or info.get("contractSize") or "1")
+        contract_size = self._to_dec(info.get("contract_size") or info.get("contractSize") or "0")
         if contract_size <= 0:
-            contract_size = Decimal("1")
+            raise LiveTradingError("strategyRuntime.fillContractMetadataUnavailable")
         contracts = req / contract_size
         val = self._floor_to_int(contracts)
         return val if val > 0 else 0
+
+    def _normalize_price(self, *, symbol: str, price: float) -> Tuple[Decimal, Optional[int]]:
+        """Align a spot or swap price to the venue's published increment."""
+        value = self._to_dec(price)
+        if value <= 0:
+            return (Decimal("0"), None)
+
+        market_type = str(getattr(self, "market_type", "swap") or "swap").strip().lower()
+        metadata: Dict[str, Any] = {}
+        try:
+            metadata = (
+                self.get_spot_symbol_info(symbol=symbol)
+                if market_type == "spot"
+                else self.get_contract_info(symbol=symbol)
+            ) or {}
+        except Exception:
+            metadata = {}
+
+        tick_size = self._to_dec(metadata.get("price_tick") or metadata.get("priceTick") or "0")
+        if tick_size <= 0 and market_type == "spot":
+            precision_value = (
+                metadata.get("price-precision")
+                or metadata.get("price_precision")
+                or metadata.get("pp")
+            )
+            try:
+                places = int(precision_value)
+            except (TypeError, ValueError):
+                places = -1
+            if 0 <= places <= 18:
+                tick_size = Decimal("1").scaleb(-places)
+
+        if tick_size > 0:
+            value = floor_decimal_to_step(value, tick_size)
+
+        price_precision = None
+        if tick_size > 0:
+            try:
+                exponent = tick_size.normalize().as_tuple().exponent
+                if isinstance(exponent, int):
+                    price_precision = min(max(0, -exponent), 18)
+            except Exception:
+                pass
+        return (value, price_precision)
 
     def set_leverage(self, *, symbol: str, leverage: float, margin_mode: str = "") -> bool:
         if self.market_type == "spot":
@@ -693,6 +754,15 @@ class HtxClient(BaseRestClient):
                     return self._place_swap_order_v1(req)
                 except LiveTradingError as e:
                     last_err = e
+                    category = str(
+                        classify_exchange_order_error(e).get("category") or ""
+                    )
+                    if category in {
+                        "transport",
+                        "rate_limit",
+                        "market_unavailable",
+                    }:
+                        raise
                     if htx_v5.is_multi_asset_v1_unavailable(str(e)):
                         skip_v1 = True
                         logger.info(
@@ -862,6 +932,9 @@ class HtxClient(BaseRestClient):
         sd = str(side or "").strip().lower()
         if sd not in ("buy", "sell"):
             raise LiveTradingError(f"Invalid side: {side}")
+        price_dec, _price_precision = self._normalize_price(symbol=symbol, price=px)
+        if price_dec <= 0:
+            raise LiveTradingError("Invalid price (below instrument tick)")
 
         if self.market_type == "spot":
             account_id = self._get_spot_account_id()
@@ -870,7 +943,7 @@ class HtxClient(BaseRestClient):
                 "symbol": to_htx_spot_symbol(symbol),
                 "type": f"{sd}-limit",
                 "amount": f"{qty:.12f}".rstrip("0").rstrip("."),
-                "price": f"{px:.12f}".rstrip("0").rstrip("."),
+                "price": format(price_dec, "f"),
                 "source": self.spot_source,
             }
             formatted_client_order_id = self._format_spot_client_order_id(client_order_id)
@@ -892,7 +965,7 @@ class HtxClient(BaseRestClient):
             volume=volume,
             side=sd,
             order_price_type="limit",
-            price=px,
+            price=float(price_dec),
             channel_code=self.broker_id or "",
             margin_mode=self._default_margin_mode(),
             reduce_only=reduce_only,
@@ -1024,6 +1097,8 @@ class HtxClient(BaseRestClient):
             # Prefer per-match rows over an order-level aggregate to avoid double-counting.
             return nested_rows or [value]
 
+        if isinstance(data, dict) and int(data.get("total_page") or 1) > 1:
+            raise LiveTradingError("strategyRuntime.fillSnapshotNotReady")
         rows = _fee_rows(data)
 
         fees: Dict[str, float] = {}
@@ -1045,18 +1120,20 @@ class HtxClient(BaseRestClient):
                 or default_ccy
             )
             try:
-                fee = abs(float(fee_value or 0.0))
+                fee = float(fee_value or 0.0)
+                if "filled-fees" not in row:
+                    fee = -fee
             except (TypeError, ValueError):
                 fee = 0.0
-            if fee <= 0:
+            if fee == 0:
                 # HTX spot may deduct points or HT instead of the received asset.
                 try:
-                    fee = abs(float(row.get("filled-points") or 0.0))
+                    fee = float(row.get("filled-points") or 0.0)
                 except (TypeError, ValueError):
                     fee = 0.0
-                if fee > 0:
+                if fee != 0:
                     fee_currency = row.get("fee-deduct-currency") or "POINT"
-            if fee <= 0:
+            if fee == 0:
                 continue
             key = str(fee_currency or "").strip().upper() or "UNKNOWN"
             fees[key] = fees.get(key, 0.0) + fee
@@ -1075,13 +1152,8 @@ class HtxClient(BaseRestClient):
         last: Dict[str, Any] = {}
         contract_size = 1.0
         if self.market_type != "spot":
-            try:
-                info = self.get_contract_info(symbol=str(symbol)) or {}
-                cs = float(info.get("contract_size") or info.get("contractSize") or 0.0)
-                if cs > 0:
-                    contract_size = cs
-            except Exception:
-                contract_size = 1.0
+            from app.services.live_trading.fill_accounting import contract_multiplier
+            contract_size = contract_multiplier(self, "htx", symbol)
 
         while True:
             timed_out = time.time() >= end_ts
@@ -1146,11 +1218,13 @@ class HtxClient(BaseRestClient):
             except Exception:
                 avg_price = 0.0
             try:
-                fee = abs(float(last.get("fee") or last.get("trade_fee") or 0.0))
+                fee = float(last.get("filled-fees") or last.get("fee") or last.get("trade_fee") or 0.0)
+                if self.market_type != "spot":
+                    fee = -fee
             except Exception:
                 fee = 0.0
             fee_ccy = str(last.get("fee_asset") or last.get("fee_currency") or fee_ccy or "").strip() or "USDT"
-            if fee > 0:
+            if fee != 0:
                 fees_by_ccy = {fee_ccy.upper(): fee}
             if filled > 0:
                 try:
@@ -1163,15 +1237,17 @@ class HtxClient(BaseRestClient):
                         match_raw,
                         default_ccy="USDT" if self.market_type != "spot" else "",
                     )
-                    if match_fees:
+                    if match_fees and not fees_by_ccy:
                         fees_by_ccy = match_fees
                         fee = sum(match_fees.values())
                         fee_ccy = next(iter(match_fees)) if len(match_fees) == 1 else "MIXED"
+                except ExchangeRateLimitError:
+                    timed_out = True
                 except Exception as exc:
                     logger.debug("HTX match fee query failed for order %s: %s", order_id, exc)
 
             if filled > 0 and avg_price > 0:
-                if fee <= 0 and not timed_out:
+                if fee == 0 and not timed_out:
                     time.sleep(float(poll_interval_sec or 0.5))
                     continue
                 return {
@@ -1186,7 +1262,7 @@ class HtxClient(BaseRestClient):
             if str(status).lower() in (
                 "filled", "partial-filled", "partial_filled", "canceled", "cancelled", "6", "7", "3", "4"
             ):
-                if fee <= 0 and filled > 0 and avg_price > 0 and not timed_out:
+                if fee == 0 and filled > 0 and avg_price > 0 and not timed_out:
                     time.sleep(float(poll_interval_sec or 0.5))
                     continue
                 return {

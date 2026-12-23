@@ -4,12 +4,12 @@
 
 set -e
 
-ENV_FILE="backend_api_python/.env"
+ENV_FILE=".env"
 
 # Check if .env exists.
 if [ ! -f "$ENV_FILE" ]; then
     echo "Error: $ENV_FILE not found"
-    echo "Please run: cp backend_api_python/env.example backend_api_python/.env"
+    echo "Please run: python3 scripts/bootstrap_env.py"
     exit 1
 fi
 
@@ -27,7 +27,5 @@ fi
 
 echo "[OK] SECRET_KEY generated and updated in $ENV_FILE"
 echo ""
-echo "Generated key: $NEW_KEY"
-echo ""
 echo "You can now start the application:"
-echo "  docker-compose up -d --build"
+echo "  docker compose up -d --build"

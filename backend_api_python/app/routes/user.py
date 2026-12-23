@@ -24,6 +24,7 @@ from app.services.user_service import get_user_service
 from app.utils.auth import login_required, admin_required
 from app.utils.db import get_db_connection
 from app.utils.logger import get_logger
+from app.utils.language import detect_request_language
 
 logger = get_logger(__name__)
 
@@ -38,6 +39,20 @@ def _parse_positive_int(value) -> int:
         return int(value)
     except (TypeError, ValueError):
         return 0
+
+
+def _user_list_options():
+    """Collect the shared user-list filters from the current request."""
+    user_id = _parse_positive_int(request.args.get('user_id'))
+    return {
+        'search': request.args.get('search', '', type=str),
+        'user_id': user_id if user_id > 0 else None,
+        'role': request.args.get('role', '', type=str),
+        'status': request.args.get('status', '', type=str),
+        'vip_status': request.args.get('vip_status', '', type=str),
+        'sort_by': request.args.get('sort_by', '', type=str),
+        'sort_order': request.args.get('sort_order', '', type=str),
+    }
 
 
 def _ensure_chart_templates_column():
@@ -59,18 +74,20 @@ def list_users():
         page_size: int (default 20, max 100)
         search: str (optional, search by username/email/nickname/id)
         user_id: int (optional, exact user id filter)
+        role: str (optional)
+        status: str (optional, active or disabled)
+        vip_status: str (optional, active or inactive)
+        sort_by: str (optional, credits)
+        sort_order: str (optional, asc or desc)
     """
     try:
         page = request.args.get('page', 1, type=int)
         page_size = request.args.get('page_size', 20, type=int)
-        search = request.args.get('search', '', type=str)
-        user_id = _parse_positive_int(request.args.get('user_id'))
-        if user_id <= 0:
-            user_id = None
         page_size = min(100, max(1, page_size))
+        options = _user_list_options()
         
         result = get_user_service().list_users(
-            page=page, page_size=page_size, search=search, user_id=user_id,
+            page=page, page_size=page_size, **options,
         )
         
         return jsonify({
@@ -89,11 +106,7 @@ def list_users():
 def export_users():
     """Export all users as an Excel-friendly CSV file (admin only)."""
     try:
-        search = request.args.get('search', '', type=str)
-        user_id = _parse_positive_int(request.args.get('user_id'))
-        if user_id <= 0:
-            user_id = None
-        users = get_user_service().list_all_users_for_export(search=search, user_id=user_id)
+        users = get_user_service().list_all_users_for_export(**_user_list_options())
 
         output = StringIO()
         output.write('\ufeff')
@@ -267,6 +280,8 @@ def reset_user_password():
         if not user_id:
             return jsonify({'code': 0, 'msg': 'Missing user_id', 'data': None}), 400
         
+        if not isinstance(new_password, str) or len(new_password) > 1024:
+            return jsonify({'code': 0, 'msg': 'Invalid password', 'data': None}), 400
         if len(new_password) < 6:
             return jsonify({'code': 0, 'msg': 'Password must be at least 6 characters', 'data': None}), 400
         
@@ -279,8 +294,8 @@ def reset_user_password():
     except ValueError as e:
         return jsonify({'code': 0, 'msg': str(e), 'data': None}), 400
     except Exception as e:
-        logger.error(f"reset_user_password failed: {e}")
-        return jsonify({'code': 0, 'msg': str(e), 'data': None}), 500
+        logger.error("reset_user_password failed (%s)", type(e).__name__)
+        return jsonify({'code': 0, 'msg': 'Password reset failed', 'data': None}), 500
 
 
 @user_blp.route('/roles', methods=['GET'])
@@ -404,6 +419,13 @@ def set_user_vip():
 
 
 @user_blp.route('/credits-log', methods=['GET'])
+@user_blp.doc(parameters=[
+    {'in': 'query', 'name': 'user_id', 'required': True, 'schema': {'type': 'integer', 'minimum': 1}},
+    {'in': 'query', 'name': 'view', 'schema': {'type': 'string', 'enum': ['raw', 'spending'], 'default': 'raw'},
+     'description': 'Spending lists paid usage and purchases, consolidating AI reservations before pagination.'},
+    {'in': 'query', 'name': 'page', 'schema': {'type': 'integer', 'minimum': 1, 'default': 1}},
+    {'in': 'query', 'name': 'page_size', 'schema': {'type': 'integer', 'minimum': 1, 'maximum': 100, 'default': 20}},
+])
 @login_required
 @admin_required
 def get_user_credits_log():
@@ -419,19 +441,24 @@ def get_user_credits_log():
         from app.services.billing_service import get_billing_service
         
         user_id = request.args.get('user_id', type=int)
-        if not user_id:
-            return jsonify({'code': 0, 'msg': 'Missing user_id', 'data': None}), 400
-        
-        page = request.args.get('page', 1, type=int)
-        page_size = request.args.get('page_size', 20, type=int)
-        page_size = min(100, max(1, page_size))
-        
-        result = get_billing_service().get_credits_log(user_id, page, page_size)
-        
+        if not user_id or user_id < 1:
+            return jsonify({'code': 0, 'msg': 'invalid_user_id', 'data': None}), 400
+        view = request.args.get('view', 'raw')
+        if view not in ('raw', 'spending'):
+            return jsonify({'code': 0, 'msg': 'invalid_credits_view', 'data': None}), 400
+        page = max(1, request.args.get('page', 1, type=int))
+        page_size = min(100, max(1, request.args.get('page_size', 20, type=int)))
+        if view == 'spending':
+            from app.services.ai_credit_statement import credit_statement
+            result = credit_statement(user_id, page, page_size, spending_only=True)
+            result['view'] = view
+        else:
+            result = get_billing_service().get_credits_log(user_id, page, page_size)
+
         return jsonify({'code': 1, 'msg': 'success', 'data': result})
-    except Exception as e:
-        logger.error(f"get_user_credits_log failed: {e}")
-        return jsonify({'code': 0, 'msg': str(e), 'data': None}), 500
+    except Exception:
+        logger.exception('get_user_credits_log failed')
+        return jsonify({'code': 0, 'msg': 'credits_log_unavailable', 'data': None}), 500
 
 
 # Self-service endpoints (accessible by any logged-in user)
@@ -640,6 +667,12 @@ def disable_mfa():
 
 
 @user_blp.route('/my-credits-log', methods=['GET'])
+@user_blp.doc(parameters=[
+    {'in': 'query', 'name': 'view', 'schema': {'type': 'string', 'enum': ['raw', 'statement'], 'default': 'raw'},
+     'description': 'Statement consolidates complete AI reservations and refunds per call without changing the ledger.'},
+    {'in': 'query', 'name': 'page', 'schema': {'type': 'integer', 'minimum': 1, 'default': 1}},
+    {'in': 'query', 'name': 'page_size', 'schema': {'type': 'integer', 'minimum': 1, 'maximum': 100, 'default': 20}},
+])
 @login_required
 def get_my_credits_log():
     """
@@ -660,12 +693,19 @@ def get_my_credits_log():
         page_size = request.args.get('page_size', 20, type=int)
         page_size = min(100, max(1, page_size))
         
-        result = get_billing_service().get_credits_log(user_id, page, page_size)
+        view = request.args.get('view', 'raw')
+        if view not in ('raw', 'statement'):
+            return jsonify({'code': 0, 'msg': 'invalid_credits_view', 'data': None}), 400
+        if view == 'statement':
+            from app.services.ai_credit_statement import credit_statement
+            result = credit_statement(user_id, page, page_size)
+        else:
+            result = get_billing_service().get_credits_log(user_id, max(1, page), page_size)
         
         return jsonify({'code': 1, 'msg': 'success', 'data': result})
-    except Exception as e:
-        logger.error(f"get_my_credits_log failed: {e}")
-        return jsonify({'code': 0, 'msg': str(e), 'data': None}), 500
+    except Exception:
+        logger.exception('get_my_credits_log failed')
+        return jsonify({'code': 0, 'msg': 'credits_log_unavailable', 'data': None}), 500
 
 
 @user_blp.route('/my-referrals', methods=['GET'])
@@ -774,7 +814,10 @@ def update_notification_settings():
         user_id = getattr(g, 'user_id', None)
         if not user_id:
             return jsonify({'code': 0, 'msg': 'Not authenticated', 'data': None}), 401
-        settings = update_notification_settings_service(int(user_id), request.get_json() or {})
+        data = request.get_json() or {}
+        settings = update_notification_settings_service(
+            int(user_id), {**data, "language": detect_request_language(request, data)},
+        )
         return jsonify({'code': 1, 'msg': 'Notification settings updated', 'data': settings})
     except Exception as e:
         logger.error(f"update_notification_settings failed: {e}")
@@ -830,8 +873,8 @@ def test_notification_settings():
         user_id = getattr(g, 'user_id', None)
         if not user_id:
             return jsonify({'code': 0, 'msg': 'Not authenticated', 'data': None}), 401
-        accept = (request.headers.get('Accept-Language') or '') + ' ' + (request.headers.get('X-Locale') or '')
-        ok, msg, data = send_test_notification(int(user_id), accept)
+        language = detect_request_language(request, default="")
+        ok, msg, data = send_test_notification(int(user_id), language)
         return jsonify({'code': 1 if ok else 0, 'msg': msg, 'data': data})
     except Exception as e:
         logger.error(f"test_notification_settings failed: {e}")
@@ -854,8 +897,8 @@ def change_password():
     except ValueError as e:
         return jsonify({'code': 0, 'msg': str(e), 'data': None}), 400
     except Exception as e:
-        logger.error(f"change_password failed: {e}")
-        return jsonify({'code': 0, 'msg': str(e), 'data': None}), 500
+        logger.error("change_password failed (%s)", type(e).__name__)
+        return jsonify({'code': 0, 'msg': 'Password change failed', 'data': None}), 500
 # ==================== System Overview (Admin) ====================
 
 def _safe_json_loads(s, default=None):
@@ -888,12 +931,25 @@ def _strategy_v2_admin_metadata(
     config = _safe_json_loads(trading_config, {}) or {}
     source_meta = _safe_json_loads(source_metadata, {}) or {}
     manifest = config.get("strategy_manifest") or source_meta.get("strategy_manifest") or {}
+    manifest_metadata = _safe_json_loads(manifest.get("metadata"), {}) or {}
     api_version = int(config.get("api_version") or manifest.get("apiVersion") or 0)
     is_v2 = str(strategy_type or "").strip().lower() == "strategyv2" or api_version == 2
 
     template_key = str(source_template_key or "").strip()
     source_origin = str(source_meta.get("source") or "").strip().lower()
-    is_robot = template_key.startswith("robot_v2_") or source_origin == "robot_builder"
+    executor_type = str(
+        config.get("bot_type")
+        or config.get("executor_type")
+        or source_meta.get("executor_type")
+        or manifest_metadata.get("executor_type")
+        or manifest_metadata.get("bot_type")
+        or ""
+    ).strip().lower().replace("-", "_")
+    is_robot = (
+        template_key.startswith("robot_v2_")
+        or source_origin == "robot_builder"
+        or executor_type in {"grid", "dca", "martingale", "layered_martingale", "trend"}
+    )
     manifest_type = str(manifest.get("strategyType") or "").strip().lower()
     is_portfolio = (
         not is_robot
@@ -958,6 +1014,7 @@ def _strategy_v2_admin_metadata(
         "source_asset_type": str(source_asset_type or "").strip(),
         "template_key": template_key,
         "strategy_class": strategy_class,
+        "bot_type": executor_type,
         "universe_kind": str(universe.get("kind") or ("reference" if universe_reference else "static")),
         "universe_reference": universe_reference,
         "instrument_count": instrument_count,
@@ -1049,6 +1106,37 @@ def _batch_load_credential_exchange_map(credential_ids: set) -> dict:
     return credential_map
 
 
+def _admin_strategy_ledger_metrics(
+    *,
+    execution_mode: str,
+    strategy_initial_capital: float,
+    positions: list,
+    trade_stats: dict,
+) -> dict:
+    """Build admin metrics from the ledger selected by execution mode."""
+    mode = str(execution_mode or '').strip().lower()
+    initial_capital = float(strategy_initial_capital or 0)
+    if initial_capital <= 0 and mode == 'signal' and float(trade_stats.get('virtual_initial_capital') or 0) > 0:
+        initial_capital = float(trade_stats['virtual_initial_capital'])
+    total_unrealized_pnl = sum(float(p.get('unrealized_pnl') or 0) for p in positions)
+    total_realized_pnl = float(trade_stats.get('total_realized_pnl') or 0)
+    total_pnl = total_unrealized_pnl + total_realized_pnl
+    total_equity = sum(float(p.get('equity') or 0) for p in positions)
+    if mode == 'signal':
+        total_equity = initial_capital + total_pnl
+    return {
+        'ledger_mode': 'virtual' if mode == 'signal' else 'live',
+        'initial_capital': initial_capital,
+        'position_count': len(positions),
+        'trade_count': int(trade_stats.get('trade_count') or 0),
+        'total_unrealized_pnl': total_unrealized_pnl,
+        'total_realized_pnl': total_realized_pnl,
+        'total_pnl': total_pnl,
+        'total_equity': total_equity,
+        'roi': (total_pnl / initial_capital * 100) if initial_capital > 0 else 0,
+    }
+
+
 @user_blp.route('/system-strategies', methods=['GET'])
 @login_required
 @admin_required
@@ -1098,15 +1186,30 @@ def get_system_strategies():
         }
         sort_expr_map = {
             'total_pnl': (
-                "(COALESCE((SELECT SUM(unrealized_pnl) FROM qd_strategy_positions p WHERE p.strategy_id = s.id), 0)"
-                " + COALESCE((SELECT SUM(COALESCE(t.profit, 0) - COALESCE(t.commission_quote, t.commission, 0)) FROM qd_strategy_trades t WHERE t.strategy_id = s.id), 0)"
-                " + COALESCE((SELECT SUM(COALESCE(f.amount, 0)) FROM qd_strategy_funding_fees f WHERE f.strategy_id = s.id), 0)"
-                " + COALESCE((SELECT SUM(COALESCE(a.amount, 0)) FROM qd_strategy_broker_activities a WHERE a.strategy_id = s.id), 0))"
+                "(CASE WHEN LOWER(COALESCE(s.execution_mode, 'signal')) = 'signal' THEN "
+                "COALESCE((SELECT va.realized_pnl FROM qd_strategy_virtual_accounts va WHERE va.strategy_id = s.id), 0) "
+                "+ COALESCE((SELECT SUM(vp.unrealized_pnl) FROM qd_strategy_virtual_positions vp WHERE vp.strategy_id = s.id), 0) "
+                "ELSE COALESCE((SELECT SUM(p.unrealized_pnl) FROM qd_strategy_positions p WHERE p.strategy_id = s.id), 0) "
+                "+ COALESCE((SELECT SUM(COALESCE(t.profit, 0) - COALESCE(t.commission_quote, t.commission, 0)) FROM qd_strategy_trades t WHERE t.strategy_id = s.id), 0) "
+                "+ COALESCE((SELECT SUM(COALESCE(f.amount, 0)) FROM qd_strategy_funding_fees f WHERE f.strategy_id = s.id), 0) "
+                "+ COALESCE((SELECT SUM(COALESCE(a.amount, 0)) FROM qd_strategy_broker_activities a WHERE a.strategy_id = s.id), 0) END)"
             ),
-            'trade_count': '(SELECT COUNT(*) FROM qd_strategy_trades t WHERE t.strategy_id = s.id)',
-            'position_count': '(SELECT COUNT(*) FROM qd_strategy_positions p WHERE p.strategy_id = s.id)',
+            'trade_count': (
+                "(CASE WHEN LOWER(COALESCE(s.execution_mode, 'signal')) = 'signal' "
+                "THEN (SELECT COUNT(*) FROM qd_strategy_virtual_trades vt WHERE vt.strategy_id = s.id) "
+                "ELSE (SELECT COUNT(*) FROM qd_strategy_trades t WHERE t.strategy_id = s.id) END)"
+            ),
+            'position_count': (
+                "(CASE WHEN LOWER(COALESCE(s.execution_mode, 'signal')) = 'signal' "
+                "THEN (SELECT COUNT(*) FROM qd_strategy_virtual_positions vp WHERE vp.strategy_id = s.id AND ABS(COALESCE(vp.size, 0)) > 0) "
+                "ELSE (SELECT COUNT(*) FROM qd_strategy_positions p WHERE p.strategy_id = s.id AND ABS(COALESCE(p.size, 0)) > 0 AND COALESCE(p.position_state, 'open') <> 'exit_residual') END)"
+            ),
             'total_equity': (
-                'COALESCE((SELECT SUM(equity) FROM qd_strategy_positions p WHERE p.strategy_id = s.id), 0)'
+                "(CASE WHEN LOWER(COALESCE(s.execution_mode, 'signal')) = 'signal' THEN "
+                "COALESCE(s.initial_capital, (SELECT va.initial_cash FROM qd_strategy_virtual_accounts va WHERE va.strategy_id = s.id), 0) "
+                "+ COALESCE((SELECT va.realized_pnl FROM qd_strategy_virtual_accounts va WHERE va.strategy_id = s.id), 0) "
+                "+ COALESCE((SELECT SUM(vp.unrealized_pnl) FROM qd_strategy_virtual_positions vp WHERE vp.strategy_id = s.id), 0) "
+                "ELSE COALESCE((SELECT SUM(p.equity) FROM qd_strategy_positions p WHERE p.strategy_id = s.id), 0) END)"
             ),
         }
         direction = 'ASC' if sort_order == 'asc' else 'DESC'
@@ -1235,19 +1338,41 @@ def get_system_strategies():
             # Collect strategy IDs
             strategy_ids = [s['id'] for s in strategies]
 
-            # Batch load positions for these strategies
+            # Batch load the active ledger for each execution mode.
             positions_map = {}
             if strategy_ids:
                 placeholders = ','.join(['?'] * len(strategy_ids))
                 cur.execute(
                     f"""
-                    SELECT strategy_id, symbol, side, size, entry_price, current_price, 
-                           unrealized_pnl, pnl_percent, equity, updated_at
-                    FROM qd_strategy_positions
-                    WHERE strategy_id IN ({placeholders})
+                    SELECT ledger.strategy_id, ledger.symbol, ledger.side, ledger.size,
+                           ledger.entry_price, ledger.current_price, ledger.unrealized_pnl,
+                           ledger.pnl_percent, ledger.equity, ledger.position_state,
+                           ledger.tradable_size, ledger.residual_reason, ledger.updated_at
+                    FROM (
+                        SELECT p.strategy_id, p.symbol, p.side, p.size, p.entry_price,
+                               p.current_price, p.unrealized_pnl, p.pnl_percent,
+                                p.equity, COALESCE(p.position_state, 'open') AS position_state,
+                                COALESCE(p.tradable_size, 0) AS tradable_size,
+                                COALESCE(p.residual_reason, '') AS residual_reason, p.updated_at
+                        FROM qd_strategy_positions p
+                        JOIN qd_strategies_trading s ON s.id = p.strategy_id
+                        WHERE p.strategy_id IN ({placeholders})
+                          AND LOWER(COALESCE(s.execution_mode, 'signal')) = 'live'
+                          AND ABS(COALESCE(p.size, 0)) > 0
+                        UNION ALL
+                        SELECT vp.strategy_id, vp.symbol, vp.side, vp.size, vp.entry_price,
+                               vp.current_price, vp.unrealized_pnl, vp.pnl_percent,
+                                0 AS equity, 'open' AS position_state, 0 AS tradable_size,
+                                '' AS residual_reason, vp.updated_at
+                        FROM qd_strategy_virtual_positions vp
+                        JOIN qd_strategies_trading s ON s.id = vp.strategy_id
+                        WHERE vp.strategy_id IN ({placeholders})
+                          AND LOWER(COALESCE(s.execution_mode, 'signal')) = 'signal'
+                          AND ABS(COALESCE(vp.size, 0)) > 0
+                    ) ledger
                     ORDER BY strategy_id, updated_at DESC
                     """,
-                    tuple(strategy_ids)
+                    tuple(strategy_ids + strategy_ids)
                 )
                 for pos in (cur.fetchall() or []):
                     sid = pos['strategy_id']
@@ -1255,31 +1380,54 @@ def get_system_strategies():
                         positions_map[sid] = []
                     positions_map[sid].append(dict(pos))
 
-            # Batch load recent trade stats (realized PnL per strategy)
+            # Batch load fill counts and realized PnL from the matching ledger.
             trade_stats_map = {}
             if strategy_ids:
                 placeholders = ','.join(['?'] * len(strategy_ids))
                 cur.execute(
                     f"""
-                    SELECT t.strategy_id,
-                           COUNT(*) as trade_count,
-                           COALESCE(SUM(COALESCE(t.profit, 0) - COALESCE(t.commission_quote, t.commission, 0)), 0)
-                           + COALESCE((SELECT SUM(COALESCE(f.amount, 0))
-                                       FROM qd_strategy_funding_fees f
-                                       WHERE f.strategy_id = t.strategy_id), 0)
-                           + COALESCE((SELECT SUM(COALESCE(a.amount, 0))
-                                       FROM qd_strategy_broker_activities a
-                                       WHERE a.strategy_id = t.strategy_id), 0) AS total_realized_pnl
-                    FROM qd_strategy_trades t
-                    WHERE t.strategy_id IN ({placeholders})
-                    GROUP BY t.strategy_id
+                    WITH live_trades AS (
+                        SELECT t.strategy_id,
+                               COUNT(*) AS trade_count,
+                               COALESCE(SUM(COALESCE(t.profit, 0) - COALESCE(t.commission_quote, t.commission, 0)), 0)
+                               + COALESCE((SELECT SUM(COALESCE(f.amount, 0))
+                                           FROM qd_strategy_funding_fees f
+                                           WHERE f.strategy_id = t.strategy_id), 0)
+                               + COALESCE((SELECT SUM(COALESCE(a.amount, 0))
+                                           FROM qd_strategy_broker_activities a
+                                           WHERE a.strategy_id = t.strategy_id), 0) AS total_realized_pnl
+                        FROM qd_strategy_trades t
+                        WHERE t.strategy_id IN ({placeholders})
+                        GROUP BY t.strategy_id
+                    ), virtual_trades AS (
+                        SELECT vt.strategy_id, COUNT(*) AS trade_count
+                        FROM qd_strategy_virtual_trades vt
+                        WHERE vt.strategy_id IN ({placeholders})
+                        GROUP BY vt.strategy_id
+                    )
+                    SELECT s.id AS strategy_id,
+                           CASE WHEN LOWER(COALESCE(s.execution_mode, 'signal')) = 'signal'
+                                THEN COALESCE(vt.trade_count, 0)
+                                ELSE COALESCE(lt.trade_count, 0) END AS trade_count,
+                           CASE WHEN LOWER(COALESCE(s.execution_mode, 'signal')) = 'signal'
+                                THEN COALESCE(va.realized_pnl, 0)
+                                ELSE COALESCE(lt.total_realized_pnl, 0) END AS total_realized_pnl,
+                           COALESCE(s.initial_capital, va.initial_cash, 0) AS virtual_initial_capital,
+                           COALESCE(va.cash_balance, 0) AS virtual_cash_balance
+                    FROM qd_strategies_trading s
+                    LEFT JOIN live_trades lt ON lt.strategy_id = s.id
+                    LEFT JOIN virtual_trades vt ON vt.strategy_id = s.id
+                    LEFT JOIN qd_strategy_virtual_accounts va ON va.strategy_id = s.id
+                    WHERE s.id IN ({placeholders})
                     """,
-                    tuple(strategy_ids)
+                    tuple(strategy_ids + strategy_ids + strategy_ids)
                 )
                 for row in (cur.fetchall() or []):
                     trade_stats_map[row['strategy_id']] = {
                         'trade_count': row['trade_count'],
-                        'total_realized_pnl': float(row['total_realized_pnl'] or 0)
+                        'total_realized_pnl': float(row['total_realized_pnl'] or 0),
+                        'virtual_initial_capital': float(row['virtual_initial_capital'] or 0),
+                        'virtual_cash_balance': float(row['virtual_cash_balance'] or 0),
                     }
 
             cur.close()
@@ -1326,21 +1474,16 @@ def get_system_strategies():
                 user_id=int(s.get('user_id') or 0),
             )
 
-            # Positions data
+            # Positions and PnL from the ledger selected by execution mode.
             positions = positions_map.get(sid, [])
-            total_unrealized_pnl = sum(float(p.get('unrealized_pnl') or 0) for p in positions)
-            total_equity = sum(float(p.get('equity') or 0) for p in positions)
-            position_count = len(positions)
-
-            # Trade stats
             trade_stats = trade_stats_map.get(sid, {'trade_count': 0, 'total_realized_pnl': 0})
-            total_realized_pnl = trade_stats['total_realized_pnl']
-            trade_count = trade_stats['trade_count']
-
-            # Calculate total PnL and ROI
-            initial_capital = float(s.get('initial_capital') or 0)
-            total_pnl = total_unrealized_pnl + total_realized_pnl
-            roi = (total_pnl / initial_capital * 100) if initial_capital > 0 else 0
+            execution_mode = str(s.get('execution_mode') or '').strip().lower()
+            ledger = _admin_strategy_ledger_metrics(
+                execution_mode=execution_mode,
+                strategy_initial_capital=float(s.get('initial_capital') or 0),
+                positions=positions,
+                trade_stats=trade_stats,
+            )
 
             # Timestamps are emitted as UTC ISO by SafeJSONProvider; pass
             # datetime objects straight through.
@@ -1356,22 +1499,23 @@ def get_system_strategies():
                 'strategy_type': s.get('strategy_type') or '',
                 'market_category': s.get('market_category') or '',
                 'execution_mode': s.get('execution_mode') or '',
+                'ledger_mode': ledger['ledger_mode'],
                 'status': s.get('status') or 'stopped',
                 'symbol': s.get('symbol') or '',
                 'timeframe': s.get('timeframe') or '',
-                'initial_capital': initial_capital,
+                'initial_capital': ledger['initial_capital'],
                 'leverage': int(s.get('leverage') or 1),
                 'market_type': s.get('market_type') or '',
                 'indicator_name': indicator_name,
                 'exchange_name': exchange_name,
                 'data_poll_seconds': trading_config.get('data_poll_seconds') or 5,
-                'position_count': position_count,
-                'total_unrealized_pnl': round(total_unrealized_pnl, 4),
-                'total_realized_pnl': round(total_realized_pnl, 4),
-                'total_pnl': round(total_pnl, 4),
-                'total_equity': round(total_equity, 4),
-                'roi': round(roi, 2),
-                'trade_count': trade_count,
+                'position_count': ledger['position_count'],
+                'total_unrealized_pnl': round(ledger['total_unrealized_pnl'], 4),
+                'total_realized_pnl': round(ledger['total_realized_pnl'], 4),
+                'total_pnl': round(ledger['total_pnl'], 4),
+                'total_equity': round(ledger['total_equity'], 4),
+                'roi': round(ledger['roi'], 2),
+                'trade_count': ledger['trade_count'],
                 'positions': positions,
                 'created_at': created_at,
                 'updated_at': updated_at,
@@ -1411,13 +1555,23 @@ def get_system_strategies():
             cur.execute(agg_sql, tuple(params))
             agg_row = cur.fetchone() or {}
 
-            # Aggregate unrealized pnl from current positions.
+            # Aggregate unrealized PnL from the ledger matching each mode.
             unreal_sql = f"""
-                SELECT COALESCE(SUM(p.unrealized_pnl), 0) AS total_unrealized,
-                       COALESCE(SUM(CASE WHEN s.execution_mode = 'live' THEN p.unrealized_pnl ELSE 0 END), 0) AS live_unrealized,
-                       COALESCE(SUM(CASE WHEN s.execution_mode = 'signal' THEN p.unrealized_pnl ELSE 0 END), 0) AS signal_unrealized
-                FROM qd_strategy_positions p
-                JOIN qd_strategies_trading s ON s.id = p.strategy_id
+                SELECT
+                    COALESCE(SUM(CASE
+                        WHEN LOWER(COALESCE(s.execution_mode, 'signal')) = 'signal' THEN vp.unrealized_pnl
+                        ELSE p.unrealized_pnl END), 0) AS total_unrealized,
+                    COALESCE(SUM(CASE WHEN LOWER(COALESCE(s.execution_mode, 'signal')) = 'live'
+                        THEN p.unrealized_pnl ELSE 0 END), 0) AS live_unrealized,
+                    COALESCE(SUM(CASE WHEN LOWER(COALESCE(s.execution_mode, 'signal')) = 'signal'
+                        THEN vp.unrealized_pnl ELSE 0 END), 0) AS signal_unrealized
+                FROM qd_strategies_trading s
+                LEFT JOIN qd_strategy_positions p
+                  ON p.strategy_id = s.id
+                 AND LOWER(COALESCE(s.execution_mode, 'signal')) = 'live'
+                LEFT JOIN qd_strategy_virtual_positions vp
+                  ON vp.strategy_id = s.id
+                 AND LOWER(COALESCE(s.execution_mode, 'signal')) = 'signal'
                 LEFT JOIN qd_users u ON u.id = s.user_id
                 {source_join_sql}
                 {where_clause}
@@ -1425,13 +1579,25 @@ def get_system_strategies():
             cur.execute(unreal_sql, tuple(params))
             unreal_row = cur.fetchone() or {}
 
-            # Aggregate realized pnl from trade history.
+            # Aggregate realized PnL from live fills or the isolated virtual account.
             realized_sql = f"""
-                SELECT COALESCE(SUM(COALESCE(t.profit, 0) - COALESCE(t.commission_quote, t.commission, 0)), 0) AS total_realized,
-                       COALESCE(SUM(CASE WHEN s.execution_mode = 'live' THEN COALESCE(t.profit, 0) - COALESCE(t.commission_quote, t.commission, 0) ELSE 0 END), 0) AS live_realized,
-                       COALESCE(SUM(CASE WHEN s.execution_mode = 'signal' THEN COALESCE(t.profit, 0) - COALESCE(t.commission_quote, t.commission, 0) ELSE 0 END), 0) AS signal_realized
-                FROM qd_strategy_trades t
-                JOIN qd_strategies_trading s ON s.id = t.strategy_id
+                WITH live_realized_by_strategy AS (
+                    SELECT t.strategy_id,
+                           SUM(COALESCE(t.profit, 0) - COALESCE(t.commission_quote, t.commission, 0)) AS realized
+                    FROM qd_strategy_trades t
+                    GROUP BY t.strategy_id
+                )
+                SELECT
+                    COALESCE(SUM(CASE
+                        WHEN LOWER(COALESCE(s.execution_mode, 'signal')) = 'signal' THEN va.realized_pnl
+                        ELSE lt.realized END), 0) AS total_realized,
+                    COALESCE(SUM(CASE WHEN LOWER(COALESCE(s.execution_mode, 'signal')) = 'live'
+                        THEN lt.realized ELSE 0 END), 0) AS live_realized,
+                    COALESCE(SUM(CASE WHEN LOWER(COALESCE(s.execution_mode, 'signal')) = 'signal'
+                        THEN va.realized_pnl ELSE 0 END), 0) AS signal_realized
+                FROM qd_strategies_trading s
+                LEFT JOIN live_realized_by_strategy lt ON lt.strategy_id = s.id
+                LEFT JOIN qd_strategy_virtual_accounts va ON va.strategy_id = s.id
                 LEFT JOIN qd_users u ON u.id = s.user_id
                 {source_join_sql}
                 {where_clause}
@@ -1439,9 +1605,11 @@ def get_system_strategies():
             cur.execute(realized_sql, tuple(params))
             realized_row = cur.fetchone() or {}
             funding_sql = f"""
-                SELECT COALESCE(SUM(COALESCE(f.amount, 0)), 0) AS total_realized,
-                       COALESCE(SUM(CASE WHEN s.execution_mode = 'live' THEN COALESCE(f.amount, 0) ELSE 0 END), 0) AS live_realized,
-                       COALESCE(SUM(CASE WHEN s.execution_mode = 'signal' THEN COALESCE(f.amount, 0) ELSE 0 END), 0) AS signal_realized
+                SELECT COALESCE(SUM(CASE WHEN LOWER(COALESCE(s.execution_mode, 'signal')) = 'live'
+                                          THEN COALESCE(f.amount, 0) ELSE 0 END), 0) AS total_realized,
+                       COALESCE(SUM(CASE WHEN LOWER(COALESCE(s.execution_mode, 'signal')) = 'live'
+                                          THEN COALESCE(f.amount, 0) ELSE 0 END), 0) AS live_realized,
+                       0 AS signal_realized
                 FROM qd_strategy_funding_fees f
                 JOIN qd_strategies_trading s ON s.id = f.strategy_id
                 LEFT JOIN qd_users u ON u.id = s.user_id
@@ -1451,9 +1619,11 @@ def get_system_strategies():
             cur.execute(funding_sql, tuple(params))
             funding_row = cur.fetchone() or {}
             broker_activity_sql = f"""
-                SELECT COALESCE(SUM(COALESCE(a.amount, 0)), 0) AS total_realized,
-                       COALESCE(SUM(CASE WHEN s.execution_mode = 'live' THEN COALESCE(a.amount, 0) ELSE 0 END), 0) AS live_realized,
-                       COALESCE(SUM(CASE WHEN s.execution_mode = 'signal' THEN COALESCE(a.amount, 0) ELSE 0 END), 0) AS signal_realized
+                SELECT COALESCE(SUM(CASE WHEN LOWER(COALESCE(s.execution_mode, 'signal')) = 'live'
+                                          THEN COALESCE(a.amount, 0) ELSE 0 END), 0) AS total_realized,
+                       COALESCE(SUM(CASE WHEN LOWER(COALESCE(s.execution_mode, 'signal')) = 'live'
+                                          THEN COALESCE(a.amount, 0) ELSE 0 END), 0) AS live_realized,
+                       0 AS signal_realized
                 FROM qd_strategy_broker_activities a
                 JOIN qd_strategies_trading s ON s.id = a.strategy_id
                 LEFT JOIN qd_users u ON u.id = s.user_id
@@ -1565,23 +1735,25 @@ def admin_toggle_system_strategy():
         admin_user_id = getattr(g, 'user_id', None)
 
         if target == 'running':
-            svc.update_strategy_status(strategy_id, 'running')
+            try:
+                svc.update_strategy_status(strategy_id, 'running')
+            except Exception as exc:
+                if str(exc) == 'strategyV2.strategyLimitExceeded':
+                    return jsonify({'code': 0, 'msg': 'strategyV2.strategyLimitExceeded', 'data': None}), 409
+                raise
             ok = executor.start_strategy(strategy_id)
             if not ok:
                 svc.update_strategy_status(strategy_id, 'stopped')
-                detail = getattr(executor, '_last_start_failure', '') or ''
-                msg = 'Failed to start strategy executor'
-                if detail:
-                    msg = f'{msg}: {detail}'
-                return jsonify({'code': 0, 'msg': msg, 'data': {'status': 'stopped'}}), 500
+                logger.warning('Strategy executor start failed for %s', strategy_id)
+                return jsonify({'code': 0, 'msg': 'strategyV2.startFailed', 'data': {'status': 'stopped'}}), 500
             alive, hint = executor.wait_strategy_running(strategy_id, timeout=3.0)
             if not alive:
                 svc.update_strategy_status(strategy_id, 'stopped')
-                msg = f'Strategy executor exited immediately after start: {hint}'
+                logger.warning('Strategy executor exited during start for %s', strategy_id)
                 return jsonify({
                     'code': 0,
-                    'msg': msg,
-                    'data': {'id': strategy_id, 'status': 'stopped', 'detail': hint},
+                    'msg': 'strategyV2.startFailed',
+                    'data': {'id': strategy_id, 'status': 'stopped'},
                 }), 500
             logger.info(
                 'Admin %s started strategy %s (owner user_id=%s)',
@@ -1644,17 +1816,27 @@ def admin_delete_system_strategy():
 
         from app import get_trading_executor
         from app.routes.strategy import get_strategy_service
+        from app.services.strategy import StrategyDeleteBlocked
 
         svc = get_strategy_service()
         st = svc.get_strategy(strategy_id)
         if not st:
             return jsonify({'code': 0, 'msg': 'Strategy not found', 'data': None}), 404
 
-        if str(st.get('status') or '').strip().lower() == 'running':
-            svc.update_strategy_status(strategy_id, 'stopped')
-            get_trading_executor().stop_strategy(strategy_id, persist_status=False)
+        executor = get_trading_executor()
+        if str(st.get('status') or '').strip().lower() == 'running' or executor.is_running(strategy_id):
+            stop_result = executor.stop_strategy_with_policy(strategy_id, close_positions=False)
+            if str(stop_result.get('status') or '') != 'stopped':
+                return jsonify({
+                    'code': 0,
+                    'msg': 'strategyV2.stopBeforeDelete',
+                    'data': {'id': strategy_id, **stop_result},
+                }), 409
 
-        ok = svc.delete_strategy(strategy_id)
+        try:
+            ok = svc.delete_strategy(strategy_id)
+        except StrategyDeleteBlocked as exc:
+            return jsonify({'code': 0, 'msg': str(exc), 'data': {'id': strategy_id}}), 409
         if not ok:
             return jsonify({'code': 0, 'msg': 'Failed to delete strategy', 'data': None}), 500
 
@@ -1698,131 +1880,192 @@ def _ensure_usdt_admin_columns():
         logger.debug("ensure_usdt_admin_columns skipped: %s", exc)
 
 
+_ADMIN_ORDERS_CTE = """
+    WITH unified_orders AS (
+        SELECT
+            o.id,
+            LOWER(COALESCE(NULLIF(o.currency, ''), 'USDT')) AS payment_method,
+            o.user_id,
+            o.plan,
+            o.amount_usdt AS amount,
+            UPPER(COALESCE(NULLIF(o.currency, ''), 'USDT')) AS currency,
+            o.chain,
+            o.address,
+            COALESCE(o.tx_hash, '') AS tx_hash,
+            ''::TEXT AS provider_reference,
+            o.status,
+            COALESCE(o.matched_via, '') AS matched_via,
+            COALESCE(o.admin_note, '') AS admin_note,
+            o.manual_confirmed_by,
+            o.created_at,
+            o.paid_at,
+            o.confirmed_at,
+            o.expires_at
+        FROM qd_usdt_orders o
+
+        UNION ALL
+
+        SELECT
+            o.id,
+            'stripe' AS payment_method,
+            o.user_id,
+            o.plan,
+            o.amount_usd AS amount,
+            UPPER(COALESCE(NULLIF(o.currency, ''), 'USD')) AS currency,
+            ''::TEXT AS chain,
+            ''::TEXT AS address,
+            ''::TEXT AS tx_hash,
+            COALESCE(o.stripe_session_id, '') AS provider_reference,
+            CASE
+                WHEN o.status = 'pending' AND o.expires_at IS NOT NULL AND o.expires_at <= NOW() THEN 'expired'
+                ELSE o.status
+            END AS status,
+            CASE WHEN o.status = 'paid' THEN 'stripe_webhook' ELSE '' END AS matched_via,
+            ''::TEXT AS admin_note,
+            NULL::INTEGER AS manual_confirmed_by,
+            o.created_at,
+            o.paid_at,
+            NULL::TIMESTAMP AS confirmed_at,
+            o.expires_at
+        FROM qd_stripe_orders o
+    )
+"""
+
+
+def _admin_order_filters(status_filter: str, payment_method: str, plan_filter: str, search: str):
+    """Build the shared, parameterized filter used by count/list/summary."""
+    conditions = []
+    params = []
+    if status_filter and status_filter != 'all':
+        conditions.append("o.status = ?")
+        params.append(status_filter)
+    if payment_method and payment_method != 'all':
+        conditions.append("o.payment_method = ?")
+        params.append(payment_method)
+    if plan_filter and plan_filter != 'all':
+        conditions.append("o.plan = ?")
+        params.append(plan_filter)
+    if search:
+        like_value = f"%{search}%"
+        conditions.append(
+            "(u.username ILIKE ? OR u.email ILIKE ? OR u.nickname ILIKE ? "
+            "OR CAST(o.id AS TEXT) ILIKE ? OR (o.payment_method || '-' || CAST(o.id AS TEXT)) ILIKE ? "
+            "OR o.plan ILIKE ? OR o.tx_hash ILIKE ? OR o.provider_reference ILIKE ? OR o.address ILIKE ?)"
+        )
+        params.extend([like_value] * 9)
+    return ("WHERE " + " AND ".join(conditions)) if conditions else "", params
+
+
+_ADMIN_PLAN_TABLE = "qd_billing_plans"
+
+
 @user_blp.route('/admin-orders', methods=['GET'])
 @login_required
 @admin_required
 def get_admin_orders():
-    """
-    Get all orders across the system (admin only).
-    Lists USDT on-chain membership orders only (qd_usdt_orders).
-
-    Query params:
-        page: int (default 1)
-        page_size: int (default 20, max 100)
-        status: str (optional, filter by status: paid/pending/confirmed/expired/all)
-        search: str (optional, search by username/email)
-    """
+    """Return one paginated admin view for USDT, USDC and Stripe orders."""
     try:
-        page = request.args.get('page', 1, type=int)
-        page_size = request.args.get('page_size', 20, type=int)
+        page = max(1, request.args.get('page', 1, type=int))
+        page_size = min(100, max(1, request.args.get('page_size', 20, type=int)))
         status_filter = request.args.get('status', '', type=str).strip().lower()
+        payment_method = request.args.get('payment_method', '', type=str).strip().lower()
+        plan_filter = request.args.get('plan', '', type=str).strip().lower()
         search = request.args.get('search', '', type=str).strip()
-        page_size = min(100, max(1, page_size))
         offset = (page - 1) * page_size
 
         _ensure_usdt_admin_columns()
+        where_sql, filter_params = _admin_order_filters(
+            status_filter, payment_method, plan_filter, search,
+        )
+        joined_source = f"""
+            FROM unified_orders o
+            LEFT JOIN qd_users u ON u.id = o.user_id
+            LEFT JOIN {_ADMIN_PLAN_TABLE} p ON p.code = o.plan
+        """
 
         with get_db_connection() as db:
             cur = db.cursor()
-
-            usdt_conditions = []
-            usdt_params = []
-
-            if status_filter and status_filter != 'all':
-                usdt_conditions.append("o.status = ?")
-                usdt_params.append(status_filter)
-
-            if search:
-                usdt_conditions.append("(u.username ILIKE ? OR u.email ILIKE ? OR u.nickname ILIKE ?)")
-                like_val = f"%{search}%"
-                usdt_params.extend([like_val, like_val, like_val])
-
-            usdt_where = ""
-            if usdt_conditions:
-                usdt_where = "WHERE " + " AND ".join(usdt_conditions)
+            cur.execute(
+                f"{_ADMIN_ORDERS_CTE} SELECT COUNT(*) AS cnt {joined_source} {where_sql}",
+                tuple(filter_params),
+            )
+            total = int((cur.fetchone() or {}).get('cnt') or 0)
 
             cur.execute(
-                f"SELECT COUNT(*) as cnt FROM qd_usdt_orders o LEFT JOIN qd_users u ON u.id = o.user_id {usdt_where}",
-                tuple(usdt_params)
-            )
-            total = cur.fetchone()['cnt']
-
-            list_sql = f"""
+                f"""
+                {_ADMIN_ORDERS_CTE}
                 SELECT
-                    o.id,
-                    'usdt' AS order_type,
-                    o.user_id,
+                    o.*,
                     u.username,
                     u.nickname,
                     u.email AS user_email,
-                    o.plan,
-                    o.amount_usdt AS amount,
-                    'USDT' AS currency,
-                    o.chain,
-                    o.address,
-                    o.tx_hash,
-                    o.status,
-                    o.matched_via,
-                    o.admin_note,
-                    o.manual_confirmed_by,
-                    o.created_at,
-                    o.paid_at,
-                    o.confirmed_at,
-                    o.expires_at
-                FROM qd_usdt_orders o
-                LEFT JOIN qd_users u ON u.id = o.user_id
-                {usdt_where}
-                ORDER BY o.created_at DESC
+                    COALESCE(NULLIF(p.name, ''), o.plan) AS plan_name
+                {joined_source}
+                {where_sql}
+                ORDER BY o.created_at DESC, o.payment_method ASC, o.id DESC
                 LIMIT ? OFFSET ?
-            """
-            all_params = list(usdt_params) + [page_size, offset]
-            cur.execute(list_sql, tuple(all_params))
+                """,
+                tuple(list(filter_params) + [page_size, offset]),
+            )
             rows = cur.fetchall() or []
 
-            # Summary stats
             cur.execute(
-                f"""SELECT
+                f"""
+                {_ADMIN_ORDERS_CTE}
+                SELECT
                     COUNT(*) AS total_orders,
-                    COALESCE(SUM(CASE WHEN status IN ('paid','confirmed') THEN 1 ELSE 0 END), 0) AS paid_orders,
-                    COALESCE(SUM(CASE WHEN status = 'pending' THEN 1 ELSE 0 END), 0) AS pending_orders,
-                    COALESCE(SUM(CASE WHEN status IN ('expired','cancelled','failed') THEN 1 ELSE 0 END), 0) AS failed_orders,
-                    COALESCE(SUM(CASE WHEN status IN ('paid','confirmed') THEN amount_usdt ELSE 0 END), 0) AS total_revenue
-                FROM qd_usdt_orders"""
+                    COALESCE(SUM(CASE WHEN o.status IN ('paid','confirmed') THEN 1 ELSE 0 END), 0) AS paid_orders,
+                    COALESCE(SUM(CASE WHEN o.status = 'pending' THEN 1 ELSE 0 END), 0) AS pending_orders,
+                    COALESCE(SUM(CASE WHEN o.status IN ('expired','cancelled','failed') THEN 1 ELSE 0 END), 0) AS failed_orders,
+                    COALESCE(SUM(CASE WHEN o.status IN ('paid','confirmed') THEN o.amount ELSE 0 END), 0) AS total_revenue
+                {joined_source}
+                {where_sql}
+                """,
+                tuple(filter_params),
             )
             summary_row = cur.fetchone() or {}
 
+            cur.execute(
+                f"""
+                {_ADMIN_ORDERS_CTE}
+                SELECT DISTINCT o.plan, COALESCE(NULLIF(p.name, ''), o.plan) AS plan_name
+                {joined_source}
+                WHERE o.plan <> ''
+                ORDER BY plan_name ASC
+                """
+            )
+            plan_rows = cur.fetchall() or []
             cur.close()
 
         items = []
         for row in rows:
-            # SafeJSONProvider normalizes datetimes to UTC ISO; no manual
-            # conversion needed.
-            created_at = row.get('created_at')
-            paid_at = row.get('paid_at')
-            confirmed_at = row.get('confirmed_at')
-            expires_at = row.get('expires_at')
-
+            method = str(row.get('payment_method') or '').lower()
             items.append({
                 'id': row['id'],
-                'order_type': row.get('order_type') or '',
+                'order_no': f"{method.upper()}-{row['id']}",
+                'order_type': method,
+                'payment_method': method,
                 'user_id': row.get('user_id'),
                 'username': row.get('username') or '',
                 'nickname': row.get('nickname') or '',
                 'user_email': row.get('user_email') or '',
                 'plan': row.get('plan') or '',
+                'plan_name': row.get('plan_name') or row.get('plan') or '',
                 'amount': float(row.get('amount') or 0),
                 'currency': row.get('currency') or '',
                 'chain': row.get('chain') or '',
                 'address': row.get('address') or '',
                 'tx_hash': row.get('tx_hash') or '',
+                'provider_reference': row.get('provider_reference') or '',
+                'payment_reference': row.get('tx_hash') or row.get('provider_reference') or '',
                 'status': row.get('status') or '',
                 'matched_via': row.get('matched_via') or '',
                 'admin_note': row.get('admin_note') or '',
                 'manual_confirmed_by': row.get('manual_confirmed_by'),
-                'created_at': created_at,
-                'paid_at': paid_at,
-                'confirmed_at': confirmed_at,
-                'expires_at': expires_at
+                'created_at': row.get('created_at'),
+                'paid_at': row.get('paid_at'),
+                'confirmed_at': row.get('confirmed_at'),
+                'expires_at': row.get('expires_at'),
             })
 
         return jsonify({
@@ -1838,8 +2081,16 @@ def get_admin_orders():
                     'paid_orders': int(summary_row.get('paid_orders') or 0),
                     'pending_orders': int(summary_row.get('pending_orders') or 0),
                     'failed_orders': int(summary_row.get('failed_orders') or 0),
-                    'total_revenue': round(float(summary_row.get('total_revenue') or 0), 2)
-                }
+                    'total_revenue': round(float(summary_row.get('total_revenue') or 0), 2),
+                    'revenue_currency': 'USD',
+                },
+                'filter_options': {
+                    'payment_methods': ['usdt', 'usdc', 'stripe'],
+                    'plans': [
+                        {'code': row.get('plan') or '', 'name': row.get('plan_name') or row.get('plan') or ''}
+                        for row in plan_rows
+                    ],
+                },
             }
         })
     except Exception as e:

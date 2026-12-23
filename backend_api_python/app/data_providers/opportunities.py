@@ -2,13 +2,10 @@
 from __future__ import annotations
 
 import time as _time
-from concurrent.futures import ThreadPoolExecutor, as_completed
-from typing import Any, Dict, List, Optional
-
-import requests
+from typing import Any, Dict, List
 
 from app.utils.logger import get_logger
-from app.data_providers import get_cached, set_cached, safe_float
+from app.data_providers import get_cached, set_cached, safe_float, section_quotes
 from app.data_providers.crypto import fetch_crypto_prices
 from app.data_providers.forex import fetch_forex_pairs
 
@@ -18,122 +15,6 @@ logger = get_logger(__name__)
 # ---------------------------------------------------------------------------
 # Price fetchers for opportunity scanning
 # ---------------------------------------------------------------------------
-
-def _fetch_yahoo_chart_quote(symbol: str) -> Optional[Dict[str, Any]]:
-    """US spot quote via Yahoo chart API — lighter than yfinance batch calls."""
-    sym = (symbol or "").strip().upper()
-    if not sym:
-        return None
-    try:
-        resp = requests.get(
-            f"https://query1.finance.yahoo.com/v8/finance/chart/{sym}",
-            params={"interval": "1d", "range": "5d"},
-            headers={"User-Agent": "Mozilla/5.0 (compatible; QuantDinger/1.0)"},
-            timeout=10,
-        )
-        resp.raise_for_status()
-        result = (resp.json().get("chart") or {}).get("result") or []
-        if not result:
-            return None
-        meta = result[0].get("meta") or {}
-        price = safe_float(meta.get("regularMarketPrice") or meta.get("previousClose"))
-        prev = safe_float(meta.get("chartPreviousClose") or meta.get("previousClose") or price)
-        if price <= 0:
-            return None
-        change_pct = ((price - prev) / prev * 100.0) if prev > 0 else 0.0
-        return {
-            "last": price,
-            "changePercent": round(change_pct, 2),
-            "previousClose": prev,
-        }
-    except Exception as e:
-        logger.debug("Yahoo chart quote failed for %s: %s", sym, e)
-        return None
-
-
-def _fetch_stooq_us_quote(symbol: str) -> Optional[Dict[str, Any]]:
-    """US spot quote via Stooq (works when Yahoo/yfinance are blocked in Docker)."""
-    sym = f"{(symbol or '').strip().lower()}.us"
-    if not sym or sym == ".us":
-        return None
-    try:
-        resp = requests.get(
-            "https://stooq.com/q/l/",
-            params={"s": sym, "f": "sd2t2ohlcv", "h": "", "e": "csv"},
-            headers={"User-Agent": "Mozilla/5.0 (compatible; QuantDinger/1.0)"},
-            timeout=8,
-        )
-        resp.raise_for_status()
-        lines = [ln for ln in resp.text.strip().splitlines() if ln and not ln.startswith("Symbol")]
-        if not lines:
-            return None
-        parts = lines[-1].split(",")
-        if len(parts) < 7:
-            return None
-        open_px = safe_float(parts[3])
-        close_px = safe_float(parts[6])
-        if close_px <= 0:
-            return None
-        base = open_px if open_px > 0 else close_px
-        change_pct = ((close_px - open_px) / base * 100.0) if base > 0 else 0.0
-        return {"last": close_px, "changePercent": round(change_pct, 2)}
-    except Exception as e:
-        logger.debug("Stooq quote failed for %s: %s", symbol, e)
-        return None
-
-
-def _fetch_single_local_stock_quote(market: str, item: Dict[str, Any], *, fast: bool = False) -> Optional[Dict[str, Any]]:
-    """Fetch one US/CN/HK stock quote row."""
-    from app.data_sources import DataSourceFactory
-    from app.services.symbol_name import resolve_symbol_name
-
-    m = str(market or "").strip()
-    symbol = str((item or {}).get("symbol") or "").strip()
-    if not symbol:
-        return None
-
-    last = 0.0
-    change_pct = 0.0
-    if m == "USStock":
-        yahoo = _fetch_yahoo_chart_quote(symbol)
-        if yahoo:
-            last = safe_float(yahoo.get("last"))
-            change_pct = safe_float(yahoo.get("changePercent"))
-        if last <= 0:
-            stooq = _fetch_stooq_us_quote(symbol)
-            if stooq:
-                last = safe_float(stooq.get("last"))
-                change_pct = safe_float(stooq.get("changePercent"))
-        if last <= 0 and not fast:
-            try:
-                from app.services.kline import KlineService
-                row = KlineService().get_realtime_price(m, symbol)
-                last = safe_float(row.get("price"))
-                change_pct = row.get("changePercent")
-                if change_pct is None:
-                    prev_close = safe_float(row.get("previousClose"))
-                    change_pct = ((last - prev_close) / prev_close * 100.0) if prev_close > 0 else 0.0
-            except Exception as e:
-                logger.debug("Kline realtime price failed for %s:%s: %s", m, symbol, e)
-    else:
-        source = DataSourceFactory.get_source(m)
-        ticker = source.get_ticker(symbol) or {}
-        last = safe_float(ticker.get("last") or ticker.get("close") or ticker.get("price"))
-        change_pct = ticker.get("changePercent")
-        if change_pct is None:
-            prev_close = safe_float(ticker.get("previousClose"))
-            change_pct = ((last - prev_close) / prev_close * 100.0) if prev_close > 0 else 0.0
-
-    if last <= 0:
-        return None
-    return {
-        "symbol": symbol,
-        "name": (item.get("name") or resolve_symbol_name(m, symbol) or symbol).strip(),
-        "price": round(last, 4 if m != "USStock" else 2),
-        "change": round(safe_float(change_pct), 2),
-        "market": m,
-    }
-
 
 def fetch_stock_opportunity_prices() -> List[Dict[str, Any]]:
     """Fetch popular US stock prices for opportunity scanning."""
@@ -202,27 +83,23 @@ def fetch_local_stock_opportunity_prices(market: str, limit: int = 15, *, fast: 
         if not items:
             return []
 
-        result: List[Dict[str, Any]] = []
-        if m in ("USStock", "HKStock", "CNStock") and len(items) > 1:
-            workers = min(8, len(items))
-            with ThreadPoolExecutor(max_workers=workers) as pool:
-                futures = [pool.submit(_fetch_single_local_stock_quote, m, item, fast=fast) for item in items]
-                for fut in as_completed(futures):
-                    try:
-                        row = fut.result()
-                        if row:
-                            result.append(row)
-                    except Exception as e:
-                        logger.debug("Parallel stock quote failed for %s: %s", m, e)
-            return result[:max(int(limit or 15), 1)]
+        from app.services.market.equity_quotes import display_equity_prices
+        from app.services.symbol_name import resolve_symbol_name
 
+        quotes = display_equity_prices(m, [item["symbol"] for item in items], timeout=2 if fast else 6)
+        result = []
         for item in items:
-            try:
-                row = _fetch_single_local_stock_quote(m, item, fast=fast)
-                if row:
-                    result.append(row)
-            except Exception as e:
-                logger.debug("Failed to fetch %s opportunity price %s: %s", m, item.get("symbol"), e)
+            symbol = item["symbol"]
+            quote = quotes.get(symbol)
+            if not quote:
+                continue
+            result.append({
+                "symbol": symbol,
+                "name": (item.get("name") or resolve_symbol_name(m, symbol) or symbol).strip(),
+                "price": round(quote["price"], 2 if m == "USStock" else 4),
+                "change": round(safe_float(quote.get("changePercent")), 2),
+                "market": m,
+            })
         return result[:max(int(limit or 15), 1)]
     except Exception as e:
         logger.error("Failed to fetch %s opportunity prices: %s", m, e)
@@ -237,7 +114,7 @@ def analyze_opportunities_crypto(opportunities: list):
     """Scan crypto market for trading opportunities."""
     crypto_data = get_cached("crypto_prices")
     if not crypto_data:
-        crypto_data = fetch_crypto_prices()
+        crypto_data = section_quotes("crypto", fetch_crypto_prices)
         if crypto_data:
             set_cached("crypto_prices", crypto_data)
     if not crypto_data:
@@ -385,7 +262,7 @@ def analyze_opportunities_forex(opportunities: list):
     """Scan forex pairs for trading opportunities."""
     forex_data = get_cached("forex_pairs")
     if not forex_data:
-        forex_data = fetch_forex_pairs()
+        forex_data = section_quotes("forex", fetch_forex_pairs)
         if forex_data:
             set_cached("forex_pairs", forex_data, 3600)
     if not forex_data:

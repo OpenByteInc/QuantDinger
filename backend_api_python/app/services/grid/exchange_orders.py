@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import secrets
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -12,11 +13,13 @@ from app.services.live_trading.binance_spot import BinanceSpotClient
 from app.services.live_trading.bitget import BitgetMixClient
 from app.services.live_trading.bitget_spot import BitgetSpotClient
 from app.services.live_trading.bybit import BybitClient
-from app.services.live_trading.gate import GateSpotClient, GateUsdtFuturesClient, to_gate_currency_pair
+from app.services.live_trading.gate import GateSpotClient, GateStockClient, GateUsdtFuturesClient, to_gate_currency_pair
 from app.services.live_trading.htx import HtxClient
 from app.services.live_trading.okx import OkxClient
 from app.services.live_trading.symbols import to_okx_spot_inst_id, to_okx_swap_inst_id
+from app.services.pending_orders.order_retry import submit_with_safe_retry
 from app.utils.logger import get_logger
+from app.utils.request_priority import request_priority
 
 logger = get_logger(__name__)
 
@@ -34,6 +37,7 @@ class GridMarketOrderExecution:
     commission_ccy: str = ""
     commission_quote: Optional[float] = None
     fees_by_ccy: Dict[str, float] = field(default_factory=dict)
+    fee_status: str = "pending"
     raw: Dict[str, Any] = field(default_factory=dict)
 
     def __iter__(self):
@@ -43,7 +47,7 @@ class GridMarketOrderExecution:
         yield self.avg_price
 
 
-def normalize_grid_order_quantity(
+def _normalize_grid_order_quantity_for_client(
     client: BaseRestClient,
     *,
     symbol: str,
@@ -173,16 +177,120 @@ def normalize_grid_order_quantity(
     return qty
 
 
-def make_grid_initial_client_order_id(strategy_id: int, leg: str = "") -> str:
-    """Stable client oid for grid initial market leg (one per strategy/leg, avoids duplicate opens)."""
+def _grid_exchange_id(client: BaseRestClient, exchange_config: Dict[str, Any]) -> str:
+    configured = str(
+        exchange_config.get("exchange_id")
+        or exchange_config.get("exchange")
+        or exchange_config.get("exchangeId")
+        or ""
+    ).strip().lower()
+    aliases = {
+        "gateio": "gate",
+        "gate.io": "gate",
+        "huobi": "htx",
+    }
+    if configured:
+        return aliases.get(configured, configured)
+    if isinstance(client, (BinanceFuturesClient, BinanceSpotClient)):
+        return "binance"
+    if isinstance(client, (BitgetMixClient, BitgetSpotClient)):
+        return "bitget"
+    if isinstance(client, BybitClient):
+        return "bybit"
+    if isinstance(client, (GateUsdtFuturesClient, GateSpotClient)):
+        return "gate"
+    if isinstance(client, HtxClient):
+        return "htx"
+    if isinstance(client, OkxClient):
+        return "okx"
+    return ""
+
+
+def normalize_grid_order_quantity(
+    client: BaseRestClient,
+    *,
+    symbol: str,
+    quantity: float,
+    market_type: str,
+    exchange_config: Optional[Dict[str, Any]] = None,
+    price: float = 0.0,
+) -> float:
+    """Normalize a grid order against both client and native exchange rules.
+
+    The client-specific pass converts contracts to base units where needed.
+    The common rules pass then floors amount precision and rejects quantities
+    below either the exchange minimum amount or minimum order notional.
+    """
+    cfg = exchange_config if isinstance(exchange_config, dict) else {}
+    normalized = _normalize_grid_order_quantity_for_client(
+        client,
+        symbol=symbol,
+        quantity=quantity,
+        market_type=market_type,
+        exchange_config=cfg,
+    )
+    if normalized <= 0:
+        return 0.0
+
+    exchange_id = _grid_exchange_id(client, cfg)
+    if not exchange_id:
+        return normalized
+    try:
+        from app.services.instrument_rules import get_instrument_rules_provider
+
+        rules = get_instrument_rules_provider().get_rules(
+            symbol,
+            exchange_id=exchange_id,
+            market_type=market_type,
+            client=client,
+        )
+        normalized = rules.normalize_amount(normalized, enforce_minimum=True)
+        px = max(0.0, float(price or 0.0))
+        min_notional = max(0.0, float(rules.min_notional or 0.0))
+        if normalized <= 0:
+            return 0.0
+        if px > 0 and min_notional > 0 and normalized * px < min_notional:
+            return 0.0
+        return normalized
+    except Exception as exc:
+        # If native rules cannot be verified, skipping the grid order is safer
+        # than passing an unrounded float to an exchange. The next sync cycle
+        # retries after the provider cache/endpoint recovers.
+        logger.warning(
+            "grid native quantity rules unavailable exchange=%s symbol=%s: %s",
+            exchange_id,
+            symbol,
+            exc,
+        )
+        return 0.0
+
+
+def make_grid_initial_client_order_id(
+    strategy_id: int,
+    leg: str = "",
+    *,
+    strategy_run_id: int = 0,
+) -> str:
+    """Stable client oid for one grid run/leg without leaking across later runs."""
     suffix = str(leg or "").strip().lower()[:1]
     if suffix not in ("l", "s"):
         suffix = ""
+    run_id = max(0, int(strategy_run_id or 0))
+    if run_id > 0:
+        return (
+            f"ginit{int(strategy_id) % 100000:05d}"
+            f"r{run_id % 100000000000:011d}{suffix}"
+        )[:32]
     return f"ginit{int(strategy_id) % 100000:05d}{suffix}"[:32]
 
 
 def make_grid_client_order_id(strategy_id: int, cell_index: int, purpose: str) -> str:
-    """Short client oid (OKX max 32). purpose: e/l/x/s = entry long/exit/short entry."""
+    """Return a collision-resistant grid order id within OKX's 32-char limit.
+
+    Resting orders for the same cell can be replaced more than once in one
+    second. A second-resolution suffix is therefore not unique enough and is
+    rejected by exchanges such as Binance after an id has been used once.
+    """
     p = (purpose or "x")[:1].lower()
     if "long_entry" in purpose:
         p = "e"
@@ -192,11 +300,11 @@ def make_grid_client_order_id(strategy_id: int, cell_index: int, purpose: str) -
         p = "s"
     elif "short_exit" in purpose:
         p = "c"
-    ts = int(__import__("time").time()) % 1000000
-    return f"g{int(strategy_id) % 10000:04d}c{int(cell_index):03d}{p}{ts % 99999:05d}"[:32]
+    nonce = secrets.token_hex(6)
+    return f"g{int(strategy_id) % 10000:04d}c{int(cell_index):03d}{p}{nonce}"[:32]
 
 
-def place_grid_limit_order(
+def _place_grid_limit_order_once(
     client: BaseRestClient,
     *,
     symbol: str,
@@ -233,7 +341,8 @@ def place_grid_limit_order(
             quantity=qty,
             price=px,
             reduce_only=reduce_only,
-            position_side=pos_side or ("long" if sd == "buy" else "short"),
+            protect_resting_exit=reduce_only,
+            position_side=pos_side or None,
             client_order_id=coid or None,
         )
     if isinstance(client, BinanceSpotClient):
@@ -345,6 +454,45 @@ def place_grid_limit_order(
     raise LiveTradingError(f"Unsupported client for grid limit: {type(client)}")
 
 
+@request_priority()
+def place_grid_limit_order(
+    client: BaseRestClient,
+    *,
+    symbol: str,
+    side: str,
+    quantity: float,
+    price: float,
+    market_type: str,
+    exchange_config: Dict[str, Any],
+    pos_side: str = "",
+    reduce_only: bool = False,
+    client_order_id: Optional[str] = None,
+    leverage: float = 1.0,
+    margin_mode: str = "cross",
+    post_only: bool = True,
+) -> LiveOrderResult:
+    """Place a grid limit order with the shared explicit-rejection retry policy."""
+    return submit_with_safe_retry(
+        lambda: _place_grid_limit_order_once(
+            client,
+            symbol=symbol,
+            side=side,
+            quantity=quantity,
+            price=price,
+            market_type=market_type,
+            exchange_config=exchange_config,
+            pos_side=pos_side,
+            reduce_only=reduce_only,
+            client_order_id=client_order_id,
+            leverage=leverage,
+            margin_mode=margin_mode,
+            post_only=post_only,
+        ),
+        retry_exception_types=(LiveTradingError,),
+    )
+
+
+@request_priority()
 def wait_grid_market_fill(
     client: BaseRestClient,
     *,
@@ -363,6 +511,17 @@ def wait_grid_market_fill(
     coid = str(client_order_id or "")
 
     try:
+        if isinstance(client, OkxClient):
+            q = client.wait_for_fill(symbol=str(symbol), ord_id=ex_oid, cl_ord_id=coid,
+                market_type=mt, max_wait_sec=max_wait_sec)
+            if details is not None:
+                details.update(q)
+            return float(q.get('filled') or 0), float(q.get('avg_price') or 0)
+        if isinstance(client, GateStockClient):
+            q = client.wait_for_fill(symbol=str(symbol), order_id=ex_oid, max_wait_sec=max_wait_sec)
+            if details is not None:
+                details.update(q)
+            return float(q.get('filled') or 0), float(q.get('avg_price') or 0)
         if isinstance(client, BitgetMixClient) and hasattr(client, "wait_for_fill"):
             product_type = str(ex_cfg.get("product_type") or ex_cfg.get("productType") or "USDT-FUTURES")
             q = client.wait_for_fill(
@@ -382,6 +541,11 @@ def wait_grid_market_fill(
                 client_order_id=coid,
                 max_wait_sec=max_wait_sec,
             )
+            if details is not None and isinstance(q, dict):
+                details.update(q)
+            return float(q.get("filled") or 0), float(q.get("avg_price") or 0)
+        if isinstance(client, GateSpotClient):
+            q = client.wait_for_fill(order_id=ex_oid, symbol=str(symbol), max_wait_sec=max_wait_sec)
             if details is not None and isinstance(q, dict):
                 details.update(q)
             return float(q.get("filled") or 0), float(q.get("avg_price") or 0)
@@ -441,6 +605,7 @@ def wait_grid_market_fill(
     return 0.0, 0.0
 
 
+@request_priority()
 def execute_grid_market_order(
     client: BaseRestClient,
     *,
@@ -489,14 +654,17 @@ def execute_grid_market_order(
                 )
             except Exception:
                 pass
-        res = place_order_from_signal(
-            client,
-            signal_type=sig,
-            symbol=str(symbol),
-            amount=qty,
-            market_type=str(market_type or "swap"),
-            exchange_config=exchange_config if isinstance(exchange_config, dict) else {},
-            client_order_id=coid,
+        res = submit_with_safe_retry(
+            lambda: place_order_from_signal(
+                client,
+                signal_type=sig,
+                symbol=str(symbol),
+                amount=qty,
+                market_type=str(market_type or "swap"),
+                exchange_config=exchange_config if isinstance(exchange_config, dict) else {},
+                client_order_id=coid,
+            ),
+            retry_exception_types=(LiveTradingError,),
         )
     except Exception as e:
         logger.warning("execute_grid_market_order place failed: %s", e)
@@ -542,10 +710,15 @@ def execute_grid_market_order(
         commission_ccy=commission_ccy,
         commission_quote=commission_quote,
         fees_by_ccy=fees,
+        fee_status=str(
+            details.get("fee_status")
+            or ("actual" if fees else "pending")
+        ),
         raw=details,
     )
 
 
+@request_priority()
 def cancel_grid_order(
     client: BaseRestClient,
     *,
@@ -557,6 +730,15 @@ def cancel_grid_order(
 ) -> None:
     mt = str(market_type or "swap").strip().lower()
     ex_cfg = exchange_config if isinstance(exchange_config, dict) else {}
+    if isinstance(client, (GateSpotClient, GateUsdtFuturesClient)):
+        lookup_id = str(exchange_order_id or "") or client._format_text(client_order_id)
+        if not lookup_id:
+            raise LiveTradingError("Gate cancellation requires an order identifier")
+        if isinstance(client, GateSpotClient):
+            client.cancel_order(order_id=lookup_id, symbol=str(symbol))
+        else:
+            client.cancel_order(order_id=lookup_id)
+        return
     if isinstance(client, OkxClient):
         client.cancel_order(
             market_type=mt,
@@ -623,20 +805,10 @@ def _extract_order_id_from_payload(data: Dict[str, Any], fallback: str = "") -> 
             continue
         row = src.get("data") if isinstance(src.get("data"), dict) else src
         if isinstance(row, dict):
-            oid = str(row.get("orderId") or row.get("order_id") or "").strip()
+            oid = str(row.get("orderId") or row.get("order_id") or row.get("ordId") or row.get("id") or "").strip()
             if oid:
                 return oid
     return str(fallback or "")
-
-
-def _bitget_contract_size(client: BitgetMixClient, symbol: str, exchange_config: Dict[str, Any]) -> float:
-    product_type = str(exchange_config.get("product_type") or exchange_config.get("productType") or "USDT-FUTURES")
-    try:
-        contract = client.get_contract(symbol=str(symbol), product_type=product_type) or {}
-        ct = _float(contract.get("contractSize") or contract.get("contractSz") or contract.get("ctVal"))
-        return ct if ct > 0 else 1.0
-    except Exception:
-        return 1.0
 
 
 def _unwrap_bitget_fills(raw: Any) -> List[Dict[str, Any]]:
@@ -685,7 +857,6 @@ def _aggregate_bitget_grid_fills(
     mt = str(market_type or "swap").strip().lower()
     if mt in ("futures", "future", "perp", "perpetual"):
         mt = "swap"
-    ct = _bitget_contract_size(client, symbol, exchange_config) if isinstance(client, BitgetMixClient) else 1.0
 
     total_base = 0.0
     total_quote = 0.0
@@ -696,9 +867,6 @@ def _aggregate_bitget_grid_fills(
             amount = _float(f.get("amount") or f.get("quoteVolume"))
         else:
             qty = _float(f.get("baseVolume"))
-            if qty <= 0:
-                contracts = _float(f.get("size") or f.get("fillSize") or f.get("filledQty"))
-                qty = contracts * ct if contracts > 0 and mt == "swap" else contracts
             px = _float(f.get("fillPrice") or f.get("priceAvg") or f.get("price"))
             amount = _float(f.get("quoteVolume") or f.get("amount"))
         if qty <= 0:
@@ -711,7 +879,7 @@ def _aggregate_bitget_grid_fills(
     if total_base <= 0:
         return 0.0, 0.0, "unknown"
     avg = total_quote / total_base if total_quote > 0 else 0.0
-    return total_base, avg, "filled"
+    return total_base, avg, "partial"
 
 
 def _parse_grid_order_fill(data: Dict[str, Any]) -> Tuple[float, float, str]:
@@ -719,6 +887,11 @@ def _parse_grid_order_fill(data: Dict[str, Any]) -> Tuple[float, float, str]:
     if not data:
         return 0.0, 0.0, "unknown"
     from app.services.grid.fill_units import order_status_from_data
+    from app.services.live_trading.gate_spot_fill import parse_gate_spot_fill
+
+    if "filled_amount" in data:
+        filled, avg = parse_gate_spot_fill(data)
+        return filled, avg, order_status_from_data(data)
 
     filled = float(
         data.get("baseVolume")
@@ -731,25 +904,8 @@ def _parse_grid_order_fill(data: Dict[str, Any]) -> Tuple[float, float, str]:
         or data.get("trade_volume")
         or 0
     )
-    avg = float(
-        data.get("avgPx")
-        or data.get("avgPrice")
-        or data.get("avg_price")
-        or data.get("fill_price")
-        or data.get("trade_avg_price")
-        or data.get("price")
-        or 0
-    )
-    if avg <= 0 and data.get("filled_total") and data.get("filled_amount"):
-        try:
-            filled_amt = float(data.get("filled_amount") or filled or 0)
-            filled_total = float(data.get("filled_total") or 0)
-            if filled_amt > 0 and filled_total > 0:
-                avg = filled_total / filled_amt
-                if filled <= 0:
-                    filled = filled_amt
-        except Exception:
-            pass
+    from app.services.grid.fill_units import extract_grid_fill_avg_price
+    avg = extract_grid_fill_avg_price(None, data=data, filled_base=filled)
     return filled, avg, order_status_from_data(data)
 
 
@@ -765,6 +921,8 @@ def _fetch_grid_client_order(
     mt = str(market_type or "swap").strip().lower()
     oid = str(exchange_order_id or "")
     coid = str(client_order_id or "")
+    if isinstance(client, GateStockClient):
+        return client.get_order(order_id=oid, symbol=str(symbol))
     if isinstance(client, OkxClient):
         inst_id = to_okx_spot_inst_id(symbol) if mt == "spot" else to_okx_swap_inst_id(symbol)
         return client.get_order(inst_id=inst_id, ord_id=oid, cl_ord_id=coid)
@@ -785,9 +943,12 @@ def _fetch_grid_client_order(
     if isinstance(client, BybitClient):
         return client.get_order(symbol=str(symbol), order_id=oid, client_order_id=coid)
     if isinstance(client, (GateSpotClient, GateUsdtFuturesClient)):
-        if not oid:
+        lookup_id = oid or client._format_text(coid)
+        if not lookup_id:
             return {}
-        return _unwrap_client_order_payload(client.get_order(order_id=oid))
+        if isinstance(client, GateSpotClient):
+            return _unwrap_client_order_payload(client.get_order(order_id=lookup_id, symbol=str(symbol)))
+        return _unwrap_client_order_payload(client.get_order(order_id=lookup_id))
     if isinstance(client, HtxClient):
         return client.get_order(symbol=str(symbol), order_id=oid, client_order_id=coid)
     if hasattr(client, "get_order"):
@@ -804,6 +965,7 @@ def _fetch_grid_client_order(
     return {}
 
 
+@request_priority()
 def query_grid_order_fill(
     client: BaseRestClient,
     *,
@@ -812,6 +974,8 @@ def query_grid_order_fill(
     exchange_order_id: str = "",
     client_order_id: str = "",
     exchange_config: Optional[Dict[str, Any]] = None,
+    details: Optional[Dict[str, Any]] = None,
+    include_fill_fallback: bool = True,
 ) -> Tuple[float, float, str]:
     """
     Returns (filled_qty, avg_price, status).
@@ -828,6 +992,11 @@ def query_grid_order_fill(
             exchange_config=ex_cfg,
         )
         if isinstance(data, dict) and data:
+            if details is not None:
+                details["exchange_order_id"] = _extract_order_id_from_payload(data, str(exchange_order_id or ""))
+                details["status_reported"] = any(data.get(key) not in (None, '') for key in
+                    ('status_desc', 'state', 'status', 'orderStatus', 'order_status'))
+                details["rejection_reason"] = str(data.get("rejectReason") or data.get("reject_reason") or "")
             filled, avg, status = parse_grid_order_fill(
                 client,
                 symbol=str(symbol),
@@ -835,7 +1004,7 @@ def query_grid_order_fill(
                 exchange_config=ex_cfg,
                 data=data,
             )
-            if isinstance(client, (BitgetMixClient, BitgetSpotClient)) and filled <= 0 and status in ("open", "unknown"):
+            if include_fill_fallback and isinstance(client, (BitgetMixClient, BitgetSpotClient)) and filled <= 0 and status in ("open", "unknown"):
                 fill_oid = _extract_order_id_from_payload(data, str(exchange_order_id or ""))
                 try:
                     raw_fills = _fetch_bitget_grid_fills(

@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+from contextlib import nullcontext
 import os
 import threading
 from concurrent.futures import Future, ThreadPoolExecutor, TimeoutError as FuturesTimeoutError
 from typing import Any, Callable
 
 from app.utils.cache import CacheManager
+from app.utils.market_cache import CACHE_READS, FETCH_SECONDS, shared_fill
+from app.utils.request_priority import current_priority, request_priority
 from app.utils.logger import get_logger
 
 logger = get_logger(__name__)
@@ -18,6 +21,7 @@ _executor = ThreadPoolExecutor(
     thread_name_prefix="request-guard",
 )
 _inflight: dict[str, Future] = {}
+_account_executor = ThreadPoolExecutor(max_workers=4, thread_name_prefix="account-read")
 _inflight_lock = threading.Lock()
 _semaphores: dict[str, threading.BoundedSemaphore] = {}
 _semaphores_lock = threading.Lock()
@@ -62,6 +66,8 @@ def guarded_cached(
     namespace: str = "default",
     max_concurrent: int | None = None,
     cache_if: Callable[[Any], bool] | None = None,
+    allow_stale: bool = True,
+    cache_status: dict | None = None,
 ) -> Any:
     """Return a cached value or compute it with per-key singleflight.
 
@@ -76,11 +82,20 @@ def guarded_cached(
     fresh_key = f"guard:fresh:{key}"
     stale_key = f"guard:stale:{key}"
 
+    public = namespace in {"indicator_kline", "single_quote_fetch"}
+
+    def report(result, value):
+        if public:
+            CACHE_READS.labels(namespace, result).inc()
+        if cache_status is not None:
+            cache_status.update(stale=result == "stale", cache=result)
+        return value
+
     cached = _cache.get(fresh_key)
     if cached is not None:
-        return cached
+        return report("hit", cached)
 
-    stale = _cache.get(stale_key)
+    stale = _cache.get(stale_key) if allow_stale else None
     work_key = f"{namespace}:{key}"
 
     created = False
@@ -90,24 +105,41 @@ def guarded_cached(
             sem = _semaphore(namespace, max_concurrent or _env_int("REQUEST_GUARD_MAX_CONCURRENT", 16))
             if not sem.acquire(blocking=False):
                 if stale is not None:
-                    return stale
+                    return report("stale", stale)
                 raise RequestGuardError("Server is busy, please retry shortly.", status_code=429)
+
+            priority = current_priority()
 
             def _run():
                 try:
-                    value = compute()
-                    should_cache = cache_if(value) if cache_if is not None else True
-                    if should_cache:
-                        _cache.set(fresh_key, value, ttl)
-                        _cache.set(stale_key, value, stale_ttl)
-                    return value
+                    fill = shared_fill(
+                        getattr(_cache, "redis_client", None), work_key, lambda: _cache.get(fresh_key),
+                        timeout=timeout_sec, path=namespace,
+                    ) if public else nullcontext()
+                    with fill as ready:
+                        if ready is not None:
+                            return "shared", ready
+                        timer = FETCH_SECONDS.labels(namespace).time() if public else nullcontext()
+                        with request_priority(priority), timer:
+                            value = compute()
+                        should_cache = cache_if(value) if cache_if is not None else True
+                        if should_cache:
+                            _cache.set(fresh_key, value, ttl)
+                            if allow_stale:
+                                _cache.set(stale_key, value, stale_ttl)
+                        return "miss", value
                 finally:
                     try:
                         sem.release()
                     except Exception:
                         pass
 
-            fut = _executor.submit(_run)
+            pool = _account_executor if namespace in {"quick_trade_balance", "quick_trade_position"} else _executor
+            if public or namespace == "watchlist_prices":
+                from app.services.market.entitlements import submit_market
+                fut = submit_market(pool, _run)
+            else:
+                fut = pool.submit(_run)
             _inflight[work_key] = fut
             created = True
 
@@ -120,14 +152,17 @@ def guarded_cached(
         fut.add_done_callback(_cleanup)
 
     try:
-        return fut.result(timeout=max(0.1, float(timeout_sec or 0.1)))
+        outcome, result = fut.result(timeout=max(0.1, float(timeout_sec or 0.1)))
+        if namespace == "indicator_kline" and not result and stale is not None:
+            return report("stale", stale)
+        return report(outcome if created else "joined", result)
     except FuturesTimeoutError:
         if stale is not None:
             logger.info("request guard timeout; serving stale cache for %s", work_key)
-            return stale
+            return report("stale", stale)
         raise RequestGuardError("Request timed out, please retry shortly.", status_code=504)
     except Exception:
         if stale is not None:
             logger.info("request guard failed; serving stale cache for %s", work_key, exc_info=True)
-            return stale
+            return report("stale", stale)
         raise

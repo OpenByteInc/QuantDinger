@@ -4,7 +4,12 @@ from __future__ import annotations
 
 from typing import Any
 
-from app.services.ai_generation_contracts import SCRIPT_STRATEGY_SYSTEM_PROMPT
+from app.services.ai_generation_contracts import SCRIPT_STRATEGY_SYSTEM_PROMPT, STRATEGY_INSTRUMENT_IDENTITY_CONTRACT
+from app.services.factors import list_factor_catalog
+from app.services.fundamental_data import FUNDAMENTAL_FIELDS
+from app.services.live_trading.capabilities import CRYPTO_VENUE_CAPABILITIES
+from app.services.strategy_ai_capabilities import strategy_ai_capability_catalog
+from app.services.strategy_direction import DIRECTION_MODES
 
 
 _STARTER_TEMPLATE = '''"""
@@ -17,7 +22,8 @@ Trades a long-only SPY regime from completed daily bars with bounded exposure.
 
 
 def initialize(context):
-    context.set_universe(["USStock:SPY"])
+    g.symbol = "USStock:SPY"
+    context.set_universe([g.symbol])
     context.subscribe(frequency="1d", fields=["close"])
     context.set_warmup(22)
     context.set_metadata(direction_mode="long_only", strategy_family="trend")
@@ -26,12 +32,16 @@ def initialize(context):
 def handle_data(context, data):
     period = int(context.params.get("period", 20))
     target_pct = float(context.params.get("target_pct", 0.5))
-    bars = get_history(period + 1, "1d", "close", "USStock:SPY")
+    bars = get_history(period + 1, "1d", "close", g.symbol)
     if len(bars) < period:
         return
     close = float(bars["close"].iloc[-1])
     average = float(bars["close"].tail(period).mean())
-    order_target_percent("USStock:SPY", target_pct if close > average else 0.0)
+    order_target_percent(
+        g.symbol,
+        target_pct if close > average else 0.0,
+        reason="daily_ma_regime_target",
+    )
 '''
 
 _MULTI_TIMEFRAME_TEMPLATE = '''"""
@@ -47,6 +57,7 @@ def initialize(context):
     context.subscribe(frequency="1h")
     context.set_warmup(62)
     context.allow_leverage(max_leverage=5)
+    context.set_metadata(direction_mode="long_only", strategy_family="trend")
 
 
 def handle_data(context, data):
@@ -64,20 +75,127 @@ def handle_data(context, data):
     hourly_bullish = float(bars_1h["close"].tail(20).mean()) > float(
         bars_1h["close"].tail(50).mean()
     )
-    position = get_position(g.symbol)
+    position = get_position(g.symbol, position_side="long")
     amount = float(position.amount or 0.0)
     if amount <= 0 and golden_cross and hourly_bullish:
-        order_target_percent(g.symbol, 0.5, reason="one_minute_cross_hourly_confirmed")
+        order_target_percent(
+            g.symbol,
+            0.5,
+            position_side="long",
+            reason="one_minute_cross_hourly_confirmed",
+        )
     elif amount > 0 and (death_cross or not hourly_bullish):
-        order_target_percent(g.symbol, 0.0, reason="cross_or_hourly_filter_exit")
+        order_target_percent(
+            g.symbol,
+            0.0,
+            position_side="long",
+            reason="cross_or_hourly_filter_exit",
+        )
 '''
 
 
 def get_strategy_authoring_contract() -> dict[str, Any]:
     """Return the canonical source-ownership and runtime API contract."""
     return {
-        "version": "strategy-api-v2-native-multitimeframe-2026-08",
+        "version": "strategy-api-v2-one-way-2026-09",
         "doc": "docs/trading/STRATEGY_DEV_GUIDE.md",
+        "instrument_identity": {
+            "contract": STRATEGY_INSTRUMENT_IDENTITY_CONTRACT,
+            "examples": [{
+                "instrument": "Crypto:00700/HKD@gate:spot",
+                "market": "Crypto",
+                "symbol": "00700/HKD",
+                "exchange_id": "gate",
+                "market_type": "spot",
+                "asset_class": "equity",
+                "product_type": "direct_equity",
+                "api_family": "stock",
+                "underlying_market": "HKStock",
+                "underlying_symbol": "00700",
+                "catalog_validation_required": True,
+            }, {
+                "instrument": "Crypto:AAPL/USD@gate:spot",
+                "market": "Crypto",
+                "symbol": "AAPL/USD",
+                "exchange_id": "gate",
+                "market_type": "spot",
+                "asset_class": "equity",
+                "product_type": "direct_equity",
+                "api_family": "stock",
+                "underlying_market": "USStock",
+                "underlying_symbol": "AAPL",
+                "catalog_validation_required": True,
+            }, {
+                "instrument": "Crypto:HK0700/USDT@binance:swap",
+                "market": "Crypto",
+                "symbol": "HK0700/USDT",
+                "exchange_id": "binance",
+                "market_type": "swap",
+                "asset_class": "equity",
+                "product_type": "stock_perpetual",
+                "api_family": "swap",
+                "underlying_market": "HKStock",
+                "underlying_symbol": "00700",
+                "catalog_validation_required": True,
+                "direct_share_ownership": False,
+            }, {
+                "instrument": "Crypto:NVDAB/USDT@binance:spot",
+                "market": "Crypto",
+                "symbol": "NVDAB/USDT",
+                "exchange_id": "binance",
+                "market_type": "spot",
+                "asset_class": "equity",
+                "product_type": "tokenized_equity",
+                "api_family": "spot",
+                "underlying_market": "USStock",
+                "underlying_symbol": "NVDA",
+                "catalog_validation_required": True,
+                "direct_share_ownership": False,
+            }],
+            "discovery_filters": {
+                "required": ["exchange_id", "market_type", "product_type"],
+                "gate_direct_equity": {
+                    "exchange_id": "gate",
+                    "market_type": "spot",
+                    "product_type": "direct_equity",
+                    "search_examples": ["00700", "AAPL"],
+                },
+                "binance_hk_equity_perpetual": {
+                    "exchange_id": "binance",
+                    "market_type": "swap",
+                    "product_type": "stock_perpetual",
+                    "search_examples": ["HK0700", "TENCENT"],
+                },
+                "binance_bstock": {
+                    "exchange_id": "binance",
+                    "market_type": "spot",
+                    "product_type": "tokenized_equity",
+                    "search_examples": ["NVDAB", "AAPLB"],
+                },
+            },
+            "venue_capabilities": {
+                exchange_id: [
+                    {
+                        "product_type": product_type,
+                        "market_type": market_type,
+                        "api_family": api_family,
+                    }
+                    for product_type, market_type, api_family in sorted(
+                        capability.equity_api_families
+                    )
+                ]
+                for exchange_id, capability in sorted(CRYPTO_VENUE_CAPABILITIES.items())
+            },
+            "research_or_broker_instruments": ["HKStock:00700.HK", "USStock:AAPL"],
+        },
+        "dataRequirements": {
+            "fundamentalFields": list(FUNDAMENTAL_FIELDS),
+            "netIncomeBasis": "latest_reported_period",
+            "netIncomeTtmBasis": "four_consecutive_reported_quarters",
+            "historicalUniverseCoverageField": "history_from",
+            "historicalSnapshotBackfillAllowed": False,
+            "liveCancellationStatus": "cancel_pending_until_exchange_confirmation",
+        },
         "workflow": [
             "1. Fetch this contract before generating Strategy API V2 source.",
             "2. Generate complete Python source; never send natural language as code.",
@@ -131,6 +249,18 @@ def get_strategy_authoring_contract() -> dict[str, Any]:
                 "Guard each timeframe's returned history length independently.",
             ],
         },
+        "direction_modes": {
+            "allowed": sorted(DIRECTION_MODES),
+            "net_bidirectional": "one_way",
+            "hedged_bidirectional": "both",
+            "swap_rule": (
+                "Every new Crypto swap strategy declares direction_mode. one_way uses a signed "
+                "net position and omits position_side; hedge-leg modes pass position_side on each "
+                "contract position read and order."
+            ),
+        },
+        "capability_packs": strategy_ai_capability_catalog(),
+        "technical_factor_catalog": list_factor_catalog(factor_type="technical"),
         "system_contract": SCRIPT_STRATEGY_SYSTEM_PROMPT,
         "starter_template": _STARTER_TEMPLATE,
         "multi_timeframe_template": _MULTI_TIMEFRAME_TEMPLATE,

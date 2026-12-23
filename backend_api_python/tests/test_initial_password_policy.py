@@ -3,8 +3,50 @@
 from contextlib import contextmanager
 from unittest.mock import MagicMock
 
+import pytest
+
 import app.services.user_service as user_service_module
 from app.services.user_service import UserService
+
+
+@pytest.mark.parametrize("password", [None, "", "123456"])
+def test_bootstrap_never_creates_an_admin_with_a_known_or_empty_password(monkeypatch, password):
+    if password is None:
+        monkeypatch.delenv("ADMIN_PASSWORD", raising=False)
+    else:
+        monkeypatch.setenv("ADMIN_PASSWORD", password)
+    service = UserService()
+    monkeypatch.setattr(service, "ensure_password_changed_column", lambda: None)
+    create = MagicMock()
+    monkeypatch.setattr(service, "create_user", create)
+    _mock_database(monkeypatch, [{"count": 0}])
+    service.ensure_admin_exists()
+    create.assert_not_called()
+
+
+def test_default_admin_cannot_authenticate(monkeypatch):
+    service = UserService()
+    monkeypatch.setattr(service, "get_user_by_username", lambda _: {
+        "id": 1, "role": "admin", "status": "active", "password_hash": "stored-hash",
+    })
+    monkeypatch.setattr(service, "verify_password", lambda *_: True)
+    assert service.authenticate("quantdinger", "123456") is None
+
+
+@pytest.mark.parametrize("password", ["", "123456"])
+def test_legacy_auth_rejects_unsafe_configuration(monkeypatch, password):
+    from app.utils.auth import authenticate_legacy
+
+    monkeypatch.setenv("ADMIN_USER", "quantdinger")
+    monkeypatch.setenv("ADMIN_PASSWORD", password)
+    assert authenticate_legacy("quantdinger", password) is None
+
+
+def test_blank_admin_config_does_not_clear_default_password_warning(monkeypatch):
+    monkeypatch.delenv("ADMIN_PASSWORD", raising=False)
+    service = UserService()
+    password_hash = service.hash_password("123456")
+    assert service._initial_password_state(password_hash, None) == "must_change"
 
 
 def test_builtin_default_password_still_requires_change(monkeypatch):

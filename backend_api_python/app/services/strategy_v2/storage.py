@@ -2,15 +2,40 @@
 
 from __future__ import annotations
 
-import hashlib
 import json
 from datetime import datetime, timezone
 from typing import Any, Optional
 
 from app.utils.db import get_db_connection
 
+from .contract import strategy_source_code_hash
+from .curve_sampling import sample_equity_curve
+
 
 class StrategyBacktestRepository:
+    def has_successful_run(
+        self,
+        *,
+        user_id: int,
+        source_id: int,
+        code_hash: str = "",
+    ) -> bool:
+        where = ["user_id = ?", "source_id = ?", "status = 'success'"]
+        params: list[Any] = [int(user_id), int(source_id)]
+        normalized_hash = str(code_hash or "").strip()
+        if normalized_hash:
+            where.append("code_hash = ?")
+            params.append(normalized_hash)
+        with get_db_connection() as db:
+            cur = db.cursor()
+            cur.execute(
+                f"SELECT id FROM qd_backtest_runs WHERE {' AND '.join(where)} ORDER BY id DESC LIMIT 1",
+                tuple(params),
+            )
+            found = cur.fetchone() is not None
+            cur.close()
+        return found
+
     def persist_run(
         self,
         *,
@@ -32,6 +57,11 @@ class StrategyBacktestRepository:
         result: dict[str, Any],
         code: str,
     ) -> int | None:
+        compact_result = compact_backtest_result(result)
+        from app.services.strategy_review_evidence import source_context
+        compact_result['aiSourceContext'] = source_context(str(code).strip(), params)
+        compact_result['aiSourceContext']['scope'] = 'frozen_backtest'
+        compact_result['sourceSnapshot'] = {"code": str(code).strip(), "codeHash": strategy_source_code_hash(code)}
         with get_db_connection() as db:
             cur = db.cursor()
             cur.execute(
@@ -40,8 +70,10 @@ class StrategyBacktestRepository:
                 (user_id, strategy_id, source_id, strategy_name, market, symbol, market_type,
                  timeframe, start_date, end_date, initial_capital, commission, slippage, leverage,
                  params_json, manifest_json, engine_version, code_hash, status, error_message,
-                 result_json, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'success', '', ?, NOW())
+                 result_json, result_compacted, total_return, win_rate, total_trades, total_executions,
+                 max_drawdown, sharpe_ratio, result_status, data_kind, benchmark_total_return,
+                 summary_backfilled, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'success', '', ?, TRUE, ?, ?, ?, ?, ?, ?, ?, ?, ?, TRUE, NOW())
                 """,
                 (
                     int(user_id),
@@ -70,13 +102,22 @@ class StrategyBacktestRepository:
                     json.dumps(params, ensure_ascii=False),
                     json.dumps(manifest, ensure_ascii=False),
                     str((result.get("engine") or {}).get("version") or "strategy-api-v2"),
-                    hashlib.sha256(code.encode("utf-8")).hexdigest(),
-                    json.dumps(result, ensure_ascii=False),
+                    strategy_source_code_hash(code),
+                    json.dumps(compact_result, ensure_ascii=False),
+                    _nullable_number(result.get("totalReturn")),
+                    _nullable_number(result.get("winRate")),
+                    _nullable_int(result.get("totalTrades")),
+                    _nullable_int(result.get("totalExecutions")),
+                    _nullable_number(result.get("maxDrawdown")),
+                    _nullable_number(result.get("sharpeRatio")),
+                    str(result.get("resultStatus") or "unknown"),
+                    str((result.get("dataProvenance") or {}).get("kind") or "unknown"),
+                    _nullable_number(result.get("benchmarkTotalReturn")),
                 ),
             )
             run_id = int(cur.lastrowid or 0) or None
             if run_id is not None:
-                self._persist_details(cur, run_id, user_id, strategy_id, result)
+                self._persist_details(cur, run_id, user_id, strategy_id, compact_result)
             db.commit()
             cur.close()
         return run_id
@@ -92,26 +133,52 @@ class StrategyBacktestRepository:
         symbol: str = "",
         market: str = "",
         timeframe: str = "",
+        start_date: str = "",
+        end_date: str = "",
+        created_from: str = "",
+        created_to: str = "",
     ) -> list[dict[str, Any]]:
         where = ["user_id = ?"]
         params: list[Any] = [int(user_id)]
         for clause, value in (
             ("strategy_id = ?", strategy_id),
             ("source_id = ?", source_id),
-            ("symbol = ?", symbol),
-            ("market = ?", market),
+            ("? = ANY(string_to_array(market, ','))", market),
             ("timeframe = ?", timeframe),
+            ("end_date >= ?", start_date),
+            ("start_date <= ?", end_date),
+            ("created_at >= ?::date", created_from),
+            ("created_at < (?::date + INTERVAL '1 day')", created_to),
         ):
             if value not in (None, ""):
                 where.append(clause)
                 params.append(value)
+        if symbol:
+            where.append("""(
+                UPPER(symbol) = UPPER(?)
+                OR EXISTS (
+                    SELECT 1 FROM jsonb_array_elements(COALESCE(
+                        NULLIF(manifest_json, '')::jsonb #> '{universe,instruments}', '[]'::jsonb
+                    )) AS member WHERE UPPER(member->>'symbol') = UPPER(?)
+                )
+                OR EXISTS (
+                    SELECT 1 FROM jsonb_array_elements(COALESCE(CASE WHEN result_compacted THEN
+                        NULLIF(result_json, '')::jsonb #> '{dataProvenance,symbols}'
+                        ELSE '[]'::jsonb END, '[]'::jsonb
+                    )) AS member WHERE UPPER(split_part(regexp_replace(
+                        member->>'instrument', '^[^:]*:', ''), '@', 1)) = UPPER(?)
+                )
+            )""")
+            params.extend([symbol, symbol, symbol])
         with get_db_connection() as db:
             cur = db.cursor()
             cur.execute(
                 f"""
                 SELECT id, user_id, strategy_id, source_id, strategy_name, market, symbol, market_type, timeframe,
                        start_date, end_date, initial_capital, commission, slippage, leverage,
-                       params_json, manifest_json, engine_version, code_hash, status, result_json, created_at
+                       params_json, manifest_json, engine_version, code_hash, status, created_at,
+                       total_return, win_rate, total_trades, total_executions, result_status,
+                       data_kind, benchmark_total_return, max_drawdown, sharpe_ratio
                 FROM qd_backtest_runs
                 WHERE {' AND '.join(where)}
                 ORDER BY id DESC
@@ -121,7 +188,7 @@ class StrategyBacktestRepository:
             )
             rows = cur.fetchall() or []
             cur.close()
-        return [self._hydrate(row, include_result=False) for row in rows]
+        return [self._hydrate_summary(row) for row in rows]
 
     def get_run(self, *, user_id: int, run_id: int) -> Optional[dict[str, Any]]:
         with get_db_connection() as db:
@@ -130,15 +197,72 @@ class StrategyBacktestRepository:
                 """
                 SELECT id, user_id, strategy_id, source_id, strategy_name, market, symbol, market_type, timeframe,
                        start_date, end_date, initial_capital, commission, slippage, leverage,
-                       params_json, manifest_json, engine_version, code_hash, status, result_json, created_at
+                       params_json, manifest_json, engine_version, code_hash, status,
+                       CASE WHEN result_compacted THEN result_json ELSE '{}' END AS result_json,
+                       result_compacted, total_return, win_rate, total_trades, total_executions,
+                       result_status, data_kind, benchmark_total_return, max_drawdown, sharpe_ratio, created_at
                 FROM qd_backtest_runs
                 WHERE id = ? AND user_id = ?
                 """,
                 (int(run_id), int(user_id)),
             )
             row = cur.fetchone()
+            fallback_result = None
+            if row and not bool(row.get("result_compacted")):
+                fallback_result = self._load_lightweight_details(cur, int(run_id))
             cur.close()
-        return self._hydrate(row, include_result=True) if row else None
+        return self._hydrate(row, include_result=True, fallback_result=fallback_result) if row else None
+
+    @staticmethod
+    def _load_lightweight_details(cur, run_id: int) -> dict[str, Any]:
+        """Open old runs without reading their oversized monolithic result JSON."""
+        cur.execute(
+            """
+            SELECT payload_json
+            FROM qd_backtest_trades
+            WHERE run_id = ?
+            ORDER BY trade_index ASC
+            LIMIT 5000
+            """,
+            (int(run_id),),
+        )
+        trades = []
+        for row in cur.fetchall() or []:
+            try:
+                payload = json.loads(row.get("payload_json") or "{}")
+            except (TypeError, ValueError):
+                payload = {}
+            if isinstance(payload, dict):
+                trades.append(payload)
+
+        cur.execute(
+            """
+            WITH ranked AS (
+                SELECT point_time, point_value,
+                       ROW_NUMBER() OVER (ORDER BY point_index ASC) AS row_number,
+                       COUNT(*) OVER () AS row_count
+                FROM qd_backtest_equity_points
+                WHERE run_id = ?
+            )
+            SELECT point_time, point_value
+            FROM ranked
+            WHERE row_count <= 2400
+               OR row_number = 1
+               OR row_number = row_count
+               OR MOD(row_number - 1, GREATEST(1, CEIL(row_count / 2400.0)::INTEGER)) = 0
+            ORDER BY row_number ASC
+            """,
+            (int(run_id),),
+        )
+        equity_curve = [
+            {"time": row.get("point_time"), "value": _number(row.get("point_value"))}
+            for row in (cur.fetchall() or [])
+        ]
+        return {
+            "closedTrades": trades,
+            "equityCurve": equity_curve,
+            "historyStorage": {"version": 2, "lightweightLegacyRead": True},
+        }
 
     @staticmethod
     def _persist_details(cur, run_id: int, user_id: int, strategy_id: int | None, result: dict[str, Any]) -> None:
@@ -191,12 +315,8 @@ class StrategyBacktestRepository:
             )
 
     @staticmethod
-    def _hydrate(row: dict[str, Any], *, include_result: bool) -> dict[str, Any]:
+    def _hydrate_summary(row: dict[str, Any]) -> dict[str, Any]:
         item = dict(row)
-        try:
-            result = json.loads(item.pop("result_json", "") or "{}")
-        except (TypeError, ValueError):
-            result = {}
         try:
             item["params"] = json.loads(item.pop("params_json", "") or "{}")
         except (TypeError, ValueError):
@@ -205,16 +325,125 @@ class StrategyBacktestRepository:
             item["manifest"] = json.loads(item.pop("manifest_json", "") or "{}")
         except (TypeError, ValueError):
             item["manifest"] = {}
-        item["total_return"] = result.get("totalReturn")
-        item["win_rate"] = result.get("winRate")
-        item["total_trades"] = result.get("totalTrades")
-        item["total_executions"] = result.get("totalExecutions")
-        item["result_status"] = result.get("resultStatus") or "unknown"
-        item["data_kind"] = (result.get("dataProvenance") or {}).get("kind") or "unknown"
-        item["benchmark_total_return"] = result.get("benchmarkTotalReturn")
+        item["result_status"] = item.get("result_status") or "unknown"
+        item["data_kind"] = item.get("data_kind") or "unknown"
+        return item
+
+    @staticmethod
+    def _hydrate(
+        row: dict[str, Any],
+        *,
+        include_result: bool,
+        fallback_result: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        item = dict(row)
+        try:
+            result = json.loads(item.pop("result_json", "") or "{}")
+        except (TypeError, ValueError):
+            result = {}
+        if fallback_result:
+            result = {**result, **fallback_result}
+        try:
+            item["params"] = json.loads(item.pop("params_json", "") or "{}")
+        except (TypeError, ValueError):
+            item["params"] = {}
+        try:
+            item["manifest"] = json.loads(item.pop("manifest_json", "") or "{}")
+        except (TypeError, ValueError):
+            item["manifest"] = {}
+        summary_fields = {
+            "total_return": "totalReturn",
+            "win_rate": "winRate",
+            "total_trades": "totalTrades",
+            "total_executions": "totalExecutions",
+            "benchmark_total_return": "benchmarkTotalReturn",
+            "max_drawdown": "maxDrawdown",
+            "sharpe_ratio": "sharpeRatio",
+        }
+        for column, field in summary_fields.items():
+            value = item.get(column)
+            if value is None:
+                value = result.get(field)
+            item[column] = value
+            result.setdefault(field, value)
+        item["result_status"] = item.get("result_status") or result.get("resultStatus") or "unknown"
+        item["data_kind"] = item.get("data_kind") or (result.get("dataProvenance") or {}).get("kind") or "unknown"
+        result.setdefault("resultStatus", item["result_status"])
+        result.setdefault("dataProvenance", {"kind": item["data_kind"]})
+        result.setdefault("manifest", item.get("manifest") or {})
+        result.setdefault("timeframe", item.get("timeframe") or "")
         if include_result:
             item["result"] = _normalize_backtest_result(result, item)
         return item
+
+
+def _sample_evenly(rows: Any, limit: int) -> list[Any]:
+    items = list(rows or []) if isinstance(rows, (list, tuple)) else []
+    if len(items) <= limit:
+        return items
+    step = (len(items) - 1) / float(limit - 1)
+    indexes = sorted({min(len(items) - 1, int(round(index * step))) for index in range(limit)})
+    return [items[index] for index in indexes]
+
+
+def compact_backtest_result(result: dict[str, Any]) -> dict[str, Any]:
+    """Bound history payload size and remove duplicate compatibility arrays."""
+    if not isinstance(result, dict):
+        return {}
+    compact = dict(result)
+    compact["closedTrades"] = _sample_evenly(
+        result.get("closedTrades") or result.get("trades"),
+        1500,
+    )
+    compact["executions"] = _sample_evenly(
+        result.get("executions") or result.get("rawTrades"),
+        1500,
+    )
+    compact.pop("trades", None)
+    compact.pop("rawTrades", None)
+    compact["equityCurve"] = sample_equity_curve(
+        result.get("equityCurve") or [], 1200,
+        _number(result.get("initialCapital"), _number(
+            (result.get("executionAssumptions") or {}).get("initialCapital"),
+        )),
+    )
+    for field, limit in (
+        ("benchmarkCurve", 1200),
+        ("holdingSnapshots", 600),
+        ("rebalanceRecords", 800),
+        ("orderLedger", 1500),
+    ):
+        compact[field] = _sample_evenly(result.get(field), limit)
+    snapshots = result.get("reviewCandles") if isinstance(result.get("reviewCandles"), dict) else {}
+    compact["reviewCandles"] = {
+        str(symbol): {
+            "timeframe": str((snapshot or {}).get("timeframe") or ""),
+            "candles": list((snapshot or {}).get("candles") or [])[-1500:],
+        }
+        for symbol, snapshot in list(snapshots.items())[:12]
+        if isinstance(snapshot, dict)
+    }
+    compact["historyStorage"] = {
+        "version": 2,
+        "compacted": True,
+        "limits": {
+            "equityCurve": 1200,
+            "benchmarkCurve": 1200,
+            "holdingSnapshots": 600,
+            "rebalanceRecords": 800,
+            "orderLedger": 1500,
+            "closedTrades": 1500,
+            "executions": 1500,
+            "reviewCandleSymbols": 12,
+            "reviewCandlesPerSymbol": 1500,
+        },
+    }
+    return compact
+
+
+def _compact_backtest_result(result: dict[str, Any]) -> dict[str, Any]:
+    """Backward-compatible alias for tests and internal callers."""
+    return compact_backtest_result(result)
 
 
 def _normalize_backtest_result(
@@ -429,12 +658,27 @@ def _number(value: Any, default: float = 0.0) -> float:
     return number if number == number and number not in (float("inf"), float("-inf")) else float(default)
 
 
+def _nullable_number(value: Any) -> float | None:
+    if value is None:
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    return number if number == number and number not in (float("inf"), float("-inf")) else None
+
+
+def _nullable_int(value: Any) -> int | None:
+    number = _nullable_number(value)
+    return int(number) if number is not None else None
+
+
 class FactorResearchRepository:
     def persist_run(
         self,
         *,
         user_id: int,
-        source_id: int,
+        source_id: int | None,
         source_name: str,
         market: str,
         timeframe: str,
@@ -449,26 +693,38 @@ class FactorResearchRepository:
         manifest: dict[str, Any],
         result: dict[str, Any],
         code: str,
+        universe_id: int | None = None,
+        universe_name: str = "",
+        research_mode: str = "strategy",
     ) -> int | None:
         with get_db_connection() as db:
             cur = db.cursor()
             cur.execute(
                 """
                 INSERT INTO qd_factor_research_runs
-                (user_id, source_id, source_name, market, timeframe, start_date, end_date,
+                (user_id, source_id, source_name, universe_id, universe_name, research_mode,
+                 market, timeframe, start_date, end_date,
                  factor_id, groups_count, holding_period, commission, slippage,
                  neutralize_industry, universe_size, manifest_json, code_hash, result_json,
-                 status, error_message, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'success', '', NOW())
+                 rank_ic, icir, coverage, net_long_short_return, observation_count,
+                 summary_backfilled, status, error_message, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, TRUE, 'success', '', NOW())
                 """,
                 (
-                    int(user_id), int(source_id), str(source_name or ""), str(market or ""),
+                    int(user_id), int(source_id) if source_id else None, str(source_name or ""),
+                    int(universe_id) if universe_id else None, str(universe_name or ""),
+                    str(research_mode or "strategy"), str(market or ""),
                     str(timeframe or ""), str(start_date), str(end_date), str(factor_id or ""),
                     int(groups), int(holding_period), float(commission), float(slippage),
                     bool(neutralize_industry), int(result.get("symbolsUsed") or 0),
                     json.dumps(manifest, ensure_ascii=False),
-                    hashlib.sha256(code.encode("utf-8")).hexdigest(),
+                    strategy_source_code_hash(code) if code else "",
                     json.dumps(result, ensure_ascii=False),
+                    _nullable_number(result.get("rankIc")),
+                    _nullable_number(result.get("icir")),
+                    _nullable_number(result.get("coverage")),
+                    _nullable_number(result.get("netLongShortReturn")),
+                    len(result.get("icSeries") or []),
                 ),
             )
             run_id = int(cur.lastrowid or 0) or None
@@ -481,6 +737,7 @@ class FactorResearchRepository:
         *,
         user_id: int,
         source_id: int | None = None,
+        research_type: str = "all",
         limit: int = 50,
         offset: int = 0,
     ) -> list[dict[str, Any]]:
@@ -489,13 +746,19 @@ class FactorResearchRepository:
         if source_id is not None:
             where.append("source_id = ?")
             params.append(int(source_id))
+        if research_type == "single":
+            where.append("research_mode <> 'benchmark'")
+        elif research_type == "benchmark":
+            where.append("research_mode = 'benchmark'")
         with get_db_connection() as db:
             cur = db.cursor()
             cur.execute(
                 f"""
-                SELECT id, user_id, source_id, source_name, market, timeframe, start_date,
+                SELECT id, user_id, source_id, source_name, universe_id, universe_name,
+                       research_mode, market, timeframe, start_date,
                        end_date, factor_id, groups_count, holding_period, commission, slippage,
-                       neutralize_industry, universe_size, manifest_json, code_hash, result_json,
+                       neutralize_industry, universe_size, manifest_json, code_hash,
+                       rank_ic, icir, coverage, net_long_short_return, observation_count,
                        status, created_at
                 FROM qd_factor_research_runs
                 WHERE {' AND '.join(where)}
@@ -506,14 +769,50 @@ class FactorResearchRepository:
             )
             rows = cur.fetchall() or []
             cur.close()
-        return [self._hydrate(row, include_result=False) for row in rows]
+        return [self._hydrate_summary(row) for row in rows]
+
+    def list_benchmark_runs(
+        self,
+        *,
+        user_id: int,
+        benchmark_id: str | None = None,
+        limit: int = 1000,
+    ) -> list[dict[str, Any]]:
+        with get_db_connection() as db:
+            cur = db.cursor()
+            cur.execute(
+                """
+                SELECT id, user_id, source_id, source_name, universe_id, universe_name,
+                       research_mode, market, timeframe, start_date,
+                       end_date, factor_id, groups_count, holding_period, commission, slippage,
+                       neutralize_industry, universe_size, manifest_json, code_hash, result_json,
+                       status, created_at
+                FROM qd_factor_research_runs
+                WHERE user_id = ? AND research_mode = 'benchmark'
+                ORDER BY id DESC
+                LIMIT ?
+                """,
+                (int(user_id), max(1, min(5000, int(limit)))),
+            )
+            rows = cur.fetchall() or []
+            cur.close()
+        hydrated = [self._hydrate(row, include_result=True) for row in rows]
+        if not benchmark_id:
+            return hydrated
+        target = str(benchmark_id)
+        return [
+            item
+            for item in hydrated
+            if str((item.get("result") or {}).get("benchmarkId") or "") == target
+        ]
 
     def get_run(self, *, user_id: int, run_id: int) -> Optional[dict[str, Any]]:
         with get_db_connection() as db:
             cur = db.cursor()
             cur.execute(
                 """
-                SELECT id, user_id, source_id, source_name, market, timeframe, start_date,
+                SELECT id, user_id, source_id, source_name, universe_id, universe_name,
+                       research_mode, market, timeframe, start_date,
                        end_date, factor_id, groups_count, holding_period, commission, slippage,
                        neutralize_industry, universe_size, manifest_json, code_hash, result_json,
                        status, created_at
@@ -525,6 +824,15 @@ class FactorResearchRepository:
             row = cur.fetchone()
             cur.close()
         return self._hydrate(row, include_result=True) if row else None
+
+    @staticmethod
+    def _hydrate_summary(row: dict[str, Any]) -> dict[str, Any]:
+        item = dict(row)
+        try:
+            item["manifest"] = json.loads(item.pop("manifest_json", "") or "{}")
+        except (TypeError, ValueError):
+            item["manifest"] = {}
+        return item
 
     @staticmethod
     def _hydrate(row: dict[str, Any], *, include_result: bool) -> dict[str, Any]:

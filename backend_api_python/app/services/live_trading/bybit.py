@@ -19,7 +19,9 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 from urllib.parse import urlencode
 
 from app.services.live_trading.base import BaseRestClient, LiveOrderResult, LiveTradingError
+from app.services.live_trading.ws_order_transport import submit_bybit_order
 from app.utils.numeric_precision import floor_decimal_to_step, format_decimal
+from app.utils.exchange_request_budget import ExchangeRateLimitError
 
 logger = logging.getLogger(__name__)
 from app.services.live_trading.symbols import to_bybit_symbol
@@ -318,6 +320,19 @@ class BybitClient(BaseRestClient):
             prehash = f"{ts_ms}{self.api_key}{self.recv_window_ms}{payload}"
             sign = self._sign(prehash)
 
+            if m == "POST" and path == "/v5/order/create" and isinstance(json_body, dict):
+                ws_result = submit_bybit_order(
+                    api_key=self.api_key,
+                    secret_key=self.secret_key,
+                    body=json_body,
+                    base_url=self.base_url,
+                    recv_window_ms=self.recv_window_ms,
+                    broker_referer=self.broker_referer,
+                    timestamp_ms=int(ts_ms),
+                )
+                if ws_result is not None:
+                    return ws_result
+
             code, data, text = self._request(
                 m,
                 path,
@@ -523,26 +538,19 @@ class BybitClient(BaseRestClient):
         except Exception:
             info = {}
         lot = (info.get("lotSizeFilter") if isinstance(info, dict) else None) or {}
-        step = self._to_dec((lot or {}).get("qtyStep") or "0")
+        step = self._to_dec((lot or {}).get("qtyStep") or (lot or {}).get("basePrecision") or "0")
         mn = self._to_dec((lot or {}).get("minOrderQty") or "0")
         if step > 0:
             q = self._floor_to_step(q, step)
         
-        # Infer precision from qtyStep
+        # Infer precision from qtyStep. Decimal.normalize() renders small steps in
+        # scientific notation, so derive precision from the Decimal exponent.
         qty_precision = None
         if step > 0:
             try:
-                step_normalized = step.normalize()
-                step_str = str(step_normalized)
-                if '.' in step_str:
-                    decimal_part = step_str.split('.')[1]
-                    qty_precision = len(decimal_part)
-                    if qty_precision < 0:
-                        qty_precision = 0
-                    if qty_precision > 18:
-                        qty_precision = 18
-                else:
-                    qty_precision = 0
+                exp = step.normalize().as_tuple().exponent
+                if isinstance(exp, int):
+                    qty_precision = min(max(0, -exp), 18)
             except Exception:
                 pass
         
@@ -552,6 +560,27 @@ class BybitClient(BaseRestClient):
             # Avoid sending unrounded base qty when instrument metadata is missing.
             qty_precision = 4
         return (q, qty_precision)
+
+    def _validate_spot_limit_order(self, *, symbol: str, qty: Decimal, price: Decimal) -> None:
+        if self.category != "spot":
+            return
+        try:
+            info = self.get_instrument_info(category=self.category, symbol=to_bybit_symbol(symbol)) or {}
+        except Exception:
+            return
+        lot = (info.get("lotSizeFilter") if isinstance(info, dict) else None) or {}
+        min_order_amount = self._to_dec(lot.get("minOrderAmt") or lot.get("minNotionalValue") or "0")
+        max_limit_qty = self._to_dec(lot.get("maxLimitOrderQty") or lot.get("maxOrderQty") or "0")
+        if min_order_amount > 0 and qty * price < min_order_amount:
+            raise LiveTradingError(
+                "Invalid spot limit notional (below minOrderAmt): "
+                f"notional={self._dec_str(qty * price)} min={self._dec_str(min_order_amount)}"
+            )
+        if max_limit_qty > 0 and qty > max_limit_qty:
+            raise LiveTradingError(
+                "Invalid spot limit qty (above maxLimitOrderQty): "
+                f"qty={self._dec_str(qty)} max={self._dec_str(max_limit_qty)}"
+            )
 
     def _normalize_quantity(
         self,
@@ -637,16 +666,9 @@ class BybitClient(BaseRestClient):
         price_precision = None
         if tick > 0:
             try:
-                tick_normalized = tick.normalize()
-                tick_str = str(tick_normalized)
-                if "." in tick_str:
-                    price_precision = len(tick_str.split(".")[1])
-                    if price_precision < 0:
-                        price_precision = 0
-                    if price_precision > 18:
-                        price_precision = 18
-                else:
-                    price_precision = 0
+                exp = tick.normalize().as_tuple().exponent
+                if isinstance(exp, int):
+                    price_precision = min(max(0, -exp), 18)
             except Exception:
                 pass
         return (p, price_precision)
@@ -721,6 +743,7 @@ class BybitClient(BaseRestClient):
             raise LiveTradingError(
                 f"Invalid price (below tick/min): requested={format_decimal(px_req)}"
             )
+        self._validate_spot_limit_order(symbol=symbol, qty=q_dec, price=px_dec)
         body: Dict[str, Any] = {
             "category": self.category,
             "symbol": sym,
@@ -786,7 +809,18 @@ class BybitClient(BaseRestClient):
             params["symbol"] = to_bybit_symbol(symbol)
         else:
             raise LiveTradingError("Bybit get_executions requires an order id or symbol")
-        return self._signed_request("GET", "/v5/execution/list", params=params)
+        rows = []
+        for _ in range(10):
+            raw = self._signed_request('GET', '/v5/execution/list', params=params)
+            result = raw.get('result') or {}
+            rows.extend(result.get('list') or [])
+            cursor = result.get('nextPageCursor')
+            if not cursor:
+                return {**raw, 'result': {**result, 'list': rows}}
+            if cursor == params.get('cursor'):
+                break
+            params['cursor'] = cursor
+        raise LiveTradingError('strategyRuntime.fillSnapshotNotReady')
 
     def _execution_fee_breakdown(
         self,
@@ -804,18 +838,19 @@ class BybitClient(BaseRestClient):
         fees: Dict[str, float] = {}
         if not isinstance(rows, list):
             return fees
-        default_ccy = "USDT" if self.category == "linear" else ""
+        from app.services.live_trading.fee_quote import symbol_currencies
+        default_ccy = symbol_currencies(symbol)[1] if self.category == "linear" else ""
         for row in rows:
             if not isinstance(row, dict):
+                continue
+            if row.get("execType") not in (None, "", "Trade"):
                 continue
             if order_id and str(row.get("orderId") or "") != str(order_id):
                 continue
             try:
-                amount = abs(float(row.get("execFee") or 0.0))
+                amount = float(row.get("execFee") or 0.0)
             except (TypeError, ValueError):
                 amount = 0.0
-            if amount <= 0:
-                continue
             currency = str(row.get("feeCurrency") or default_ccy).strip().upper() or "UNKNOWN"
             fees[currency] = fees.get(currency, 0.0) + amount
         return fees
@@ -855,24 +890,25 @@ class BybitClient(BaseRestClient):
             if isinstance(fee_detail, dict) and fee_detail:
                 for k, v in fee_detail.items():
                     try:
-                        fv = abs(float(v or 0.0))
+                        fv = float(v or 0.0)
                     except Exception:
                         fv = 0.0
-                    if fv > 0:
+                    if v is not None:
                         key = str(k or "").strip().upper() or "UNKNOWN"
                         fees_by_ccy[key] = fees_by_ccy.get(key, 0.0) + fv
                 fee = sum(fees_by_ccy.values())
                 if len(fees_by_ccy) == 1:
                     fee_ccy = next(iter(fees_by_ccy))
-            if fee <= 0:
+            if not fees_by_ccy:
                 try:
-                    fee = abs(float(last.get("cumExecFee") or 0.0))
+                    fee = float(last.get("cumExecFee") or 0.0)
                 except Exception:
                     fee = 0.0
-                if fee > 0 and self.category == "linear":
-                    fee_ccy = "USDT"
+                if fee != 0 and self.category == "linear":
+                    from app.services.live_trading.fee_quote import symbol_currencies
+                    fee_ccy = symbol_currencies(symbol)[1] or "UNKNOWN"
                     fees_by_ccy = {fee_ccy: fee}
-            if filled > 0:
+            if filled > 0 and not fees_by_ccy:
                 try:
                     execution_fees = self._execution_fee_breakdown(
                         symbol=symbol,
@@ -883,16 +919,18 @@ class BybitClient(BaseRestClient):
                         fees_by_ccy = execution_fees
                         fee = sum(execution_fees.values())
                         fee_ccy = next(iter(execution_fees)) if len(execution_fees) == 1 else "MIXED"
+                except ExchangeRateLimitError:
+                    timed_out = True
                 except Exception as exc:
                     logger.debug("Bybit execution fee query failed for order %s: %s", order_id, exc)
             # cumExecFee / cumFeeDetail can lag slightly after fill shows up.
             if filled > 0 and avg_price > 0:
-                if fee <= 0 and not timed_out:
+                if not fees_by_ccy and not timed_out:
                     time.sleep(float(poll_interval_sec or 0.5))
                     continue
                 return {"filled": filled, "avg_price": avg_price, "fee": fee, "fee_ccy": fee_ccy, "fees_by_ccy": fees_by_ccy, "status": status, "order": last}
             if status.lower() in ("filled", "cancelled", "canceled", "rejected"):
-                if fee <= 0 and filled > 0 and avg_price > 0 and not timed_out:
+                if not fees_by_ccy and filled > 0 and avg_price > 0 and not timed_out:
                     time.sleep(float(poll_interval_sec or 0.5))
                     continue
                 return {"filled": filled, "avg_price": avg_price, "fee": fee, "fee_ccy": fee_ccy, "fees_by_ccy": fees_by_ccy, "status": status, "order": last}
@@ -920,10 +958,25 @@ class BybitClient(BaseRestClient):
         sym = to_bybit_symbol(symbol) if (symbol or "").strip() else ""
         if sym:
             params["symbol"] = sym
-        else:
-            sc = (settle_coin or "USDT").strip().upper() or "USDT"
-            params["settleCoin"] = sc
-        return self._signed_request("GET", "/v5/position/list", params=params)
+            return self._signed_request("GET", "/v5/position/list", params=params)
+        params["settleCoin"] = (settle_coin or "USDT").strip().upper() or "USDT"
+        params["limit"] = 200
+        rows = []
+        seen = set()
+        for _ in range(50):
+            response = self._signed_request("GET", "/v5/position/list", params=dict(params))
+            result = response.get("result") if isinstance(response, dict) else None
+            if not isinstance(result, dict) or not isinstance(result.get("list"), list):
+                raise LiveTradingError("positionOwnership.snapshotUnavailable")
+            rows.extend(result["list"])
+            cursor = result.get("nextPageCursor")
+            if not cursor:
+                return {**response, "result": {**result, "list": rows}}
+            if cursor in seen:
+                break
+            seen.add(cursor)
+            params["cursor"] = cursor
+        raise LiveTradingError("positionOwnership.snapshotUnavailable")
 
     def get_fee_rate(self, symbol: str, market_type: str = "swap") -> Optional[Dict[str, float]]:
         cat = "spot" if market_type == "spot" else "linear"

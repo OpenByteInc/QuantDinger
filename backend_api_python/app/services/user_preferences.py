@@ -8,6 +8,7 @@ from app.services.signal_notifier import SignalNotifier
 from app.services.user_service import get_user_service
 from app.utils.db import get_db_connection
 from app.utils.logger import get_logger
+from app.utils.language import normalize_language
 
 logger = get_logger(__name__)
 
@@ -15,20 +16,7 @@ VALID_NOTIFICATION_CHANNELS = {"browser", "email", "telegram", "discord", "webho
 
 
 def ensure_chart_templates_column() -> None:
-    """Add qd_users.chart_templates when upgrading existing databases."""
-    try:
-        with get_db_connection() as db:
-            cur = db.cursor()
-            cur.execute(
-                """
-                ALTER TABLE qd_users
-                ADD COLUMN IF NOT EXISTS chart_templates TEXT DEFAULT ''
-                """
-            )
-            db.commit()
-            cur.close()
-    except Exception as exc:
-        logger.warning("ensure chart_templates column skipped: %s", exc)
+    """Compatibility hook; canonical schema changes run in migrations."""
 
 
 def get_notification_settings(user_id: int) -> dict | None:
@@ -52,6 +40,7 @@ def update_notification_settings(user_id: int, data: dict[str, Any]) -> dict:
         channels = ["browser"]
 
     settings = {
+        "language": normalize_language(data.get("language")),
         "default_channels": channels,
         "telegram_bot_token": str(data.get("telegram_bot_token") or "").strip(),
         "telegram_chat_id": str(data.get("telegram_chat_id") or "").strip(),
@@ -97,7 +86,7 @@ def send_test_notification(user_id: int, accept_language: str = "") -> tuple[boo
         "webhook_token": (settings.get("webhook_token") or "").strip(),
         "webhook_signing_secret": (settings.get("webhook_signing_secret") or "").strip(),
     }
-    language = "zh-CN" if "zh" in (accept_language or "").lower() else "en-US"
+    language = normalize_language(accept_language or settings.get("language"))
     results = SignalNotifier().send_profile_test_notifications(
         user_id=int(user_id),
         channels=channels,
@@ -205,6 +194,8 @@ def change_user_password(user_id: int, old_password: str, new_password: str) -> 
     """Change or set the current user's password."""
     if not new_password:
         return False, "New password required", 400
+    if not isinstance(new_password, str) or len(new_password) > 1024:
+        return False, "Invalid password", 400
     if len(new_password) < 6:
         return False, "New password must be at least 6 characters", 400
 
@@ -219,10 +210,12 @@ def change_user_password(user_id: int, old_password: str, new_password: str) -> 
         row = cur.fetchone()
         cur.close()
 
-    password_hash = row.get("password_hash", "") if row else ""
+    if not row:
+        return False, "User not found", 404
+    password_hash = row.get("password_hash", "")
     has_password = bool(password_hash and password_hash.strip())
     if not has_password:
-        success = user_service.reset_password(user_id, new_password)
+        success = user_service.change_password(user_id, "", new_password)
         return (True, "Password set successfully", 200) if success else (False, "Failed to set password", 500)
 
     if not old_password:

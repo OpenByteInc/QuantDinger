@@ -53,6 +53,8 @@ class TestHelpers:
         assert is_compatible_credential("futu", "HKStock") is True
         assert is_compatible_credential("futu", "USStock") is True
         assert is_compatible_credential("futu", "Crypto") is False
+        assert is_compatible_credential("tiger", "HKStock") is True
+        assert is_compatible_credential("webull", "USStock") is True
 
     def test_is_compatible_credential_mismatch(self):
         assert is_compatible_credential("ibkr", "Crypto") is False
@@ -75,6 +77,7 @@ class TestHelpers:
         assert allowed_market_types("ibkr", "USStock") == {"spot"}
         assert allowed_market_types("futu", "HKStock") == {"spot"}
         assert allowed_market_types("futu", "USStock") == {"spot"}
+        assert allowed_market_types("tiger", "HKStock") == {"spot"}
 
     def test_allowed_market_types_invalid_combo(self):
         # Returns empty set rather than raising — caller decides how to react.
@@ -93,8 +96,10 @@ class TestHelpers:
         assert "ibkr" in usstock_brokers
         assert "alpaca" in usstock_brokers
         assert "futu" in usstock_brokers
+        assert "tiger" in usstock_brokers
+        assert "webull" in usstock_brokers
         assert "binance" not in usstock_brokers
-        assert list_supported_brokers_for_market("HKStock") == {"futu"}
+        assert list_supported_brokers_for_market("HKStock") == {"futu", "tiger", "forthright"}
         assert list_supported_brokers_for_market("Forex") == set()
 
 
@@ -123,6 +128,9 @@ class TestValidateLegalCombos:
         # Futu HK / US
         ("futu", "HKStock", "spot", "long"),
         ("futu", "USStock", "spot", "long"),
+        ("tiger", "USStock", "spot", "long"),
+        ("tiger", "HKStock", "spot", "long"),
+        ("webull", "USStock", "spot", "long"),
     ])
     def test_valid_strategy_combo_raises_nothing(
         self, exchange_id, market_category, market_type, trade_direction
@@ -376,7 +384,7 @@ class TestToDictSnapshot:
         assert bm["alpaca"] == {"USStock": ["spot"]}
 
     def test_long_only_brokers_serialized(self):
-        assert sorted(to_dict()["long_only_brokers"]) == ["alpaca", "futu", "ibkr"]
+        assert sorted(to_dict()["long_only_brokers"]) == ["alpaca", "futu", "ibkr", "tiger", "webull"]
 
     def test_bot_type_markets_serialized(self):
         bot_markets = to_dict()["bot_type_markets"]

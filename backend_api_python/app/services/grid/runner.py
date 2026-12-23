@@ -7,6 +7,7 @@ from typing import Any, Callable, Dict, Optional
 
 from app.services.grid.config import GridBotConfig
 from app.services.grid.engine import GridEngine
+from app.services.grid.resting_orders_repo import GridOrderLedgerUnavailable
 from app.services.grid.validator import validate_grid_config
 from app.services.bot_scripts.grid_runtime import prepare_bot_market_guards
 from app.utils.logger import get_logger
@@ -44,8 +45,9 @@ def shutdown_grid_for_strategy(strategy_id: int) -> None:
         gr.shutdown()
         return
     try:
-        from app.services.exchange_execution import load_strategy_configs, resolve_exchange_config
+        from app.services.exchange_execution import coalesce_exchange_config_from_payload, load_strategy_configs, resolve_exchange_config
         from app.services.live_trading.factory import create_client
+        from app.services.pending_orders.live_order_support import bind_instrument_product_contract
 
         sc = load_strategy_configs(sid) or {}
         tc = sc.get("trading_config") if isinstance(sc.get("trading_config"), dict) else {}
@@ -58,8 +60,15 @@ def shutdown_grid_for_strategy(strategy_id: int) -> None:
         if not symbol:
             return
         user_id = int(sc.get("user_id") or 1)
-        ex_cfg = resolve_exchange_config(sc.get("exchange_config") or {}, user_id=user_id)
-        mt = str(tc.get("market_type") or "swap").strip().lower()
+        ex_cfg = resolve_exchange_config(coalesce_exchange_config_from_payload(sc), user_id=user_id)
+        mt = str(tc.get("market_type") or sc.get("market_type") or "swap").strip().lower()
+        ex_cfg = bind_instrument_product_contract(
+            ex_cfg,
+            tc,
+            symbol=symbol,
+            exchange_id=str(ex_cfg.get("exchange_id") or ""),
+            market_type=mt,
+        )
 
         def _create_client():
             return create_client(ex_cfg, market_type=mt)
@@ -74,7 +83,7 @@ def shutdown_grid_for_strategy(strategy_id: int) -> None:
             enqueue_market=lambda *a, **k: False,
         )
         engine.shutdown()
-        append_strategy_log(sid, "info", "Grid orders cancelled on strategy stop (no active runner)")
+        append_strategy_log(sid, "info", "strategyRuntime.gridStopCleanup")
     except Exception as e:
         logger.warning("shutdown_grid_for_strategy sid=%s: %s", sid, e)
         append_strategy_log(sid, "warning", f"Grid stop cancel failed: {e}")
@@ -91,12 +100,14 @@ class GridRestingRunner:
         exchange_config: Dict[str, Any],
         *,
         user_id: int = 1,
+        strategy_run_id: int = 0,
         initial_capital: float,
         enqueue_market_fn: Callable[[str, float, float, str], bool],
         create_client_fn: Callable[[], Any],
         risk_exit_fn: Optional[Callable[[float], list]] = None,
     ) -> None:
         self.strategy_id = int(strategy_id)
+        self.strategy_run_id = int(strategy_run_id or 0)
         self.user_id = int(user_id or 1)
         self.symbol = str(symbol or "")
         self.trading_config = dict(trading_config or {})
@@ -110,10 +121,29 @@ class GridRestingRunner:
             self.trading_config,
             self.exchange_config,
             user_id=self.user_id,
+            strategy_run_id=self.strategy_run_id,
             create_client_fn=create_client_fn,
             enqueue_market=enqueue_market_fn,
         )
+        from app.services.grid.actor import GridActorRepository
+
+        self._actor_repository = GridActorRepository()
+        if self.strategy_run_id > 0:
+            try:
+                actor_state = self._actor_repository.load_state(
+                    strategy_id=self.strategy_id,
+                    strategy_run_id=self.strategy_run_id,
+                )
+                self._engine.restore_actor_snapshot(actor_state)
+            except Exception:
+                logger.warning(
+                    "Grid actor state restore failed: strategy=%s run=%s",
+                    self.strategy_id,
+                    self.strategy_run_id,
+                    exc_info=True,
+                )
         self._started = False
+        self._last_actor_checkpoint_ts = 0.0
         self._last_sync_ts = 0.0
         self._last_exit_sync_ts = 0.0
         self._last_operational_check_ts = 0.0
@@ -132,6 +162,7 @@ class GridRestingRunner:
         return self._engine.stop_reason
 
     def startup(self, current_price: float, *, bars_df: Any = None) -> tuple[bool, str]:
+        self._engine.prepare_runtime_state()
         cfg = GridBotConfig.from_trading_config(self.trading_config)
         try:
             fee_rate = float(self.trading_config.get("commission") or 0.0) / 100.0
@@ -174,6 +205,13 @@ class GridRestingRunner:
         if not ok_mode:
             append_strategy_log(self.strategy_id, "error", mode_msg)
             return False, mode_msg
+        sizes_ok, size_detail = self._engine.validate_startup_order_sizes(client)
+        if not sizes_ok:
+            diagnostic = f"grid.startupPreflightRejected {size_detail}"
+            logger.warning("strategy=%s %s", self.strategy_id, diagnostic)
+            append_strategy_log(self.strategy_id, "error", diagnostic)
+            return False, "strategyRuntime.gridStartupCoverageFailed"
+        self._engine.reconcile_grid_ladder_orders()
         try:
             snap = fetch_exchange_dual_leg_snapshot(
                 client,
@@ -205,6 +243,7 @@ class GridRestingRunner:
                     "warning",
                     "Grid resting startup paused because current price is outside configured bounds",
                 )
+                self.checkpoint(force=True, status="running")
                 return True, ""
         self._engine.run_initial_market_position(current_price)
         n = self._engine.sync_grid_orders(current_price)
@@ -212,15 +251,46 @@ class GridRestingRunner:
             self._engine.sync_held_cell_exits(current_price)
         elif self._engine.cfg.initial_position_pct <= 0 or self._engine._initial_done:
             self._engine.sync_exit_coverage(current_price)
-        if self._engine.stop_requested:
+        startup_snapshot = self.operational_snapshot(force=True)
+        has_new_initial_fills = self._engine.has_new_startup_initial_fills
+        startup_coverage_failed = bool(
+            not startup_snapshot.get("healthy")
+            and (
+                has_new_initial_fills
+                or not startup_snapshot.get("open_orders")
+                or startup_snapshot.get("unverified_orders")
+            )
+        )
+        if self._engine.stop_requested or startup_coverage_failed:
+            if has_new_initial_fills:
+                self._engine.cancel_all_orders_on_exchange()
+            else:
+                self._engine.cancel_entry_orders_on_exchange()
+            rollback_ok = (
+                self._engine.rollback_startup_initial_fills(current_price)
+                if has_new_initial_fills
+                else True
+            )
+            log_key = "strategyRuntime.gridStartupCoverageFailed"
+            if has_new_initial_fills:
+                log_key = (
+                    "strategyRuntime.gridStartupCoverageFailedRolledBack"
+                    if rollback_ok
+                    else "strategyRuntime.gridStartupCoverageFailedRollbackFailed"
+                )
             append_strategy_log(
                 self.strategy_id,
                 "error",
-                "Grid startup aborted: resting limit orders failed (check exchange error and order parameters)",
+                log_key,
             )
-            return False, "grid resting limit orders failed during startup"
+            if not has_new_initial_fills:
+                return False, "strategyRuntime.gridStartupCoverageFailed"
+            if rollback_ok:
+                return False, "strategyRuntime.gridStartupCoverageFailedRolledBack"
+            return False, "strategyRuntime.gridStartupCoverageFailedRollbackFailed"
         self._started = True
         register_runner(self)
+        self.checkpoint(force=True, status="running")
         try:
             from app.services.grid.poller import sync_strategy_grid_orders
 
@@ -238,10 +308,55 @@ class GridRestingRunner:
 
     def shutdown(self) -> None:
         try:
-            self._engine.shutdown()
+            preserve_exits = bool(
+                self._engine.stop_requested
+                and self._engine.stop_reason == "exchange error while placing grid resting order"
+            )
+            self._engine.shutdown(preserve_exit_orders=preserve_exits)
         finally:
+            self.checkpoint(force=True, status="stopped")
             unregister_runner(self.strategy_id)
             self._started = False
+
+    def detach(self) -> None:
+        """Release process-local ownership while leaving exchange orders active."""
+        self.checkpoint(force=True, status="handoff")
+        unregister_runner(self.strategy_id)
+        self._started = False
+
+    def checkpoint(
+        self,
+        *,
+        force: bool = False,
+        status: str = "running",
+        last_execution_event_id: int = 0,
+    ) -> bool:
+        if self.strategy_run_id <= 0:
+            return False
+        now = time.monotonic()
+        if not force and now - self._last_actor_checkpoint_ts < 5.0:
+            return False
+        state = self._engine.actor_snapshot()
+        state["started"] = bool(self._started)
+        try:
+            saved = self._actor_repository.checkpoint(
+                strategy_id=self.strategy_id,
+                strategy_run_id=self.strategy_run_id,
+                state=state,
+                status=status,
+                last_execution_event_id=last_execution_event_id,
+            )
+        except Exception:
+            logger.warning(
+                "Grid actor checkpoint failed: strategy=%s run=%s",
+                self.strategy_id,
+                self.strategy_run_id,
+                exc_info=True,
+            )
+            return False
+        if saved:
+            self._last_actor_checkpoint_ts = now
+        return saved
 
     def operational_snapshot(self, *, force: bool = False) -> Dict[str, Any]:
         """Return whether exchange-resting coverage is verifiably active."""
@@ -252,7 +367,11 @@ class GridRestingRunner:
             and now - self._last_operational_check_ts < 5.0
         ):
             return dict(self._last_operational_snapshot)
-        orders = list(self._engine._orders.list_open(self.strategy_id) or [])
+        try:
+            orders = list(self._engine._orders.list_open(self.strategy_id) or [])
+        except GridOrderLedgerUnavailable:
+            return {**self._last_operational_snapshot, "healthy": False,
+                    "error": "grid_order_ledger_unavailable"}
         entries = [order for order in orders if str(order.purpose or "") in {"long_entry", "short_entry"}]
         unverified = [order for order in orders if not str(order.exchange_order_id or "").strip()]
         expected = bool(
@@ -279,6 +398,24 @@ class GridRestingRunner:
         return dict(snapshot)
 
     def tick(
+        self,
+        current_price: float,
+        *,
+        high: Optional[float] = None,
+        low: Optional[float] = None,
+        bars_df: Any = None,
+        is_closed_bar: bool = False,
+    ) -> None:
+        try:
+            self._tick(current_price, high=high, low=low, bars_df=bars_df, is_closed_bar=is_closed_bar)
+            self._ledger_outage_logged = False
+        except GridOrderLedgerUnavailable:
+            self._last_operational_check_ts = 0.0
+            if not getattr(self, "_ledger_outage_logged", False):
+                logger.warning("Grid ledger unavailable sid=%s; retaining exchange orders", self.strategy_id)
+                self._ledger_outage_logged = True
+
+    def _tick(
         self,
         current_price: float,
         *,
@@ -318,9 +455,10 @@ class GridRestingRunner:
                         if st:
                             queued_any = True
                             exit_reasons.append(str(ex.get("reason") or "grid_risk"))
-                            all_queued = bool(self._engine._enqueue_market(
-                                st, 0, current_price, str(ex.get("reason") or "grid_risk")
-                            )) and all_queued
+                            if st != "stop":
+                                all_queued = bool(self._engine._enqueue_market(
+                                    st, 0, current_price, str(ex.get("reason") or "grid_risk")
+                                )) and all_queued
                     if queued_any and all_queued:
                         self._engine._stop_requested = True
                         self._engine._stop_reason = (
@@ -337,7 +475,8 @@ class GridRestingRunner:
             except Exception as e:
                 logger.debug("grid risk exit: %s", e)
 
-        self._engine.handle_boundary(current_price)
+        if self._engine.handle_boundary(current_price):
+            return
 
         if (
             self._engine.cfg.initial_position_pct > 0

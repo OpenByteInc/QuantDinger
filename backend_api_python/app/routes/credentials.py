@@ -4,7 +4,6 @@ Exchange credentials vault.
 encrypted_config stores Fernet ciphertext managed by app.utils.credential_crypto.
 """
 
-import traceback
 import json
 from flask import g, jsonify, request
 from app.openapi.blueprint import HumanBlueprint as Blueprint
@@ -28,8 +27,26 @@ from app.services.live_trading.factory import (
     validate_exchange_environment,
 )
 from app.services.live_trading.capabilities import supported_crypto_exchange_ids
+from app.utils.trading_venue_visibility import is_trading_venue_enabled
 
 logger = get_logger(__name__)
+
+_SAFE_CREDENTIAL_ERRORS = {
+    'MISSING_EXCHANGE_API_CREDENTIALS', 'INVALID_BITGET_ACCOUNT_MODE',
+    'ALPACA_BASE_URL_OVERRIDE_NOT_ALLOWED', 'CREDENTIAL_CONNECTION_FAILED',
+    'EXCHANGE_PRIVATE_ACCOUNT_PROBE_UNAVAILABLE', 'UNSUPPORTED_TRADING_ENVIRONMENT',
+    'INVALID_CREDENTIAL_MARKET_SCOPE', 'HTX_DEMO_NOT_SUPPORTED',
+    'CREDENTIAL_MARKET_SCOPE_MISMATCH', 'TRADING_VENUE_DISABLED',
+}
+
+
+def _credential_error(exc):
+    value = str(exc)
+    for code in _SAFE_CREDENTIAL_ERRORS:
+        if value == code:
+            return code
+    return 'CREDENTIAL_CONNECTION_FAILED'
+
 
 credentials_blp = Blueprint('credentials', __name__)
 
@@ -41,17 +58,24 @@ def desktop_brokers_policy():
     Whether IBKR / Futu (local TWS, IB Gateway, or FutuOpenD) may be configured.
     Frontend uses this to disable options and show guidance before save/test.
     """
-    from app.utils.local_brokers import desktop_broker_cloud_reject_message, local_desktop_brokers_allowed
+    from app.utils.local_brokers import (
+        desktop_broker_cloud_reject_message,
+        futu_local_broker_allowed,
+        local_desktop_brokers_allowed,
+    )
 
-    allowed = local_desktop_brokers_allowed()
+    ibkr_allowed = local_desktop_brokers_allowed()
+    futu_allowed = futu_local_broker_allowed()
+    brokers = [name for name, enabled in (('ibkr', ibkr_allowed), ('futu', futu_allowed)) if enabled]
     return jsonify(
         {
             'code': 1,
             'msg': 'success',
             'data': {
-                'allow_local_desktop_brokers': allowed,
-                'local_desktop_brokers': ['ibkr', 'futu'],
-                'disabled_message': None if allowed else desktop_broker_cloud_reject_message(),
+                'allow_local_desktop_brokers': ibkr_allowed,
+                'allow_futu_local_broker': futu_allowed,
+                'local_desktop_brokers': brokers,
+                'disabled_message': None if ibkr_allowed else desktop_broker_cloud_reject_message(),
             },
         }
     )
@@ -90,7 +114,10 @@ def list_credentials():
         items = []
         for row in rows:
             item = dict(row or {})
-            if str(item.get('exchange_id') or '').strip().lower() not in {*CRYPTO_EXCHANGES, 'ibkr', 'alpaca', 'futu'}:
+            exchange_id = str(item.get('exchange_id') or '').strip().lower()
+            if exchange_id not in {*CRYPTO_EXCHANGES, 'ibkr', 'alpaca', 'futu', 'tiger', 'webull', 'forthright'}:
+                continue
+            if not is_trading_venue_enabled(exchange_id):
                 continue
             item['enable_demo_trading'] = False
             item['environment'] = 'live'
@@ -101,6 +128,15 @@ def list_credentials():
                 item['enable_demo_trading'] = exchange_demo_mode_enabled(cfg if isinstance(cfg, dict) else {})
                 item['environment'] = exchange_trading_environment(cfg if isinstance(cfg, dict) else {}, item.get('exchange_id'))
                 item['market_scope'] = exchange_market_scope(cfg if isinstance(cfg, dict) else {})
+                if exchange_id == 'forthright':
+                    item['account_type'] = cfg.get('account_type', 'securities')
+                    item['currency'] = cfg.get('currency', 'USD')
+                    from app.services.openapi_brokers.forthright import gateway_environment, gateway_url
+                    item['environment'] = gateway_environment(cfg)
+                    item['gateway'] = gateway_url(cfg)
+                    item['enable_demo_trading'] = item['environment'] == 'sandbox'
+                    item['account_id'] = cfg.get('account_id', '')
+                    item['api_key_hint'] = f"{_api_key_hint(cfg.get('app_id'))} · {item['account_id']}"
             except Exception:
                 item['enable_demo_trading'] = False
             item.pop('encrypted_config', None)
@@ -108,9 +144,8 @@ def list_credentials():
 
         return jsonify({'code': 1, 'msg': 'success', 'data': {'items': items}})
     except Exception as e:
-        logger.error(f"list_credentials failed: {str(e)}")
-        logger.error(traceback.format_exc())
-        return jsonify({'code': 0, 'msg': str(e), 'data': {'items': []}}), 500
+        logger.error("list_credentials failed (%s)", type(e).__name__)
+        return jsonify({'code': 0, 'msg': 'brokerAccounts.accountLoadFailed', 'data': {'items': []}}), 500
 
 
 CRYPTO_EXCHANGES = sorted(supported_crypto_exchange_ids(include_aliases=True))
@@ -124,7 +159,7 @@ def _crypto_credential_config(data: dict, exchange_id: str) -> dict:
     environment = exchange_trading_environment(data, exchange_id)
     market_scope = exchange_market_scope(data)
     validate_exchange_environment(exchange_id, environment, market_scope)
-    return {
+    config = {
         'exchange_id': exchange_id,
         'api_key': api_key,
         'secret_key': secret_key,
@@ -133,6 +168,14 @@ def _crypto_credential_config(data: dict, exchange_id: str) -> dict:
         'market_scope': market_scope,
         'enable_demo_trading': environment != 'live',
     }
+    if exchange_id == 'bitget':
+        requested_mode = str(
+            data.get('bitget_account_mode') or data.get('bitgetAccountMode') or 'auto'
+        ).strip().lower()
+        if requested_mode not in {'auto', 'classic', 'uta'}:
+            raise ValueError('INVALID_BITGET_ACCOUNT_MODE')
+        config['bitget_account_mode'] = requested_mode
+    return config
 
 
 def _probe_crypto_credential(config: dict) -> list[str]:
@@ -212,17 +255,22 @@ def test_credential(data):
                 },
             })
         if exchange_id == 'alpaca':
+            if str(data.get('base_url') or data.get('baseUrl') or '').strip():
+                raise ValueError('ALPACA_BASE_URL_OVERRIDE_NOT_ALLOWED')
             config = {
                 'exchange_id': exchange_id,
                 'api_key': str(data.get('api_key') or data.get('apiKey') or '').strip(),
                 'secret_key': str(data.get('secret_key') or data.get('secretKey') or '').strip(),
-                'base_url': str(data.get('base_url') or data.get('baseUrl') or '').strip(),
             }
             client = create_client(config, market_type='spot')
             if hasattr(client, 'connect') and not client.connect():
                 raise ValueError('CREDENTIAL_CONNECTION_FAILED')
             return jsonify({'code': 1, 'msg': 'CREDENTIAL_CONNECTION_OK', 'data': {'environment': 'paper' if str(config['api_key']).upper().startswith('PK') else 'live'}})
         if exchange_id == 'ibkr':
+            from app.utils.local_brokers import desktop_broker_cloud_reject_message, local_desktop_brokers_allowed
+
+            if not local_desktop_brokers_allowed():
+                return jsonify({'code': 0, 'msg': desktop_broker_cloud_reject_message(), 'data': None}), 403
             config = {
                 'exchange_id': exchange_id,
                 'ibkr_host': str(data.get('ibkr_host') or '127.0.0.1').strip(),
@@ -235,10 +283,10 @@ def test_credential(data):
                 raise ValueError('CREDENTIAL_CONNECTION_FAILED')
             return jsonify({'code': 1, 'msg': 'CREDENTIAL_CONNECTION_OK', 'data': None})
         if exchange_id == 'futu':
-            from app.utils.local_brokers import desktop_broker_cloud_reject_message, local_desktop_brokers_allowed
+            from app.utils.local_brokers import desktop_broker_cloud_reject_message, futu_local_broker_allowed
             from app.services.futu_trading.config import normalize_trade_env, normalize_trade_market
 
-            if not local_desktop_brokers_allowed():
+            if not futu_local_broker_allowed():
                 raise ValueError(desktop_broker_cloud_reject_message('futu'))
             trade_env = normalize_trade_env(
                 data.get('trade_env') or data.get('environment') or 'demo',
@@ -280,7 +328,7 @@ def test_credential(data):
                         pass
         return jsonify({'code': 0, 'msg': 'UNSUPPORTED_EXCHANGE', 'data': None}), 400
     except Exception as exc:
-        return jsonify({'code': 0, 'msg': str(exc) or 'CREDENTIAL_CONNECTION_FAILED', 'data': None}), 400
+        return jsonify({'code': 0, 'msg': _credential_error(exc), 'data': None}), 400
 
 
 @credentials_blp.route('/create', methods=['POST'])
@@ -300,13 +348,22 @@ def create_credential(data):
         if not exchange_id:
             return jsonify({'code': 0, 'msg': 'Missing exchange_id', 'data': None}), 400
 
-        if exchange_id in ('ibkr', 'futu'):
+        if exchange_id == 'ibkr':
             from app.utils.local_brokers import desktop_broker_cloud_reject_message, local_desktop_brokers_allowed
 
-            if not local_desktop_brokers_allowed():
+            if not local_desktop_brokers_allowed(user_id):
                 return jsonify({
                     'code': 0,
-                    'msg': desktop_broker_cloud_reject_message(exchange_id),
+                    'msg': desktop_broker_cloud_reject_message(),
+                    'data': None,
+                }), 403
+        if exchange_id == 'futu':
+            from app.utils.local_brokers import desktop_broker_cloud_reject_message, futu_local_broker_allowed
+
+            if not futu_local_broker_allowed():
+                return jsonify({
+                    'code': 0,
+                    'msg': desktop_broker_cloud_reject_message('futu'),
                     'data': None,
                 }), 403
 
@@ -319,17 +376,18 @@ def create_credential(data):
             # AK* hits api.alpaca.markets. We deliberately do NOT expose a paper
             # toggle in the UI: the user provides whichever key matches the env
             # they want to trade in, and factory.create_alpaca_client routes
-            # automatically. base_url is still accepted as an explicit override
-            # (rare — only useful behind a corporate proxy or for unit tests).
+            # automatically. Trading endpoints are fixed to Alpaca's official
+            # HTTPS hosts and cannot be overridden by credential input.
             api_key = (data.get('api_key') or data.get('apiKey') or '').strip()
             secret_key = (data.get('secret_key') or data.get('secretKey') or '').strip()
+            if str(data.get('base_url') or data.get('baseUrl') or '').strip():
+                raise ValueError('ALPACA_BASE_URL_OVERRIDE_NOT_ALLOWED')
             if not api_key or not secret_key:
                 return jsonify({'code': 0, 'msg': 'Missing api_key/secret_key', 'data': None}), 400
 
             config.update({
                 'api_key': api_key,
                 'secret_key': secret_key,
-                'base_url': (data.get('base_url') or data.get('baseUrl') or '').strip(),
             })
             # Surface the inferred env in the hint so the credential list still
             # tells users at a glance whether this key targets paper or live.
@@ -379,7 +437,7 @@ def create_credential(data):
             try:
                 config = _crypto_credential_config(data, exchange_id)
             except Exception as exc:
-                return jsonify({'code': 0, 'msg': str(exc), 'data': None}), 400
+                return jsonify({'code': 0, 'msg': _credential_error(exc), 'data': None}), 400
             hint = _api_key_hint(config['api_key'])
         else:
             return jsonify({'code': 0, 'msg': f'Unsupported exchange: {exchange_id}', 'data': None}), 400
@@ -400,13 +458,15 @@ def create_credential(data):
             row = cur.fetchone()
             new_id = (row or {}).get('id')
             db.commit()
+            if exchange_id == 'forthright':
+                from app.services.market.entitlements import invalidate_bindings
+                invalidate_bindings(user_id)
             cur.close()
 
         return jsonify({'code': 1, 'msg': 'success', 'data': {'id': new_id}})
     except Exception as e:
-        logger.error(f"create_credential failed: {str(e)}")
-        logger.error(traceback.format_exc())
-        return jsonify({'code': 0, 'msg': str(e), 'data': None}), 500
+        logger.error("create_credential failed (%s)", type(e).__name__)
+        return jsonify({'code': 0, 'msg': 'brokerAccounts.accountLoadFailed', 'data': None}), 500
 
 
 @credentials_blp.route('/update-name', methods=['PUT', 'PATCH'])
@@ -449,11 +509,13 @@ def update_credential_name():
             cur.close()
 
         item = dict(row or {})
+        if item.get('exchange_id') == 'forthright':
+            from app.services.market.entitlements import invalidate_bindings
+            invalidate_bindings(user_id)
         return jsonify({'code': 1, 'msg': 'success', 'data': item})
     except Exception as e:
-        logger.error(f"update_credential_name failed: {str(e)}")
-        logger.error(traceback.format_exc())
-        return jsonify({'code': 0, 'msg': str(e), 'data': None}), 500
+        logger.error("update_credential_name failed (%s)", type(e).__name__)
+        return jsonify({'code': 0, 'msg': 'brokerAccounts.accountLoadFailed', 'data': None}), 500
 
 
 @credentials_blp.route('/delete', methods=['DELETE'])
@@ -475,13 +537,24 @@ def delete_credential(query):
             )
             db.commit()
             cur.close()
+        from app.services.market.entitlements import invalidate_bindings
+        invalidate_bindings(user_id)
 
         return jsonify({'code': 1, 'msg': 'success', 'data': None})
     except Exception as e:
-        logger.error(f"delete_credential failed: {str(e)}")
-        logger.error(traceback.format_exc())
-        return jsonify({'code': 0, 'msg': str(e), 'data': None}), 500
+        logger.error("delete_credential failed (%s)", type(e).__name__)
+        return jsonify({'code': 0, 'msg': 'brokerAccounts.accountLoadFailed', 'data': None}), 500
 
 
 # openapi-compat: legacy import name
 credentials_bp = credentials_blp
+
+
+@credentials_blp.after_request
+def protect_credential_response(response):
+    from app.utils.structured_redaction import redact_structured_secrets
+    response.headers['Cache-Control'] = 'no-store'
+    response.headers['Pragma'] = 'no-cache'
+    if response.is_json:
+        response.set_data(json.dumps(redact_structured_secrets(response.get_json()), ensure_ascii=False))
+    return response

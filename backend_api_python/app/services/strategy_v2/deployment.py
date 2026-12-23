@@ -3,26 +3,57 @@
 from __future__ import annotations
 
 import json
+from datetime import datetime, timezone
 from typing import Any
 
 from app.services.script_source import get_script_source_service
+from app.services.live_trading.capabilities import (
+    supported_crypto_exchange_ids,
+    supports_equity_product,
+)
+from app.services.market.instrument_products import PRODUCT_CRYPTO
+from app.services.market.assets import AssetResolutionError, resolve_runtime_instrument
+from app.services.settings.capabilities import is_live_trading_enabled
 from app.services.strategy_direction import (
     direction_mode_position_side,
     normalize_direction_mode,
 )
 from app.utils.db import get_db_connection
+from app.utils.trading_venue_visibility import is_trading_venue_enabled
 
-from .contract import StrategyV2ContractError, compile_strategy_v2
+from .contract import PLATFORM_MAX_LEVERAGE, StrategyV2ContractError, inspect_strategy_v2
 
 
 class StrategyV2DeploymentService:
     def save(self, *, user_id: int, payload: dict[str, Any], strategy_id: int | None = None) -> int:
+        requested_execution_mode = str(payload.get("executionMode") or "signal").strip().lower()
+        if requested_execution_mode == "live" and not is_live_trading_enabled():
+            raise StrategyV2ContractError("strategyV2.liveTradingDisabled")
         source_id = int(payload.get("sourceId") or 0)
-        source = get_script_source_service().get_source(source_id, user_id=user_id) if source_id else None
+        source_service = get_script_source_service()
+        source = source_service.get_source(source_id, user_id=user_id) if source_id else None
         if not source:
             raise StrategyV2ContractError("strategyV2.sourceNotFound")
-        program = compile_strategy_v2(str(source.get("code") or ""))
+        source_version = source_service.get_latest_version(source_id, user_id=user_id)
+        if not source_version:
+            raise StrategyV2ContractError("strategyV2.sourceVersionRequired")
+        source_version_id = int(source_version.get("id") or 0)
+        source = {
+            **source,
+            **source_version,
+            "id": source_id,
+            "source_version_id": source_version_id,
+        }
+        program = inspect_strategy_v2(str(source.get("code") or ""))
         manifest = program.manifest
+        source_metadata = self._object(source.get("metadata"))
+        adaptation = self._object(source_metadata.get("marketplace_adaptation"))
+        if adaptation.get("requires_backtest") and not self._has_current_version_backtest(
+            user_id=int(user_id),
+            source_id=source_id,
+            code_hash=str(manifest.code_hash or ""),
+        ):
+            raise StrategyV2ContractError("strategyV2.backtestRequiredForAdaptedStrategy")
         name = str(payload.get("name") or source.get("name") or "").strip()
         if not name:
             raise StrategyV2ContractError("strategyV2.nameRequired")
@@ -30,7 +61,19 @@ class StrategyV2DeploymentService:
         if initial_capital <= 0:
             raise StrategyV2ContractError("strategyV2.invalidInitialCapital")
 
-        execution_mode = str(payload.get("executionMode") or "signal").strip().lower()
+        risk_supplied = any(
+            key in payload
+            for key in ("equityTakeProfitPct", "equityStopLossPct")
+        )
+        try:
+            equity_take_profit_pct = float(payload.get("equityTakeProfitPct") or 0)
+            equity_stop_loss_pct = float(payload.get("equityStopLossPct") or 0)
+        except (TypeError, ValueError) as exc:
+            raise StrategyV2ContractError("strategyV2.invalidEquityRiskLimit") from exc
+        if not 0 <= equity_stop_loss_pct <= 1 or not 0 <= equity_take_profit_pct <= 10:
+            raise StrategyV2ContractError("strategyV2.invalidEquityRiskLimit")
+
+        execution_mode = requested_execution_mode
         if execution_mode not in {"signal", "live"}:
             raise StrategyV2ContractError("strategyV2.invalidExecutionMode")
         credential_id = int(payload.get("credentialId") or 0)
@@ -38,6 +81,62 @@ class StrategyV2DeploymentService:
         if execution_mode == "live" and not exchange_id:
             raise StrategyV2ContractError("strategyV2.credentialRequired")
         self._validate_execution_account(manifest.markets, exchange_id, execution_mode)
+        live_instruments = self._resolve_live_instruments(
+            user_id=user_id,
+            manifest=manifest,
+            execution_mode=execution_mode,
+        )
+        instrument_products = self._validate_manifest_products(
+            manifest.metadata(), exchange_id, execution_mode,
+            instruments=live_instruments,
+        )
+        if execution_mode == "live" and any(
+            item.get("exchange_id") == "gate" and item.get("api_family") == "stock"
+            for item in instrument_products
+        ):
+            from app.services.exchange_execution import resolve_exchange_config
+            from app.services.market.product_catalog import validate_product_account_environment
+
+            account_config = resolve_exchange_config(
+                {"credential_id": credential_id, "exchange_id": exchange_id},
+                user_id=user_id,
+            )
+            try:
+                validate_product_account_environment(instrument_products, account_config)
+            except ValueError as exc:
+                raise StrategyV2ContractError(str(exc)) from exc
+        quote_currency = self._validate_live_quote_currency(
+            markets=manifest.markets,
+            instruments=live_instruments or (
+                (manifest.metadata().get("universe") or {}).get("instruments") or []
+            ),
+            products=instrument_products,
+            execution_mode=execution_mode,
+        )
+
+        unavailable_lot_symbols = []
+        if execution_mode == "live" and exchange_id == "forthright":
+            from app.services.exchange_execution import resolve_exchange_config
+            from app.services.live_trading.factory import create_client
+
+            account_config = resolve_exchange_config(
+                {"credential_id": credential_id, "exchange_id": exchange_id}, user_id=user_id,
+            )
+            client = None
+            try:
+                client = create_client(account_config)
+                instruments = live_instruments if live_instruments is not None else (
+                    manifest.metadata().get("universe") or {}
+                ).get("instruments", [])
+                unavailable_lot_symbols = self._validate_broker_instruments(client, instruments)
+                if manifest.markets == ("Futures",):
+                    quote_currency = account_config.get("currency", "USD")
+            except (ValueError, RuntimeError, ConnectionError) as exc:
+                key = str(exc) if str(exc).startswith("brokerAccounts.") else "brokerAccounts.snapshotConnectionFailed"
+                raise StrategyV2ContractError(key) from exc
+            finally:
+                if client is not None:
+                    client.disconnect()
 
         leverage_enabled = bool(payload.get("leverageEnabled"))
         leverage = float(payload.get("leverage") or 1)
@@ -45,7 +144,7 @@ class StrategyV2DeploymentService:
             raise StrategyV2ContractError("strategyV2.leverageCryptoSwapOnly")
         if leverage_enabled and not manifest.leverage_allowed:
             raise StrategyV2ContractError("strategyV2.leverageNotAllowed")
-        if leverage_enabled and leverage > manifest.max_leverage:
+        if leverage_enabled and leverage > min(PLATFORM_MAX_LEVERAGE, manifest.max_leverage):
             raise StrategyV2ContractError("strategyV2.leverageExceedsStrategyLimit")
         leverage = max(1.0, leverage if leverage_enabled else 1.0)
         declared_payload_direction = payload.get("directionMode") or payload.get("direction_mode") or ""
@@ -64,19 +163,73 @@ class StrategyV2DeploymentService:
             raise StrategyV2ContractError("strategyV2.directionModeMismatch")
         direction_mode = manifest.direction_mode or requested_direction_mode
         manifest_market_type = self._manifest_market_type(manifest.metadata())
-        if execution_mode == "live" and manifest_market_type == "swap" and not direction_mode:
+        if execution_mode == "live" and (manifest_market_type == "swap" or "Futures" in manifest.markets) and not direction_mode:
             raise StrategyV2ContractError("strategyV2.directionModeRequired")
         position_side = direction_mode_position_side(direction_mode)
-        account_risk = payload.get("accountRisk") or payload.get("account_risk") or {}
-        if not isinstance(account_risk, dict):
-            raise StrategyV2ContractError("strategyV2.accountRiskInvalid")
-
         notification_config = {
             "channels": list(payload.get("notificationChannels") or []),
             "targets": payload.get("notificationTargets") or {},
         }
-        source_metadata = self._object(source.get("metadata"))
         source_runtime = self._object(source_metadata.get("last_run_config"))
+        # Sources generated by older robot builders only stored the executor
+        # contract at the metadata root.  Recover it so an existing grid does
+        # not silently fall back to the generic Strategy V2 bar loop after it
+        # is edited or redeployed.
+        legacy_executor_type = str(source_metadata.get("executor_type") or "").strip().lower()
+        legacy_executor_config = self._object(source_metadata.get("executor_config"))
+        if legacy_executor_type in {
+            "grid",
+            "dca",
+            "martingale",
+            "layered_martingale",
+        }:
+            legacy_runtime = {
+                "strategy_family": "robot",
+                "executor_type": legacy_executor_type,
+                "executor_config": legacy_executor_config,
+                "executor_preview": self._object(source_metadata.get("executor_preview")),
+                "entry_trigger_mode": (
+                    "exchange_resting_orders"
+                    if legacy_executor_type == "grid"
+                    else "realtime_price"
+                    if legacy_executor_type in {"martingale", "layered_martingale"}
+                    else "schedule"
+                ),
+            }
+            if legacy_executor_type == "grid":
+                count = max(2, int(legacy_executor_config.get("grid_count") or 2))
+                total_amount = max(
+                    0.0,
+                    float(legacy_executor_config.get("total_amount_quote") or 0.0),
+                )
+                direction = str(legacy_executor_config.get("side") or "long").strip().lower()
+                legacy_runtime.update({
+                    "bot_type": "grid",
+                    "bot_params": {
+                        "upperPrice": float(legacy_executor_config.get("end_price") or 0.0),
+                        "lowerPrice": float(legacy_executor_config.get("start_price") or 0.0),
+                        "gridCount": count,
+                        "gridCountUnit": "cells",
+                        "amountPerGrid": total_amount / count,
+                        "amountPerGridPct": 1.0 / count,
+                        "gridMode": str(legacy_executor_config.get("grid_mode") or "arithmetic"),
+                        "gridDirection": direction,
+                        "initialPositionPct": (
+                            0.0
+                            if direction == "neutral"
+                            else float(legacy_executor_config.get("initial_position_pct") or 0.0)
+                        ),
+                        "orderMode": "maker",
+                        "boundaryAction": "pause",
+                        "maxOpenOrders": int(legacy_executor_config.get("max_open_orders") or 4),
+                        "minSpreadBetweenOrders": float(
+                            legacy_executor_config.get("min_spread_between_orders") or 0.0
+                        ),
+                        "orderFrequency": int(legacy_executor_config.get("order_frequency") or 0),
+                        "dynamicAnchor": bool(legacy_executor_config.get("dynamic_anchor")),
+                    },
+                })
+            source_runtime = {**legacy_runtime, **source_runtime}
         generated_runtime = payload.get("strategyRuntimeConfig") or payload.get("strategy_runtime_config") or {}
         if not isinstance(generated_runtime, dict):
             raise StrategyV2ContractError("strategyV2.runtimeConfigInvalid")
@@ -92,6 +245,14 @@ class StrategyV2DeploymentService:
             "margin_mode",
             "stop_loss_pct",
             "take_profit_pct",
+            "entry_trigger_mode",
+            "risk_tick_seconds",
+            "price_stale_after_seconds",
+            "equity_take_profit_pct",
+            "equity_stop_loss_pct",
+            "equity_trailing_enabled",
+            "equity_trailing_activation_pct",
+            "equity_trailing_callback_pct",
         }
         # A visual robot is saved as a normal Strategy API V2 source before the
         # live wizard opens.  The wizard only sends the source id and runtime
@@ -112,6 +273,25 @@ class StrategyV2DeploymentService:
         manifest_metadata = manifest.metadata()
         manifest_market_type = self._manifest_market_type(manifest_metadata)
         symbol = self._manifest_symbol(manifest_metadata)
+        declared_family = str(
+            self._object(manifest_metadata.get("metadata")).get("strategy_family") or ""
+        ).strip().lower().replace("-", "_")
+        if declared_family and declared_family not in {
+            "robot",
+            "grid",
+            "dca",
+            "martingale",
+            "layered_martingale",
+        }:
+            for stale_key in (
+                "executor_type",
+                "executor_config",
+                "executor_preview",
+                "bot_type",
+                "bot_params",
+            ):
+                runtime_config.pop(stale_key, None)
+            runtime_config["strategy_family"] = declared_family
         # Source metadata also contains the IDE's last run configuration.  That
         # configuration may still carry the editor defaults (Crypto/BTC/USDT)
         # even when the compiled source contract declares another instrument
@@ -128,12 +308,28 @@ class StrategyV2DeploymentService:
         resolved_bot_type = resolve_bot_type(source, runtime_config)
         if resolved_bot_type:
             runtime_config["bot_type"] = resolved_bot_type
+        self._validate_bot_product_compatibility(
+            bot_type=str(runtime_config.get("bot_type") or ""),
+            instrument_products=instrument_products,
+        )
         self._normalize_grid_runtime_budget(runtime_config)
         if str(runtime_config.get("bot_type") or "").strip().lower() == "grid":
             runtime_config["position_ledger"] = "fills"
+        if risk_supplied:
+            runtime_config.update({
+                "equity_take_profit_pct": equity_take_profit_pct,
+                "equity_stop_loss_pct": equity_stop_loss_pct,
+                "deployment_risk": {
+                    "basis": "initial_capital",
+                    "action": "close_and_stop",
+                    "equity_take_profit_pct": equity_take_profit_pct,
+                    "equity_stop_loss_pct": equity_stop_loss_pct,
+                },
+            })
         runtime_config.update({
             "api_version": 2,
             "script_source_id": source_id,
+            "script_source_version_id": source_version_id,
             "strategy_manifest": manifest_metadata,
             "initial_capital": initial_capital,
             "leverage_enabled": leverage_enabled,
@@ -143,7 +339,9 @@ class StrategyV2DeploymentService:
             "exchange_id": exchange_id,
             "direction_mode": direction_mode,
             "position_side": position_side,
-            "account_risk": dict(account_risk),
+            "instrument_products": instrument_products,
+            "quote_currency": quote_currency,
+            "ai_decision_filter": bool(payload.get("aiDecisionFilter")),
         })
         market_category = manifest.markets[0] if len(manifest.markets) == 1 else "Mixed"
         exchange_config = {"credential_id": credential_id, "exchange_id": exchange_id} if credential_id else {}
@@ -162,6 +360,7 @@ class StrategyV2DeploymentService:
                 manifest_market_type,
                 json.dumps(exchange_config, ensure_ascii=False),
                 json.dumps(runtime_config, ensure_ascii=False),
+                source_version_id,
             )
             if strategy_id:
                 cur.execute(
@@ -169,7 +368,7 @@ class StrategyV2DeploymentService:
                     UPDATE qd_strategies_trading
                     SET strategy_name = ?, market_category = ?, execution_mode = ?, notification_config = ?,
                         symbol = ?, timeframe = ?, initial_capital = ?, leverage = ?, market_type = ?,
-                        exchange_config = ?, trading_config = ?, strategy_type = 'StrategyV2',
+                        exchange_config = ?, trading_config = ?, source_version_id = ?, strategy_type = 'StrategyV2',
                         updated_at = NOW()
                     WHERE id = ? AND user_id = ?
                     """,
@@ -184,15 +383,38 @@ class StrategyV2DeploymentService:
                     INSERT INTO qd_strategies_trading
                       (user_id, strategy_name, strategy_type, market_category, execution_mode,
                        notification_config, status, symbol, timeframe, initial_capital, leverage,
-                       market_type, exchange_config, trading_config, created_at, updated_at)
-                    VALUES (?, ?, 'StrategyV2', ?, ?, ?, 'stopped', ?, ?, ?, ?, ?, ?, ?, NOW(), NOW())
+                       market_type, exchange_config, trading_config, source_version_id, created_at, updated_at)
+                    VALUES (?, ?, 'StrategyV2', ?, ?, ?, 'stopped', ?, ?, ?, ?, ?, ?, ?, ?, NOW(), NOW())
                     """,
                     (int(user_id), *values),
                 )
                 deployment_id = int(cur.lastrowid or 0)
             db.commit()
             cur.close()
+        if unavailable_lot_symbols:
+            from app.utils.strategy_runtime_logs import append_strategy_log
+
+            append_strategy_log(
+                deployment_id, "warning",
+                "brokerAccounts.forthright.lotUnavailable:"
+                f"symbols={','.join(unavailable_lot_symbols)}",
+            )
         return deployment_id
+
+    @staticmethod
+    def _validate_broker_instruments(client, instruments):
+        unavailable = []
+        for instrument in instruments:
+            try:
+                client.validate_instrument(instrument["symbol"], instrument["market"])
+            except ValueError as exc:
+                if (len(instruments) <= 1 or instrument["market"] != "HKStock"
+                        or str(exc) != "brokerAccounts.forthright.lotUnavailable"):
+                    raise
+                unavailable.append(instrument["symbol"])
+        if unavailable and len(unavailable) == len(instruments):
+            raise ValueError("brokerAccounts.forthright.lotUnavailable")
+        return unavailable
 
     @staticmethod
     def _object(value: Any) -> dict[str, Any]:
@@ -246,6 +468,24 @@ class StrategyV2DeploymentService:
         return str(row.get("exchange_id") or "").strip().lower()
 
     @staticmethod
+    def _has_current_version_backtest(*, user_id: int, source_id: int, code_hash: str) -> bool:
+        if not source_id or not code_hash:
+            return False
+        with get_db_connection() as db:
+            cur = db.cursor()
+            cur.execute(
+                """
+                SELECT id FROM qd_backtest_runs
+                WHERE user_id = ? AND source_id = ? AND code_hash = ? AND status = 'success'
+                ORDER BY id DESC LIMIT 1
+                """,
+                (int(user_id), int(source_id), str(code_hash)),
+            )
+            found = cur.fetchone() is not None
+            cur.close()
+        return found
+
+    @staticmethod
     def _validate_execution_account(markets: tuple[str, ...], exchange_id: str, execution_mode: str) -> None:
         if execution_mode != "live":
             return
@@ -253,14 +493,188 @@ class StrategyV2DeploymentService:
         if len(market_set) != 1:
             raise StrategyV2ContractError("strategyV2.mixedMarketLiveUnsupported")
         market = next(iter(market_set), "")
-        if market == "Crypto" and exchange_id not in {"binance", "bitget", "bybit", "okx", "gate", "htx"}:
+        if market == "Crypto" and exchange_id not in supported_crypto_exchange_ids():
             raise StrategyV2ContractError("strategyV2.cryptoCredentialRequired")
-        if market == "USStock" and exchange_id not in {"alpaca", "ibkr", "futu"}:
+        if market == "USStock" and exchange_id not in {"alpaca", "ibkr", "futu", "tiger", "webull", "forthright"}:
             raise StrategyV2ContractError("strategyV2.stockCredentialRequired")
-        if market == "HKStock" and exchange_id not in {"futu"}:
-            raise StrategyV2ContractError("strategyV2.hkStockCredentialRequired")
+        if market == "HKStock" and exchange_id not in {"futu", "tiger", "forthright"}:
+            raise StrategyV2ContractError("strategyV2.stockCredentialRequired")
         if market not in {"Crypto", "USStock", "HKStock"}:
             raise StrategyV2ContractError("strategyV2.liveMarketUnsupported")
+        if not is_trading_venue_enabled(exchange_id):
+            raise StrategyV2ContractError("strategyV2.tradingVenueDisabled")
+
+    @staticmethod
+    def _validate_manifest_products(
+        manifest: dict[str, Any], exchange_id: str, execution_mode: str,
+        *, instruments: list[dict[str, Any]] | None = None,
+    ) -> list[dict[str, Any]]:
+        if execution_mode != "live":
+            return []
+        instruments = instruments if instruments is not None else (
+            (manifest.get("universe") or {}).get("instruments") or []
+        )
+        products: list[dict[str, Any]] = []
+        for item in instruments:
+            if str(item.get("market") or "") != "Crypto":
+                continue
+            market_type = str(item.get("market_type") or "spot").strip().lower()
+            symbol = str(item.get("symbol") or "").strip().upper()
+            try:
+                product = resolve_runtime_instrument(
+                    asset_id=int(item.get("asset_id") or 0),
+                    market="Crypto",
+                    symbol=symbol,
+                    exchange_id=exchange_id,
+                    market_type=market_type,
+                    product_type=str(item.get("product_type") or ""),
+                )
+            except AssetResolutionError as exc:
+                raise StrategyV2ContractError(str(exc)) from exc
+            product_type = str(product.get("product_type") or PRODUCT_CRYPTO).strip().lower()
+            if product_type != PRODUCT_CRYPTO:
+                if not supports_equity_product(
+                    exchange_id,
+                    product_type,
+                    market_type,
+                    str(product.get("api_family") or market_type),
+                ):
+                    raise StrategyV2ContractError("strategyV2.equityProductUnsupported")
+            products.append({
+                "market": "Crypto",
+                "asset_id": int(product.get("asset_id") or 0),
+                "symbol": symbol,
+                "exchange_id": exchange_id,
+                "market_type": market_type,
+                "instrument_id": str(product.get("instrument_id") or ""),
+                "settle_currency": str(product.get("settle_currency") or ""),
+                "product_type": product_type,
+                "api_family": str(product.get("api_family") or market_type),
+                "underlying_market": str(product.get("underlying_market") or ""),
+                "underlying_symbol": str(product.get("underlying_symbol") or ""),
+                "product_meta": dict(product.get("product_meta") or {}),
+            })
+        deduped: dict[tuple[int, str, str], dict[str, Any]] = {}
+        for item in products:
+            key = (
+                int(item.get("asset_id") or 0),
+                str(item.get("exchange_id") or "").lower(),
+                str(item.get("market_type") or "spot").lower(),
+            )
+            deduped[key] = item
+        return list(deduped.values())
+
+    @staticmethod
+    def _resolve_live_instruments(
+        *, user_id: int, manifest: Any, execution_mode: str,
+    ) -> list[dict[str, Any]] | None:
+        if execution_mode != "live" or getattr(manifest.universe, "kind", "static") == "static":
+            return None
+        from app.services.strategy_v2.service import StrategyV2BacktestService
+
+        now = datetime.now(timezone.utc)
+        candidates, _ = StrategyV2BacktestService().resolve_candidates(
+            user_id=int(user_id),
+            manifest=manifest,
+            start_date=now,
+            end_date=now,
+        )
+        return candidates
+
+    @staticmethod
+    def _validate_live_quote_currency(
+        *,
+        markets: tuple[str, ...],
+        instruments: list[dict[str, Any]] | None,
+        products: list[dict[str, Any]],
+        execution_mode: str,
+    ) -> str:
+        if execution_mode not in {"live", "signal"}:
+            return ""
+        currencies: set[str] = set()
+        product_index = {
+            (
+                int(item.get("asset_id") or 0),
+                str(item.get("symbol") or "").strip().upper(),
+                str(item.get("market_type") or "spot").strip().lower(),
+            ): item
+            for item in products
+            if isinstance(item, dict)
+        }
+        source = instruments or []
+        for item in source:
+            market = str(item.get("market") or "").strip()
+            if market == "USStock":
+                currencies.add("USD")
+                continue
+            if market == "HKStock":
+                currencies.add("HKD")
+                continue
+            if market in {"CNStock", "AStock"}:
+                currencies.add("CNY")
+                continue
+            symbol = str(item.get("symbol") or "").strip().upper()
+            if market == "Forex":
+                pair = symbol.split(":", 1)[-1].split("@", 1)[0]
+                quote = pair.rsplit("/", 1)[1] if "/" in pair else (pair[-3:] if len(pair) == 6 else "")
+                if quote:
+                    currencies.add(quote)
+                continue
+            if market != "Crypto":
+                continue
+            asset_id = int(item.get("asset_id") or 0)
+            market_type = str(item.get("market_type") or "spot").strip().lower()
+            product = product_index.get((asset_id, symbol, market_type))
+            if not product and asset_id <= 0:
+                product = next(
+                    (
+                        candidate
+                        for (
+                            _candidate_asset_id,
+                            candidate_symbol,
+                            candidate_market_type,
+                        ), candidate in product_index.items()
+                        if candidate_symbol == symbol and candidate_market_type == market_type
+                    ),
+                    {},
+                )
+            product = product or {}
+            meta = product.get("product_meta") if isinstance(product.get("product_meta"), dict) else {}
+            currency = str(
+                meta.get("settlement_currency")
+                or meta.get("quote_currency")
+                or product.get("settle_currency")
+                or (symbol.rsplit("/", 1)[1] if "/" in symbol else "")
+            ).strip().upper()
+            if currency:
+                currencies.add(currency)
+        if not source and len(markets) == 1:
+            market = str(markets[0])
+            if market == "USStock":
+                currencies.add("USD")
+            elif market == "HKStock":
+                currencies.add("HKD")
+            elif market in {"CNStock", "AStock"}:
+                currencies.add("CNY")
+        if len(currencies) > 1:
+            if execution_mode == "live":
+                raise StrategyV2ContractError("strategyV2.mixedQuoteCurrencyLiveUnsupported")
+            return ""
+        fallback = "USDT" if len(markets) == 1 and str(markets[0]) == "Crypto" else ""
+        return next(iter(currencies), fallback)
+
+    @staticmethod
+    def _validate_bot_product_compatibility(
+        *, bot_type: str, instrument_products: list[dict[str, Any]],
+    ) -> None:
+        if str(bot_type or "").strip().lower() != "grid":
+            return
+        if any(
+            str(item.get("api_family") or "").strip().lower() == "stock"
+            for item in instrument_products
+            if isinstance(item, dict)
+        ):
+            raise StrategyV2ContractError("strategyV2.equityRobotUnsupported")
 
     @staticmethod
     def _manifest_symbol(manifest: dict[str, Any]) -> str:

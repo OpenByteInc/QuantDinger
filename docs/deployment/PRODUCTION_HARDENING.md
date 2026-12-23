@@ -2,15 +2,15 @@
 
 ## Preflight
 
-Create the project-root `.env` and `backend_api_python/.env`, then replace every default credential. Validate them before deployment:
+Create the project-root `.env`, then replace every default credential. Validate it before deployment:
 
 ```bash
 python backend_api_python/scripts/check_production_config.py \
   --env-file .env \
-  --env-file backend_api_python/.env
+  --require-grafana
 ```
 
-The guard rejects default database, administrator, Grafana, JWT, and credential-encryption secrets.
+The guard rejects default database, administrator, Grafana, JWT, and credential-encryption secrets. Omit `--require-grafana` when the optional observability overlay is not deployed.
 
 ## Locked runtime
 
@@ -25,6 +25,28 @@ docker compose \
 ```
 
 Prepare both backend secrets before the first locked start because the non-root containers cannot generate or persist them. Run migrations through the bundled migration service; do not run migrations concurrently from API workers.
+
+## Untrusted-code sandbox
+
+Indicator and Strategy API V2 source is not executed in the API, trading,
+evaluator, or backtest owner process. The official image starts clean-environment
+child processes and applies seccomp, Landlock, resource limits, and JSON-only
+transport before user handlers run.
+
+- Use a supported `x86_64` or `aarch64` Linux host. A missing kernel boundary is
+  a fatal strategy/indicator execution error, not a reason to enable an
+  in-process fallback.
+- Do not pass the project `.env`, Docker socket, cloud credential directories,
+  database sockets, or exchange credential files to sandbox children.
+- Keep the strategy timeout and memory settings in `.env` bounded. Allow one
+  shared launcher per worker hosting live Strategy API V2 sessions, one isolated
+  process per session and one disposable process per backtest. Live workers
+  require Linux `pidfd_open` and `pidfd_send_signal`, private Unix socket pairs
+  with descriptor passing, and read access to `/proc/self/task`. Verify these
+  permissions under the production container policy before restarting workers.
+- After upgrading the sandbox implementation, recreate the API, trading,
+  evaluator, and backtest-worker containers. A frontend-only restart does not
+  activate the new boundary.
 
 ## Redis tiers
 

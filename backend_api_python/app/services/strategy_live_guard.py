@@ -1,6 +1,6 @@
 from typing import Any, Dict, Optional, Tuple
 
-from app.routes.strategy_services import get_strategy_service
+from app.services.strategy import get_strategy_service
 from app.services.strategy_direction import (
     direction_mode_allows,
     direction_mode_from_manifest,
@@ -43,7 +43,7 @@ def resolve_strategy_direction_mode(strategy: Dict[str, Any]) -> str:
         or strategy.get("market_type")
         or "swap"
     ).strip().lower()
-    if market_type == "spot":
+    if market_type == "spot" and strategy.get("market_category") != "Futures":
         return "long_only"
 
     executor_config = trading_config.get("executor_config") if isinstance(trading_config.get("executor_config"), dict) else {}
@@ -87,10 +87,17 @@ def resolve_strategy_direction_mode(strategy: Dict[str, Any]) -> str:
     try:
         from app.services.script_source import get_script_source_service
 
-        source = get_script_source_service().get_source(
-            source_id,
-            user_id=int(strategy.get("user_id") or 0),
+        source_version_id = int(
+            strategy.get("source_version_id")
+            or trading_config.get("script_source_version_id")
+            or 0
         )
+        source = get_script_source_service().get_version(
+            source_version_id,
+            user_id=int(strategy.get("user_id") or 0),
+        ) if source_version_id > 0 else None
+        if not source or int(source.get("source_id") or 0) != source_id:
+            return ""
         code = str((source or {}).get("code") or "")
         mode = infer_direction_mode_from_code(code)
         if mode:
@@ -204,11 +211,25 @@ def find_live_strategy_conflict(
         if not other:
             continue
         other_key = strategy_live_lock_key(other, user_id)
-        if not other_key or other_key[:-1] != key[:-1]:
+        if not other_key:
+            continue
+        same_leg = other_key[:-1] == key[:-1]
+        same_account_market = other_key[:-2] == key[:-2]
+        ibkr_dynamic_portfolio = (
+            same_account_market
+            and key[-4] == "ibkr"
+            and key[-3] in {"spot", "stock", "usstock"}
+            and any(
+                str(symbol or "").lower().startswith(("basket:", "universe:"))
+                for symbol in (key[-2], other_key[-2])
+            )
+        )
+        if not same_leg and not ibkr_dynamic_portfolio:
             continue
         other_mode = resolve_strategy_direction_mode(other)
         if (
-            not allow_opposite_leg
+            ibkr_dynamic_portfolio
+            or not allow_opposite_leg
             or bool(
                 direction_mode_owned_legs(requested_mode)
                 & direction_mode_owned_legs(other_mode)

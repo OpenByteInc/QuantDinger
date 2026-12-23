@@ -38,6 +38,9 @@ def _build_broker_markets() -> Dict[str, Dict[str, Set[str]]]:
         "alpaca": {"USStock": {"spot"}},
         # Futu OpenD: HK + US equities (spot, long-only)
         "futu": {"HKStock": {"spot"}, "USStock": {"spot"}},
+        "tiger": {"USStock": {"spot"}, "HKStock": {"spot"}},
+        "webull": {"USStock": {"spot"}},
+        "forthright": {"USStock": {"spot"}, "HKStock": {"spot"}},
     }
     for ex, capability in CRYPTO_VENUE_CAPABILITIES.items():
         matrix[ex] = {"Crypto": set(capability.market_types)}
@@ -54,7 +57,7 @@ BROKER_MARKETS: Dict[str, Dict[str, Set[str]]] = _build_broker_markets()
 # margin accounts, but neither _execute_ibkr_order nor _execute_alpaca_order
 # in pending_order_worker.py implement the short path (they reject any
 # signal containing 'short').
-LONG_ONLY_BROKERS: Set[str] = {"ibkr", "alpaca", "futu"}
+LONG_ONLY_BROKERS: Set[str] = {"ibkr", "alpaca", "futu", "tiger", "webull"}
 
 
 # Map bot strategy type -> markets where that bot makes sense and can
@@ -223,7 +226,7 @@ def validate_strategy_config(
             )
 
     # Rule 5: long-only brokers
-    if ex in LONG_ONLY_BROKERS and td and td != "long":
+    if (ex in LONG_ONLY_BROKERS or (ex == "forthright" and mc != "Futures")) and td and td != "long":
         raise ValueError(
             f"{ex.upper()} live execution in QuantDinger is currently "
             f"long-only (got trade_direction='{td}'). For short selling "

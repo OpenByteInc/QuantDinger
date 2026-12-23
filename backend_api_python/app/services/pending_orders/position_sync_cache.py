@@ -7,10 +7,13 @@ import threading
 import time
 from typing import Any, Dict, Optional, Tuple
 
+from app.utils.security_fingerprint import opaque_fingerprint
+
 PositionSnapshot = Tuple[
     Dict[str, Dict[str, float]],
     Dict[str, Dict[str, float]],
     Dict[str, Dict[str, str]],
+    Dict[Tuple[str, str], Dict[str, Any]],
 ]
 
 _snapshot_cache: Dict[str, Tuple[float, PositionSnapshot]] = {}
@@ -28,8 +31,11 @@ def position_sync_cache_key(
     cred_id = exchange_config.get("credential_id") or exchange_config.get("credentials_id")
     if cred_id:
         return f"u{int(user_id)}:{exchange_id}:{market_type}:cred:{int(cred_id)}"
-    hint = str(exchange_config.get("api_key") or exchange_config.get("apiKey") or "")[-16:]
-    return f"u{int(user_id)}:{exchange_id}:{market_type}:inline:{hint}"
+    fingerprint = opaque_fingerprint(
+        exchange_config.get("api_key") or exchange_config.get("apiKey") or "",
+        namespace="position-sync-credential",
+    )
+    return f"u{int(user_id)}:{exchange_id}:{market_type}:inline:{fingerprint}"
 
 
 def position_sync_cache_ttl_sec() -> float:
@@ -64,8 +70,9 @@ def set_position_sync_snapshot(
     exch_size: Dict[str, Dict[str, float]],
     exch_entry_price: Dict[str, Dict[str, float]],
     inst_id_map: Optional[Dict[str, Dict[str, str]]] = None,
+    valuations: Optional[Dict[Tuple[str, str], Dict[str, Any]]] = None,
 ) -> None:
-    snapshot: PositionSnapshot = (exch_size, exch_entry_price, inst_id_map or {})
+    snapshot: PositionSnapshot = (exch_size, exch_entry_price, inst_id_map or {}, valuations or {})
     with _lock:
         _snapshot_cache[cache_key] = (time.time() + position_sync_cache_ttl_sec(), snapshot)
 

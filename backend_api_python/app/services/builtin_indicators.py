@@ -1,7 +1,6 @@
-"""
-新用户注册时写入内置示例指标（可自由修改、删除）。
+"""Seed editable sample indicators when a user registers.
 
-通过首条示例名称做幂等：已存在则跳过，避免重复调用 create_user 等边界情况重复插入。
+The first sample name serves as an idempotency check for repeated calls.
 """
 
 from __future__ import annotations
@@ -40,7 +39,7 @@ _LEGACY_BUILTIN_SAMPLE_NAMES = (
 #   * df = df.copy()  -> work on a private copy
 #   * output['signals'] is chart-only and never drives orders by itself
 #   * output dict contains plots / signals; every data list MUST have length == len(df)
-#   * # @param ... range=a:b:s  auto-detected by the structured parameter tuner
+#   * # @param ... range=a:b:s  exposes a validated parameter control in the IDE
 _SUPERTREND_CODE = r'''# ============================================================
 # [Sample] SuperTrend Trend-Following -- classic ATR channel flip
 # --- QuantDinger chart indicator contract ---
@@ -177,10 +176,10 @@ output = {
 
 
 def _builtin_specs() -> List[Dict[str, str]]:
-    """内置指标：name / description / code（与指标 IDE、回测引擎约定一致）。
+    """Return the SuperTrend example shared by the indicator IDE and backtester.
 
-    现在只保留一个高质量示例 —— 经典 SuperTrend，作为「新手第一份指标」
-    的标杆样本：四路信号、契约 v1 注释、可调参数化、严格无未来数据。
+    It demonstrates the v1 contract, configurable parameters and four signals
+    without reading future data.
     """
     return [
         {
@@ -188,8 +187,8 @@ def _builtin_specs() -> List[Dict[str, str]]:
             "description": (
                 "Classic SuperTrend (ATR-channel direction flip): Wilder-smoothed ATR "
                 "drives adaptive upper / lower bands; opens on trend flip and closes "
-                "on the reverse flip. Tunable params are declared via @param so the "
-                "Smart Tuner can sweep them out-of-the-box."
+                "on the reverse flip. Runtime parameters are declared via @param so "
+                "users can adjust them from the IDE parameter panel."
             ),
             "code": _SUPERTREND_CODE,
         },
@@ -197,9 +196,9 @@ def _builtin_specs() -> List[Dict[str, str]]:
 
 
 def seed_builtin_indicators_for_new_user(db: Any, user_id: int) -> int:
-    """
-    注册成功后写入示例指标包。若该用户已有锚点名称指标则跳过（幂等）。
-    返回本次插入条数。
+    """Insert examples unless the user already has the anchor indicator.
+
+    Return the number of rows inserted.
     """
     if not user_id:
         return 0

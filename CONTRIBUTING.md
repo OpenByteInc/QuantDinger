@@ -2,6 +2,12 @@
 
 Thanks for your interest in contributing to **QuantDinger**.
 
+| [Develop locally](docs/getting-started/FIRST_PR.md) · [手动开发](docs/getting-started/FIRST_PR_CN.md) | [Use a coding assistant](docs/llm-guides/README.md) · [AI 辅助开发](docs/llm-guides/README_CN.md) |
+| --- | --- |
+| Fork the repository, work in your editor and run the relevant checks. The first PR guide walks through a documentation fix. | Pick one of nine tasks for Codex, Claude Code or another assistant. Review the patch and verify the results. |
+
+AI is optional. Both paths follow the same scope, testing, DCO sign-off and human review requirements.
+
 QuantDinger is a **local-first, private AI-driven quantitative trading workspace**.
 It is built for people who care about:
 - data sovereignty
@@ -56,12 +62,24 @@ Small, focused improvements are preferred.
 ---
 
 ### 2) Strategy & Research
+- ready-to-copy indicators for the shared `library/`
+- Strategy API V2 strategies for the shared `library/`
 - example strategies
 - research notebooks
 - execution experiments
 - performance analysis
 
 This is a good place to demonstrate how you think.
+
+#### Indicator and strategy library contributions
+
+The shared [`library/`](library/) is maintained through pull requests. Add one
+self-contained Python file to `library/indicators/` or `library/strategies/`.
+Use English filenames, docstrings, parameter descriptions, and user-facing
+labels. Include chart-preview evidence for indicators or compiler and backtest
+evidence for strategies. Do not include credentials, private endpoints, local
+paths, caches, or generated validation output. Only contribute work that you
+have the right to license under Apache-2.0.
 
 ---
 
@@ -95,6 +113,34 @@ If you plan a large change, please open a discussion first.
 
 ---
 
+## 🗺️ Roadmap Contributions
+
+Public roadmap work is indexed in [ROADMAP.md](ROADMAP.md). Roadmap epics describe
+product direction and must be split into focused tasks before implementation.
+
+Only work marked **Ready** and **help wanted** is available for direct
+implementation. Items in **Proposed** or **RFC** need product or architecture
+agreement first.
+
+To claim a roadmap task:
+
+1. Comment on the issue with the exact task you want to own.
+2. Include a short plan, the modules you expect to change, and how you will test
+   the result.
+3. Wait for a maintainer to confirm the scope and assign the issue.
+4. Open a draft pull request or post a progress update within seven days.
+5. Link the pull request to the issue and keep the change reviewable.
+
+Claims are coordination tools, not permanent reservations. A maintainer may
+release an inactive claim after seven days without a draft pull request or
+progress update. If you need more time, leave a short update on the issue.
+
+Do not open a pull request that attempts to implement an entire roadmap epic.
+Execution-critical changes, public API changes, database migrations, and new
+runtime dependencies require an agreed RFC or scoped issue first.
+
+---
+
 ## 🛠️ Development Setup
 
 This repository contains:
@@ -107,11 +153,15 @@ The web UI source lives in the separate private **QuantDinger-Vue** repo, which 
 ### Backend (Python)
 
 ```bash
+python scripts/bootstrap_env.py
 cd backend_api_python
 pip install -r requirements.txt
-cp env.example .env   # Windows: copy env.example .env
 python run.py
 ```
+
+`bootstrap_env.py` creates the project-root `.env`, generates missing local
+credentials, and preserves existing values. Set `DATABASE_URL` explicitly when
+the backend runs directly on the host instead of through Docker Compose.
 
 ### Frontend
 
@@ -154,16 +204,36 @@ Please include:
 
 Keep PRs focused and reviewable.
 
+### Developer Certificate of Origin
+
+Every commit must certify the
+[Developer Certificate of Origin 1.1](https://developercertificate.org/) by
+including a `Signed-off-by` trailer. Add it automatically with:
+
+```bash
+git commit -s
+```
+
+The sign-off states that you created the contribution or otherwise have the
+legal right to submit it under this project's Apache-2.0 license. Pull requests
+with an unsigned commit fail the DCO check.
+
 ---
 
 ## 🧪 Testing & Verification
 
-We do not enforce a single test command yet. Please at least:
+Major functionality and security-sensitive fixes must add or update automated
+tests. Bug fixes should include a regression test unless the pull request
+documents why automated reproduction is not practical.
 
-- **Backend**: run the API locally and verify affected endpoints
-- **Frontend**: run the dev server and verify affected pages/components
+Run the checks relevant to the changed component and record them in the pull
+request. The canonical commands, CI coverage, and release-gate policy are in
+[docs/getting-started/TESTING.md](docs/getting-started/TESTING.md).
 
-Bug fixes should include a minimal regression test when practical.
+Python contributions must pass Ruff and follow the existing formatting and
+naming conventions. Keep public interfaces backward compatible or document the
+approved migration. Never merge a change with a known exploitable medium-or-
+higher security finding.
 
 ---
 
@@ -203,7 +273,15 @@ For security reports, contact the maintainer via the email in README.md and incl
 ## 📜 License
 
 By contributing, you agree that your contributions will be licensed
-under the project's license (see LICENSE).
+under the project's license (see LICENSE) and certify each commit under the
+Developer Certificate of Origin as described above.
+
+Dependency additions, vendored code, copied examples, generated assets, and
+changes to distribution behavior must also follow the
+[open source license compliance procedure](docs/compliance/LICENSE_COMPLIANCE_PROCEDURE.md).
+Include the component source, version, license, intended use, and required
+notices in the pull request. Do not submit material that you do not have the
+right to contribute.
 
 ---
 

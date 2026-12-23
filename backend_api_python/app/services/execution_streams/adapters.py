@@ -7,6 +7,7 @@ import gzip
 import hashlib
 import hmac
 import json
+import os
 import ssl
 import threading
 import time
@@ -16,6 +17,7 @@ from typing import Any, Callable, Dict, Iterable, List, Optional
 from urllib.parse import urlencode, urlparse
 
 import requests
+from app.utils.binance_request_guard import guarded_binance_request
 
 from app.services.execution_streams.events import ExecutionEvent, FeeComponent
 from app.services.execution_streams.normalizers import (
@@ -88,7 +90,45 @@ class PrivateWebSocketAdapter:
         self._ws: Any = None
         self._connected = False
         self._reconnects = 0
+        self._auth_failures = 0
+        self._auth_failure_limit = max(
+            1,
+            int(os.getenv("EXECUTION_STREAM_AUTH_MAX_FAILURES", "5")),
+        )
+        self._auth_paused = False
         self._last_error = ""
+        self._last_message_at = 0.0
+        self._awaiting_pong_at = 0.0
+        self._pending_subscriptions: set[str] = set()
+
+    @staticmethod
+    def _subscription_key(message: Dict[str, Any]) -> str:
+        if isinstance(message.get("arg"), dict):
+            return json.dumps(message["arg"], sort_keys=True)
+        return str(message.get("topic") or message.get("ch") or message.get("op") or "")
+
+    def subscribe(self, ws: Any, messages: List[Dict[str, Any]]) -> None:
+        self._connected = False
+        self._pending_subscriptions = {
+            self._subscription_key({"arg": arg}) if isinstance(arg, dict) else "subscribe"
+            for message in messages for arg in message.get("args", [])
+        } | {
+            self._subscription_key(message) for message in messages if not message.get("args")
+        }
+        self.on_state("subscribing", "", self._reconnects > 0)
+        for message in messages:
+            ws.send(json.dumps(message))
+
+    def subscription_failed(self, ws: Any, reason: str) -> None:
+        self._connected = False
+        self._last_error = reason
+        self.on_state("error", reason, False)
+        logger.warning("Private stream subscription failed stream=%s reason=%s", self.stream_key, reason)
+        ws.close()
+
+    def _check_readiness(self, ws: Any) -> None:
+        if not self._stop.is_set() and not self._connected:
+            self.subscription_failed(ws, "Private stream authentication/subscription acknowledgement timed out")
 
     @property
     def stream_key(self) -> str:
@@ -137,13 +177,56 @@ class PrivateWebSocketAdapter:
 
     def mark_ready(self) -> None:
         self._connected = True
+        self._auth_failures = 0
+        self._auth_paused = False
         self._last_error = ""
         self.on_state("connected", "", self._reconnects > 0)
+
+    def authentication_failed(self, ws: Any, message: str) -> None:
+        self._connected = False
+        self._last_error = str(message or "authentication failed")
+        self._auth_failures += 1
+        if self._auth_failures >= self._auth_failure_limit:
+            self._auth_paused = True
+            self._stop.set()
+            logger.error(
+                "Private execution stream paused after authentication failures: stream=%s attempts=%s error=%s",
+                self.stream_key,
+                self._auth_failures,
+                self._last_error,
+            )
+            self.on_state("paused", self._last_error, False)
+        else:
+            self.on_state("error", self._last_error, False)
+        try:
+            ws.close()
+        except Exception:
+            pass
 
     def parse(self, payload: Dict[str, Any]) -> List[ExecutionEvent]:
         raise NotImplementedError
 
     def handle_control(self, ws: Any, payload: Dict[str, Any]) -> bool:
+        subscription_ack = (
+            payload.get("event") == "subscribe" or payload.get("op") in {"subscribe", "sub"}
+            or payload.get("action") == "sub"
+        )
+        if payload.get("event") == "error" or (subscription_ack and (
+            payload.get("success") is False or payload.get("error")
+            or str(payload.get("code") or "0") not in {"0", "200"}
+            or str(payload.get("err-code") or "0") != "0"
+        )):
+            self.subscription_failed(ws, "Private stream subscription rejected (code=" + str(
+                payload.get("code") or payload.get("err-code") or "subscription_error"
+            ) + ")")
+            return True
+        if subscription_ack:
+            key = self._subscription_key(payload)
+            if key in self._pending_subscriptions:
+                self._pending_subscriptions.remove(key)
+                if not self._pending_subscriptions:
+                    self.mark_ready()
+            return True
         if payload.get("ping") is not None:
             ws.send(json.dumps({"pong": payload.get("ping")}))
             return True
@@ -151,6 +234,39 @@ class PrivateWebSocketAdapter:
             ws.send(json.dumps({"op": "pong", "ts": payload.get("ts")}))
             return True
         return False
+
+    def application_heartbeat_interval(self) -> float:
+        """Return the venue-level heartbeat interval, or 0 when not required."""
+        return 0.0
+
+    def application_heartbeat_payload(self) -> Any:
+        """Return the venue-level heartbeat payload sent after an idle interval."""
+        return None
+
+    def _application_heartbeat_loop(self, ws: Any, connection_stop: threading.Event) -> None:
+        interval = max(0.0, float(self.application_heartbeat_interval() or 0.0))
+        if interval <= 0:
+            return
+        while not self._stop.is_set() and not connection_stop.wait(interval):
+            now = time.monotonic()
+            if self._awaiting_pong_at and now - self._awaiting_pong_at > 45:
+                self.subscription_failed(ws, "Private stream application heartbeat timed out")
+                return
+            # Incoming frames must not defer a 20-second ping to the 40-second tick.
+            payload = self.application_heartbeat_payload()
+            if payload is None:
+                return
+            try:
+                if not self._awaiting_pong_at:
+                    self._awaiting_pong_at = now
+                if isinstance(payload, str):
+                    ws.send(payload)
+                else:
+                    ws.send(json.dumps(payload, separators=(",", ":")))
+            except Exception:
+                # run_forever owns reconnect/error reporting; a failed heartbeat
+                # only means this connection is already on its way down.
+                return
 
     def prepare(self) -> None:
         return None
@@ -163,11 +279,18 @@ class PrivateWebSocketAdapter:
             return
         backoff = 1.0
         while not self._stop.is_set():
+            heartbeat_stop = threading.Event()
+            heartbeat_thread: Optional[threading.Thread] = None
+            readiness_timer = None
             try:
                 self.prepare()
                 url = self.url()
 
                 def _open(ws):
+                    nonlocal heartbeat_thread, readiness_timer
+                    self._pending_subscriptions.clear()
+                    self._awaiting_pong_at = 0.0
+                    self._last_message_at = time.monotonic()
                     if self.ready_on_open():
                         self.mark_ready()
                     else:
@@ -175,9 +298,28 @@ class PrivateWebSocketAdapter:
                         self.on_state("authenticating", "", self._reconnects > 0)
                     for message in self.on_open_messages():
                         ws.send(json.dumps(message, separators=(",", ":")))
+                    if not self.ready_on_open():
+                        readiness_timer = threading.Timer(30.0, self._check_readiness, args=(ws,))
+                        readiness_timer.daemon = True
+                        readiness_timer.start()
+                    if self.application_heartbeat_interval() > 0:
+                        heartbeat_thread = threading.Thread(
+                            target=self._application_heartbeat_loop,
+                            args=(ws, heartbeat_stop),
+                            name=f"ExecHeartbeat-{self.stream_key}",
+                            daemon=True,
+                        )
+                        heartbeat_thread.start()
 
                 def _message(ws, raw):
+                    self._last_message_at = time.monotonic()
+                    if raw in ("pong", b"pong"):
+                        self._awaiting_pong_at = 0.0
+                        return
                     payload = _json_message(raw)
+                    if payload.get("op") == "pong" or payload.get("ret_msg") == "pong":
+                        self._awaiting_pong_at = 0.0
+                        return
                     if not payload or self.handle_control(ws, payload):
                         return
                     for event in self.parse(payload):
@@ -186,6 +328,7 @@ class PrivateWebSocketAdapter:
                         self.on_event(event)
 
                 def _error(_ws, error):
+                    self._connected = False
                     self._last_error = str(error or "")
                     logger.warning(
                         "Private execution stream error stream=%s error=%s",
@@ -196,11 +339,14 @@ class PrivateWebSocketAdapter:
 
                 def _close(_ws, _code, reason):
                     self._connected = False
+                    if self._auth_paused:
+                        return
                     close_reason = str(reason or self._last_error or "")
                     self.on_state("disconnected", close_reason, False)
 
                 self._ws = websocket.WebSocketApp(
                     url,
+                    header={"X-Gate-Size-Decimal": "1"} if isinstance(self, GateExecutionAdapter) else None,
                     on_open=_open,
                     on_message=_message,
                     on_error=_error,
@@ -212,12 +358,19 @@ class PrivateWebSocketAdapter:
                     sslopt = {"cert_reqs": ssl.CERT_NONE, "check_hostname": False}
                 elif isinstance(verify, str):
                     sslopt = {"ca_certs": verify}
-                self._ws.run_forever(
-                    ping_interval=20,
-                    ping_timeout=10,
-                    sslopt=sslopt,
-                    skip_utf8_validation=True,
-                )
+                try:
+                    self._ws.run_forever(
+                        ping_interval=20,
+                        ping_timeout=10,
+                        sslopt=sslopt,
+                        skip_utf8_validation=True,
+                    )
+                finally:
+                    if readiness_timer:
+                        readiness_timer.cancel()
+                    heartbeat_stop.set()
+                    if heartbeat_thread and heartbeat_thread.is_alive():
+                        heartbeat_thread.join(timeout=1.0)
             except Exception as exc:
                 self._connected = False
                 self.on_state("error", str(exc), False)
@@ -235,6 +388,34 @@ class BinanceExecutionAdapter(PrivateWebSocketAdapter):
         self._listen_key_base = ""
         self._listen_key_path = ""
         self._keepalive_thread: Optional[threading.Thread] = None
+        self._subscription_request_id = ""
+
+    def _uses_spot_ws_api(self) -> bool:
+        return self.market_type == "spot"
+
+    def ready_on_open(self) -> bool:
+        return not self._uses_spot_ws_api()
+
+    def on_open_messages(self) -> List[Dict[str, Any]]:
+        if not self._uses_spot_ws_api():
+            return []
+        timestamp = int(time.time() * 1000)
+        api_key = str(self.config.get("api_key") or self.config.get("apiKey") or "")
+        secret = str(self.config.get("secret_key") or self.config.get("secret") or "")
+        params: Dict[str, Any] = {
+            "apiKey": api_key,
+            "timestamp": timestamp,
+        }
+        signature_payload = urlencode(sorted(params.items()))
+        params["signature"] = hmac.new(
+            secret.encode(), signature_payload.encode(), hashlib.sha256
+        ).hexdigest()
+        self._subscription_request_id = f"qd-user-stream-{self.credential_id}-{timestamp}"
+        return [{
+            "id": self._subscription_request_id,
+            "method": "userDataStream.subscribe.signature",
+            "params": params,
+        }]
 
     def stop(self, timeout: float = 5.0) -> bool:
         main_stopped = super().stop(timeout=timeout)
@@ -244,22 +425,20 @@ class BinanceExecutionAdapter(PrivateWebSocketAdapter):
         return main_stopped and not bool(keepalive and keepalive.is_alive())
 
     def prepare(self) -> None:
+        if self._uses_spot_ws_api():
+            self._listen_key = ""
+            return
         api_key = str(self.config.get("api_key") or self.config.get("apiKey") or "")
         environment = exchange_trading_environment(self.config, "binance")
-        if self.market_type == "spot":
-            base = "https://demo-api.binance.com" if environment != "live" else str(
-                self.config.get("base_url") or "https://api.binance.com"
-            )
-            path = "/api/v3/userDataStream"
-        else:
-            base = "https://demo-fapi.binance.com" if environment != "live" else str(
-                self.config.get("base_url") or "https://fapi.binance.com"
-            )
-            path = "/fapi/v1/listenKey"
+        base = "https://demo-fapi.binance.com" if environment != "live" else str(
+            self.config.get("base_url") or "https://fapi.binance.com"
+        )
+        path = "/fapi/v1/listenKey"
         self._listen_key_base = base.rstrip("/")
         self._listen_key_path = path
-        response = requests.post(
+        response = guarded_binance_request(requests.post,
             f"{base.rstrip('/')}{path}",
+            method="POST", public=False,
             headers={"X-MBX-APIKEY": api_key, "Connection": "close"},
             timeout=15,
             verify=_get_requests_verify(),
@@ -280,9 +459,10 @@ class BinanceExecutionAdapter(PrivateWebSocketAdapter):
         while not self._stop.wait(25 * 60):
             try:
                 api_key = str(self.config.get("api_key") or self.config.get("apiKey") or "")
-                response = requests.put(
+                response = guarded_binance_request(requests.put,
                     f"{self._listen_key_base}{self._listen_key_path}",
-                    params={"listenKey": self._listen_key} if self.market_type == "spot" else None,
+                    method="PUT", public=False,
+                    params=None,
                     headers={"X-MBX-APIKEY": api_key, "Connection": "close"},
                     timeout=15,
                     verify=_get_requests_verify(),
@@ -293,24 +473,61 @@ class BinanceExecutionAdapter(PrivateWebSocketAdapter):
 
     def url(self) -> str:
         environment = exchange_trading_environment(self.config, "binance")
-        if self.market_type == "spot":
-            host = "wss://demo-stream.binance.com/ws" if environment != "live" else "wss://stream.binance.com:9443/ws"
-        else:
-            host = "wss://fstream.binancefuture.com/ws" if environment != "live" else "wss://fstream.binance.com/ws"
+        if self._uses_spot_ws_api():
+            if environment == "testnet":
+                return "wss://ws-api.testnet.binance.vision/ws-api/v3"
+            if environment == "demo":
+                return "wss://demo-ws-api.binance.com/ws-api/v3"
+            return "wss://ws-api.binance.com:443/ws-api/v3"
+        host = (
+            "wss://demo-fstream.binance.com/ws"
+            if environment != "live"
+            else "wss://fstream.binance.com/private/ws"
+        )
         return f"{host}/{self._listen_key}"
 
+    def handle_control(self, ws: Any, payload: Dict[str, Any]) -> bool:
+        if self._uses_spot_ws_api() and payload.get("id") == self._subscription_request_id:
+            try:
+                status = int(payload.get("status") or 0)
+            except (TypeError, ValueError):
+                status = 0
+            result = payload.get("result") if isinstance(payload.get("result"), dict) else {}
+            if status == 200 and result.get("subscriptionId") is not None:
+                self.mark_ready()
+            else:
+                error = payload.get("error")
+                message = error.get("msg") if isinstance(error, dict) else error
+                self.authentication_failed(
+                    ws,
+                    f"Binance user stream subscription failed: {message or payload}",
+                )
+            return True
+        return super().handle_control(ws, payload)
+
     def parse(self, payload: Dict[str, Any]) -> List[ExecutionEvent]:
-        return parse_binance(payload, market_type=self.market_type)
+        event = payload.get("event")
+        return parse_binance(
+            event if isinstance(event, dict) else payload,
+            market_type=self.market_type,
+        )
 
 
 class OkxExecutionAdapter(PrivateWebSocketAdapter):
     def ready_on_open(self) -> bool:
         return False
 
+    def application_heartbeat_interval(self) -> float:
+        # OKX requires the literal text frame "ping" before 30 seconds idle.
+        return 20.0
+
+    def application_heartbeat_payload(self) -> str:
+        return "ping"
+
     def url(self) -> str:
         if exchange_trading_environment(self.config, "okx") != "live":
-            return "wss://wspap.okx.com:8443/ws/v5/private"
-        return "wss://ws.okx.com:8443/ws/v5/private"
+            return "wss://wspap.okx.com/ws/v5/private"
+        return "wss://ws.okx.com/ws/v5/private"
 
     def on_open_messages(self) -> List[Dict[str, Any]]:
         timestamp = str(int(time.time()))
@@ -331,10 +548,9 @@ class OkxExecutionAdapter(PrivateWebSocketAdapter):
     def handle_control(self, ws: Any, payload: Dict[str, Any]) -> bool:
         if payload.get("event") == "login":
             if str(payload.get("code") or "0") == "0":
-                self.mark_ready()
-                ws.send(json.dumps({"op": "subscribe", "args": [{"channel": "orders", "instType": "ANY"}]}))
+                self.subscribe(ws, [{"op": "subscribe", "args": [{"channel": "orders", "instType": "ANY"}]}])
             else:
-                self.on_state("error", f"OKX login failed: {payload}", False)
+                self.authentication_failed(ws, f"OKX login failed: {payload}")
             return True
         return super().handle_control(ws, payload)
 
@@ -345,6 +561,12 @@ class OkxExecutionAdapter(PrivateWebSocketAdapter):
 class BybitExecutionAdapter(PrivateWebSocketAdapter):
     def ready_on_open(self) -> bool:
         return False
+
+    def application_heartbeat_interval(self) -> float:
+        return 20.0
+
+    def application_heartbeat_payload(self) -> Dict[str, str]:
+        return {"op": "ping"}
 
     def url(self) -> str:
         environment = exchange_trading_environment(self.config, "bybit")
@@ -368,12 +590,16 @@ class BybitExecutionAdapter(PrivateWebSocketAdapter):
         }]
 
     def handle_control(self, ws: Any, payload: Dict[str, Any]) -> bool:
+        if payload.get("op") == "ping" and str(payload.get("ret_msg") or "").lower() == "pong":
+            return True
         if payload.get("op") == "auth":
             if bool(payload.get("success")):
-                self.mark_ready()
-                ws.send(json.dumps({"op": "subscribe", "args": ["execution"]}))
+                self.subscribe(ws, [{"op": "subscribe", "args": ["execution"]}])
             else:
-                self.on_state("error", f"Bybit authentication failed: {payload}", False)
+                self.authentication_failed(
+                    ws,
+                    f"Bybit authentication failed: {payload}",
+                )
             return True
         return super().handle_control(ws, payload)
 
@@ -382,20 +608,44 @@ class BybitExecutionAdapter(PrivateWebSocketAdapter):
 
 
 class BitgetExecutionAdapter(PrivateWebSocketAdapter):
+    def prepare(self) -> None:
+        from app.services.live_trading.factory import create_client
+
+        client = create_client({**self.config, "exchange_id": "bitget"}, market_type=self.market_type)
+        resolver = getattr(client, "_resolve_bitget_client", None)
+        if callable(resolver):
+            resolver()
+        self._account_mode = getattr(client, "bitget_account_mode", "uta")
+
+    def _fill_subscription(self) -> Dict[str, str]:
+        if getattr(self, "_account_mode", "uta") == "classic":
+            return {
+                "instType": "SPOT" if self.market_type == "spot" else "USDT-FUTURES",
+                "channel": "orders", "instId": "default",
+            }
+        return {"instType": "UTA", "topic": "fill"}
+
     def ready_on_open(self) -> bool:
         return False
 
+    def application_heartbeat_interval(self) -> float:
+        # Bitget recommends a literal text "ping" every 30 seconds.  Use a
+        # small safety margin so scheduling jitter cannot cross the deadline.
+        return 25.0
+
+    def application_heartbeat_payload(self) -> str:
+        return "ping"
+
     def url(self) -> str:
-        return "wss://ws.bitget.com/v2/ws/private"
+        version = "v2" if getattr(self, "_account_mode", "uta") == "classic" else "v3"
+        if exchange_trading_environment(self.config, "bitget") != "live":
+            return f"wss://wspap.bitget.com/{version}/ws/private"
+        return f"wss://ws.bitget.com/{version}/ws/private"
 
     def on_open_messages(self) -> List[Dict[str, Any]]:
-        timestamp = str(int(time.time()))
+        timestamp = str(int(time.time() * 1000))
         secret = str(self.config.get("secret_key") or self.config.get("secret") or "")
         sign = _b64_hmac(secret, f"{timestamp}GET/user/verify")
-        inst_type = "SPOT" if self.market_type == "spot" else str(
-            self.config.get("product_type") or self.config.get("productType") or "USDT-FUTURES"
-        ).upper()
-        self._inst_type = inst_type
         return [{
             "op": "login",
             "args": [{
@@ -409,13 +659,9 @@ class BitgetExecutionAdapter(PrivateWebSocketAdapter):
     def handle_control(self, ws: Any, payload: Dict[str, Any]) -> bool:
         if payload.get("event") == "login":
             if str(payload.get("code") or "0") == "0":
-                self.mark_ready()
-                ws.send(json.dumps({
-                    "op": "subscribe",
-                    "args": [{"instType": self._inst_type, "channel": "fill", "instId": "default"}],
-                }))
+                self.subscribe(ws, [{"op": "subscribe", "args": [self._fill_subscription()]}])
             else:
-                self.on_state("error", f"Bitget login failed: {payload}", False)
+                self.authentication_failed(ws, f"Bitget login failed: {payload}")
             return True
         return super().handle_control(ws, payload)
 
@@ -499,13 +745,19 @@ class GateExecutionAdapter(PrivateWebSocketAdapter):
             if str(header.get("status") or "") == "200" and uid and not errors:
                 ws.send(json.dumps(self._subscription("futures.usertrades", user_id=uid)))
             else:
-                self.on_state("error", f"Gate futures authentication failed: {payload}", False)
+                self.authentication_failed(
+                    ws,
+                    f"Gate futures authentication failed: {payload}",
+                )
             return True
         if payload.get("event") == "subscribe":
             if not payload.get("error"):
                 self.mark_ready()
             else:
-                self.on_state("error", f"Gate subscription failed: {payload}", False)
+                self.authentication_failed(
+                    ws,
+                    f"Gate subscription failed: {payload}",
+                )
             return True
         return super().handle_control(ws, payload)
 
@@ -515,7 +767,7 @@ class HtxExecutionAdapter(PrivateWebSocketAdapter):
         return False
 
     def url(self) -> str:
-        return "wss://api.htx.com/ws/v2" if self.market_type == "spot" else "wss://api.hbdm.com/swap-notification"
+        return "wss://api.htx.com/ws/v2" if self.market_type == "spot" else "wss://api.hbdm.com/linear-swap-notification"
 
     def _auth_params(self) -> Dict[str, str]:
         parsed = urlparse(self.url())
@@ -526,10 +778,13 @@ class HtxExecutionAdapter(PrivateWebSocketAdapter):
             "SignatureVersion": "2",
             "Timestamp": timestamp,
         }
-        path = parsed.path or ("/ws/v2" if self.market_type == "spot" else "/swap-notification")
+        if self.market_type == 'spot':
+            params = {'accessKey': params['AccessKeyId'], 'signatureMethod': 'HmacSHA256',
+                      'signatureVersion': '2.1', 'timestamp': timestamp}
+        path = parsed.path
         encoded = urlencode(sorted(params.items()))
         payload = f"GET\n{parsed.hostname}\n{path}\n{encoded}"
-        params["Signature"] = _b64_hmac(
+        params['signature' if self.market_type == 'spot' else 'Signature'] = _b64_hmac(
             str(self.config.get("secret_key") or self.config.get("secret") or ""),
             payload,
         )
@@ -558,19 +813,21 @@ class HtxExecutionAdapter(PrivateWebSocketAdapter):
     def handle_control(self, ws: Any, payload: Dict[str, Any]) -> bool:
         if payload.get("ch") == "auth" and payload.get("action") == "req":
             if int(payload.get("code") or 0) == 200:
-                self.mark_ready()
-                for message in self._subscription_messages():
-                    ws.send(json.dumps(message))
+                self.subscribe(ws, self._subscription_messages())
             else:
-                self.on_state("error", f"HTX spot authentication failed: {payload}", False)
+                self.authentication_failed(
+                    ws,
+                    f"HTX spot authentication failed: {payload}",
+                )
             return True
         if payload.get("op") == "auth":
             if int(payload.get("err-code") or 0) == 0:
-                self.mark_ready()
-                for message in self._subscription_messages():
-                    ws.send(json.dumps(message))
+                self.subscribe(ws, self._subscription_messages())
             else:
-                self.on_state("error", f"HTX futures authentication failed: {payload}", False)
+                self.authentication_failed(
+                    ws,
+                    f"HTX futures authentication failed: {payload}",
+                )
             return True
         if payload.get("op") == "ping":
             ws.send(json.dumps({"op": "pong", "ts": payload.get("ts")}))
@@ -606,7 +863,10 @@ class AlpacaExecutionAdapter(PrivateWebSocketAdapter):
                 self.mark_ready()
                 ws.send(json.dumps({"action": "listen", "data": {"streams": ["trade_updates"]}}))
             else:
-                self.on_state("error", f"Alpaca authentication failed: {payload}", False)
+                self.authentication_failed(
+                    ws,
+                    f"Alpaca authentication failed: {payload}",
+                )
             return True
         return super().handle_control(ws, payload)
 
@@ -628,7 +888,7 @@ class IBKRExecutionAdapter:
         **_: Any,
     ) -> None:
         self.credential_id = int(credential_id or 0)
-        self.user_id = int(user_id or 1)
+        self.user_id = int(user_id or 0)
         self.config = dict(config or {})
         self.on_event = on_event
         self.on_state = on_state
@@ -671,21 +931,42 @@ class IBKRExecutionAdapter:
         try:
             from app.services.live_trading.factory import create_ibkr_client
 
-            self._client = create_ibkr_client(self.config)
+            self._client = create_ibkr_client(self.config, user_id=self.user_id, shared_session=False)
             if not self._client.connected and not self._client.connect():
                 raise RuntimeError("IBKR connection failed")
             ib = self._client._ib
             ib.execDetailsEvent += self._on_exec_details
             ib.commissionReportEvent += self._on_commission
             self.on_state("connected", "", False)
+            next_access_check = 0.0
             while not self._stop.is_set() and self._client.connected:
+                now = time.monotonic()
+                if now >= next_access_check:
+                    if not self._authorized():
+                        break
+                    next_access_check = now + 5.0
                 ib.sleep(0.25)
         except Exception as exc:
             self.on_state("error", str(exc), False)
         finally:
+            if self._client is not None:
+                self._client.disconnect()
             self.on_state("disconnected", "", False)
 
+    def _authorized(self) -> bool:
+        from app.utils.local_brokers import require_local_desktop_brokers_allowed
+
+        try:
+            require_local_desktop_brokers_allowed(self.user_id)
+            return True
+        except PermissionError as exc:
+            self._stop.set()
+            self.on_state("error", str(exc), False)
+            return False
+
     def _on_exec_details(self, trade: Any, fill: Any) -> None:
+        if not self._authorized():
+            return
         execution = getattr(fill, "execution", None)
         contract = getattr(fill, "contract", None) or getattr(trade, "contract", None)
         if execution is None:
@@ -698,6 +979,8 @@ class IBKRExecutionAdapter:
         self.on_event(event)
 
     def _on_commission(self, trade: Any, fill: Any, report: Any) -> None:
+        if not self._authorized():
+            return
         exec_id = str(getattr(report, "execId", "") or "")
         base_event = self._events.get(exec_id)
         if base_event is None:
@@ -714,18 +997,21 @@ class IBKRExecutionAdapter:
                 source="commission_report",
             )
         ]
+        from app.services.execution_streams.reported_pnl import number
+        reported_pnl = number(getattr(report, "realizedPNL", None))
+        reported_pnl = float(reported_pnl) if reported_pnl is not None else None
         event.raw = {
             **base_event.raw,
             "commission": float(getattr(report, "commission", 0) or 0.0),
             "currency": str(getattr(report, "currency", "") or ""),
-            "realizedPNL": float(getattr(report, "realizedPNL", 0) or 0.0),
+            "realizedPNL": reported_pnl,
         }
         event.quantity = 0.0
         event.cumulative_quantity = base_event.cumulative_quantity
         event.is_cumulative = True
         # Commission is a second authoritative update for the same execution.
         event.exchange_fill_id = f"{exec_id}:commission"
-        event.realized_pnl = float(getattr(report, "realizedPNL", 0) or 0.0)
+        event.realized_pnl = reported_pnl
         event.credential_id = self.credential_id
         event.user_id = self.user_id
         self.on_event(event)

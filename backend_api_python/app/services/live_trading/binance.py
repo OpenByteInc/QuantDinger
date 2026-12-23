@@ -7,15 +7,22 @@ API docs (reference):
 
 from __future__ import annotations
 
+from app.utils.binance_request_guard import BinanceRateLimitError
+
+from app.services.live_trading.binance_fees import aggregate_commissions
+from app.services.live_trading.fill_evidence import binance_execution_average
+
 import hashlib
 import hmac
 import logging
+import re
 import time
 from decimal import Decimal, ROUND_DOWN
 from typing import Any, Dict, Optional, Tuple
 from urllib.parse import urlencode
 
 from app.services.live_trading.base import BaseRestClient, LiveOrderResult, LiveTradingError
+from app.services.live_trading.ws_order_transport import WebSocketOrderUnknown, submit_binance_order
 from app.utils.numeric_precision import floor_decimal_to_step, format_decimal
 
 logger = logging.getLogger(__name__)
@@ -24,6 +31,12 @@ from app.services.live_trading.symbols import to_binance_futures_symbol
 
 class BinanceFuturesClient(BaseRestClient):
     _BROKER_ID = "HBpUbQjT"
+
+    @staticmethod
+    def _fee_status(fees: Dict[str, float]) -> str:
+        if not fees:
+            return "pending"
+        return "actual" if any(abs(value) > 1e-18 for value in fees.values()) else "actual_zero"
 
     def __init__(self, *, api_key: str, secret_key: str, base_url: str = None, enable_demo_trading: bool = False, timeout_sec: float = 15.0, broker_id: str = ""):
         if not base_url:
@@ -203,12 +216,22 @@ class BinanceFuturesClient(BaseRestClient):
             p["timestamp"] = int(time.time() * 1000) + int(self._time_offset_ms)
             if "recvWindow" not in p:
                 p["recvWindow"] = 10000
+            if str(method or "").upper() == "POST" and path == "/fapi/v1/order":
+                ws_result = submit_binance_order(
+                    api_key=self.api_key,
+                    secret_key=self.secret_key,
+                    params=p,
+                    futures=True,
+                    demo="demo-fapi" in str(self.base_url or "").lower(),
+                )
+                if ws_result is not None:
+                    return ws_result
             qs = urlencode(p, doseq=True)
             p["signature"] = self._sign(qs)
             code, data, text = self._request(method, path, params=p, headers=self._signed_headers())
             if code >= 400:
                 err = LiveTradingError(f"Binance HTTP {code}: {text[:500]}")
-                if attempt == 0 and ("-1021" in text or "1021" in text):
+                if attempt == 0 and self._is_err_code(err, -1021):
                     self._ensure_server_time(force=True)
                     last_err = err
                     continue
@@ -433,7 +456,7 @@ class BinanceFuturesClient(BaseRestClient):
         """
         return self._signed_request("GET", "/fapi/v2/account", params={})
 
-    def get_user_trades(self, *, symbol: str, order_id: str = "", limit: int = 100) -> Any:
+    def get_user_trades(self, *, symbol: str, order_id: str = "", limit: int = 100, end_time_ms: int = 0) -> Any:
         """
         Fetch user trades (fills).
 
@@ -453,9 +476,28 @@ class BinanceFuturesClient(BaseRestClient):
         except Exception:
             lim = 100
         lim = max(1, min(1000, lim))
+        if end_time_ms > 0:
+            params["endTime"] = int(end_time_ms)
+            params["startTime"] = max(0, int(end_time_ms) - 7 * 86400000 + 1)
         params["limit"] = lim
         data = self._signed_request("GET", "/fapi/v1/userTrades", params=params)
-        return data
+        if isinstance(data, list):
+            return data
+        if isinstance(data, dict) and isinstance(data.get("raw"), list):
+            return data["raw"]
+        return []
+
+    def get_open_orders(self, *, symbol: str = "") -> Any:
+        """Return current USD-M futures orders, optionally scoped to one symbol."""
+        params: Dict[str, Any] = {}
+        if symbol:
+            params["symbol"] = to_binance_futures_symbol(symbol)
+        data = self._signed_request("GET", "/fapi/v1/openOrders", params=params)
+        if isinstance(data, list):
+            return data
+        if isinstance(data, dict) and isinstance(data.get("raw"), list):
+            return data["raw"]
+        return []
 
     def get_fee_for_order(self, *, symbol: str, order_id: str, max_retries: int = 3) -> Tuple[float, str]:
         """
@@ -482,7 +524,7 @@ class BinanceFuturesClient(BaseRestClient):
                     fee = 0.0
                 ccy = str(t.get("commissionAsset") or "").strip()
                 if fee != 0.0:
-                    total_fee += abs(float(fee))
+                    total_fee += float(fee)
                     if (not fee_ccy) and ccy:
                         fee_ccy = ccy
             if total_fee > 0 or attempt >= max_retries - 1:
@@ -563,6 +605,8 @@ class BinanceFuturesClient(BaseRestClient):
             val = bool(v)
             self._dual_side_cache = (now, val)
             return val
+        except BinanceRateLimitError:
+            raise
         except Exception:
             return None
 
@@ -572,7 +616,7 @@ class BinanceFuturesClient(BaseRestClient):
             s = str(err or "")
         except Exception:
             s = ""
-        return f'\"code\":{int(code)}' in s or f"'code': {int(code)}" in s or f"'code':{int(code)}" in s
+        return re.search(rf"""["']code["']\s*:\s*{int(code)}(?!\d)""", s) is not None
 
     @staticmethod
     def _normalize_position_side(pos_side: Optional[str]) -> str:
@@ -659,85 +703,133 @@ class BinanceFuturesClient(BaseRestClient):
             except Exception:
                 filled = 0.0
 
-            avg_price = 0.0
-            try:
-                if last.get("avgPrice") is not None and str(last.get("avgPrice")).strip() != "":
-                    avg_price = float(last.get("avgPrice") or 0.0)
-            except Exception:
-                avg_price = 0.0
-            if avg_price <= 0 and filled > 0:
-                try:
-                    cum_quote = float(last.get("cumQuote") or 0.0)
-                    if cum_quote > 0:
-                        avg_price = cum_quote / filled
-                except Exception:
-                    pass
-            if avg_price <= 0:
-                try:
-                    avg_price = float(last.get("price") or 0.0)
-                except Exception:
-                    avg_price = 0.0
+            avg_price = binance_execution_average(last)
 
             if filled > 0 and avg_price > 0:
-                fee, fee_ccy, fees = self._fetch_commission_for_order(symbol=symbol, order_id=order_id, filled=filled, avg_price=avg_price)
-                return {"filled": filled, "avg_price": avg_price, "fee": fee, "fee_ccy": fee_ccy, "fees_by_ccy": fees, "status": status, "order": last}
+                fee, fee_ccy, fees = self._fetch_commission_for_order(
+                    symbol=symbol,
+                    order_id=order_id,
+                    filled=filled,
+                    avg_price=avg_price,
+                    max_attempts=1 if float(max_wait_sec or 0.0) <= 0 else 3,
+                    warn_missing=float(max_wait_sec or 0.0) > 0,
+                    order_time_ms=int(last.get("updateTime") or last.get("time") or 0),
+                )
+                return {"filled": filled, "avg_price": avg_price, "fee": fee, "fee_ccy": fee_ccy, "fees_by_ccy": fees, "fee_status": self._fee_status(fees), "status": status, "order": last}
 
             if status in ("FILLED", "CANCELED", "EXPIRED", "REJECTED"):
                 fee, fee_ccy, fees = 0.0, "", {}
                 if filled > 0:
-                    fee, fee_ccy, fees = self._fetch_commission_for_order(symbol=symbol, order_id=order_id, filled=filled, avg_price=avg_price)
-                return {"filled": filled, "avg_price": avg_price, "fee": fee, "fee_ccy": fee_ccy, "fees_by_ccy": fees, "status": status, "order": last}
+                    fee, fee_ccy, fees = self._fetch_commission_for_order(
+                        symbol=symbol,
+                        order_id=order_id,
+                        filled=filled,
+                        avg_price=avg_price,
+                        max_attempts=1 if float(max_wait_sec or 0.0) <= 0 else 3,
+                        warn_missing=float(max_wait_sec or 0.0) > 0,
+                        order_time_ms=int(last.get("updateTime") or last.get("time") or 0),
+                    )
+                return {"filled": filled, "avg_price": avg_price, "fee": fee, "fee_ccy": fee_ccy, "fees_by_ccy": fees, "fee_status": self._fee_status(fees), "status": status, "order": last}
 
             if time.time() >= end_ts:
                 fee, fee_ccy, fees = 0.0, "", {}
                 if filled > 0:
-                    fee, fee_ccy, fees = self._fetch_commission_for_order(symbol=symbol, order_id=order_id, filled=filled, avg_price=avg_price)
-                return {"filled": filled, "avg_price": avg_price, "fee": fee, "fee_ccy": fee_ccy, "fees_by_ccy": fees, "status": status, "order": last}
+                    fee, fee_ccy, fees = self._fetch_commission_for_order(
+                        symbol=symbol,
+                        order_id=order_id,
+                        filled=filled,
+                        avg_price=avg_price,
+                        max_attempts=1 if float(max_wait_sec or 0.0) <= 0 else 3,
+                        warn_missing=float(max_wait_sec or 0.0) > 0,
+                        order_time_ms=int(last.get("updateTime") or last.get("time") or 0),
+                    )
+                return {"filled": filled, "avg_price": avg_price, "fee": fee, "fee_ccy": fee_ccy, "fees_by_ccy": fees, "fee_status": self._fee_status(fees), "status": status, "order": last}
             time.sleep(float(poll_interval_sec or 0.5))
 
-    def _fetch_commission_for_order(self, *, symbol: str, order_id: str, filled: float, avg_price: float) -> Tuple[float, str, Dict[str, float]]:
+    def _fetch_commission_for_order(
+        self,
+        *,
+        symbol: str,
+        order_id: str,
+        filled: float,
+        avg_price: float,
+        max_attempts: int = 3,
+        warn_missing: bool = True,
+        order_time_ms: int = 0,
+    ) -> Tuple[float, str, Dict[str, float]]:
         """Fetch authoritative per-fill commission from USD-M futures trades."""
         oid = str(order_id or "").strip()
-        # Method 1: userTrades (up to 3 attempts with 1s delay)
-        for attempt in range(3):
+        attempts = max(1, int(max_attempts or 1))
+        for attempt in range(attempts):
             try:
-                trades = self.get_user_trades(symbol=symbol, order_id=oid, limit=200) if oid else []
+                window = {"end_time_ms": order_time_ms + 60000} if order_time_ms > 0 else {}
+                trades = self.get_user_trades(symbol=symbol, order_id=oid, limit=1000, **window) if oid else []
                 if not isinstance(trades, list):
                     trades = []
-                fees: Dict[str, float] = {}
-                for t in trades:
-                    if not isinstance(t, dict):
-                        continue
-                    try:
-                        c = float(t.get("commission") or 0.0)
-                    except (ValueError, TypeError):
-                        c = 0.0
-                    ccy = str(t.get("commissionAsset") or "").strip()
-                    if c != 0.0:
-                        key = ccy.upper() if ccy else "UNKNOWN"
-                        fees[key] = fees.get(key, 0.0) + abs(c)
+                fees = aggregate_commissions(trades, oid, filled)
                 if fees:
                     fee_ccy = next(iter(fees)) if len(fees) == 1 else "MIXED"
                     total_fee = sum(fees.values()) if len(fees) == 1 else 0.0
                     logger.debug("Binance fee via userTrades: %s (order=%s, attempt=%d)", fees, oid, attempt)
                     return total_fee, fee_ccy, fees
-                if attempt < 2:
+                if attempt < attempts - 1:
                     time.sleep(1.5)
+            except BinanceRateLimitError:
+                return 0.0, "", {}
             except Exception as e:
-                logger.warning("Binance userTrades fee query failed (attempt=%d): %s", attempt, e)
-                if attempt < 2:
+                log = logger.warning if warn_missing else logger.debug
+                log("Binance userTrades fee query failed (attempt=%d): %s", attempt, e)
+                if attempt < attempts - 1:
                     time.sleep(1.0)
 
         # Do not reconstruct historical fees from the account's current rate.
         # userTrades is the authoritative source for both the charged amount and
         # the actual commission asset. The reconciliation worker retries later
         # when Binance has not exposed the fill rows yet.
-        logger.warning(
+        log = logger.warning if warn_missing else logger.debug
+        log(
             "Binance userTrades has no authoritative fee yet for order=%s symbol=%s",
             oid,
             symbol,
         )
         return 0.0, "", {}
+
+    def _submit_regular_order(
+        self, params: Dict[str, Any], *, reduce_only: bool, position_side: Optional[str],
+        protect_resting_exit: bool = False,
+    ) -> Dict[str, Any]:
+        # Ordinary exits use reduce_only for sizing and hedge-leg selection only.
+        # Grid exits rely on the venue flag while resting and during order recovery.
+        dual = self.get_dual_side_position()
+        leg = self._normalize_position_side(position_side)
+        if leg not in ("LONG", "SHORT"):
+            leg = self._infer_position_side(side=params["side"], reduce_only=reduce_only)
+
+        retried = False
+        while True:
+            order = dict(params)
+            if dual:
+                order["positionSide"] = leg
+            elif protect_resting_exit and reduce_only:
+                order["reduceOnly"] = "true"
+            try:
+                raw = self._signed_request("POST", "/fapi/v1/order", params=order)
+            except WebSocketOrderUnknown:
+                raise
+            except LiveTradingError as exc:
+                # Only an explicit position-mode rejection permits a second attempt.
+                if not retried and self._is_err_code(exc, -4061):
+                    dual = not dual
+                    retried = True
+                    continue
+                mode = "unknown" if dual is None else str(dual).lower()
+                raise LiveTradingError(
+                    f"{exc} | debug: dualSidePosition={mode} positionSide={order.get('positionSide', 'omitted')} "
+                    f"reduceOnly={order.get('reduceOnly', 'omitted')}"
+                ) from exc
+            if retried:
+                self._dual_side_cache = (time.time(), dual)
+            return raw
 
     def place_market_order(
         self,
@@ -760,8 +852,7 @@ class BinanceFuturesClient(BaseRestClient):
                 f"Invalid quantity (below step/minQty): requested={format_decimal(q_req)}"
             )
 
-        # Best-effort MIN_NOTIONAL validation (common reason for "open still fails" with small qty).
-        # Use markPrice as an approximation for MARKET order notional.
+        # Only precheck openings. The venue may still reject small one-way exits.
         min_notional = Decimal("0")
         mark_price = 0.0
         notional = Decimal("0")
@@ -769,7 +860,7 @@ class BinanceFuturesClient(BaseRestClient):
             fdict = self.get_symbol_filters(symbol=symbol) or {}
             mn = (fdict.get("MIN_NOTIONAL") or {}).get("notional")
             min_notional = self._to_dec(mn or "0")
-            if min_notional > 0:
+            if min_notional > 0 and not reduce_only:
                 mark_price = float(self.get_mark_price(symbol=symbol) or 0.0)
                 if mark_price > 0:
                     notional = q_dec * self._to_dec(mark_price)
@@ -796,61 +887,11 @@ class BinanceFuturesClient(BaseRestClient):
         if client_order_id_norm:
             params["newClientOrderId"] = client_order_id_norm
 
-        # Hedge mode requires explicit positionSide (LONG/SHORT). One-way mode should not use LONG/SHORT.
-        dual_side = self.get_dual_side_position()
-        pos_norm = self._normalize_position_side(position_side)
-        if dual_side is True:
-            params["positionSide"] = (pos_norm if pos_norm in ("LONG", "SHORT") else self._infer_position_side(side=sd, reduce_only=reduce_only))
-        elif dual_side is False:
-            # Keep default (BOTH) by omitting positionSide.
-            params.pop("positionSide", None)
-        else:
-            # Unknown mode: try without positionSide first; we may retry on -4061.
-            params.pop("positionSide", None)
-
-        # reduceOnly after positionSide: in hedge mode, Binance returns -1106 if both are sent.
-        if reduce_only and not (dual_side is True and params.get("positionSide") in ("LONG", "SHORT")):
-            params["reduceOnly"] = "true"
-
         try:
-            raw = self._signed_request("POST", "/fapi/v1/order", params=params)
+            raw = self._submit_regular_order(params, reduce_only=reduce_only, position_side=position_side)
+        except WebSocketOrderUnknown:
+            raise
         except LiveTradingError as e:
-            # Retry once if position mode mismatch (-4061).
-            if self._is_err_code(e, -4061):
-                params2 = dict(params)
-                if params2.get("positionSide"):
-                    # Likely one-way mode but we sent LONG/SHORT
-                    params2.pop("positionSide", None)
-                    try:
-                        raw = self._signed_request("POST", "/fapi/v1/order", params=params2)
-                        # Cache for future calls.
-                        self._dual_side_cache = (time.time(), False)
-                        return LiveOrderResult(
-                            exchange_id="binance",
-                            exchange_order_id=str(raw.get("orderId") or raw.get("clientOrderId") or ""),
-                            filled=float(raw.get("executedQty") or 0.0),
-                            avg_price=float(raw.get("avgPrice") or raw.get("price") or 0.0),
-                            raw=raw,
-                        )
-                    except Exception:
-                        pass
-                else:
-                    # Likely hedge mode; retry with inferred positionSide.
-                    params2["positionSide"] = (pos_norm if pos_norm in ("LONG", "SHORT") else self._infer_position_side(side=sd, reduce_only=reduce_only))
-                    params2.pop("reduceOnly", None)
-                    try:
-                        raw = self._signed_request("POST", "/fapi/v1/order", params=params2)
-                        self._dual_side_cache = (time.time(), True)
-                        return LiveOrderResult(
-                            exchange_id="binance",
-                            exchange_order_id=str(raw.get("orderId") or raw.get("clientOrderId") or ""),
-                            filled=float(raw.get("executedQty") or 0.0),
-                            avg_price=float(raw.get("avgPrice") or raw.get("price") or 0.0),
-                            raw=raw,
-                        )
-                    except Exception:
-                        pass
-
             # Attach normalized params for easier debugging of precision issues (-1111).
             # Also attach best-effort public filters and minNotional diagnostics.
             step = "n/a"
@@ -858,8 +899,6 @@ class BinanceFuturesClient(BaseRestClient):
             min_not = "n/a"
             filt_symbol = "n/a"
             contract_type = "n/a"
-            dual_mode = "n/a"
-            pos_side_used = "n/a"
             try:
                 fdict = self.get_symbol_filters(symbol=symbol) or {}
                 lot = fdict.get("MARKET_LOT_SIZE") or fdict.get("LOT_SIZE") or {}
@@ -873,24 +912,21 @@ class BinanceFuturesClient(BaseRestClient):
                     contract_type = str(meta.get("contractType"))
                 mn = fdict.get("MIN_NOTIONAL") or {}
                 min_not = str(mn.get("notional") or "n/a")
-                dm = self.get_dual_side_position()
-                dual_mode = "true" if dm is True else ("false" if dm is False else "unknown")
-                pos_side_used = str((params or {}).get("positionSide") or "n/a")
             except Exception:
                 pass
             raise LiveTradingError(
-                f"{e} | debug: symbol={sym} side={sd} "
+                f"{e} symbol={sym} side={sd} "
                 f"qty_req={q_req} qty_norm={self._dec_str(q_dec, strict_precision=qty_precision)} "
                 f"base_url={self.base_url} filtersSymbol={filt_symbol} contractType={contract_type} "
                 f"stepSize={step} quantityPrecision={qty_prec} minNotional={min_not} "
-                f"dualSidePosition={dual_mode} positionSide={pos_side_used} "
-                f"markPrice={mark_price} notional={self._dec_str(notional)}"
+                f"markPrice={mark_price if mark_price > 0 else 'n/a'} "
+                f"notional={self._dec_str(notional) if notional > 0 else 'n/a'}"
             )
 
         # Best-effort parse fill info.
         exchange_order_id = str(raw.get("orderId") or raw.get("clientOrderId") or "")
         filled = float(raw.get("executedQty") or 0.0)
-        avg_price = float(raw.get("avgPrice") or raw.get("price") or 0.0)
+        avg_price = binance_execution_average(raw)
 
         return LiveOrderResult(
             exchange_id="binance",
@@ -910,6 +946,7 @@ class BinanceFuturesClient(BaseRestClient):
         reduce_only: bool = False,
         position_side: Optional[str] = None,
         client_order_id: Optional[str] = None,
+        protect_resting_exit: bool = False,
     ) -> LiveOrderResult:
         sym = to_binance_futures_symbol(symbol)
         sd = (side or "").upper()
@@ -942,59 +979,22 @@ class BinanceFuturesClient(BaseRestClient):
         if client_order_id_norm:
             params["newClientOrderId"] = client_order_id_norm
 
-        dual_side = self.get_dual_side_position()
-        pos_norm = self._normalize_position_side(position_side)
-        if dual_side is True:
-            params["positionSide"] = (pos_norm if pos_norm in ("LONG", "SHORT") else self._infer_position_side(side=sd, reduce_only=reduce_only))
-        elif dual_side is False:
-            params.pop("positionSide", None)
-        else:
-            params.pop("positionSide", None)
-
-        if reduce_only and not (dual_side is True and params.get("positionSide") in ("LONG", "SHORT")):
-            params["reduceOnly"] = "true"
         try:
-            raw = self._signed_request("POST", "/fapi/v1/order", params=params)
+            raw = self._submit_regular_order(
+                params, reduce_only=reduce_only, position_side=position_side,
+                protect_resting_exit=protect_resting_exit,
+            )
+        except WebSocketOrderUnknown:
+            raise
         except LiveTradingError as e:
-            if self._is_err_code(e, -4061):
-                params2 = dict(params)
-                if params2.get("positionSide"):
-                    params2.pop("positionSide", None)
-                    try:
-                        raw = self._signed_request("POST", "/fapi/v1/order", params=params2)
-                        self._dual_side_cache = (time.time(), False)
-                        return LiveOrderResult(
-                            exchange_id="binance",
-                            exchange_order_id=str(raw.get("orderId") or raw.get("clientOrderId") or ""),
-                            filled=float(raw.get("executedQty") or 0.0),
-                            avg_price=float(raw.get("avgPrice") or raw.get("price") or 0.0),
-                            raw=raw,
-                        )
-                    except Exception:
-                        pass
-                else:
-                    params2["positionSide"] = (pos_norm if pos_norm in ("LONG", "SHORT") else self._infer_position_side(side=sd, reduce_only=reduce_only))
-                    params2.pop("reduceOnly", None)
-                    try:
-                        raw = self._signed_request("POST", "/fapi/v1/order", params=params2)
-                        self._dual_side_cache = (time.time(), True)
-                        return LiveOrderResult(
-                            exchange_id="binance",
-                            exchange_order_id=str(raw.get("orderId") or raw.get("clientOrderId") or ""),
-                            filled=float(raw.get("executedQty") or 0.0),
-                            avg_price=float(raw.get("avgPrice") or raw.get("price") or 0.0),
-                            raw=raw,
-                        )
-                    except Exception:
-                        pass
             raise LiveTradingError(
-                f"{e} | debug: symbol={sym} side={sd} "
+                f"{e} symbol={sym} side={sd} "
                 f"qty_req={q_req} qty_norm={self._dec_str(q_dec, strict_precision=qty_precision)} "
                 f"price_req={px} price_norm={self._dec_str(px_dec)}"
             )
         exchange_order_id = str(raw.get("orderId") or raw.get("clientOrderId") or "")
         filled = float(raw.get("executedQty") or 0.0)
-        avg_price = float(raw.get("avgPrice") or raw.get("price") or 0.0)
+        avg_price = binance_execution_average(raw)
         return LiveOrderResult(exchange_id="binance", exchange_order_id=exchange_order_id, filled=filled, avg_price=avg_price, raw=raw)
 
     def cancel_order(self, *, symbol: str, order_id: str = "", client_order_id: str = "") -> Dict[str, Any]:
@@ -1038,7 +1038,7 @@ class BinanceFuturesClient(BaseRestClient):
         elif isinstance(raw, dict) and isinstance(raw.get("raw"), list):
             rows = raw["raw"]
         else:
-            rows = []
+            raise LiveTradingError("positionOwnership.snapshotUnavailable")
         want = (symbol or "").strip()
         if not want:
             return rows

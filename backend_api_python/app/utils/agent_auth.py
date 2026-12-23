@@ -6,7 +6,7 @@ Agent tokens authenticate machine clients (external AI agents, MCP servers,
 custom automations) against `/api/agent/v1/...` and are subject to
 capability-class scoping, per-token rate limits, and an append-only audit log.
 
-Design reference: docs/agent/AI_INTEGRATION_DESIGN.md
+Contract reference: docs/agent/agent-openapi.json
 """
 from __future__ import annotations
 
@@ -26,13 +26,15 @@ from flask import current_app, g, jsonify, make_response, request
 from app.config.redis_urls import cache_redis_url
 from app.utils.db import get_db_connection
 from app.utils.logger import get_logger
+from app.utils.role_access import role_can_trade
+from app.utils.structured_redaction import is_sensitive_key
 
 logger = get_logger(__name__)
 
 
 TOKEN_PREFIX = "qd_agent_"
 
-# Capability classes (see AI_INTEGRATION_DESIGN.md §3).
+# Capability classes are documented in docs/agent/README.md.
 SCOPE_R = "R"   # Read
 SCOPE_W = "W"   # Workspace write
 SCOPE_B = "B"   # Backtest / simulation
@@ -363,11 +365,13 @@ def _lookup_token(raw_token: str) -> Optional[dict]:
         cur = db.cursor()
         cur.execute(
             """
-            SELECT id, user_id, name, scopes, markets, instruments,
-                   paper_only, rate_limit_per_min, max_order_notional,
-                   max_daily_notional, status, expires_at
-            FROM qd_agent_tokens
-            WHERE token_hash = %s
+            SELECT t.id, t.user_id, t.name, t.scopes, t.markets, t.instruments,
+                   t.paper_only, t.rate_limit_per_min, t.max_order_notional,
+                   t.max_daily_notional, t.status, t.expires_at,
+                   u.role AS owner_role
+            FROM qd_agent_tokens t
+            JOIN qd_users u ON u.id = t.user_id
+            WHERE t.token_hash = %s AND u.status = 'active'
             """,
             (token_hash,),
         )
@@ -392,31 +396,7 @@ def _touch_token_last_used(token_id: int) -> None:
 
 # ─────────────────────────── audit ───────────────────────────
 
-_REDACT_KEYS = {
-    "password",
-    "secret",
-    "secretkey",
-    "secret_key",
-    "token",
-    "apikey",
-    "api_key",
-    "authorization",
-    "passphrase",
-    "privatekey",
-    "private_key",
-    "accesstoken",
-    "access_token",
-    "refreshtoken",
-    "refresh_token",
-    "bottoken",
-    "bot_token",
-    "webhooksecret",
-    "webhook_secret",
-    "signingsecret",
-    "signing_secret",
-    "clientsecret",
-    "client_secret",
-}
+_AUDIT_SECRET_KEYS = frozenset({"token"})
 
 
 def _redact(obj: Any, depth: int = 0) -> Any:
@@ -425,7 +405,7 @@ def _redact(obj: Any, depth: int = 0) -> Any:
     if isinstance(obj, dict):
         out = {}
         for k, v in obj.items():
-            if str(k).replace("-", "_").lower() in _REDACT_KEYS:
+            if is_sensitive_key(k, extra_keys=_AUDIT_SECRET_KEYS):
                 out[k] = "<redacted>"
             else:
                 out[k] = _redact(v, depth + 1)
@@ -437,6 +417,14 @@ def _redact(obj: Any, depth: int = 0) -> Any:
             return obj[:500] + "..."
         return obj
     return str(type(obj).__name__)
+
+
+def _audit_json(value: Any) -> str:
+    encoded = json.dumps(_redact(value), default=str, ensure_ascii=False)
+    if len(encoded) <= 8000:
+        return encoded
+    # Keep a valid JSON document even when a large response exceeds the budget.
+    return json.dumps({"truncated": True, "original_length": len(encoded)}, ensure_ascii=False)
 
 
 def _audit(scope_class: str, status_code: int, response_summary: Any, duration_ms: int) -> None:
@@ -469,8 +457,8 @@ def _audit(scope_class: str, status_code: int, response_summary: Any, duration_m
                     scope_class,
                     int(status_code),
                     request.headers.get("Idempotency-Key"),
-                    json.dumps(req_summary, default=str)[:8000],
-                    json.dumps(_redact(response_summary), default=str)[:8000] if response_summary is not None else None,
+                    _audit_json(req_summary),
+                    _audit_json(response_summary) if response_summary is not None else None,
                     int(duration_ms),
                 ),
             )
@@ -522,7 +510,7 @@ def _reserve_idempotency(token_id: int, key: str) -> tuple[str, Optional[dict]]:
             """,
             (int(token_id), request.method.upper(), request.path, key, request_hash),
         )
-        inserted = bool(cur.rowcount)
+        inserted = cur.rowcount > 0
         if inserted:
             db.commit()
             cur.close()
@@ -645,6 +633,16 @@ def agent_required(scope: str = SCOPE_R):
                 _audit(scope, 403, {"granted": sorted(scopes)}, int((time.time() - t0) * 1000))
                 return resp, code
 
+            if scope == SCOPE_T and not role_can_trade(row.get("owner_role")):
+                g.agent_token = row
+                resp, code = _err(
+                    403,
+                    "The token owner does not have trading access",
+                    status=403,
+                )
+                _audit(scope, 403, {"reason": "owner_role"}, int((time.time() - t0) * 1000))
+                return resp, code
+
             rate = _check_rate_limit(
                 row["id"],
                 row["user_id"],
@@ -717,7 +715,7 @@ def agent_required(scope: str = SCOPE_R):
                 response = make_response(fn(*args, **kwargs))
             except Exception as exc:
                 logger.error(f"agent route raised: {exc}", exc_info=True)
-                response = make_response(*_err(500, "Internal server error", details=str(exc), status=500))
+                response = make_response(*_err(500, "Internal server error", status=500))
 
             status_code = int(response.status_code)
             payload_summary: Any = response.get_json(silent=True)
@@ -757,7 +755,7 @@ def with_idempotency(kind: str):
             cur = db.cursor()
             cur.execute(
                 """
-                SELECT job_id, status, result, error
+                SELECT job_id, kind, status, request, result, error, created_at
                 FROM qd_agent_jobs
                 WHERE agent_token_id = %s AND kind = %s AND idempotency_key = %s
                 ORDER BY id DESC LIMIT 1

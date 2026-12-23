@@ -38,36 +38,75 @@ class FactorDefinition:
         return value
 
 
+def _int_param(params: Mapping[str, Any], key: str, default: int) -> int:
+    value = params.get(key)
+    if isinstance(value, bool) or value is None:
+        return default
+    try:
+        parsed = int(value)
+    except (TypeError, ValueError):
+        return default
+    return parsed if parsed >= 1 else default
+
+
 def _technical_warmup(factor_id: str, params: Mapping[str, Any]) -> int:
-    period = int(params.get("period") or 1)
-    if factor_id in {"momentum", "roc", "rsi", "downside_volatility"}:
+    period = _int_param(params, "period", 1)
+    if factor_id in {
+        "momentum",
+        "roc",
+        "rsi",
+        "realized_volatility",
+        "downside_volatility",
+        "skewness",
+        "kurtosis",
+        "mfi",
+        "supertrend",
+        "force_index",
+        "amihud_illiquidity",
+    }:
         return period + 1
     if factor_id == "ema_slope":
-        return period + int(params.get("slope_period") or 1)
+        return period + _int_param(params, "slope_period", 1)
     if factor_id == "macd":
-        return int(params.get("slow_period") or 26) + int(params.get("signal_period") or 9)
+        return max(
+            _int_param(params, "fast_period", 12),
+            _int_param(params, "slow_period", 26),
+        ) + _int_param(params, "signal_period", 9)
     if factor_id == "stochastic":
-        return period + int(params.get("smooth_k") or 1) + int(params.get("smooth_d") or 1) - 2
+        return (
+            period
+            + _int_param(params, "smooth_k", 1)
+            + _int_param(params, "smooth_d", 1)
+            - 2
+        )
     if factor_id == "trix":
         return period * 3 + 1
     if factor_id == "dema":
         return period * 2
     if factor_id == "tema":
         return period * 3
+    if factor_id == "zlema":
+        return period + max(1, (period - 1) // 2)
     if factor_id == "hma":
         return period + int(math.sqrt(period))
+    if factor_id == "keltner_channels":
+        return max(period, _int_param(params, "atr_period", 10))
     if factor_id in {"cmo", "efficiency_ratio", "kama", "ulcer_index", "choppiness", "vortex"}:
         return period + 1
     if factor_id in {"ppo", "awesome_oscillator"}:
-        return int(params.get("slow_period") or period)
+        return max(_int_param(params, "fast_period", 2), _int_param(params, "slow_period", period))
     if factor_id == "ultimate_oscillator":
-        return int(params.get("slow_period") or 28) + 1
+        return max(
+            _int_param(params, "fast_period", 7),
+            _int_param(params, "medium_period", 14),
+            _int_param(params, "slow_period", 28),
+        ) + 1
     if factor_id == "tsi":
-        return int(params.get("slow_period") or 25) + int(params.get("fast_period") or 13) + 1
+        return _int_param(params, "slow_period", 25) + _int_param(params, "fast_period", 13) + 1
     if factor_id == "adx":
         return period * 2
     if factor_id == "chaikin_oscillator":
-        return int(params.get("slow_period") or 10)
+        return max(_int_param(params, "fast_period", 3), _int_param(params, "slow_period", 10))
     if factor_id in {"obv", "ad_line"}:
         return period + 1
     return max(1, period)
@@ -177,6 +216,8 @@ _FACTORS = {
         _technical("supertrend", "trend", ("high", "low", "close"), {"period": 10, "multiplier": 3.0, "output": "direction"}, "higher_is_bullish", lambda f, p: _supertrend(f, p)),
         _technical("atr", "volatility", ("high", "low", "close"), {"period": 14}, "neutral", lambda f, p: _atr(f, p)),
         _technical("realized_volatility", "risk", ("close",), {"period": 20}, "lower_is_bullish", lambda f, p: _realized_vol(f, p)),
+        _technical("skewness", "risk", ("close",), {"period": 20}, "neutral", lambda f, p: _skewness(f, p)),
+        _technical("kurtosis", "risk", ("close",), {"period": 20}, "lower_is_bullish", lambda f, p: _kurtosis(f, p)),
         _technical("ema_slope", "trend", ("close",), {"period": 20, "slope_period": 5}, "higher_is_bullish", lambda f, p: _ema_slope(f, p)),
         _technical("atr_pct", "risk", ("high", "low", "close"), {"period": 14}, "lower_is_bullish", lambda f, p: _atr_pct(f, p)),
         _technical("downside_volatility", "risk", ("close",), {"period": 20}, "lower_is_bullish", lambda f, p: _downside_volatility(f, p)),
@@ -213,11 +254,22 @@ _FACTORS = {
         _technical("amihud_illiquidity", "liquidity", ("close", "volume"), {"period": 20}, "lower_is_bullish", lambda f, p: _amihud_illiquidity(f, p)),
         _fundamental("market_cap", "size", ("market_cap",), "lower_is_bullish", lambda f, p: _last_value(f, "market_cap")),
         _fundamental("earnings_yield", "valuation", ("net_income", "market_cap"), "higher_is_bullish", lambda f, p: _ratio_last(f, "net_income", "market_cap")),
-        _fundamental("book_to_price", "valuation", ("book_value", "market_cap"), "higher_is_bullish", lambda f, p: _ratio_last(f, "book_value", "market_cap")),
+        _fundamental("book_to_price", "valuation", ("shareholder_equity", "market_cap"), "higher_is_bullish", lambda f, p: _ratio_last(f, "shareholder_equity", "market_cap")),
         _fundamental("return_on_equity", "quality", ("net_income", "shareholder_equity"), "higher_is_bullish", lambda f, p: _ratio_last(f, "net_income", "shareholder_equity")),
-        _fundamental("revenue_growth", "growth", ("revenue",), "higher_is_bullish", lambda f, p: _growth_last(f, "revenue")),
+        _fundamental("revenue_growth", "growth", ("revenue_growth",), "higher_is_bullish", lambda f, p: _last_value(f, "revenue_growth")),
         _fundamental("debt_to_equity", "quality", ("total_debt", "shareholder_equity"), "lower_is_bullish", lambda f, p: _ratio_last(f, "total_debt", "shareholder_equity")),
         _fundamental("free_cash_flow_yield", "cashflow", ("free_cash_flow", "market_cap"), "higher_is_bullish", lambda f, p: _ratio_last(f, "free_cash_flow", "market_cap")),
+        _fundamental("return_on_assets", "quality", ("net_income", "total_assets"), "higher_is_bullish", lambda f, p: _ratio_last(f, "net_income", "total_assets")),
+        _fundamental("gross_margin", "quality", ("gross_profit", "revenue"), "higher_is_bullish", lambda f, p: _ratio_last(f, "gross_profit", "revenue")),
+        _fundamental("operating_margin", "quality", ("operating_income", "revenue"), "higher_is_bullish", lambda f, p: _ratio_last(f, "operating_income", "revenue")),
+        _fundamental("net_margin", "quality", ("net_income", "revenue"), "higher_is_bullish", lambda f, p: _ratio_last(f, "net_income", "revenue")),
+        _fundamental("current_ratio", "quality", ("current_assets", "current_liabilities"), "neutral", lambda f, p: _ratio_last(f, "current_assets", "current_liabilities")),
+        _fundamental("cash_ratio", "quality", ("cash_and_equivalents", "current_liabilities"), "neutral", lambda f, p: _ratio_last(f, "cash_and_equivalents", "current_liabilities")),
+        _fundamental("liabilities_to_assets", "quality", ("total_liabilities", "total_assets"), "lower_is_bullish", lambda f, p: _ratio_last(f, "total_liabilities", "total_assets")),
+        _fundamental("asset_turnover", "quality", ("revenue", "total_assets"), "higher_is_bullish", lambda f, p: _ratio_last(f, "revenue", "total_assets")),
+        _fundamental("operating_cash_flow_yield", "cashflow", ("operating_cash_flow", "market_cap"), "higher_is_bullish", lambda f, p: _ratio_last(f, "operating_cash_flow", "market_cap")),
+        _fundamental("sales_yield", "valuation", ("revenue", "market_cap"), "higher_is_bullish", lambda f, p: _ratio_last(f, "revenue", "market_cap")),
+        _fundamental("earnings_per_share", "quality", ("earnings_per_share",), "neutral", lambda f, p: _last_value(f, "earnings_per_share")),
     )
 }
 
@@ -238,6 +290,14 @@ def get_factor(factor_id: str) -> FactorDefinition:
     if definition is None:
         raise FactorError("factor.notFound")
     return definition
+
+
+def factor_warmup_bars(factor_id: str, params: Optional[Mapping[str, Any]] = None) -> int:
+    definition = get_factor(factor_id)
+    if definition.factor_type != "technical":
+        return definition.default_warmup_bars
+    merged = {**definition.default_params, **dict(params or {})}
+    return _technical_warmup(definition.factor_id, merged)
 
 
 def compute_factor(factor_id: str, frame: pd.DataFrame, params: Optional[Mapping[str, Any]] = None) -> float:
@@ -307,6 +367,22 @@ def _realized_vol(frame: pd.DataFrame, params: Mapping[str, Any]) -> float:
     return float(returns.iloc[-period:].std(ddof=1) * math.sqrt(252))
 
 
+def _skewness(frame: pd.DataFrame, params: Mapping[str, Any]) -> float:
+    period = _period(params)
+    returns = _numeric(frame["close"]).pct_change().dropna()
+    if len(returns) < period:
+        raise FactorError("factor.insufficientHistory")
+    return float(returns.iloc[-period:].skew())
+
+
+def _kurtosis(frame: pd.DataFrame, params: Mapping[str, Any]) -> float:
+    period = _period(params)
+    returns = _numeric(frame["close"]).pct_change().dropna()
+    if len(returns) < period:
+        raise FactorError("factor.insufficientHistory")
+    return float(returns.iloc[-period:].kurt())
+
+
 def _ema_slope(frame: pd.DataFrame, params: Mapping[str, Any]) -> float:
     period = _period(params)
     slope_period = _period(params, "slope_period", minimum=1)
@@ -354,8 +430,8 @@ def _growth_last(frame: pd.DataFrame, field: str) -> float:
 
 
 def _last_value(frame: pd.DataFrame, field: str) -> float:
-    values = _numeric(frame[field])
-    if values.empty:
+    values = pd.to_numeric(frame[field], errors="coerce").replace([np.inf, -np.inf], np.nan)
+    if values.empty or pd.isna(values.iloc[-1]):
         raise FactorError("factor.insufficientHistory")
     return float(values.iloc[-1])
 
@@ -388,12 +464,15 @@ def _ema_values(values: pd.Series, period: int) -> pd.Series:
     clean = _numeric(values).reset_index(drop=True)
     if len(clean) < period:
         raise FactorError("factor.insufficientHistory")
-    output = pd.Series(np.nan, index=clean.index, dtype=float)
-    output.iloc[period - 1] = float(clean.iloc[:period].mean())
+    raw = clean.to_numpy(copy=False)
+    output = np.full(len(clean), np.nan, dtype=float)
+    previous = float(clean.iloc[:period].mean())
+    output[period - 1] = previous
     multiplier = 2.0 / (period + 1.0)
     for index in range(period, len(clean)):
-        output.iloc[index] = (float(clean.iloc[index]) - float(output.iloc[index - 1])) * multiplier + float(output.iloc[index - 1])
-    return output
+        previous = (float(raw[index]) - previous) * multiplier + previous
+        output[index] = previous
+    return pd.Series(output, index=clean.index, dtype=float)
 
 
 def _sma(frame: pd.DataFrame, params: Mapping[str, Any]) -> float:
@@ -422,9 +501,11 @@ def _rsi(frame: pd.DataFrame, params: Mapping[str, Any]) -> float:
     losses = (-deltas.clip(upper=0.0))
     avg_gain = float(gains.iloc[:period].mean())
     avg_loss = float(losses.iloc[:period].mean())
+    gain_values = gains.to_numpy(copy=False)
+    loss_values = losses.to_numpy(copy=False)
     for index in range(period, len(deltas)):
-        avg_gain = (avg_gain * (period - 1) + float(gains.iloc[index])) / period
-        avg_loss = (avg_loss * (period - 1) + float(losses.iloc[index])) / period
+        avg_gain = (avg_gain * (period - 1) + float(gain_values[index])) / period
+        avg_loss = (avg_loss * (period - 1) + float(loss_values[index])) / period
     if avg_loss <= 0:
         return 100.0
     return 100.0 - 100.0 / (1.0 + avg_gain / avg_loss)
@@ -449,6 +530,34 @@ def _macd(frame: pd.DataFrame, params: Mapping[str, Any]) -> float:
     if output == "signal":
         return signal_value
     return macd_value - signal_value
+
+
+def compute_bollinger_series(frame: pd.DataFrame, params: Mapping[str, Any]) -> pd.Series:
+    """Compute causal prefix-equivalent values without rescanning every prefix."""
+    merged = {**get_factor("bollinger_bands").default_params, **dict(params)}
+    period = _period(merged)
+    multiplier = _positive_float(merged, "stddev", 2.0)
+    output = _choice(merged, "output", {"upper", "middle", "lower", "bandwidth", "position"}, "position")
+    if "close" not in frame:
+        raise FactorError("factor.missingFields")
+    values = _numeric(frame["close"])
+    window = values.rolling(period, min_periods=period)
+    middle = window.mean()
+    deviation = multiplier * window.std(ddof=0)
+    upper, lower = middle + deviation, middle - deviation
+    if output == "upper":
+        result = upper
+    elif output == "middle":
+        result = middle
+    elif output == "lower":
+        result = lower
+    elif output == "bandwidth":
+        result = (upper - lower) / middle.replace(0, np.nan)
+    else:
+        width = upper - lower
+        result = ((values - lower) / width.where(width > 0)).where(width != 0, 0.5)
+    # Scalar factors ignore invalid closes and retain the last valid window.
+    return result.reindex(frame.index, method="ffill").replace([np.inf, -np.inf], np.nan)
 
 
 def _bollinger(frame: pd.DataFrame, params: Mapping[str, Any]) -> float:
@@ -528,10 +637,18 @@ def _kdj(frame: pd.DataFrame, params: Mapping[str, Any]) -> float:
     close = pd.to_numeric(frame["close"], errors="coerce").reset_index(drop=True)
     k_value = 50.0
     d_value = 50.0
+    if np.isinf(high.to_numpy()).any() or np.isinf(low.to_numpy()).any():
+        # Rolling extrema treat infinity as missing; preserve the scalar contract.
+        highs = [float(high.iloc[max(0, i - period + 1):i + 1].max()) for i in range(len(frame))]
+        lows = [float(low.iloc[max(0, i - period + 1):i + 1].min()) for i in range(len(frame))]
+    else:
+        highs = high.rolling(period, min_periods=1).max().to_numpy(copy=False)
+        lows = low.rolling(period, min_periods=1).min().to_numpy(copy=False)
+    closes = close.to_numpy(copy=False)
     for index in range(period - 1, len(frame)):
-        highest = float(high.iloc[index - period + 1:index + 1].max())
-        lowest = float(low.iloc[index - period + 1:index + 1].min())
-        rsv = 50.0 if highest <= lowest else (float(close.iloc[index]) - lowest) / (highest - lowest) * 100.0
+        highest = float(highs[index])
+        lowest = float(lows[index])
+        rsv = 50.0 if highest <= lowest else (float(closes[index]) - lowest) / (highest - lowest) * 100.0
         k_value = ((k_period - 1) * k_value + rsv) / k_period
         d_value = ((d_period - 1) * d_value + k_value) / d_period
     output = _choice(params, "output", {"k", "d", "j"}, "j")
@@ -574,16 +691,16 @@ def _mfi(frame: pd.DataFrame, params: Mapping[str, Any]) -> float:
 def _adx_components(frame: pd.DataFrame, period: int) -> tuple[float, float, float]:
     if len(frame) < period + 1:
         raise FactorError("factor.insufficientHistory")
-    high = pd.to_numeric(frame["high"], errors="coerce").reset_index(drop=True)
-    low = pd.to_numeric(frame["low"], errors="coerce").reset_index(drop=True)
-    close = pd.to_numeric(frame["close"], errors="coerce").reset_index(drop=True)
+    high = pd.to_numeric(frame["high"], errors="coerce").to_numpy(copy=False)
+    low = pd.to_numeric(frame["low"], errors="coerce").to_numpy(copy=False)
+    close = pd.to_numeric(frame["close"], errors="coerce").to_numpy(copy=False)
     tr = []
     plus_dm = []
     minus_dm = []
     for index in range(1, len(frame)):
-        tr.append(max(float(high.iloc[index] - low.iloc[index]), abs(float(high.iloc[index] - close.iloc[index - 1])), abs(float(low.iloc[index] - close.iloc[index - 1]))))
-        up = float(high.iloc[index] - high.iloc[index - 1])
-        down = float(low.iloc[index - 1] - low.iloc[index])
+        tr.append(max(float(high[index] - low[index]), abs(float(high[index] - close[index - 1])), abs(float(low[index] - close[index - 1]))))
+        up = float(high[index] - high[index - 1])
+        down = float(low[index - 1] - low[index])
         plus_dm.append(up if up > down and up > 0 else 0.0)
         minus_dm.append(down if down > up and down > 0 else 0.0)
     if len(tr) < period:
@@ -641,29 +758,30 @@ def _supertrend(frame: pd.DataFrame, params: Mapping[str, Any]) -> float:
     multiplier = _positive_float(params, "multiplier", 3.0)
     if len(frame) < period + 1:
         raise FactorError("factor.insufficientHistory")
-    high = pd.to_numeric(frame["high"], errors="coerce").reset_index(drop=True)
-    low = pd.to_numeric(frame["low"], errors="coerce").reset_index(drop=True)
-    close = pd.to_numeric(frame["close"], errors="coerce").reset_index(drop=True)
+    high = pd.to_numeric(frame["high"], errors="coerce").to_numpy(copy=False)
+    low = pd.to_numeric(frame["low"], errors="coerce").to_numpy(copy=False)
+    close = pd.to_numeric(frame["close"], errors="coerce").to_numpy(copy=False)
     tr = _true_range(frame)
-    atr_values = pd.Series(np.nan, index=range(len(frame)), dtype=float)
-    atr_values.iloc[period - 1] = float(tr.iloc[:period].mean())
+    ranges = tr.to_numpy(copy=False)
+    atr_values = np.full(len(frame), np.nan, dtype=float)
+    atr_values[period - 1] = float(tr.iloc[:period].mean())
     for index in range(period, len(frame)):
-        atr_values.iloc[index] = (float(atr_values.iloc[index - 1]) * (period - 1) + float(tr.iloc[index])) / period
+        atr_values[index] = (float(atr_values[index - 1]) * (period - 1) + float(ranges[index])) / period
     direction = 1
     final_upper = final_lower = float("nan")
     line = float("nan")
     for index in range(period - 1, len(frame)):
-        midpoint = (float(high.iloc[index]) + float(low.iloc[index])) / 2.0
-        basic_upper = midpoint + multiplier * float(atr_values.iloc[index])
-        basic_lower = midpoint - multiplier * float(atr_values.iloc[index])
+        midpoint = (float(high[index]) + float(low[index])) / 2.0
+        basic_upper = midpoint + multiplier * float(atr_values[index])
+        basic_lower = midpoint - multiplier * float(atr_values[index])
         if index == period - 1:
             final_upper, final_lower = basic_upper, basic_lower
         else:
-            final_upper = basic_upper if basic_upper < final_upper or float(close.iloc[index - 1]) > final_upper else final_upper
-            final_lower = basic_lower if basic_lower > final_lower or float(close.iloc[index - 1]) < final_lower else final_lower
-            if direction < 0 and float(close.iloc[index]) > final_upper:
+            final_upper = basic_upper if basic_upper < final_upper or float(close[index - 1]) > final_upper else final_upper
+            final_lower = basic_lower if basic_lower > final_lower or float(close[index - 1]) < final_lower else final_lower
+            if direction < 0 and float(close[index]) > final_upper:
                 direction = 1
-            elif direction > 0 and float(close.iloc[index]) < final_lower:
+            elif direction > 0 and float(close[index]) < final_lower:
                 direction = -1
         line = final_lower if direction > 0 else final_upper
     output = _choice(params, "output", {"direction", "line"}, "direction")
@@ -998,8 +1116,21 @@ def _garman_klass_volatility(frame: pd.DataFrame, params: Mapping[str, Any]) -> 
 
 def _amihud_illiquidity(frame: pd.DataFrame, params: Mapping[str, Any]) -> float:
     period = _period(params)
-    close = _require(frame["close"], period + 1)
-    volume = pd.to_numeric(frame["volume"], errors="coerce").iloc[-period:]
-    returns = close.pct_change().abs().iloc[-period:]
-    traded_value = (close.iloc[-period:] * volume).replace(0, np.nan)
-    return float((returns.to_numpy() / traded_value.to_numpy()).mean())
+    raw_close = pd.to_numeric(frame["close"], errors="coerce").replace([np.inf, -np.inf], np.nan)
+    raw_volume = pd.to_numeric(frame["volume"], errors="coerce").replace([np.inf, -np.inf], np.nan)
+    valid_close = raw_close.notna().to_numpy()
+    close_values = raw_close.to_numpy(dtype=float)[valid_close]
+    if len(close_values) < period + 1:
+        raise FactorError("factor.insufficientHistory")
+    tail_close = close_values[-(period + 1):]
+    prev_close = tail_close[:-1]
+    curr_close = tail_close[1:]
+    curr_volume = raw_volume.to_numpy(dtype=float)[valid_close][-period:]
+    with np.errstate(divide="ignore", invalid="ignore"):
+        abs_returns = np.abs(curr_close / prev_close - 1.0)
+        traded_value = curr_close * curr_volume
+        ratio = abs_returns / np.where(traded_value > 0.0, traded_value, np.nan)
+    finite = ratio[np.isfinite(ratio)]
+    if finite.size == 0:
+        return float("nan")
+    return float(finite.mean())

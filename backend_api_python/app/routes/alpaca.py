@@ -12,20 +12,32 @@ cannot accidentally place orders through someone else's Alpaca account.
 import json
 
 from flask import g, jsonify, request
+from app.utils.manual_order_idempotency import manual_order_idempotency
+from app.services.trade_service import trade_service
+from app.services.account_service import account_service
 from app.openapi.blueprint import HumanBlueprint as Blueprint
-from app.utils.auth import login_required
+from app.utils.auth import login_required, trading_required
 from app.utils.logger import get_logger
+from app.utils.broker_order_validation import BrokerOrderValidationError, order_number
 from app.utils.broker_session import BrokerSessionRegistry
 from app.utils.credential_crypto import decrypt_credential_blob, encrypt_credential_blob
 from app.utils.db import get_db_connection
 from app.services.alpaca_trading import AlpacaClient, AlpacaConfig
+from app.services.market.record_names import enrich_broker_position_names
+from app.utils.trading_venue_visibility import is_trading_venue_enabled
 
 logger = get_logger(__name__)
 
 alpaca_blp = Blueprint('alpaca', __name__)
 
-# Per-user client cache keyed by (user_id, 'alpaca')
+# Clients are isolated by authenticated user and saved credential id.
 _sessions = BrokerSessionRegistry('alpaca')
+
+
+@alpaca_blp.before_request
+def _require_alpaca_enabled():
+    if not is_trading_venue_enabled('alpaca'):
+        return jsonify({"success": False, "error": "brokerAccounts.tradingVenueDisabled"}), 403
 
 
 def _placeholder_status():
@@ -66,6 +78,8 @@ def _config_from_request(data: dict) -> AlpacaConfig:
     secret_key = str(data.get("secretKey") or data.get("secret_key") or "").strip()
     if not api_key or not secret_key:
         raise ValueError("apiKey and secretKey required")
+    if str(data.get("baseUrl") or data.get("base_url") or "").strip():
+        raise ValueError("ALPACA_BASE_URL_OVERRIDE_NOT_ALLOWED")
     paper_raw = data.get("paper")
     if paper_raw is None:
         paper = api_key.upper().startswith("PK")
@@ -75,7 +89,6 @@ def _config_from_request(data: dict) -> AlpacaConfig:
         api_key=api_key,
         secret_key=secret_key,
         paper=paper,
-        base_url=data.get("baseUrl") or data.get("base_url") or None,
     )
 
 
@@ -85,30 +98,55 @@ def _config_to_vault_dict(config: AlpacaConfig) -> dict:
         "api_key": config.api_key,
         "secret_key": config.secret_key,
         "paper": bool(config.paper),
-        "base_url": config.base_url or "",
         "market_category": "USStock",
         "market_type": "spot",
     }
 
 
-def _load_saved_alpaca_config(user_id: int) -> dict:
-    """Load the most recent saved Alpaca credential for this user."""
+def _saved_alpaca_rows(user_id: int) -> list:
     with get_db_connection() as db:
         cur = db.cursor()
         cur.execute(
             """
-            SELECT id, encrypted_config
+            SELECT id, name, api_key_hint, encrypted_config
             FROM qd_exchange_credentials
             WHERE user_id = %s AND exchange_id = 'alpaca'
             ORDER BY updated_at DESC NULLS LAST, id DESC
-            LIMIT 1
             """,
             (int(user_id),),
         )
-        row = cur.fetchone() or {}
+        rows = cur.fetchall() or []
         cur.close()
-    if not row:
+    return rows
+
+
+def _requested_credential_id():
+    body = request.get_json(silent=True) or {}
+    value = request.args.get("credential_id", body.get("credential_id"))
+    if value is None:
+        return None
+    try:
+        credential_id = int(value)
+        if credential_id > 0:
+            return credential_id
+    except (ValueError, TypeError):
+        pass
+    raise ValueError("brokerAccounts.accountSelectionRequired")
+
+
+def _load_saved_alpaca_config(user_id: int) -> dict:
+    """Resolve an owned credential; never silently choose between accounts."""
+    rows = _saved_alpaca_rows(user_id)
+    credential_id = _requested_credential_id()
+    if credential_id is not None:
+        rows = [row for row in rows if int(row["id"]) == credential_id]
+        if not rows:
+            raise ValueError("brokerAccounts.accountUnavailable")
+    elif len(rows) > 1:
+        raise ValueError("brokerAccounts.accountSelectionRequired")
+    if not rows:
         return {}
+    row = rows[0]
     try:
         plain = decrypt_credential_blob(row.get("encrypted_config"))
         cfg = json.loads(plain) if plain else {}
@@ -121,7 +159,7 @@ def _load_saved_alpaca_config(user_id: int) -> dict:
         return {}
 
 
-def _save_or_update_alpaca_credential(user_id: int, config: AlpacaConfig) -> int:
+def _save_or_update_alpaca_credential(user_id: int, config: AlpacaConfig, name: str = "") -> int:
     """Persist the connected Alpaca credential so refresh/restart can restore it."""
     vault_cfg = _config_to_vault_dict(config)
     api_key = str(config.api_key or "").strip()
@@ -157,10 +195,11 @@ def _save_or_update_alpaca_credential(user_id: int, config: AlpacaConfig) -> int
                 UPDATE qd_exchange_credentials
                 SET api_key_hint = %s,
                     encrypted_config = %s,
+                    name = COALESCE(NULLIF(%s, ''), name),
                     updated_at = NOW()
                 WHERE id = %s AND user_id = %s
                 """,
-                (hint, encrypted, target_id, int(user_id)),
+                (hint, encrypted, str(name or "").strip()[:100], target_id, int(user_id)),
             )
             cred_id = target_id
         else:
@@ -171,7 +210,7 @@ def _save_or_update_alpaca_credential(user_id: int, config: AlpacaConfig) -> int
                 VALUES (%s, %s, 'alpaca', %s, %s, NOW(), NOW())
                 RETURNING id
                 """,
-                (int(user_id), f"Alpaca {_alpaca_env_tag(api_key).title()}", hint, encrypted),
+                (int(user_id), str(name or "").strip()[:100] or f"Alpaca {_alpaca_env_tag(api_key).title()}", hint, encrypted),
             )
             cred_id = int((cur.fetchone() or {}).get("id") or 0)
         db.commit()
@@ -179,38 +218,52 @@ def _save_or_update_alpaca_credential(user_id: int, config: AlpacaConfig) -> int
     return cred_id
 
 
-def _client_from_saved_credential():
+def _client_from_saved_credential(cfg=None):
     user_id = int(getattr(g, "user_id", 1) or 1)
-    cfg = _load_saved_alpaca_config(user_id)
+    cfg = cfg if cfg is not None else _load_saved_alpaca_config(user_id)
     if not cfg:
         return None
-    config = AlpacaConfig(
-        api_key=str(cfg.get("api_key") or cfg.get("apiKey") or "").strip(),
-        secret_key=str(cfg.get("secret_key") or cfg.get("secretKey") or cfg.get("secret") or "").strip(),
-        paper=_as_bool(cfg.get("paper"), str(cfg.get("api_key") or "").upper().startswith("PK")),
-        base_url=cfg.get("base_url") or cfg.get("baseUrl") or None,
-    )
+    try:
+        config = AlpacaConfig(
+            api_key=str(cfg.get("api_key") or cfg.get("apiKey") or "").strip(),
+            secret_key=str(cfg.get("secret_key") or cfg.get("secretKey") or cfg.get("secret") or "").strip(),
+            paper=_as_bool(cfg.get("paper"), str(cfg.get("api_key") or "").upper().startswith("PK")),
+            base_url=cfg.get("base_url") or cfg.get("baseUrl") or None,
+        )
+    except ValueError:
+        logger.warning("Rejected a saved Alpaca credential with a non-official trading endpoint")
+        return None
     if not config.api_key or not config.secret_key:
         return None
-    client = AlpacaClient(config)
+    from app.services.alpaca_trading.prepared import prepared_client
+    client = prepared_client(config, scope=user_id, client_class=AlpacaClient)
     if not client.connect():
         return None
-    _sessions.set(client)
+    _sessions.set(client, cfg["credential_id"])
     return client
 
 
 # ==================== Connection Management ====================
+
+@alpaca_blp.route('/accounts', methods=['GET'])
+@login_required
+def get_saved_accounts():
+    rows = _saved_alpaca_rows(int(g.user_id))
+    return jsonify({"success": True, "data": [
+        {key: row.get(key) for key in ("id", "name", "api_key_hint")}
+        for row in rows
+    ]})
 
 @alpaca_blp.route('/status', methods=['GET'])
 @login_required
 def get_status():
     """Get Alpaca connection status."""
     try:
-        client = _sessions.get()
+        saved = _load_saved_alpaca_config(int(g.user_id))
+        client = _sessions.get(saved["credential_id"]) if saved else None
         if client is None:
-            client = _client_from_saved_credential()
+            client = _client_from_saved_credential(saved)
         if client is None:
-            saved = _load_saved_alpaca_config(int(getattr(g, "user_id", 1) or 1))
             data = _placeholder_status()
             if saved:
                 data.update(
@@ -222,11 +275,12 @@ def get_status():
                 )
             return jsonify({"success": True, "data": data})
         data = client.get_connection_status()
-        saved = _load_saved_alpaca_config(int(getattr(g, "user_id", 1) or 1))
         if saved:
             data["credential_id"] = saved.get("credential_id") or 0
             data["saved"] = True
         return jsonify({"success": True, "data": data})
+    except ValueError as e:
+        return jsonify({"success": False, "error": str(e)}), 400
     except Exception as e:
         logger.error(f"Get status failed: {e}")
         return jsonify({"success": False, "error": str(e)}), 500
@@ -234,6 +288,7 @@ def get_status():
 
 @alpaca_blp.route('/connect', methods=['POST'])
 @login_required
+@trading_required
 def connect():
     """
     Connect to Alpaca.
@@ -242,7 +297,6 @@ def connect():
         apiKey (required): API key (PK prefix = paper, AK = live)
         secretKey (required): Secret key
         paper (optional, default true): Use paper trading
-        baseUrl (optional): Override API base URL
     """
     try:
         data = request.get_json() or {}
@@ -254,8 +308,8 @@ def connect():
         client = AlpacaClient(config)
         success = client.connect()
         if success:
-            cred_id = _save_or_update_alpaca_credential(int(getattr(g, "user_id", 1) or 1), config)
-            _sessions.set(client)
+            cred_id = _save_or_update_alpaca_credential(int(g.user_id), config, data.get("name", ""))
+            _sessions.set(client, cred_id)
             status = client.get_connection_status()
             status["credential_id"] = cred_id
             status["saved"] = True
@@ -280,10 +334,13 @@ def connect():
 
 @alpaca_blp.route('/disconnect', methods=['POST'])
 @login_required
+@trading_required
 def disconnect():
     """Disconnect from Alpaca."""
     try:
-        _sessions.disconnect_current()
+        cfg = _load_saved_alpaca_config(int(g.user_id))
+        if cfg:
+            _sessions.disconnect_current(cfg["credential_id"])
         return jsonify({"success": True, "message": "Disconnected"})
     except Exception as e:
         logger.error(f"Disconnect failed: {e}")
@@ -293,9 +350,13 @@ def disconnect():
 # ==================== Account Queries ====================
 
 def _require_connected_client():
-    client = _sessions.get()
-    if client is None or not client.connected:
-        client = _client_from_saved_credential()
+    try:
+        cfg = _load_saved_alpaca_config(int(g.user_id))
+    except ValueError as exc:
+        return None, (jsonify({"success": False, "error": str(exc)}), 400)
+    # Re-resolve the current credential fingerprint on every request so rotated
+    # keys and paper/live changes cannot reuse a stale authenticated client.
+    client = _client_from_saved_credential(cfg)
     if client is None or not client.connected:
         return None, (jsonify({"success": False, "error": "Not connected to Alpaca"}), 400)
     return client, None
@@ -303,13 +364,37 @@ def _require_connected_client():
 
 @alpaca_blp.route('/account', methods=['GET'])
 @login_required
+@account_service.read()
 def get_account():
     """Get Alpaca account information."""
     try:
         client, err = _require_connected_client()
         if err is not None:
             return err
-        return jsonify({"success": True, "data": client.get_account_summary()})
+        summary = client.get_account_summary()
+        symbol = str(request.args.get("symbol") or "").strip()
+        if symbol:
+            from app.services.live_trading.order_warmup import schedule_alpaca_warmup
+            schedule_alpaca_warmup(client, user_id=int(g.user_id), symbol=symbol)
+        if summary.get("success") is False:
+            return jsonify({"success": False, "error": "brokerAccounts.accountLoadFailed"}), 502
+        if not _as_bool(request.args.get("include_counts"), True):
+            return jsonify({"success": True, "data": summary})
+        summary["position_count"] = None
+        summary["recent_filled_order_count"] = None
+        summary["recent_order_limit"] = 100
+        try:
+            summary["position_count"] = len(client.get_positions(raise_on_error=True))
+        except Exception:
+            logger.warning("Alpaca account position count unavailable")
+        try:
+            orders = client.get_orders(limit=100, raise_on_error=True)
+            summary["recent_filled_order_count"] = sum(
+                1 for order in orders if str(order.get("status") or "").strip().lower() == "filled"
+            )
+        except Exception:
+            logger.warning("Alpaca account recent order count unavailable")
+        return jsonify({"success": True, "data": summary})
     except Exception as e:
         logger.error(f"Get account info failed: {e}")
         return jsonify({"success": False, "error": str(e)}), 500
@@ -317,13 +402,14 @@ def get_account():
 
 @alpaca_blp.route('/positions', methods=['GET'])
 @login_required
+@account_service.read()
 def get_positions():
     """Get Alpaca open positions."""
     try:
         client, err = _require_connected_client()
         if err is not None:
             return err
-        return jsonify({"success": True, "data": client.get_positions()})
+        return jsonify({"success": True, "data": enrich_broker_position_names(client.get_positions(raise_on_error=True), "alpaca")})
     except Exception as e:
         logger.error(f"Get positions failed: {e}")
         return jsonify({"success": False, "error": str(e)}), 500
@@ -331,6 +417,7 @@ def get_positions():
 
 @alpaca_blp.route('/orders', methods=['GET'])
 @login_required
+@account_service.read()
 def get_orders():
     """Get Alpaca recent orders or only open orders."""
     try:
@@ -339,9 +426,30 @@ def get_orders():
             return err
         status = str(request.args.get("status") or "all").strip().lower()
         limit = int(request.args.get("limit") or 100)
-        return jsonify({"success": True, "data": client.get_orders(status=status, limit=limit)})
+        return jsonify({"success": True, "data": client.get_orders(status=status, limit=limit, raise_on_error=True)})
     except Exception as e:
         logger.error(f"Get orders failed: {e}")
+        return jsonify({"success": False, "error": str(e)}), 500
+
+
+@alpaca_blp.route('/fills', methods=['GET'])
+@login_required
+@account_service.read()
+def get_fills():
+    """Get authoritative Alpaca fill activities for the selected account."""
+    try:
+        client, err = _require_connected_client()
+        if err is not None:
+            return err
+        symbol = str(request.args.get("symbol") or "").strip()
+        limit = int(request.args.get("limit") or 100)
+        return jsonify({
+            "success": True,
+            "data": client.get_fill_history(symbol=symbol, limit=limit),
+            "source": "exchange",
+        })
+    except Exception as e:
+        logger.error(f"Get Alpaca fills failed: {e}")
         return jsonify({"success": False, "error": str(e)}), 500
 
 
@@ -349,6 +457,9 @@ def get_orders():
 
 @alpaca_blp.route('/order', methods=['POST'])
 @login_required
+@trading_required
+@manual_order_idempotency
+@trade_service.command()
 def place_order():
     """
     Place an Alpaca order.
@@ -356,7 +467,7 @@ def place_order():
     Request body:
         symbol (required): Ticker, e.g. AAPL
         side (required): buy or sell
-        quantity (required): Share quantity
+        quantity or notional (required): Share quantity or USD amount; mutually exclusive
         marketType (optional): USStock or crypto (default USStock)
         orderType (optional): market or limit (default market)
         price (required for limit): Limit price
@@ -370,28 +481,53 @@ def place_order():
         data = request.get_json() or {}
         symbol = data.get('symbol')
         side = data.get('side')
-        quantity = data.get('quantity')
+        try:
+            quantity = order_number(data.get('quantity'), allow_zero=True)
+            notional = order_number(data.get('notional'), allow_zero=True) or order_number(data.get('amount'), allow_zero=True)
+        except (TypeError, ValueError):
+            return jsonify({"success": False, "error": "brokerAccounts.invalidOrder"}), 400
         if not symbol:
             return jsonify({"success": False, "error": "Missing symbol"}), 400
         if not side or side.lower() not in ('buy', 'sell'):
             return jsonify({"success": False, "error": "side must be buy or sell"}), 400
-        if not quantity or float(quantity) <= 0:
-            return jsonify({"success": False, "error": "quantity must be > 0"}), 400
+        if (quantity > 0) == (notional > 0):
+            return jsonify({"success": False, "error": "Provide exactly one of quantity or notional"}), 400
 
         market_type = data.get('marketType', 'USStock')
         order_type = (data.get('orderType') or 'market').lower()
+        if order_type not in {"market", "limit"}:
+            return jsonify({"success": False, "error": "brokerAccounts.unsupportedOrderType"}), 400
+
+        try:
+            from app.services.quick_trade.protection_policy import protection_error_code, validate_manual_protection
+            protection = validate_manual_protection(data, exchange_id="alpaca", market_type=market_type)
+            take_profit_price = protection["tp_price"]
+            stop_loss_price = protection["sl_price"]
+        except ValueError as exc:
+            return jsonify({"success": False, "error": protection_error_code(exc, "brokerAccounts.invalidOrder")}), 400
+        protection_requested = take_profit_price > 0 or stop_loss_price > 0
 
         if order_type == 'limit':
-            price = data.get('price')
-            if not price or float(price) <= 0:
+            try:
+                price = order_number(data.get('price'))
+            except (TypeError, ValueError):
+                price = 0
+            if price <= 0:
                 return jsonify({"success": False, "error": "Limit order requires price"}), 400
+            if notional > 0:
+                quantity = order_number(notional / price)
+                quantity = int(order_number(quantity * 1_000_000_000)) / 1_000_000_000
+                if quantity <= 0:
+                    return jsonify({"success": False, "error": "notional is too small for the limit price"}), 400
             result = client.place_limit_order(
-                symbol=symbol, side=side, quantity=float(quantity), price=float(price),
+                symbol=symbol, side=side, quantity=quantity, price=price,
                 market_type=market_type, extended_hours=bool(data.get('extendedHours', False)),
+                take_profit_price=take_profit_price, stop_loss_price=stop_loss_price,
             )
         else:
             result = client.place_market_order(
-                symbol=symbol, side=side, quantity=float(quantity), market_type=market_type,
+                symbol=symbol, side=side, quantity=quantity, notional=notional, market_type=market_type,
+                take_profit_price=take_profit_price, stop_loss_price=stop_loss_price,
             )
 
         if result.success:
@@ -401,9 +537,13 @@ def place_order():
                 "data": {
                     "orderId": result.order_id, "filled": result.filled,
                     "avgPrice": result.avg_price, "status": result.status, "raw": result.raw,
+                    "protection_status": result.raw.get("protection_status", "dispatching") if protection_requested else "not_requested",
+                    "protection_error": result.raw.get("protection_error", "quickTrade.protection.reviewRequired") if protection_requested else "",
                 },
             })
         return jsonify({"success": False, "error": result.message, "data": result.raw}), 400
+    except BrokerOrderValidationError:
+        return jsonify({"success": False, "error": "brokerAccounts.invalidOrder"}), 400
     except Exception as e:
         logger.error(f"Place order failed: {e}")
         return jsonify({"success": False, "error": str(e)}), 500
@@ -411,6 +551,8 @@ def place_order():
 
 @alpaca_blp.route('/order/<order_id>', methods=['DELETE'])
 @login_required
+@trading_required
+@trade_service.command()
 def cancel_order(order_id):
     """Cancel an Alpaca order by ID."""
     try:

@@ -30,7 +30,8 @@ FRIENDLY_ERROR_PATTERNS = [
     ),
     (
         re.compile(
-            r"invalid.{0,10}size|invalid.{0,10}(qty|quantity|amount|volume)|Order size.{0,20}(too small|below|minimum)|MIN_NOTIONAL|too many decimals|170137",
+            r"invalid.{0,10}size|invalid.{0,10}(qty|quantity|amount|volume)|Order size.{0,20}(too small|below|minimum)|"
+            r"MIN_NOTIONAL|(?<!\d)-4164(?!\d)|too many decimals|170137",
             re.IGNORECASE,
         ),
         "quickTrade.errorHints.invalidSize",
@@ -43,7 +44,17 @@ FRIENDLY_ERROR_PATTERNS = [
         "quickTrade.errorHints.invalidPrice",
     ),
     (
-        re.compile(r"rate.?limit|too many request|429|REQUEST_FREQUENCY", re.IGNORECASE),
+        re.compile(
+            r"(?<!\d)-4411(?!\d)|Please\s+sign\s+TradFi[- ]Perps?\s+agreement",
+            re.IGNORECASE,
+        ),
+        "quickTrade.errorHints.binanceTradFiAgreement",
+    ),
+    (
+        re.compile(
+            r"too many requests?|HTTP\s*429|(?<!\d)(?:-1003|-1015|429)(?!\d)|REQUEST_FREQUENCY|rate[ _-]limit(?:ed|\s+(?:exceeded|reached))?\b",
+            re.IGNORECASE,
+        ),
         "quickTrade.errorHints.rateLimit",
     ),
     (
@@ -76,7 +87,8 @@ FRIENDLY_ERROR_PATTERNS = [
 
 def parse_trade_error_hint(error_str: str) -> str:
     """Return an i18n key hint for common exchange trading errors."""
-    text = str(error_str or "")
+    # Adapter diagnostics contain parameter names, not additional venue errors.
+    text = str(error_str or "").partition(" | debug:")[0]
     for pattern, hint_key in FRIENDLY_ERROR_PATTERNS:
         if pattern.search(text):
             return hint_key
@@ -101,6 +113,12 @@ def exchange_error_user_message(*, exchange_id: str, err: str) -> Dict[str, str]
         return {
             "message": "OKX_SWAP_ACCOUNT_MODE_REQUIRED",
             "hint_key": "quickTrade.errorHints.okxAccountMode",
+        }
+
+    if "BITGET_UTA_HYBRID_BALANCE_UNAVAILABLE" in text:
+        return {
+            "message": "BITGET_UTA_HYBRID_BALANCE_UNAVAILABLE",
+            "hint_key": "quickTrade.errorHints.bitgetUnifiedAccount",
         }
 
     if "40018" in text or "invalid ip" in low:

@@ -6,7 +6,7 @@ from datetime import datetime
 from decimal import Decimal, ROUND_HALF_UP
 from typing import Dict, Any, List, Optional, Tuple
 
-from app.utils.db import get_db_connection
+from app.utils.db import get_db_connection, get_db_transaction
 from app.utils.logger import get_logger
 from app.services.billing_service import get_billing_service
 from app.services.community_kpis import (
@@ -15,16 +15,30 @@ from app.services.community_kpis import (
     summarise_backtest_runs,
 )
 from app.services.indicator_translator import pick_localized
+from app.services.script_source import get_script_source_service
+from app.services.strategy_marketplace_contract import (
+    adapt_parameterized_source,
+    compatibility_for_target,
+    derive_marketplace_contract,
+)
+from app.services.strategy_v2.contract import strategy_source_code_hash
+from app.services.strategy_v2.instruments import instrument_key_from_metadata
 
 logger = get_logger(__name__)
 
 
-def _strategy_contract_payload(
+def _marketplace_contract_payload(
     manifest: Dict[str, Any],
     param_schema: Dict[str, Any],
     *,
     source: str,
+    code: str = '',
 ) -> Optional[Dict[str, Any]]:
+    if str(code or '').strip():
+        try:
+            return derive_marketplace_contract(code, param_schema, source=source)
+        except Exception:
+            logger.debug("Marketplace strategy contract derivation failed", exc_info=True)
     if not isinstance(manifest, dict) or not manifest:
         return None
 
@@ -58,19 +72,48 @@ def _strategy_contract_payload(
             if field_name and field_name not in data_fields:
                 data_fields.append(field_name)
 
+    instrument_keys = []
+    for item in instruments:
+        if not isinstance(item, dict):
+            continue
+        key = instrument_key_from_metadata(item)
+        if key:
+            instrument_keys.append(key)
+    market_types = sorted({
+        str(item.get('market_type') or '').strip().lower()
+        for item in instruments if isinstance(item, dict) and item.get('market_type')
+    })
+    universe_reference = str(universe.get('reference') or '')
+    binding_mode = 'universe' if universe_reference else ('portfolio' if len(instrument_keys) > 1 else 'fixed')
+    frequencies = list(manifest.get('frequencies') or [])
+    execution_frequency = str(
+        manifest.get('drivingFrequency') or manifest.get('primaryFrequency') or ''
+    )
     return {
+        'contract_version': 2,
+        'contract_hash': str(manifest.get('codeHash') or ''),
         'source': source,
         'api_version': int(manifest.get('apiVersion') or 2),
+        'binding_mode': binding_mode,
+        'instrument_binding': '',
         'strategy_type': str(manifest.get('strategyType') or 'cta'),
-        'primary_frequency': str(manifest.get('primaryFrequency') or ''),
-        'driving_frequency': str(
-            manifest.get('drivingFrequency') or manifest.get('primaryFrequency') or ''
-        ),
-        'frequencies': list(manifest.get('frequencies') or []),
+        'direction_mode': str(manifest.get('directionMode') or ''),
+        'execution_mode': 'bar',
+        'execution_frequency': execution_frequency,
+        'confirmation_frequencies': [
+            value for value in frequencies if value != execution_frequency
+        ],
+        'frequencies': frequencies,
+        'primary_frequency': execution_frequency,
+        'driving_frequency': execution_frequency,
         'markets': list(manifest.get('markets') or []),
         'universe_kind': str(universe.get('kind') or 'static'),
-        'universe_reference': str(universe.get('reference') or ''),
+        'universe_reference': universe_reference,
         'instruments': [dict(item) for item in instruments if isinstance(item, dict)],
+        'bound_instruments': instrument_keys,
+        'supported_markets': list(manifest.get('markets') or []),
+        'market_types': market_types,
+        'supported_market_types': market_types,
         'benchmark': dict(benchmark) if benchmark else None,
         'leverage_allowed': bool(manifest.get('leverageAllowed') or False),
         'max_leverage': float(manifest.get('maxLeverage') or 1.0),
@@ -80,6 +123,11 @@ def _strategy_contract_payload(
         'data_fields': data_fields,
         'parameters': normalized_parameters,
     }
+
+
+# Deprecated internal alias retained for compatibility with integrations that
+# imported the helper before the marketplace naming was clarified.
+_strategy_contract_payload = _marketplace_contract_payload
 
 
 def _marketplace_platform_fee_rate() -> Decimal:
@@ -117,12 +165,116 @@ def _split_marketplace_amounts(gross: Any) -> Tuple[Decimal, Decimal, Decimal, D
     return gross_amount, platform_fee, seller_amount, fee_rate
 
 
+def _lock_marketplace_accounts(cur, buyer_id: int, seller_id: int) -> Dict[int, Decimal]:
+    """Lock marketplace accounts in a stable order and return current balances."""
+    account_ids = sorted({int(buyer_id), int(seller_id)})
+    placeholders = ', '.join('?' for _ in account_ids)
+    cur.execute(
+        f"SELECT id, credits FROM qd_users WHERE id IN ({placeholders}) ORDER BY id FOR UPDATE",
+        tuple(account_ids),
+    )
+    balances = {
+        int(row['id']): Decimal(str(row.get('credits') or 0))
+        for row in (cur.fetchall() or [])
+    }
+    if set(balances) != set(account_ids):
+        raise ValueError('marketplace_account_not_found')
+    return balances
+
+
+def _debit_marketplace_buyer(cur, buyer_id: int, amount: Decimal) -> Optional[Decimal]:
+    """Atomically debit a buyer and return the resulting balance."""
+    cur.execute(
+        """
+        UPDATE qd_users
+        SET credits = credits - ?, updated_at = NOW()
+        WHERE id = ? AND credits >= ?
+        RETURNING credits
+        """,
+        (amount, int(buyer_id), amount),
+    )
+    row = cur.fetchone()
+    return Decimal(str(row['credits'])) if row else None
+
+
+def _credit_marketplace_seller(cur, seller_id: int, amount: Decimal) -> Decimal:
+    """Atomically credit a seller and return the resulting balance."""
+    cur.execute(
+        """
+        UPDATE qd_users
+        SET credits = credits + ?, updated_at = NOW()
+        WHERE id = ?
+        RETURNING credits
+        """,
+        (amount, int(seller_id)),
+    )
+    row = cur.fetchone()
+    if not row:
+        raise ValueError('marketplace_seller_not_found')
+    return Decimal(str(row['credits']))
+
+
+def _contract_index_values(contract: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    value = contract if isinstance(contract, dict) else {}
+    encode = lambda items: '|' + '|'.join(str(item) for item in (items or []) if str(item).strip()) + '|'
+    return {
+        'contract_json': json.dumps(value, ensure_ascii=False) if value else None,
+        'contract_version': int(value.get('contract_version') or 0) or None,
+        'contract_hash': str(value.get('contract_hash') or '') or None,
+        'binding_mode': str(value.get('binding_mode') or '') or None,
+        'strategy_type': str(value.get('strategy_type') or '') or None,
+        'direction_mode': str(value.get('direction_mode') or '') or None,
+        'execution_mode': str(value.get('execution_mode') or 'bar') or None,
+        'execution_frequency': str(
+            value.get('execution_frequency') or value.get('primary_frequency') or ''
+        ) or None,
+        'confirmation_frequencies': encode(value.get('confirmation_frequencies')),
+        'markets': encode(value.get('supported_markets') or value.get('markets')),
+        'market_types': encode(value.get('supported_market_types') or value.get('market_types')),
+    }
+
+
+def _interleave_recommended_ids(
+    mature_ids: List[int],
+    new_ids: List[int],
+    mature_per_new: int = 2,
+) -> List[int]:
+    """Mix stable mature ranking with one recent listing after each pair."""
+    mature = [int(value) for value in mature_ids]
+    recent = [int(value) for value in new_ids]
+    result: List[int] = []
+    seen = set()
+    mature_index = 0
+    recent_index = 0
+
+    def append_next(values: List[int], index: int) -> int:
+        while index < len(values):
+            value = values[index]
+            index += 1
+            if value in seen:
+                continue
+            seen.add(value)
+            result.append(value)
+            break
+        return index
+
+    while mature_index < len(mature) or recent_index < len(recent):
+        before = len(result)
+        for _ in range(max(1, int(mature_per_new or 0))):
+            mature_index = append_next(mature, mature_index)
+        recent_index = append_next(recent, recent_index)
+        if len(result) == before:
+            break
+
+    return result
+
+
 class CommunityService:
     """Marketplace service for indicators, script templates, purchases, and reviews."""
     
     def __init__(self):
         self.billing = get_billing_service()
-    
+
     # ==========================================
     # ==========================================
     
@@ -136,34 +288,23 @@ class CommunityService:
         code_visibility: str = None,  # 'visible' / 'hidden' / None(all)
         min_price: float = None,
         max_price: float = None,
-        sort_by: str = 'score',    # 'score' / 'newest' / 'hot' / 'price_asc' / 'price_desc' / 'rating'
+        sort_by: str = 'score',
+        sort_order: str = None,
         user_id: int = None,       # Current user id, used to mark purchased items.
         accept_language: str = 'en-US',  # Select name_i18n / description_i18n.
         asset_type: str = None,    # 'indicator' / 'script_template' / None(all)
+        market: str = None,
+        market_type: str = None,
+        binding_mode: str = None,
+        strategy_type: str = None,
+        direction_mode: str = None,
+        leverage: str = None,
     ) -> Dict[str, Any]:
-        """获取市场上已发布的指标列表
+        """List published indicators and strategy templates.
 
-        About ``sort_by='score'`` (the new default):
-            The composite score lives in qd_backtest_runs.result_json, which
-            is opaque to SQL. We can't ORDER BY it cheaply. Instead, when
-            the caller asks for score-sorted results, we:
-              1. Pull the *full set* of approved + published indicators
-                 (id-only, very cheap row).
-              2. Batch-compute their scores via fetch_market_asset_kpis.
-              3. Sort by score in Python.
-              4. Slice [offset:offset+page_size] and re-query the full row
-                 for just that slice.
-
-            For other sort_by values (newest / hot / price / rating), the
-            sort can be done in SQL, so we keep the original cheap path
-            and only batch-compute KPIs for the visible page.
-
-            The trade-off: score-sort is O(N) per request in indicators
-            count, but N here is "how many indicators have ever been
-            published" — currently realistic in the low hundreds. If the
-            community grows past ~5k we'll want to denormalise the score
-            onto qd_indicator_codes via a periodic job; until then this
-            is fine and saves a schema migration.
+        The default score sort for templates uses the KPI snapshot saved at
+        publication. For older rows, the first listing request rebuilds missing
+        snapshots in one batch and persists them for subsequent reads.
         """
         offset = (page - 1) * page_size
 
@@ -212,7 +353,9 @@ class CommunityService:
                     f"""
                     SELECT
                         SUM(CASE WHEN COALESCE(i.asset_type, 'indicator') = 'indicator' THEN 1 ELSE 0 END) AS indicator_count,
-                        SUM(CASE WHEN COALESCE(i.asset_type, 'indicator') = 'script_template' THEN 1 ELSE 0 END) AS script_template_count
+                        SUM(CASE WHEN COALESCE(i.asset_type, 'indicator') = 'script_template' THEN 1 ELSE 0 END) AS script_template_count,
+                        SUM(CASE WHEN COALESCE(i.asset_type, 'indicator') = 'indicator' AND i.created_at >= CURRENT_TIMESTAMP - INTERVAL '7 days' THEN 1 ELSE 0 END) AS new_indicator_count,
+                        SUM(CASE WHEN COALESCE(i.asset_type, 'indicator') = 'script_template' AND i.created_at >= CURRENT_TIMESTAMP - INTERVAL '7 days' THEN 1 ELSE 0 END) AS new_script_template_count
                     FROM qd_indicator_codes i
                     WHERE {category_where_sql}
                     """,
@@ -223,28 +366,165 @@ class CommunityService:
                     'indicator': int(category_count_row.get('indicator_count') or 0),
                     'script_template': int(category_count_row.get('script_template_count') or 0),
                 }
+                new_asset_type_counts = {
+                    'indicator': int(category_count_row.get('new_indicator_count') or 0),
+                    'script_template': int(category_count_row.get('new_script_template_count') or 0),
+                }
 
                 _allowed_asset_types = ('indicator', 'script_template')
                 if asset_type and str(asset_type).strip() in _allowed_asset_types:
                     where_clauses.append("(COALESCE(i.asset_type, 'indicator') = ?)")
                     params.append(str(asset_type).strip())
 
+                if str(asset_type or '').strip() == 'script_template':
+                    if market:
+                        where_clauses.append("COALESCE(i.marketplace_markets, '') ILIKE ?")
+                        params.append(f"%|{str(market).strip()}|%")
+                    if market_type:
+                        where_clauses.append("COALESCE(i.marketplace_market_types, '') ILIKE ?")
+                        params.append(f"%|{str(market_type).strip().lower()}|%")
+                    if binding_mode:
+                        where_clauses.append("i.marketplace_binding_mode = ?")
+                        params.append(str(binding_mode).strip().lower())
+                    if strategy_type:
+                        where_clauses.append("i.marketplace_strategy_type = ?")
+                        params.append(str(strategy_type).strip().lower())
+                    if direction_mode:
+                        where_clauses.append("i.marketplace_direction_mode = ?")
+                        params.append(str(direction_mode).strip().lower())
+                    if str(leverage or '').strip().lower() in {'yes', 'true', '1', 'leveraged'}:
+                        where_clauses.append("COALESCE((i.marketplace_contract->>'leverage_allowed')::boolean, FALSE) = TRUE")
+                    elif str(leverage or '').strip().lower() in {'no', 'false', '0', 'spot'}:
+                        where_clauses.append("COALESCE((i.marketplace_contract->>'leverage_allowed')::boolean, FALSE) = FALSE")
+
                 where_sql = " AND ".join(where_clauses)
 
-                # SQL-friendly sorts:
+                requested_direction = 'ASC' if str(sort_order or '').lower() == 'asc' else 'DESC'
                 order_map = {
                     'newest': 'i.created_at DESC',
                     'hot': 'i.purchase_count DESC, i.view_count DESC',
                     'price_asc': 'i.price ASC, i.created_at DESC',
                     'price_desc': 'i.price DESC, i.created_at DESC',
-                    'rating': 'i.avg_rating DESC, i.rating_count DESC'
+                    'rating': f'COALESCE(i.avg_rating, 0) {requested_direction}, i.rating_count DESC, i.id DESC',
+                    'views': f'COALESCE(i.view_count, 0) {requested_direction}, i.id DESC',
+                    'installs': f'COALESCE(i.purchase_count, 0) {requested_direction}, i.id DESC',
+                    'users': f'COALESCE(i.purchase_count, 0) {requested_direction}, i.id DESC',
+                    'price': f'COALESCE(i.price, 0) {requested_direction}, i.id DESC',
+                    'random': "md5(CAST(i.id AS TEXT) || CURRENT_DATE::text)"
                 }
 
                 count_sql = f"SELECT COUNT(*) as count FROM qd_indicator_codes i WHERE {where_sql}"
                 cur.execute(count_sql, tuple(params))
                 total = cur.fetchone()['count']
 
-                if sort_by == 'score':
+                kpi_sort_fields = {
+                    'score': 'score',
+                    'annual_return': 'annual_return',
+                    'max_drawdown': 'max_drawdown',
+                    'sharpe': 'sharpe',
+                }
+                if sort_by == 'recommended':
+                    cur.execute(
+                        f"""
+                        SELECT
+                            i.id,
+                            COALESCE(i.asset_type, 'indicator') as asset_type,
+                            i.source_script_source_id,
+                            i.source_strategy_id,
+                            i.marketplace_contract_hash as source_code_hash,
+                            i.marketplace_kpis,
+                            COALESCE(i.purchase_count, 0) as purchase_count,
+                            COALESCE(i.view_count, 0) as view_count
+                        FROM qd_indicator_codes i
+                        WHERE {where_sql}
+                        """,
+                        tuple(params)
+                    )
+                    all_assets = [dict(r) for r in (cur.fetchall() or [])]
+                    assets_by_id = {int(row['id']): row for row in all_assets}
+                    all_ids = list(assets_by_id)
+                    strategy_catalog = str(asset_type or '').strip() == 'script_template'
+                    if strategy_catalog:
+                        kpi_by_id = fetch_market_asset_kpis(cur, all_assets, persist_missing=True)
+                        all_ids.sort(
+                            key=lambda iid: (
+                                -float(kpi_by_id.get(iid, {}).get('score') or 0),
+                                -int(assets_by_id[iid].get('purchase_count') or 0),
+                                -int(assets_by_id[iid].get('view_count') or 0),
+                                -iid,
+                            )
+                        )
+                    else:
+                        kpi_by_id = {}
+                        all_ids.sort(
+                            key=lambda iid: (
+                                -int(assets_by_id[iid].get('purchase_count') or 0),
+                                -int(assets_by_id[iid].get('view_count') or 0),
+                                -iid,
+                            )
+                        )
+
+                    cur.execute(
+                        f"""
+                        SELECT i.id
+                        FROM qd_indicator_codes i
+                        WHERE {where_sql}
+                          AND i.created_at >= CURRENT_TIMESTAMP - INTERVAL '14 days'
+                        ORDER BY i.created_at DESC, i.id DESC
+                        """,
+                        tuple(params)
+                    )
+                    recent_ids = [int(row['id']) for row in (cur.fetchall() or [])]
+                    recent_id_set = set(recent_ids)
+                    mature_ids = [iid for iid in all_ids if iid not in recent_id_set]
+                    recommended_ids = _interleave_recommended_ids(mature_ids, recent_ids)
+                    page_ids = recommended_ids[offset:offset + page_size]
+                    if not page_ids:
+                        cur.close()
+                        return {
+                            'items': [], 'total': total, 'page': page,
+                            'page_size': page_size, 'total_pages': 0,
+                            'asset_type_counts': asset_type_counts,
+                            'new_asset_type_counts': new_asset_type_counts,
+                        }
+                    id_placeholders = ','.join(['?'] * len(page_ids))
+                    cur.execute(f"""
+                        SELECT
+                            i.id, i.name, i.description, i.pricing_type, i.price, COALESCE(i.vip_free, FALSE) as vip_free,
+                            COALESCE(i.is_encrypted, 0) as code_hidden,
+                            COALESCE(i.asset_type, 'indicator') as asset_type,
+                            i.source_script_source_id, i.source_strategy_id,
+                            i.marketplace_contract_hash as source_code_hash,
+                            i.preview_image, i.purchase_count, i.avg_rating, i.rating_count,
+                            i.view_count, i.created_at, i.updated_at,
+                            i.source_language, i.name_i18n, i.description_i18n,
+                            i.marketplace_kpis,
+                            i.marketplace_contract, i.marketplace_binding_mode, i.marketplace_strategy_type,
+                            i.marketplace_direction_mode, i.marketplace_execution_mode,
+                            i.marketplace_execution_frequency, i.marketplace_confirmation_frequencies,
+                            ss.description as source_description,
+                            u.id as author_id, u.username as author_username,
+                            u.nickname as author_nickname, u.avatar as author_avatar
+                        FROM qd_indicator_codes i
+                        LEFT JOIN qd_users u ON i.user_id = u.id
+                        LEFT JOIN qd_script_sources ss ON ss.id = i.source_script_source_id
+                        WHERE i.id IN ({id_placeholders})
+                    """, tuple(page_ids))
+                    rows_unordered = cur.fetchall() or []
+                    by_id = {r['id']: r for r in rows_unordered}
+                    rows = [by_id[iid] for iid in page_ids if iid in by_id]
+                    if strategy_catalog:
+                        page_kpis = {
+                            iid: kpi_by_id.get(iid, summarise_backtest_runs([]))
+                            for iid in page_ids
+                        }
+                    else:
+                        page_kpis = fetch_market_asset_kpis(
+                            cur,
+                            [dict(r) for r in rows],
+                            persist_missing=True,
+                        )
+                elif sort_by in kpi_sort_fields:
                     # Score sort path: fetch ALL matching ids, score them,
                     # sort in Python, then refetch full rows for the page.
                     cur.execute(
@@ -253,7 +533,9 @@ class CommunityService:
                             i.id,
                             COALESCE(i.asset_type, 'indicator') as asset_type,
                             i.source_script_source_id,
-                            i.source_strategy_id
+                            i.source_strategy_id,
+                            i.marketplace_contract_hash as source_code_hash,
+                            i.marketplace_kpis
                         FROM qd_indicator_codes i
                         WHERE {where_sql}
                         """,
@@ -261,12 +543,22 @@ class CommunityService:
                     )
                     all_assets = [dict(r) for r in (cur.fetchall() or [])]
                     all_ids = [int(r['id']) for r in all_assets]
-                    kpi_by_id = fetch_market_asset_kpis(cur, all_assets)
-                    # Tie-break with created_at via id (newer id ≈ newer row)
-                    # so deterministic ordering when many indicators score 0.
+                    kpi_by_id = fetch_market_asset_kpis(cur, all_assets, persist_missing=True)
+                    kpi_field = kpi_sort_fields[sort_by]
+                    metric_direction = str(sort_order or '').lower()
+                    if metric_direction not in {'asc', 'desc'}:
+                        metric_direction = 'desc'
+
+                    def _catalog_metric(indicator_id):
+                        value = float(kpi_by_id.get(indicator_id, {}).get(kpi_field) or 0)
+                        if kpi_field == 'max_drawdown' and value > 0:
+                            value = -value
+                        return value
+
+                    direction_multiplier = 1 if metric_direction == 'asc' else -1
                     all_ids.sort(
                         key=lambda iid: (
-                            -(kpi_by_id.get(iid, {}).get('score') or 0),
+                            direction_multiplier * _catalog_metric(iid),
                             -iid
                         )
                     )
@@ -277,6 +569,7 @@ class CommunityService:
                             'items': [], 'total': total, 'page': page,
                             'page_size': page_size, 'total_pages': 0,
                             'asset_type_counts': asset_type_counts,
+                            'new_asset_type_counts': new_asset_type_counts,
                         }
                     id_placeholders = ','.join(['?'] * len(page_ids))
                     cur.execute(f"""
@@ -285,9 +578,14 @@ class CommunityService:
                             COALESCE(i.is_encrypted, 0) as code_hidden,
                             COALESCE(i.asset_type, 'indicator') as asset_type,
                             i.source_script_source_id, i.source_strategy_id,
+                            i.marketplace_contract_hash as source_code_hash,
                             i.preview_image, i.purchase_count, i.avg_rating, i.rating_count,
                             i.view_count, i.created_at, i.updated_at,
                             i.source_language, i.name_i18n, i.description_i18n,
+                            i.marketplace_kpis,
+                            i.marketplace_contract, i.marketplace_binding_mode, i.marketplace_strategy_type,
+                            i.marketplace_direction_mode, i.marketplace_execution_mode,
+                            i.marketplace_execution_frequency, i.marketplace_confirmation_frequencies,
                             ss.description as source_description,
                             u.id as author_id, u.username as author_username,
                             u.nickname as author_nickname, u.avatar as author_avatar
@@ -309,9 +607,14 @@ class CommunityService:
                             COALESCE(i.is_encrypted, 0) as code_hidden,
                             COALESCE(i.asset_type, 'indicator') as asset_type,
                             i.source_script_source_id, i.source_strategy_id,
+                            i.marketplace_contract_hash as source_code_hash,
                             i.preview_image, i.purchase_count, i.avg_rating, i.rating_count,
                             i.view_count, i.created_at, i.updated_at,
                             i.source_language, i.name_i18n, i.description_i18n,
+                            i.marketplace_kpis,
+                            i.marketplace_contract, i.marketplace_binding_mode, i.marketplace_strategy_type,
+                            i.marketplace_direction_mode, i.marketplace_execution_mode,
+                            i.marketplace_execution_frequency, i.marketplace_confirmation_frequencies,
                             ss.description as source_description,
                             u.id as author_id, u.username as author_username,
                             u.nickname as author_nickname, u.avatar as author_avatar
@@ -324,7 +627,7 @@ class CommunityService:
                     """
                     cur.execute(query_sql, tuple(params + [page_size, offset]))
                     rows = cur.fetchall() or []
-                    page_kpis = fetch_market_asset_kpis(cur, [dict(r) for r in rows])
+                    page_kpis = fetch_market_asset_kpis(cur, [dict(r) for r in rows], persist_missing=True)
 
                 purchased_ids = set()
                 if user_id:
@@ -337,6 +640,7 @@ class CommunityService:
                         )
                         purchased_ids = {r['indicator_id'] for r in (cur.fetchall() or [])}
 
+                db.commit()
                 cur.close()
 
                 items = []
@@ -367,6 +671,8 @@ class CommunityService:
                         'name': localized_name,
                         'description': localized_desc[:200] if localized_desc else '',
                         'asset_type': row_asset_type,
+                        'source_script_source_id': row.get('source_script_source_id'),
+                        'source_strategy_id': row.get('source_strategy_id'),
                         'pricing_type': row['pricing_type'] or 'free',
                         'price': float(row['price'] or 0),
                         'vip_free': bool(row.get('vip_free') or False),
@@ -377,6 +683,7 @@ class CommunityService:
                         'rating_count': row['rating_count'] or 0,
                         'view_count': row['view_count'] or 0,
                         'created_at': row['created_at'].isoformat() if row['created_at'] else None,
+                        'updated_at': row['updated_at'].isoformat() if row['updated_at'] else None,
                         'author': {
                             'id': row['author_id'],
                             'username': row['author_username'],
@@ -396,9 +703,24 @@ class CommunityService:
                         'max_drawdown': kpi['max_drawdown'],
                         'win_rate_backtest': kpi['win_rate'],
                         'profit_factor': kpi['profit_factor'],
+                        'profit_loss_ratio': kpi['profit_loss_ratio'],
+                        'winning_trades': kpi['winning_trades'],
+                        'losing_trades': kpi['losing_trades'],
                         'sample_size': kpi['sample_size'],
                         'applicable_symbols': kpi['symbols'],
                         'applicable_timeframes': kpi['timeframes'],
+                        'tested_instruments': kpi['symbols'],
+                        'marketplace_contract': self._parse_json_dict(row.get('marketplace_contract')),
+                        'strategy_contract': self._parse_json_dict(row.get('marketplace_contract')),
+                        'binding_mode': row.get('marketplace_binding_mode') or '',
+                        'strategy_type': row.get('marketplace_strategy_type') or '',
+                        'direction_mode': row.get('marketplace_direction_mode') or '',
+                        'execution_mode': row.get('marketplace_execution_mode') or 'bar',
+                        'execution_frequency': row.get('marketplace_execution_frequency') or '',
+                        'primary_frequency': row.get('marketplace_execution_frequency') or '',
+                        'confirmation_frequencies': self._decode_index_values(
+                            row.get('marketplace_confirmation_frequencies')
+                        ),
                     })
 
                 return {
@@ -408,6 +730,7 @@ class CommunityService:
                     'page_size': page_size,
                     'total_pages': (total + page_size - 1) // page_size if total > 0 else 0,
                     'asset_type_counts': asset_type_counts,
+                    'new_asset_type_counts': new_asset_type_counts,
                 }
 
         except Exception as e:
@@ -416,6 +739,7 @@ class CommunityService:
                 'items': [], 'total': 0, 'page': 1, 'page_size': page_size,
                 'total_pages': 0,
                 'asset_type_counts': {'indicator': 0, 'script_template': 0},
+                'new_asset_type_counts': {'indicator': 0, 'script_template': 0},
             }
 
     def publish_script_template_from_strategy(
@@ -433,6 +757,7 @@ class CommunityService:
         is_admin: bool = False,
         existing_indicator_id: int = 0,
         source_id: int = 0,
+        param_schema: Optional[Dict[str, Any]] = None,
     ) -> Tuple[bool, str, Optional[Dict[str, Any]]]:
         """Publish Strategy API V2 code to the marketplace as a script template."""
         code = (code or '').strip()
@@ -450,11 +775,56 @@ class CommunityService:
 
         review_status = 'approved' if is_admin else 'pending'
         now_ts = int(time.time())
+        try:
+            marketplace_contract = derive_marketplace_contract(
+                code,
+                param_schema or {},
+                source='published_code',
+            )
+        except Exception as exc:
+            return False, str(exc), None
+        contract_index = _contract_index_values(marketplace_contract)
 
         try:
             with get_db_connection() as db:
                 cur = db.cursor()
-                if existing_indicator_id and existing_indicator_id > 0:
+                source_id_value = int(source_id or 0) or None
+                target_indicator_id = 0
+
+                # A script source is the stable marketplace identity.  The UI
+                # does not retain a marketplace row id between publish flows,
+                # so relying only on ``existing_indicator_id`` made every
+                # re-publish create a duplicate card.  Serialize publishes for
+                # the same owner/source pair, then resolve the existing row on
+                # the server before deciding between UPDATE and INSERT.
+                if source_id_value:
+                    cur.execute(
+                        "SELECT pg_advisory_xact_lock(?, ?)",
+                        (int(user_id), source_id_value),
+                    )
+                    cur.execute(
+                        """
+                        SELECT id
+                        FROM qd_indicator_codes
+                        WHERE user_id = ? AND source_script_source_id = ?
+                          AND COALESCE(asset_type, 'indicator') = 'script_template'
+                        ORDER BY CASE WHEN publish_to_community = 1 THEN 0 ELSE 1 END,
+                                 COALESCE(purchase_count, 0) DESC,
+                                 COALESCE(view_count, 0) DESC,
+                                 id ASC
+                        LIMIT 1
+                        """,
+                        (int(user_id), source_id_value),
+                    )
+                    existing_source_row = cur.fetchone()
+                    if existing_source_row:
+                        target_indicator_id = int(
+                            existing_source_row.get('id')
+                            if isinstance(existing_source_row, dict)
+                            else existing_source_row[0]
+                        )
+
+                if existing_indicator_id and existing_indicator_id > 0 and not target_indicator_id:
                     cur.execute(
                         """
                         SELECT id FROM qd_indicator_codes
@@ -462,9 +832,14 @@ class CommunityService:
                         """,
                         (existing_indicator_id, user_id),
                     )
-                    if not cur.fetchone():
+                    explicit_row = cur.fetchone()
+                    if not explicit_row:
                         cur.close()
                         return False, 'template not found', None
+                    target_indicator_id = int(existing_indicator_id)
+
+                publication_action = 'updated' if target_indicator_id else 'created'
+                if target_indicator_id:
                     cur.execute(
                         """
                         UPDATE qd_indicator_codes
@@ -473,6 +848,10 @@ class CommunityService:
                             is_encrypted = ?, vip_free = ?,
                             asset_type = 'script_template',
                             source_script_source_id = ?, source_strategy_id = ?,
+                            marketplace_contract = ?::jsonb, marketplace_contract_version = ?, marketplace_contract_hash = ?,
+                            marketplace_binding_mode = ?, marketplace_strategy_type = ?, marketplace_direction_mode = ?,
+                            marketplace_execution_mode = ?, marketplace_execution_frequency = ?,
+                            marketplace_confirmation_frequencies = ?, marketplace_markets = ?, marketplace_market_types = ?,
                             source_language = NULL, name_i18n = NULL, description_i18n = NULL,
                             review_status = ?, review_note = '', reviewed_at = NOW(), reviewed_by = ?,
                             updatetime = ?, updated_at = NOW()
@@ -481,12 +860,16 @@ class CommunityService:
                         (
                             name, code, description, pricing_type, price,
                             1 if code_hidden else 0, bool(vip_free),
-                            int(source_id or 0) or None, int(strategy_id or 0) or None,
+                            source_id_value, int(strategy_id or 0) or None,
+                            contract_index['contract_json'], contract_index['contract_version'], contract_index['contract_hash'],
+                            contract_index['binding_mode'], contract_index['strategy_type'], contract_index['direction_mode'],
+                            contract_index['execution_mode'], contract_index['execution_frequency'],
+                            contract_index['confirmation_frequencies'], contract_index['markets'], contract_index['market_types'],
                             review_status, user_id if is_admin else None,
-                            now_ts, existing_indicator_id, user_id,
+                            now_ts, target_indicator_id, user_id,
                         ),
                     )
-                    indicator_id = existing_indicator_id
+                    indicator_id = target_indicator_id
                 else:
                     cur.execute(
                         """
@@ -494,19 +877,42 @@ class CommunityService:
                           (user_id, is_buy, end_time, name, code, description,
                            publish_to_community, pricing_type, price, is_encrypted, vip_free, asset_type,
                            source_script_source_id, source_strategy_id, review_status,
+                           marketplace_contract, marketplace_contract_version, marketplace_contract_hash,
+                           marketplace_binding_mode, marketplace_strategy_type, marketplace_direction_mode,
+                           marketplace_execution_mode, marketplace_execution_frequency,
+                           marketplace_confirmation_frequencies, marketplace_markets, marketplace_market_types,
                            source_language, name_i18n, description_i18n,
                            createtime, updatetime, created_at, updated_at)
-                        VALUES (?, 0, 1, ?, ?, ?, 1, ?, ?, ?, ?, 'script_template', ?, ?, ?, NULL, NULL, NULL, ?, ?, NOW(), NOW())
+                        VALUES (?, 0, 1, ?, ?, ?, 1, ?, ?, ?, ?, 'script_template', ?, ?, ?,
+                                ?::jsonb, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+                                NULL, NULL, NULL, ?, ?, NOW(), NOW())
                         """,
                         (
                             user_id, name, code, description, pricing_type, price,
                             1 if code_hidden else 0, bool(vip_free),
-                            int(source_id or 0) or None, int(strategy_id or 0) or None,
-                            review_status, now_ts, now_ts,
+                            source_id_value, int(strategy_id or 0) or None,
+                            review_status,
+                            contract_index['contract_json'], contract_index['contract_version'], contract_index['contract_hash'],
+                            contract_index['binding_mode'], contract_index['strategy_type'], contract_index['direction_mode'],
+                            contract_index['execution_mode'], contract_index['execution_frequency'],
+                            contract_index['confirmation_frequencies'], contract_index['markets'], contract_index['market_types'],
+                            now_ts, now_ts,
                         ),
                     )
                     indicator_id = int(cur.lastrowid or 0)
 
+                fetch_market_asset_kpis(
+                    cur,
+                    [{
+                        'id': indicator_id,
+                        'asset_type': 'script_template',
+                        'source_script_source_id': source_id_value,
+                        'source_strategy_id': int(strategy_id or 0) or None,
+                        'source_code_hash': strategy_source_code_hash(code),
+                    }],
+                    prefer_persisted=False,
+                    persist_missing=True,
+                )
                 db.commit()
                 cur.close()
 
@@ -516,6 +922,9 @@ class CommunityService:
                 'asset_type': 'script_template',
                 'strategy_id': strategy_id,
                 'source_id': int(source_id or 0),
+                'publication_action': publication_action,
+                'marketplace_contract': marketplace_contract,
+                'strategy_contract': marketplace_contract,
             }
         except Exception as e:
             logger.error(f"publish_script_template_from_strategy failed: {e}")
@@ -534,16 +943,19 @@ class CommunityService:
                 pass
         return {}
 
+    @staticmethod
+    def _decode_index_values(raw: Any) -> List[str]:
+        return [value for value in str(raw or '').strip('|').split('|') if value]
+
     def get_indicator_detail(
         self,
         indicator_id: int,
         user_id: int = None,
         accept_language: str = 'en-US',
+        is_admin: bool = False,
+        increment_view: bool = True,
     ) -> Optional[Dict[str, Any]]:
-        """获取指标详情。
-
-        ``accept_language`` 用于挑选 i18n 字段。未提供时退回 en-US。
-        """
+        """Return indicator details localized for accept_language, defaulting to en-US."""
         try:
             with get_db_connection() as db:
                 cur = db.cursor()
@@ -555,7 +967,11 @@ class CommunityService:
                         i.view_count, i.publish_to_community, i.created_at, i.updated_at,
                         i.user_id, i.review_status, COALESCE(i.is_encrypted, 0) as is_encrypted,
                         COALESCE(i.asset_type, 'indicator') as asset_type,
+                        i.source_script_source_id, i.source_strategy_id,
                         i.source_language, i.name_i18n, i.description_i18n,
+                        i.marketplace_contract, i.marketplace_binding_mode, i.marketplace_strategy_type,
+                        i.marketplace_direction_mode, i.marketplace_execution_mode,
+                        i.marketplace_execution_frequency, i.marketplace_confirmation_frequencies,
                         ss.description as source_description,
                         u.id as author_id, u.username as author_username, 
                         u.nickname as author_nickname, u.avatar as author_avatar
@@ -572,7 +988,7 @@ class CommunityService:
                 
                 is_owner = row['user_id'] == user_id
                 is_approved = row.get('review_status') in (None, '', 'approved')
-                if not is_owner and (not row['publish_to_community'] or not is_approved):
+                if not is_owner and not is_admin and (not row['publish_to_community'] or not is_approved):
                     cur.close()
                     return None
                 
@@ -657,11 +1073,12 @@ class CommunityService:
                             else:
                                 local_copy_missing = True
 
-                cur.execute(
-                    "UPDATE qd_indicator_codes SET view_count = COALESCE(view_count, 0) + 1 WHERE id = ?",
-                    (indicator_id,)
-                )
-                db.commit()
+                if increment_view:
+                    cur.execute(
+                        "UPDATE qd_indicator_codes SET view_count = COALESCE(view_count, 0) + 1 WHERE id = ?",
+                        (indicator_id,)
+                    )
+                    db.commit()
                 cur.close()
                 
                 _src_lang = row.get('source_language') if isinstance(row, dict) else None
@@ -692,7 +1109,7 @@ class CommunityService:
                     'purchase_count': row['purchase_count'] or 0,
                     'avg_rating': float(row['avg_rating'] or 0),
                     'rating_count': row['rating_count'] or 0,
-                    'view_count': (row['view_count'] or 0) + 1,
+                    'view_count': (row['view_count'] or 0) + (1 if increment_view else 0),
                     'created_at': row['created_at'].isoformat() if row['created_at'] else None,
                     'updated_at': row['updated_at'].isoformat() if row['updated_at'] else None,
                     'author': {
@@ -713,31 +1130,166 @@ class CommunityService:
                     'local_copy_id': local_copy_id,
                     'asset_type': detail_asset_type,
                     'purchased_strategy_id': purchased_strategy_id,
-                    'script_source_id': purchased_script_source_id,
+                    'script_source_id': purchased_script_source_id or (
+                        row.get('source_script_source_id') if row['user_id'] == user_id else None
+                    ),
+                    'marketplace_contract': self._parse_json_dict(row.get('marketplace_contract')),
+                    'strategy_contract': self._parse_json_dict(row.get('marketplace_contract')),
+                    'binding_mode': row.get('marketplace_binding_mode') or '',
+                    'strategy_type': row.get('marketplace_strategy_type') or '',
+                    'direction_mode': row.get('marketplace_direction_mode') or '',
+                    'execution_mode': row.get('marketplace_execution_mode') or 'bar',
+                    'execution_frequency': row.get('marketplace_execution_frequency') or '',
+                    'primary_frequency': row.get('marketplace_execution_frequency') or '',
+                    'confirmation_frequencies': self._decode_index_values(
+                        row.get('marketplace_confirmation_frequencies')
+                    ),
                 }
                 
         except Exception as e:
             logger.error(f"get_indicator_detail failed: {e}")
             return None
+
+    def check_strategy_compatibility(
+        self,
+        indicator_id: int,
+        *,
+        target_instrument: str = '',
+    ) -> Optional[Dict[str, Any]]:
+        try:
+            with get_db_connection() as db:
+                cur = db.cursor()
+                cur.execute("""
+                    SELECT code, marketplace_contract, COALESCE(asset_type, 'indicator') AS asset_type
+                    FROM qd_indicator_codes
+                    WHERE id = ? AND publish_to_community = 1
+                      AND (review_status = 'approved' OR review_status IS NULL)
+                """, (int(indicator_id),))
+                row = cur.fetchone()
+                cur.close()
+            if not row or str(row.get('asset_type') or '') != 'script_template':
+                return None
+            contract = self._parse_json_dict(row.get('marketplace_contract'))
+            if not contract:
+                contract = derive_marketplace_contract(str(row.get('code') or ''), source='compatibility_fallback')
+            result = compatibility_for_target(
+                contract,
+                target_instrument=target_instrument,
+            )
+            result['contract'] = contract
+            return result
+        except Exception as exc:
+            logger.error("check_strategy_compatibility failed: %s", exc)
+            return None
+
+    def adapt_marketplace_strategy(
+        self,
+        user_id: int,
+        indicator_id: int,
+        *,
+        target_instrument: str,
+    ) -> Tuple[bool, str, Dict[str, Any]]:
+        try:
+            with get_db_connection() as db:
+                cur = db.cursor()
+                cur.execute("""
+                    SELECT i.id, i.user_id, i.name, i.description, i.code, i.is_encrypted,
+                           i.marketplace_contract, i.source_script_source_id,
+                           ss.param_schema, ss.template_key
+                    FROM qd_indicator_codes i
+                    LEFT JOIN qd_script_sources ss ON ss.id = i.source_script_source_id
+                    WHERE i.id = ? AND COALESCE(i.asset_type, 'indicator') = 'script_template'
+                      AND i.publish_to_community = 1
+                      AND (i.review_status = 'approved' OR i.review_status IS NULL)
+                """, (int(indicator_id),))
+                row = cur.fetchone()
+                if not row:
+                    cur.close()
+                    return False, 'indicator_not_found', {}
+                is_owner = int(row.get('user_id') or 0) == int(user_id)
+                if not is_owner:
+                    cur.execute(
+                        "SELECT id FROM qd_indicator_purchases WHERE indicator_id = ? AND buyer_id = ? LIMIT 1",
+                        (int(indicator_id), int(user_id)),
+                    )
+                    if not cur.fetchone():
+                        cur.close()
+                        return False, 'purchase_required', {}
+                cur.close()
+
+            contract = self._parse_json_dict(row.get('marketplace_contract'))
+            if not contract:
+                schema = self._parse_json_dict(row.get('param_schema'))
+                contract = derive_marketplace_contract(str(row.get('code') or ''), schema, source='adaptation_fallback')
+            compatibility = compatibility_for_target(
+                contract,
+                target_instrument=target_instrument,
+            )
+            if not compatibility['compatible']:
+                return False, 'strategy_incompatible', compatibility
+            if str(contract.get('binding_mode') or '') != 'parameterized':
+                return False, 'strategy_not_parameterized', compatibility
+
+            adapted_code = adapt_parameterized_source(
+                str(row.get('code') or ''), contract, target_instrument,
+            )
+            adapted_contract = derive_marketplace_contract(
+                adapted_code,
+                self._parse_json_dict(row.get('param_schema')),
+                source='marketplace_adaptation',
+            )
+            from app.services.script_source import get_script_source_service
+            from app.services.strategy_v2 import canonical_source_metadata
+
+            metadata, _manifest = canonical_source_metadata(adapted_code, {
+                'from_marketplace': True,
+                'code_hidden': bool(row.get('is_encrypted') or 0),
+                'marketplace_adaptation': {
+                    'indicator_id': int(indicator_id),
+                    'target_instrument': compatibility['target_instrument'],
+                    'source_contract_hash': str(contract.get('contract_hash') or ''),
+                    'requires_backtest': True,
+                },
+            })
+            source_id = get_script_source_service().create_source({
+                'user_id': int(user_id),
+                'name': f"{row.get('name') or 'Strategy'} · {compatibility['target_instrument']}",
+                'description': row.get('description') or '',
+                'code': adapted_code,
+                'asset_type': 'script',
+                'template_key': row.get('template_key') or '',
+                'param_schema': self._parse_json_dict(row.get('param_schema')),
+                'source_marketplace_indicator_id': int(indicator_id),
+                'source_script_source_id': int(row.get('source_script_source_id') or 0) or None,
+                'visibility': 'private',
+                'status': 'draft',
+                'metadata': metadata,
+            })
+            return True, 'success', {
+                **compatibility,
+                'script_source_id': source_id,
+                'requires_backtest': True,
+                'marketplace_contract': adapted_contract,
+                'strategy_contract': adapted_contract,
+            }
+        except Exception as exc:
+            logger.error("adapt_marketplace_strategy failed: %s", exc, exc_info=True)
+            return False, str(exc), {}
     
     # ==========================================
     # ==========================================
     
     def purchase_indicator(self, buyer_id: int, indicator_id: int) -> Tuple[bool, str, Dict[str, Any]]:
-        """
-        购买指标
-        
-        Returns:
-            (success, message, data)
-        """
+        """Purchase an indicator and return (success, message, data)."""
         try:
-            with get_db_connection() as db:
+            with get_db_transaction() as db:
                 cur = db.cursor()
                 
                 cur.execute("""
                     SELECT id, user_id, name, code, description, pricing_type, price, COALESCE(vip_free, FALSE) as vip_free,
                            preview_image, is_encrypted,
-                           COALESCE(asset_type, 'indicator') as asset_type
+                           COALESCE(asset_type, 'indicator') as asset_type,
+                           source_script_source_id, marketplace_contract, marketplace_strategy_type
                     FROM qd_indicator_codes
                     WHERE id = ? AND publish_to_community = 1
                       AND (review_status = 'approved' OR review_status IS NULL)
@@ -756,14 +1308,18 @@ class CommunityService:
                 is_vip, _ = self.billing.get_user_vip_status(buyer_id)
                 billing_enabled = self.billing.is_billing_enabled()
 
-                # Global billing-off means marketplace delivery remains available
-                # but no buyer/seller credit movement is recorded.
-                effective_price = 0.0 if ((not billing_enabled) or (vip_free and is_vip)) else price
+                if pricing_type != 'free' and not billing_enabled:
+                    cur.close()
+                    return False, 'billing_disabled', {}
+
+                effective_price = 0.0 if (vip_free and is_vip) else price
                 gross_price, platform_fee, seller_amount, fee_rate = _split_marketplace_amounts(effective_price)
                 
                 if seller_id == buyer_id:
                     cur.close()
                     return False, 'cannot_buy_own', {}
+
+                account_balances = _lock_marketplace_accounts(cur, buyer_id, seller_id)
                 
                 cur.execute(
                     "SELECT id FROM qd_indicator_purchases WHERE indicator_id = ? AND buyer_id = ?",
@@ -774,7 +1330,7 @@ class CommunityService:
                     return False, 'already_purchased', {}
                 
                 if pricing_type != 'free' and gross_price > 0:
-                    buyer_credits = self.billing.get_user_credits(buyer_id)
+                    buyer_credits = account_balances[int(buyer_id)]
                     if buyer_credits < gross_price:
                         cur.close()
                         return False, 'insufficient_credits', {
@@ -782,11 +1338,13 @@ class CommunityService:
                             'current': float(buyer_credits)
                         }
                     
-                    new_buyer_balance = buyer_credits - gross_price
-                    cur.execute(
-                        "UPDATE qd_users SET credits = ?, updated_at = NOW() WHERE id = ?",
-                        (float(new_buyer_balance), buyer_id)
-                    )
+                    new_buyer_balance = _debit_marketplace_buyer(cur, buyer_id, gross_price)
+                    if new_buyer_balance is None:
+                        cur.close()
+                        return False, 'insufficient_credits', {
+                            'required': float(gross_price),
+                            'current': float(buyer_credits)
+                        }
                     
                     cur.execute("""
                         INSERT INTO qd_credits_log 
@@ -800,12 +1358,7 @@ class CommunityService:
                         f"Marketplace purchase: {indicator['name']}",
                     ))
                     
-                    seller_credits = self.billing.get_user_credits(seller_id)
-                    new_seller_balance = seller_credits + seller_amount
-                    cur.execute(
-                        "UPDATE qd_users SET credits = ?, updated_at = NOW() WHERE id = ?",
-                        (float(new_seller_balance), seller_id)
-                    )
+                    new_seller_balance = _credit_marketplace_seller(cur, seller_id, seller_amount)
                     
                     cur.execute("""
                         INSERT INTO qd_credits_log 
@@ -854,6 +1407,9 @@ class CommunityService:
                             'description': indicator['description'],
                             'code': indicator['code'],
                             'is_encrypted': indicator.get('is_encrypted') or 0,
+                            'source_script_source_id': indicator.get('source_script_source_id'),
+                            'marketplace_contract': self._parse_json_dict(indicator.get('marketplace_contract')),
+                            'strategy_type': indicator.get('marketplace_strategy_type') or '',
                         },
                     )
                 else:
@@ -959,6 +1515,9 @@ class CommunityService:
                 'description': original.get('description') or '',
                 'code': original.get('code') or '',
                 'is_encrypted': original.get('is_encrypted') or 0,
+                'source_script_source_id': original.get('source_script_source_id'),
+                'marketplace_contract': self._parse_json_dict(original.get('marketplace_contract')),
+                'strategy_type': original.get('marketplace_strategy_type') or '',
             },
         )
         return {
@@ -1054,7 +1613,8 @@ class CommunityService:
                            COALESCE(pricing_type, 'free') as pricing_type,
                            COALESCE(vip_free, FALSE) as vip_free,
                            publish_to_community, review_status, updated_at,
-                           COALESCE(asset_type, 'indicator') as asset_type
+                           COALESCE(asset_type, 'indicator') as asset_type,
+                           source_script_source_id, marketplace_contract, marketplace_strategy_type
                     FROM qd_indicator_codes
                     WHERE id = ?
                     """,
@@ -1181,23 +1741,24 @@ class CommunityService:
                     metadata['code_hidden'] = original_hidden
                     metadata['from_marketplace'] = True
                     metadata['asset_type'] = 'script_template'
-                    cur.execute(
-                        """
-                        UPDATE qd_script_sources
-                        SET code = ?, name = ?, description = ?, metadata = ?::jsonb, updated_at = NOW()
-                        WHERE id = ? AND user_id = ?
-                        """,
-                        (
-                            original['code'],
-                            original['name'],
-                            original.get('description') or '',
-                            json.dumps(metadata, ensure_ascii=False),
-                            local_source['id'],
-                            buyer_id,
-                        ),
-                    )
-                    db.commit()
                     cur.close()
+                    updated = get_script_source_service().update_source(
+                        int(local_source['id']),
+                        int(buyer_id),
+                        {
+                            'name': original['name'],
+                            'description': original.get('description') or '',
+                            'code': original['code'],
+                            'asset_type': (
+                                'portfolio_strategy'
+                                if str(original.get('marketplace_strategy_type') or '').lower() == 'portfolio'
+                                else 'script'
+                            ),
+                            'metadata': metadata,
+                        },
+                    )
+                    if not updated:
+                        return False, 'local_copy_not_found', {}
                     return True, 'success', {
                         'script_source_id': local_source['id'],
                         'updated': True,
@@ -1409,10 +1970,9 @@ class CommunityService:
     #
 
     def get_author_summary(self, user_id: int) -> Dict[str, Any]:
-        """获取作者的总览统计：发布数 / 已通过数 / 待审核数 / 总销量 / 总收入 / 平均评分。
+        """Return publication counts, review status counts, sales, earnings and mean rating.
 
-        Returns dict with int/float scalars (永远返回结构完整的 dict，
-        即使数据库出错也回退到全 0，保证前端不需要做空判断)。
+        On database failure return the same fields with zero values.
         """
         empty = {
             'published_total': 0,
@@ -1492,30 +2052,72 @@ class CommunityService:
         user_id: int,
         page: int = 1,
         page_size: int = 20,
+        keyword: Optional[str] = None,
+        asset_type: Optional[str] = None,
+        review_status: Optional[str] = None,
+        sort_by: str = 'updated_at',
+        sort_order: str = 'desc',
     ) -> Dict[str, Any]:
-        """获取作者「我发布的指标」列表。
-
-        每条记录附带：销量、评分、评分数、累计收入(基于 purchases.price 求和)、
-        当前价格、定价类型、审核状态。
+        """List an author's indicators with sales, ratings, total purchase revenue,
+        current price, pricing model and review status.
         """
         offset = (max(page, 1) - 1) * page_size
         try:
             with get_db_connection() as db:
                 cur = db.cursor()
 
+                where_clauses = [
+                    "i.user_id = ?",
+                    "i.publish_to_community = 1",
+                    "(i.is_buy IS NULL OR i.is_buy = 0)",
+                ]
+                params: List[Any] = [user_id]
+
+                normalized_keyword = str(keyword or '').strip()
+                if normalized_keyword:
+                    where_clauses.append(
+                        "(i.name ILIKE ? OR i.description ILIKE ? OR CAST(i.id AS TEXT) ILIKE ?)"
+                    )
+                    search_term = f"%{normalized_keyword}%"
+                    params.extend([search_term, search_term, search_term])
+
+                normalized_asset_type = str(asset_type or '').strip().lower()
+                if normalized_asset_type in {'indicator', 'script_template'}:
+                    where_clauses.append("COALESCE(i.asset_type, 'indicator') = ?")
+                    params.append(normalized_asset_type)
+
+                normalized_review_status = str(review_status or '').strip().lower()
+                if normalized_review_status == 'approved':
+                    where_clauses.append("(i.review_status = 'approved' OR i.review_status IS NULL)")
+                elif normalized_review_status in {'pending', 'rejected'}:
+                    where_clauses.append("i.review_status = ?")
+                    params.append(normalized_review_status)
+
+                direction = 'ASC' if str(sort_order or '').strip().lower() == 'asc' else 'DESC'
+                order_map = {
+                    'updated_at': f'COALESCE(i.updated_at, i.created_at) {direction}, i.created_at {direction}, i.id {direction}',
+                    'created_at': f'i.created_at {direction}, i.id {direction}',
+                    'name': f'LOWER(i.name) {direction}, i.id DESC',
+                    'sales': f'COALESCE(i.purchase_count, 0) {direction}, i.id DESC',
+                    'revenue': f'revenue {direction}, i.id DESC',
+                    'rating': f'COALESCE(i.avg_rating, 0) {direction}, COALESCE(i.rating_count, 0) DESC, i.id DESC',
+                    'price': f'COALESCE(i.price, 0) {direction}, i.id DESC',
+                }
+                order_sql = order_map.get(str(sort_by or '').strip().lower(), order_map['updated_at'])
+                where_sql = " AND ".join(where_clauses)
+
                 cur.execute(
-                    """
+                    f"""
                     SELECT COUNT(*) AS count
-                    FROM qd_indicator_codes
-                    WHERE user_id = ? AND publish_to_community = 1
-                      AND (is_buy IS NULL OR is_buy = 0)
+                    FROM qd_indicator_codes i
+                    WHERE {where_sql}
                     """,
-                    (user_id,),
+                    tuple(params),
                 )
                 total = int((cur.fetchone() or {}).get('count') or 0)
 
                 cur.execute(
-                    """
+                    f"""
                     SELECT
                         i.id, i.name, i.description, i.preview_image,
                         i.pricing_type, i.price, i.vip_free,
@@ -1531,12 +2133,11 @@ class CommunityService:
                         ), 0) AS revenue
                     FROM qd_indicator_codes i
                     LEFT JOIN qd_script_sources ss ON ss.id = i.source_script_source_id
-                    WHERE i.user_id = ? AND i.publish_to_community = 1
-                      AND (i.is_buy IS NULL OR i.is_buy = 0)
-                    ORDER BY i.purchase_count DESC, i.id DESC
+                    WHERE {where_sql}
+                    ORDER BY {order_sql}
                     LIMIT ? OFFSET ?
                     """,
-                    (user_id, page_size, offset),
+                    tuple(params + [page_size, offset]),
                 )
                 rows = cur.fetchall() or []
                 cur.close()
@@ -1585,10 +2186,7 @@ class CommunityService:
         page_size: int = 20,
         indicator_id: Optional[int] = None,
     ) -> Dict[str, Any]:
-        """获取作者「销售明细」(按购买记录 by 用户为 seller_id)。
-
-        可选 indicator_id 过滤：只看某一个指标的销售记录。
-        """
+        """List sales by seller, optionally restricted to one indicator."""
         offset = (max(page, 1) - 1) * page_size
         try:
             with get_db_connection() as db:
@@ -1670,7 +2268,7 @@ class CommunityService:
     # ==========================================
     
     def get_comments(self, indicator_id: int, page: int = 1, page_size: int = 20) -> Dict[str, Any]:
-        """获取指标评论列表"""
+        """List comments for an indicator."""
         offset = (page - 1) * page_size
         
         try:
@@ -1729,9 +2327,7 @@ class CommunityService:
         rating: int, 
         content: str
     ) -> Tuple[bool, str, Dict[str, Any]]:
-        """
-        添加评论（只有购买过的用户可以评论，且只能评论一次）
-        """
+        """Allow one comment per purchaser for this indicator."""
         try:
             rating = max(1, min(5, int(rating)))
             content = (content or '').strip()[:500]  # Limit review content length.
@@ -1809,9 +2405,7 @@ class CommunityService:
         rating: int,
         content: str
     ) -> Tuple[bool, str, Dict[str, Any]]:
-        """
-        更新评论（只能修改自己的评论）
-        """
+        """Update a comment owned by the current user."""
         try:
             rating = max(1, min(5, int(rating)))
             content = (content or '').strip()[:500]
@@ -1858,7 +2452,7 @@ class CommunityService:
             return False, f'error: {str(e)}', {}
     
     def get_user_comment(self, user_id: int, indicator_id: int) -> Optional[Dict[str, Any]]:
-        """获取用户对某个指标的评论"""
+        """Return the user's comment on an indicator."""
         try:
             with get_db_connection() as db:
                 cur = db.cursor()
@@ -1898,7 +2492,7 @@ class CommunityService:
         pricing_type: str = None,
         sort_by: str = 'newest',
     ) -> Dict[str, Any]:
-        """获取待审核的指标列表（管理员用）"""
+        """List indicators awaiting administrator review."""
         offset = (page - 1) * page_size
         
         try:
@@ -1908,7 +2502,9 @@ class CommunityService:
                 where_clauses = ["i.publish_to_community = 1"]
                 params = []
                 
-                if review_status and review_status != 'all':
+                if review_status == 'approved':
+                    where_clauses.append("(i.review_status = 'approved' OR i.review_status IS NULL)")
+                elif review_status and review_status != 'all':
                     where_clauses.append("i.review_status = ?")
                     params.append(review_status)
 
@@ -2015,7 +2611,7 @@ class CommunityService:
         action: str,  # 'approve' / 'reject'
         note: str = ''
     ) -> Tuple[bool, str]:
-        """审核指标"""
+        """Record a review decision for an indicator."""
         try:
             new_status = 'approved' if action == 'approve' else 'rejected'
             note = (note or '').strip()[:500]
@@ -2050,7 +2646,7 @@ class CommunityService:
             return False, f'error: {str(e)}'
     
     def unpublish_indicator(self, admin_id: int, indicator_id: int, note: str = '') -> Tuple[bool, str]:
-        """下架指标（取消发布）"""
+        """Remove an indicator from the marketplace."""
         try:
             note = (note or '').strip()[:500]
             
@@ -2071,7 +2667,7 @@ class CommunityService:
                     SET publish_to_community = 0, review_status = 'rejected', 
                         review_note = ?, reviewed_at = NOW(), reviewed_by = ?
                     WHERE id = ?
-                """, (f"下架: {note}" if note else "管理员下架", admin_id, indicator_id))
+                """, (f"Unpublished: {note}" if note else "Unpublished by an administrator", admin_id, indicator_id))
                 
                 db.commit()
                 cur.close()
@@ -2123,7 +2719,7 @@ class CommunityService:
             return False, f'error: {str(e)}'
     
     def admin_delete_indicator(self, admin_id: int, indicator_id: int) -> Tuple[bool, str]:
-        """管理员删除指标"""
+        """Delete an indicator as an administrator."""
         try:
             with get_db_connection() as db:
                 cur = db.cursor()
@@ -2162,19 +2758,46 @@ class CommunityService:
             logger.error(f"admin_delete_indicator failed: {e}")
             return False, f'error: {str(e)}'
     
-    def get_review_stats(self) -> Dict[str, int]:
-        """获取审核统计"""
+    def get_review_stats(
+        self,
+        keyword: str = None,
+        asset_type: str = None,
+        pricing_type: str = None,
+    ) -> Dict[str, int]:
+        """Return review statistics."""
         try:
             with get_db_connection() as db:
                 cur = db.cursor()
-                cur.execute("""
+                where_clauses = ["i.publish_to_community = 1"]
+                params = []
+
+                if keyword and keyword.strip():
+                    where_clauses.append("(i.name ILIKE ? OR i.description ILIKE ? OR u.username ILIKE ? OR u.nickname ILIKE ?)")
+                    search_term = f"%{keyword.strip()}%"
+                    params.extend([search_term, search_term, search_term, search_term])
+
+                allowed_asset_types = {'indicator', 'script_template'}
+                if asset_type and str(asset_type).strip() in allowed_asset_types:
+                    where_clauses.append("COALESCE(i.asset_type, 'indicator') = ?")
+                    params.append(str(asset_type).strip())
+
+                if pricing_type == 'free':
+                    where_clauses.append("(i.pricing_type = 'free' OR COALESCE(i.price, 0) <= 0)")
+                elif pricing_type == 'paid':
+                    where_clauses.append("(i.pricing_type != 'free' AND COALESCE(i.price, 0) > 0)")
+                elif pricing_type == 'vip_free':
+                    where_clauses.append("COALESCE(i.vip_free, FALSE) = TRUE")
+
+                where_sql = " AND ".join(where_clauses)
+                cur.execute(f"""
                     SELECT 
-                        COUNT(*) FILTER (WHERE review_status = 'pending') as pending_count,
-                        COUNT(*) FILTER (WHERE review_status = 'approved' OR review_status IS NULL) as approved_count,
-                        COUNT(*) FILTER (WHERE review_status = 'rejected') as rejected_count
-                    FROM qd_indicator_codes
-                    WHERE publish_to_community = 1
-                """)
+                        COUNT(*) FILTER (WHERE i.review_status = 'pending') as pending_count,
+                        COUNT(*) FILTER (WHERE i.review_status = 'approved' OR i.review_status IS NULL) as approved_count,
+                        COUNT(*) FILTER (WHERE i.review_status = 'rejected') as rejected_count
+                    FROM qd_indicator_codes i
+                    LEFT JOIN qd_users u ON i.user_id = u.id
+                    WHERE {where_sql}
+                """, tuple(params))
                 row = cur.fetchone()
                 cur.close()
                 
@@ -2208,6 +2831,9 @@ class CommunityService:
             'sharpe': 0.0,
             'max_drawdown': 0.0,
             'profit_factor': 0.0,
+            'profit_loss_ratio': 0.0,
+            'winning_trades': 0,
+            'losing_trades': 0,
             'win_rate_backtest': 0.0,
             'sample_size': 0,
             'applicable_symbols': [],
@@ -2219,6 +2845,7 @@ class CommunityService:
             'best_run_id': None,
             'best_run_meta': None,
             'equity_curve': [],
+            'marketplace_contract': None,
             'strategy_contract': None,
         }
 
@@ -2233,7 +2860,10 @@ class CommunityService:
                         COALESCE(i.asset_type, 'indicator') as asset_type,
                         i.source_script_source_id,
                         i.source_strategy_id,
+                        i.marketplace_contract_hash as source_code_hash,
                         i.code,
+                        i.marketplace_kpis,
+                        i.marketplace_contract,
                         ss.param_schema
                     FROM qd_indicator_codes i
                     LEFT JOIN qd_script_sources ss ON ss.id = i.source_script_source_id
@@ -2248,12 +2878,18 @@ class CommunityService:
 
                 # Re-use the list endpoint KPI path so cards and details
                 # use the same representative backtest and never disagree.
-                kpi = fetch_market_asset_kpis(cur, [asset_row]).get(indicator_id, summarise_backtest_runs([]))
+                kpi = fetch_market_asset_kpis(
+                    cur,
+                    [asset_row],
+                    persist_missing=True,
+                ).get(indicator_id, summarise_backtest_runs([]))
                 bt_rows: List[Dict[str, Any]] = []
                 if kpi['best_run_id']:
                     cur.execute("""
                         SELECT id, symbol, timeframe, start_date, end_date,
-                               leverage, market_type, manifest_json, result_json
+                               leverage, market_type, commission, slippage,
+                               engine_version, data_kind, total_trades, created_at,
+                               manifest_json, result_json
                         FROM qd_backtest_runs
                         WHERE id = %s
                     """, (kpi['best_run_id'],))
@@ -2278,6 +2914,7 @@ class CommunityService:
                             market_type = 'swap' if leverage > 1 else 'spot'
                         if market_type == 'spot':
                             leverage = 1
+                        data_provenance = rj.get('dataProvenance') or {}
                         start_date = str(best_row.get('start_date') or '') or None
                         end_date = str(best_row.get('end_date') or '') or None
                         duration_days = 0
@@ -2300,18 +2937,26 @@ class CommunityService:
                             'win_rate': float(rj.get('winRate') or 0),
                             'start_date': start_date,
                             'end_date': end_date,
+                            'trade_count': int(rj.get('totalTrades') or best_row.get('total_trades') or 0),
+                            'verified_at': best_row.get('created_at').isoformat() if best_row.get('created_at') else None,
+                            'data_kind': str(best_row.get('data_kind') or data_provenance.get('kind') or ''),
+                            'data_source': str(data_provenance.get('source') or ''),
+                            'commission': float(best_row.get('commission') or 0),
+                            'slippage': float(best_row.get('slippage') or 0),
+                            'engine_version': str(best_row.get('engine_version') or ''),
                         }
 
-                strategy_contract = None
+                marketplace_contract = None
                 if str(asset_row.get('asset_type') or '').strip().lower() in {
                     'script_template', 'script', 'strategy'
                 }:
+                    marketplace_contract = self._parse_json_dict(asset_row.get('marketplace_contract')) or None
                     contract_manifest = {}
                     contract_source = 'published_code'
                     try:
-                        from app.services.strategy_v2 import compile_strategy_v2
+                        from app.services.strategy_v2 import inspect_strategy_v2
 
-                        contract_manifest = compile_strategy_v2(
+                        contract_manifest = inspect_strategy_v2(
                             str(asset_row.get('code') or '')
                         ).manifest.metadata()
                     except Exception:
@@ -2322,11 +2967,13 @@ class CommunityService:
                         )
                         contract_manifest = best_run_manifest
                         contract_source = 'backtest_snapshot'
-                    strategy_contract = _strategy_contract_payload(
-                        contract_manifest,
-                        self._parse_json_dict(asset_row.get('param_schema')),
-                        source=contract_source,
-                    )
+                    if not marketplace_contract:
+                        marketplace_contract = _marketplace_contract_payload(
+                            contract_manifest,
+                            self._parse_json_dict(asset_row.get('param_schema')),
+                            source=contract_source,
+                            code=str(asset_row.get('code') or '') if contract_source == 'published_code' else '',
+                        )
 
                 # Equity curve for the best run. Pulled from
                 # qd_backtest_equity_points (one row per sample point) so
@@ -2354,6 +3001,7 @@ class CommunityService:
                 live_win_rate = 0.0
                 live_total_profit = 0.0
 
+                db.commit()
                 cur.close()
 
                 # ---------- Combine ----------
@@ -2381,7 +3029,7 @@ class CommunityService:
                     total_strategy_count == 0
                     and total_trade_count == 0
                     and not equity_curve
-                    and not strategy_contract
+                    and not marketplace_contract
                 ):
                     return default_result
 
@@ -2399,6 +3047,9 @@ class CommunityService:
                     'sharpe': kpi['sharpe'],
                     'max_drawdown': kpi['max_drawdown'],
                     'profit_factor': kpi['profit_factor'],
+                    'profit_loss_ratio': kpi['profit_loss_ratio'],
+                    'winning_trades': kpi['winning_trades'],
+                    'losing_trades': kpi['losing_trades'],
                     'win_rate_backtest': kpi['win_rate'],
                     'sample_size': kpi['sample_size'],
                     'applicable_symbols': kpi['symbols'],
@@ -2413,7 +3064,8 @@ class CommunityService:
                     'best_run_id': kpi['best_run_id'],
                     'best_run_meta': best_run_meta,
                     'equity_curve': equity_curve,
-                    'strategy_contract': strategy_contract,
+                    'marketplace_contract': marketplace_contract,
+                    'strategy_contract': marketplace_contract,
                 }
 
         except Exception as e:

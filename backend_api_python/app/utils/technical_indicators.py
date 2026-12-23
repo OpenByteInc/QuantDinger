@@ -1,7 +1,6 @@
-"""
-Technical indicator math aligned with mainstream CN terminals (同花顺 / 东方财富).
+"""Technical indicator math aligned with mainstream CN terminals (Tonghuashun / East Money).
 
-- KDJ(9,3,3): RSV on rolling HH/LL; K and D seeded at 50, then smoothed with 1/3 weight.
+- KDJ(9,3,3): RSV on rolling HH/LL. K and D seeded at 50, then smoothed with 1/3 weight.
 - RSI: Wilder smoothing (first average = SMA of first N changes).
 """
 
@@ -9,7 +8,6 @@ from __future__ import annotations
 
 from typing import List, Optional, Sequence, Tuple
 
-import numpy as np
 
 
 def compute_kdj_cn(

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+
 from types import SimpleNamespace
 
 import pytest
@@ -16,6 +17,7 @@ from app.services.execution_streams.normalizers import (
     parse_okx,
 )
 from app.services.live_trading.capabilities import supported_crypto_exchange_ids
+from app.services.execution_streams.repository import ExecutionEventRepository
 
 
 def _fee_map(event) -> dict[str, float]:
@@ -123,6 +125,49 @@ def test_okx_negative_commission_becomes_cost_and_positive_rebate_becomes_credit
     assert sum(f.amount for f in event.fees) == pytest.approx(0.29)
 
 
+def test_okx_algo_fill_preserves_parent_protection_identifiers():
+    event = parse_okx(
+        {
+            "arg": {"channel": "orders", "instType": "SWAP"},
+            "data": [{
+                "instId": "BTC-USDT-SWAP",
+                "ordId": "child-12",
+                "tradeId": "child-fill-12",
+                "fillSz": "0.01",
+                "fillPx": "62000",
+                "state": "filled",
+                "algoId": "algo-12",
+                "algoClOrdId": "qdprot12-sl",
+            }],
+        }
+    )[0]
+    assert {tuple(item.values()) for item in event.order_identifiers} == {
+        ("algo_id", "algo-12"),
+        ("algo_client_id", "qdprot12-sl"),
+    }
+
+
+def test_binding_identifier_extraction_keeps_primary_parent_and_child_ids():
+    identifiers = ExecutionEventRepository._event_identifiers({
+        "exchange_order_id": "child-1",
+        "client_order_id": "child-client-1",
+        "raw_json": {
+            "_qd_execution": {
+                "order_identifiers": [
+                    {"type": "algo_id", "value": "algo-1"},
+                    {"type": "algo_client_id", "value": "qdprot1-sl"},
+                ],
+            },
+        },
+    })
+    assert identifiers == [
+        ("exchange_order_id", "child-1"),
+        ("client_order_id", "child-client-1"),
+        ("algo_id", "algo-1"),
+        ("algo_client_id", "qdprot1-sl"),
+    ]
+
+
 def test_bybit_execution_uses_leaves_quantity_for_terminal_status():
     event = parse_bybit(
         {
@@ -147,6 +192,29 @@ def test_bybit_execution_uses_leaves_quantity_for_terminal_status():
     assert event.order_status == "filled"
     assert event.realized_pnl == pytest.approx(2.5)
     assert _fee_map(event) == {"USDT": pytest.approx(0.3465)}
+
+
+def test_bybit_execution_preserves_conditional_parent_identifiers():
+    event = parse_bybit(
+        {
+            "topic": "execution",
+            "data": [{
+                "category": "linear",
+                "symbol": "BTCUSDT",
+                "orderId": "child-13",
+                "execId": "fill-13",
+                "side": "Sell",
+                "execPrice": "63000",
+                "execQty": "0.01",
+                "parentOrderId": "parent-13",
+                "parentOrderLinkId": "qdprot13-sl",
+            }],
+        }
+    )[0]
+    assert {tuple(item.values()) for item in event.order_identifiers} == {
+        ("parent_client_order_id", "qdprot13-sl"),
+        ("parent_order_id", "parent-13"),
+    }
 
 
 def test_bybit_execution_includes_exchange_reported_extra_fees():
@@ -202,21 +270,21 @@ def test_bitget_signed_fee_is_normalized_to_positive_cost(inst_type, fee_detail)
 def test_bitget_spot_fill_uses_official_size_price_and_time_fields():
     event = parse_bitget(
         {
-            "arg": {"channel": "fill", "instType": "SPOT", "instId": "default"},
+            "arg": {"topic": "fill", "instType": "UTA"},
             "data": [{
+                "category": "spot",
                 "symbol": "BTCUSDT",
                 "orderId": "111",
-                "tradeId": "222",
+                "execId": "222",
                 "side": "buy",
-                "priceAvg": "42740.41",
-                "size": "0.0006",
-                "amount": "25.644246",
+                "execPrice": "42740.41",
+                "execQty": "0.0006",
                 "tradeScope": "maker",
                 "feeDetail": [{
                     "feeCoin": "USDT",
-                    "totalFee": "0.01538655",
+                    "fee": "0.01538655",
                 }],
-                "cTime": "1703580202094",
+                "createdTime": "1703580202094",
             }],
         }
     )[0]
@@ -226,6 +294,28 @@ def test_bitget_spot_fill_uses_official_size_price_and_time_fields():
     assert event.price == pytest.approx(42740.41)
     assert event.maker is True
     assert _fee_map(event) == {"USDT": pytest.approx(0.01538655)}
+
+
+def test_bitget_uta_fill_accepts_exec_fee_without_fee_detail():
+    event = parse_bitget(
+        {
+            "arg": {"topic": "fill", "instType": "UTA"},
+            "data": [{
+                "category": "usdt-futures",
+                "symbol": "BTCUSDT",
+                "orderId": "333",
+                "execId": "444",
+                "side": "sell",
+                "execPrice": "62000",
+                "execQty": "0.01",
+                "feeCoin": "USDT",
+                "execFee": "0.31",
+                "createdTime": "1703580202094",
+            }],
+        }
+    )[0]
+    assert event.fee_status == "actual"
+    assert _fee_map(event) == {"USDT": pytest.approx(0.31)}
 
 
 def test_gate_spot_and_futures_fees_are_actual_and_futures_currency_is_inferred():
@@ -263,6 +353,30 @@ def test_gate_spot_and_futures_fees_are_actual_and_futures_currency_is_inferred(
     assert _fee_map(future) == {"USDT": pytest.approx(0.12)}
 
 
+def test_gate_triggered_fill_preserves_parent_and_child_identifiers():
+    event = parse_gate(
+        {
+            "channel": "futures.usertrades",
+            "result": [{
+                "id": "105",
+                "order_id": "child-16",
+                "contract": "BTC_USDT",
+                "size": "-2",
+                "price": "65010",
+                "price_order_id": "trigger-16",
+                "suborder_id": "child-16",
+                "suborder_text": "t-qdprot16-sl",
+            }],
+        },
+        market_type="swap",
+    )[0]
+    assert {tuple(item.values()) for item in event.order_identifiers} == {
+        ("parent_order_id", "trigger-16"),
+        ("child_order_id", "child-16"),
+        ("child_client_order_id", "t-qdprot16-sl"),
+    }
+
+
 def test_htx_spot_and_swap_fees_are_parsed():
     spot = parse_htx(
         {
@@ -290,7 +404,7 @@ def test_htx_spot_and_swap_fees_are_parsed():
                 "direction": "sell",
                 "trade_price": "65200",
                 "trade_volume": "2",
-                "trade_fee": "0.15",
+                "trade_fee": "-0.15",
                 "fee_asset": "USDT",
                 "real_profit": "3.2",
             },
@@ -338,3 +452,21 @@ def test_alpaca_trade_update_and_ibkr_execution_are_normalized():
     assert alpaca.fee_status == "pending"
     assert (ibkr.exchange_id, ibkr.symbol, ibkr.quantity) == ("ibkr", "MSFT", 2)
     assert ibkr.exchange_fill_id == "109"
+
+
+def test_bitget_classic_order_size_is_not_a_fill_and_row_identity_is_preserved():
+    from app.services.execution_streams.normalizers import parse_bitget
+
+    payload = {
+        "arg": {"channel": "orders", "instType": "SPOT", "instId": "default"},
+        "data": [{"instId": "BTCUSDT", "orderId": "order-1", "clientOid": "client-1",
+                  "size": "10", "accBaseVolume": "0", "status": "live"}],
+    }
+    assert parse_bitget(payload) == []
+    payload["data"][0].update({"accBaseVolume": "2", "priceAvg": "100", "status": "partially_filled"})
+    event = parse_bitget(payload)[0]
+    assert event.symbol == "BTC/USDT"
+    assert event.quantity == 0
+    assert event.cumulative_quantity == 2
+    assert event.cumulative_average_price == 100
+    assert event.client_order_id == "client-1"

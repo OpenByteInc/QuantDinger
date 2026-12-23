@@ -9,6 +9,7 @@ import pandas as pd
 
 from .frequencies import frequency_seconds, normalize_frequency
 from .instruments import parse_instrument
+from .equity import MODEL_COLUMNS, adjusted_history
 
 
 class StrategyDataError(ValueError):
@@ -44,12 +45,18 @@ class MultiAssetDataPortal:
         for raw_frequency, raw_frames in bundles.items():
             frequency = normalize_frequency(raw_frequency)
             normalized_frames: dict[str, pd.DataFrame] = {}
-            for raw_key, raw_frame in raw_frames.items():
-                instrument = parse_instrument(raw_key)
+            parsed_frames = [
+                (parse_instrument(raw_key), str(raw_key), raw_frame)
+                for raw_key, raw_frame in raw_frames.items()
+            ]
+            for instrument, raw_key, raw_frame in sorted(
+                parsed_frames,
+                key=lambda item: (item[0].key, item[1]),
+            ):
                 frame = self._normalize_frame(raw_frame, instrument.key)
                 normalized_frames[instrument.key] = frame
                 self.aliases[instrument.symbol] = instrument.key
-                self.aliases[str(raw_key)] = instrument.key
+                self.aliases[raw_key] = instrument.key
             if normalized_frames:
                 self.frames_by_frequency[frequency] = normalized_frames
         if self.driving_frequency not in self.frames_by_frequency:
@@ -57,6 +64,8 @@ class MultiAssetDataPortal:
                 f"strategyV2.drivingFrequencyUnavailable:{self.driving_frequency}"
             )
         self.frames = self.frames_by_frequency[self.driving_frequency]
+        self._columns: dict[tuple[str, str], dict[str, Any]] = {}
+        self._visible_ends: dict[tuple[str, str], int] = {}
         values: set[pd.Timestamp] = set()
         for frame in self.frames.values():
             values.update(pd.Timestamp(item) for item in frame.index)
@@ -67,8 +76,28 @@ class MultiAssetDataPortal:
         return self._timestamps
 
     def set_clock(self, current_dt: Any, *, include_current: bool) -> None:
-        self.current_dt = pd.Timestamp(current_dt)
+        timestamp = pd.Timestamp(current_dt)
+        if timestamp != self.current_dt or bool(include_current) != self._include_current:
+            self._visible_ends.clear()
+        self.current_dt = timestamp
         self._include_current = bool(include_current)
+
+    def _visible_end(self, key: str, frequency: str) -> int:
+        cache_key = (key, frequency)
+        if cache_key not in self._visible_ends:
+            cutoff = self._visible_cutoff(frequency)
+            frame = self.frames_by_frequency[frequency][key]
+            self._visible_ends[cache_key] = (
+                0 if cutoff is None else int(frame.index.searchsorted(cutoff, side="right"))
+            )
+        return self._visible_ends[cache_key]
+
+    def _column_arrays(self, key: str, frequency: str) -> dict[str, Any]:
+        cache_key = (key, frequency)
+        if cache_key not in self._columns:
+            frame = self.frames_by_frequency[frequency][key]
+            self._columns[cache_key] = {name: frame[name].to_numpy(copy=False) for name in frame.columns}
+        return self._columns[cache_key]
 
     def resolve_key(self, symbol: object, *, frequency: object = None) -> str:
         frames = self.frames_for_frequency(frequency)
@@ -103,14 +132,9 @@ class MultiAssetDataPortal:
         frames = self.frames_for_frequency(normalized)
         key = self.resolve_key(symbol, frequency=normalized)
         frame = frames[key]
-        cutoff = self._visible_cutoff(normalized)
-        if cutoff is None:
-            return frame.iloc[0:0].copy()
-        end_index = int(frame.index.searchsorted(cutoff, side="right"))
-        visible = frame.iloc[:end_index]
-        if count is not None and int(count) > 0:
-            visible = visible.tail(int(count))
-        return visible.copy()
+        end_index = self._visible_end(key, normalized)
+        start_index = max(0, end_index - int(count)) if count is not None and int(count) > 0 else 0
+        return adjusted_history(frame, frame.iloc[start_index:end_index].copy(), self.current_dt)
 
     def history(
         self,
@@ -126,10 +150,29 @@ class MultiAssetDataPortal:
         output: dict[str, pd.DataFrame] = {}
         for symbol in requested:
             key = self.resolve_key(symbol, frequency=normalized)
-            frame = self.visible_frame(key, count=count, frequency=normalized)
             if selected_fields:
-                available = [field for field in selected_fields if field in frame.columns]
-                frame = frame.loc[:, available]
+                frame = self.frames_by_frequency[normalized][key]
+                end_index = self._visible_end(key, normalized)
+                start_index = max(0, end_index - int(count)) if count is not None and int(count) > 0 else 0
+                arrays = self._column_arrays(key, normalized)
+                available_fields = [field for field in selected_fields if field in arrays]
+                target_index = frame.index[start_index:end_index]
+                if len(available_fields) == 1:
+                    field = available_fields[0]
+                    values = arrays[field][start_index:end_index].copy().reshape(-1, 1)
+                    frame = pd.DataFrame(values, index=target_index, columns=[field], copy=False)
+                else:
+                    positions = [
+                        index
+                        for field in selected_fields
+                        for index, column in enumerate(frame.columns)
+                        if column == field
+                    ]
+                    frame = frame.iloc[start_index:end_index, positions].copy()
+            else:
+                frame = self.visible_frame(key, count=count, frequency=normalized)
+            if selected_fields:
+                frame = adjusted_history(self.frames_by_frequency[normalized][key], frame, self.current_dt)
             output[key] = frame
         if len(output) == 1:
             return next(iter(output.values()))
@@ -143,11 +186,17 @@ class MultiAssetDataPortal:
         *,
         frequency: object = None,
     ) -> float:
-        frame = self.visible_frame(symbol, count=1, frequency=frequency)
-        if frame.empty or field not in frame.columns:
+        normalized = normalize_frequency(frequency, self.driving_frequency)
+        key = self.resolve_key(symbol, frequency=normalized)
+        end_index = self._visible_end(key, normalized)
+        columns = self._column_arrays(key, normalized)
+        if "equity_model" in columns and field in {"open", "high", "low", "close", "volume"}:
+            visible = self.visible_frame(key, count=1, frequency=normalized)
+            return float(visible[field].iloc[-1]) if not visible.empty else float(default)
+        if end_index <= 0 or field not in columns:
             return float(default)
         try:
-            value = float(frame.iloc[-1][field])
+            value = float(columns[field][end_index - 1])
             return value if value == value else float(default)
         except Exception:
             return float(default)
@@ -172,17 +221,19 @@ class MultiAssetDataPortal:
             return self._bar_cache[key]
 
         frame = self.frames[key]
-        if ts not in frame.index:
+        try:
+            row_index = frame.index.get_loc(ts)
+        except KeyError:
             self._bar_cache[key] = None
             return None
-        row = frame.loc[ts]
+        columns = self._column_arrays(key, self.driving_frequency)
         try:
             bar: dict[str, Any] = {
-                "open": float(row["open"]),
-                "high": float(row["high"]),
-                "low": float(row["low"]),
-                "close": float(row["close"]),
-                "volume": float(row.get("volume") or 0.0),
+                "open": float(columns["open"][row_index]),
+                "high": float(columns["high"][row_index]),
+                "low": float(columns["low"][row_index]),
+                "close": float(columns["close"][row_index]),
+                "volume": float(columns["volume"][row_index] or 0.0) if "volume" in columns else 0.0,
             }
             for name in (
                 "suspended",
@@ -191,11 +242,10 @@ class MultiAssetDataPortal:
                 "is_limit_up",
                 "limit_down",
                 "is_limit_down",
-                "lot_size",
                 "industry",
-            ):
-                if name in row.index:
-                    bar[name] = row.get(name)
+            ) + MODEL_COLUMNS:
+                if name in columns:
+                    bar[name] = columns[name][row_index]
             self._bar_cache[key] = bar
             return bar
         except (KeyError, TypeError, ValueError):
@@ -247,14 +297,22 @@ class MultiAssetDataPortal:
             frame.index = pd.to_datetime(frame.pop(time_column), errors="coerce")
         else:
             frame.index = pd.to_datetime(frame.index, errors="coerce")
-        frame = frame[~frame.index.isna()].sort_index()
-        frame = frame[~frame.index.duplicated(keep="last")]
         frame.columns = [str(column).strip().lower() for column in frame.columns]
+        frame = frame[~frame.index.isna()].sort_index(kind="stable")
         missing = [column for column in cls.REQUIRED_COLUMNS if column not in frame.columns]
         if missing:
             raise StrategyDataError(f"strategyV2.ohlcRequired:{key}:{','.join(missing)}")
         if "volume" not in frame.columns:
             frame["volume"] = 0.0
+        duplicate_rows = frame[frame.index.duplicated(keep=False)]
+        for timestamp, rows in duplicate_rows.groupby(level=0, sort=True):
+            baseline = rows.iloc[0]
+            if any(not baseline.equals(rows.iloc[index]) for index in range(1, len(rows))):
+                raise StrategyDataError(
+                    "strategyV2.conflictingDuplicateBar:"
+                    f"{key}:{pd.Timestamp(timestamp).isoformat()}"
+                )
+        frame = frame[~frame.index.duplicated(keep="last")]
         return frame
 
 

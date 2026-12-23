@@ -1,5 +1,6 @@
 """Strategy ledger, equity curve, and performance routes."""
 from datetime import datetime, timezone
+import math
 import time
 import traceback
 
@@ -7,10 +8,12 @@ from flask import g, jsonify, request
 
 from app.routes.strategy_blueprint import strategy_blp
 from app.routes.strategy_services import get_strategy_service
+from app.services.market.record_names import enrich_record_names
 from app.utils.auth import login_required
 from app.utils.db import get_db_connection
 from app.utils.logger import get_logger
 from app.utils.pnl import (
+    POSITION_UNREALIZED_PNL_SQL,
     calc_margin_notional,
     calc_notional_value,
     is_derivatives_market,
@@ -20,6 +23,52 @@ from app.utils.pnl import (
 logger = get_logger(__name__)
 
 
+def _trade_page(rows: list[dict]) -> tuple[list[dict], dict]:
+    if 'page' not in request.args and 'page_size' not in request.args:
+        return rows, {}
+    page = max(1, request.args.get('page', 1, type=int))
+    page_size = max(1, min(100, request.args.get('page_size', 10, type=int)))
+    start = (page - 1) * page_size
+    return rows[start:start + page_size], {'total': len(rows), 'page': page, 'page_size': page_size}
+
+
+def _trade_payload(rows: list[dict], *, leverage: float, market_type: str, strategy=None, **extra) -> dict:
+    from app.utils.trade_close_reason import is_exit_trade_type
+
+    settled = []
+    for row in rows:
+        if not is_exit_trade_type(str(row.get('type') or '')):
+            continue
+        value = row.get('net_pnl') if row.get('net_pnl') is not None else row.get('profit')
+        try:
+            value = float(value)
+        except (TypeError, ValueError):
+            continue
+        if math.isfinite(value):
+            settled.append(value)
+    wins = sum(value > 0 for value in settled)
+    trade_stats = {
+        'completed_trades': len(settled),
+        'wins': wins,
+        'win_rate': wins / len(settled) if settled else 0.0,
+    }
+    rows = _trade_display_rows(rows)
+    page_rows, pagination = _trade_page(rows)
+    items = [_normalize_trade_row_for_api(row, leverage=leverage, market_type=market_type) for row in page_rows]
+    enrich_record_names(items, strategy or {})
+    payload = {'items': items, 'trade_stats': trade_stats, **pagination, **extra}
+    if not pagination:
+        payload['trades'] = items
+    return payload
+
+
+def _trade_display_rows(rows: list[dict]) -> list[dict]:
+    if request.args.get('group_by') == 'order':
+        from app.utils.trade_order_groups import group_trade_orders
+        return group_trade_orders(rows)
+    return rows
+
+
 def _normalize_trade_row_for_api(trade: dict, *, leverage: float = 1.0, market_type: str = "spot") -> dict:
     """Ensure numeric fields are JSON-friendly floats."""
     try:
@@ -27,6 +76,24 @@ def _normalize_trade_row_for_api(trade: dict, *, leverage: float = 1.0, market_t
     except Exception:  # pragma: no cover
         Decimal = ()  # type: ignore
     out = dict(trade)
+    if out.get("children"):
+        out["children"] = [
+            _normalize_trade_row_for_api(child, leverage=leverage, market_type=market_type)
+            for child in out["children"]
+        ]
+    commission_ccy = str(out.get("commission_ccy") or "").strip().upper()
+    exchange_id = str(out.get("exchange_id") or "").strip().lower()
+    if (
+        out.get("commission_quote") is None
+        and commission_ccy in {"", "UNKNOWN"}
+        and (commission_ccy != "UNKNOWN" or exchange_id == "bitget")
+    ):
+        from app.services.live_trading.fee_quote import STABLE_QUOTES, symbol_currencies
+
+        _, quote_currency = symbol_currencies(str(out.get("symbol") or ""))
+        if quote_currency in STABLE_QUOTES and out.get("commission") is not None:
+            out["commission_quote"] = out.get("commission")
+            out["commission_ccy"] = quote_currency
     for k in (
         "price",
         "amount",
@@ -39,6 +106,11 @@ def _normalize_trade_row_for_api(trade: dict, *, leverage: float = 1.0, market_t
         "open_commission_allocated",
         "close_commission",
         "total_commission",
+        "reference_price",
+        "commission_rate",
+        "slippage_rate",
+        "slippage_quote",
+        "leverage",
     ):
         v = out.get(k)
         if isinstance(v, Decimal):
@@ -90,10 +162,100 @@ def _normalize_trade_row_for_api(trade: dict, *, leverage: float = 1.0, market_t
     return out
 
 
+def _virtual_trades_payload(strategy_id: int, *, leverage: float, market_type: str, strategy=None) -> dict:
+    from app.services.virtual_trading import list_virtual_trades
+    from app.utils.trade_net_pnl import enrich_trades_net_pnl
+    from app.utils.trade_close_reason import is_exit_trade_type
+    from app.services.live_trading.funding_reconciliation import load_strategy_funding_summary
+
+    ledger_rows = []
+    opening_commission = 0.0
+    closing_commission = 0.0
+    total_slippage = 0.0
+    gross_realized = 0.0
+    account_adjustment = 0.0
+    for raw in list_virtual_trades(strategy_id):
+        trade = dict(raw)
+        created_at = trade.get("created_at")
+        if hasattr(created_at, "timestamp"):
+            dt = created_at
+            if getattr(dt, "tzinfo", None) is None:
+                dt = dt.replace(tzinfo=timezone.utc)
+            trade["created_at"] = int(dt.timestamp())
+        fee = float(trade.get("commission_quote") or trade.get("commission") or 0.0)
+        slippage = float(trade.get("slippage_quote") or 0.0)
+        reference_price = float(trade.get("reference_price") or 0.0)
+        fill_price = float(trade.get("price") or 0.0)
+        if reference_price > 0:
+            trade["price_deviation_pct"] = round(
+                (fill_price - reference_price) / reference_price * 100.0,
+                8,
+            )
+        gross = float(trade.get("profit") or 0.0)
+        exit_trade = is_exit_trade_type(str(trade.get("type") or ""))
+        adjustment = str(trade.get("type") or "") == "bad_debt"
+        account_adjustment += gross if adjustment else 0.0
+        opening_commission += 0.0 if exit_trade else fee
+        closing_commission += fee if exit_trade else 0.0
+        gross_realized += gross if exit_trade else 0.0
+        total_slippage += slippage
+        trade.update({
+            "profit": gross if exit_trade or adjustment else None,
+            "profit_gross": gross if exit_trade or adjustment else None,
+            "net_pnl": gross if adjustment else None,
+            "open_commission_allocated": 0.0,
+            "close_commission": fee if exit_trade else 0.0,
+            "total_commission": fee,
+            "pnl_source": "virtual_account",
+            "pnl_status": "complete",
+            "fee_status": "actual",
+            "fee_source": "virtual_simulation",
+            "liquidity_role": "taker",
+        })
+        ledger_rows.append(trade)
+    enrich_trades_net_pnl(ledger_rows)
+    trading_fees = opening_commission + closing_commission
+    funding = load_strategy_funding_summary(strategy_id, exchange_id="virtual")
+    return _trade_payload(
+        ledger_rows, leverage=leverage, market_type=market_type, strategy=strategy, ledger_mode="virtual",
+        cost_summary={
+            "gross_realized_pnl": round(gross_realized, 8),
+            "opening_commission": round(opening_commission, 8),
+            "closing_commission": round(closing_commission, 8),
+            "trading_commission": round(trading_fees, 8),
+            "slippage_cost": round(total_slippage, 8),
+            **funding,
+            "account_adjustment": round(account_adjustment, 8),
+            "broker_activity_payment": 0.0,
+            "regulatory_payment": 0.0,
+            "adr_payment": 0.0,
+            "margin_interest_payment": 0.0,
+            "other_broker_payment": 0.0,
+            "broker_activity_applicable": False,
+            "net_realized_pnl": round(gross_realized - trading_fees + funding["funding_payment"] + account_adjustment, 8),
+            "pnl_pending_count": 0,
+            "pnl_status": "complete",
+        },
+    )
+
+
 @strategy_blp.route('/strategies/trades', methods=['GET'])
+@strategy_blp.doc(parameters=[{
+    'in': 'query', 'name': 'group_by', 'schema': {'type': 'string', 'enum': ['order']},
+    'description': (
+        'Optional order grouping before pagination. Non-grid fills with a verified order identity '
+        'are summarized with fill_count and children containing the original executions. '
+        'Omit for the existing per-fill response. Cost summaries always use the original ledger.'
+    ),
+}])
 @login_required
 def get_trades():
-    """Get trade records for the current user's strategy."""
+    """Get trade records for the current user's strategy.
+
+    The response includes trade_stats (completed_trades, wins, win_rate)
+    computed from net realized P&L of all settled exit fills before grouping and
+    pagination. Entry fills and non-trading adjustments are excluded.
+    """
     try:
         user_id = g.user_id
         strategy_id = request.args.get('id', type=int)
@@ -115,19 +277,21 @@ def get_trades():
         if is_derivatives_market(market_type):
             market_type = "swap"
 
-        from app.services.live_trading.records import ensure_strategy_trades_close_reason_column
-        ensure_strategy_trades_close_reason_column()
+        if str(st.get("execution_mode") or "").strip().lower() == "signal":
+            payload = _virtual_trades_payload(strategy_id, leverage=leverage, market_type=market_type, strategy=st)
+            return jsonify({
+                "code": 1,
+                "msg": "success",
+                "data": payload,
+            })
+
         from app.services.live_trading.funding_reconciliation import (
             load_strategy_funding_summary,
-            sync_strategy_funding,
         )
         from app.services.live_trading.alpaca_activity_reconciliation import (
             is_alpaca_strategy,
             load_strategy_broker_activity_summary,
-            sync_strategy_alpaca_activities,
         )
-        sync_strategy_funding(strategy_id, user_id=user_id)
-        sync_strategy_alpaca_activities(strategy_id, user_id=user_id)
 
         bot_type = str(trading_config.get("bot_type") or "").strip().lower()
         lang = str(request.args.get("lang") or request.headers.get("Accept-Language") or "zh")[:2].lower()
@@ -140,12 +304,24 @@ def get_trades():
             cur = db.cursor()
             cur.execute(
                 """
-                SELECT id, strategy_id, symbol, type, price, amount, value,
-                       commission, commission_ccy, commission_quote, profit, close_reason,
-                       matched_entry_price, grid_matched_profit, created_at
-                FROM qd_strategy_trades
-                WHERE strategy_id = ?
-                ORDER BY id DESC
+                SELECT t.id, t.strategy_id, t.symbol, t.type, t.price, t.amount, t.value,
+                       t.commission, t.commission_ccy, t.commission_quote, t.profit, t.close_reason,
+                       t.matched_entry_price, t.grid_matched_profit, t.fee_status, t.fee_source, t.created_at,
+                       t.fill_source, t.pending_order_id, t.exchange_order_id, t.exchange_fill_id,
+                       t.credential_id, t.market_type, t.strategy_run_id, t.grid_order_id, t.commission_breakdown,
+                       i.client_order_id AS grid_client_reference,
+                       c.exchange_id,
+                       r.purpose AS grid_order_purpose, r.extra AS grid_order_extra,
+                       p.price AS request_price, p.payload_json AS request_payload,
+                       r.price AS grid_request_price
+                FROM qd_strategy_trades t
+                LEFT JOIN qd_exchange_credentials c ON c.id = t.credential_id AND c.user_id = t.user_id
+                LEFT JOIN pending_orders p ON p.id = t.pending_order_id AND p.strategy_id = t.strategy_id
+                LEFT JOIN strategy_order_intents i ON i.id = t.order_intent_id AND i.strategy_id = t.strategy_id
+                LEFT JOIN qd_grid_resting_orders r ON r.id = t.grid_order_id AND r.strategy_id = t.strategy_id
+                    AND r.exchange_order_id = t.exchange_order_id AND t.exchange_order_id <> ''
+                WHERE t.strategy_id = ?
+                ORDER BY t.id DESC
                 """,
                 (strategy_id,)
             )
@@ -154,9 +330,10 @@ def get_trades():
 
         from app.utils.trade_close_reason import enrich_trade_row
         from app.utils.trade_net_pnl import enrich_trades_net_pnl
+        from app.utils.trade_execution import enrich_execution_reference
         processed_rows = []
         for row in rows:
-            trade = dict(row)
+            trade = enrich_execution_reference(row)
             created_at = trade.get('created_at')
             if created_at:
                 if hasattr(created_at, 'timestamp'):
@@ -177,17 +354,30 @@ def get_trades():
             processed_rows.append(trade)
 
         enrich_trades_net_pnl(processed_rows)
-        processed_rows = [
-            _normalize_trade_row_for_api(trade, leverage=leverage, market_type=market_type)
-            for trade in processed_rows
-        ]
+        from app.services.grid.order_pnl import enrich_grid_order_pnl, execution_fee
+        enrich_grid_order_pnl(processed_rows)
+        from app.services.execution_streams.pnl_reconciliation import enrich_reported_order_pnl
+        try:
+            from app.services.execution_streams.pnl_reconciliation import order_key
+            from app.tasks.reported_pnl import schedule_reported_pnl
+            page_rows, _ = _trade_page(_trade_display_rows(processed_rows))
+            page_keys = {order_key(row) for row in page_rows}
+            # Include every fill of a visible order, even when a split fill is on another page.
+            report_rows = [row for row in processed_rows if order_key(row) in page_keys]
+            enrich_reported_order_pnl(report_rows, user_id=user_id, trading_config=trading_config, fetch_missing=False)
+            schedule_reported_pnl(report_rows, strategy_id=strategy_id, user_id=user_id)
+        except Exception:
+            logger.warning("Reported P&L unavailable for strategy=%s", strategy_id, exc_info=True)
 
         from app.utils.trade_close_reason import is_exit_trade_type
+        paired_grid = any(t.get("pnl_source") == "grid_exchange_order_pairs" for t in processed_rows)
         opening_commission = 0.0
         closing_commission = 0.0
         gross_realized = 0.0
         for trade in processed_rows:
-            fee = float(trade.get("commission_quote") if trade.get("commission_quote") is not None else trade.get("commission") or 0.0)
+            fee = float(execution_fee(trade) or 0) if paired_grid else float(
+                trade.get("commission_quote") if trade.get("commission_quote") is not None else trade.get("commission") or 0.0
+            )
             if is_exit_trade_type(str(trade.get("type") or "")):
                 closing_commission += fee
                 if trade.get("profit_gross") is not None:
@@ -200,11 +390,20 @@ def get_trades():
         broker_payment = float(broker.get("broker_activity_payment") or 0.0)
         trading_fees = opening_commission + closing_commission
         net_realized = gross_realized - trading_fees + funding_payment + broker_payment
+        pending_fees = [
+            trade for trade in processed_rows
+            if str(trade.get("fee_status") or "").strip().lower() == "pending"
+            or (paired_grid and execution_fee(trade) is None)
+        ]
+        pending_fee_ids = {int(trade["id"]) for trade in pending_fees}
+        pnl_pending = len({int(t["id"]) for t in processed_rows
+                           if t.get("pnl_status") in {"unmatched", "fees_pending"}
+                           or int(t["id"]) in pending_fee_ids})
         cost_summary = {
-            "gross_realized_pnl": round(gross_realized, 8),
-            "opening_commission": round(opening_commission, 8),
-            "closing_commission": round(closing_commission, 8),
-            "trading_commission": round(trading_fees, 8),
+            "gross_realized_pnl": round(gross_realized, 8) if not any(t.get("pnl_status") == "unmatched" for t in processed_rows) else None,
+            "opening_commission": round(opening_commission, 8) if not any(not is_exit_trade_type(t["type"]) for t in pending_fees) else None,
+            "closing_commission": round(closing_commission, 8) if not any(is_exit_trade_type(t["type"]) for t in pending_fees) else None,
+            "trading_commission": round(trading_fees, 8) if not pending_fees else None,
             "funding_payment": round(funding_payment, 8),
             "funding_cost": round(-funding_payment, 8),
             "broker_activity_payment": round(broker_payment, 8),
@@ -213,12 +412,14 @@ def get_trades():
             "margin_interest_payment": round(float(broker.get("margin_interest_payment") or 0.0), 8),
             "other_broker_payment": round(float(broker.get("other_broker_payment") or 0.0), 8),
             "broker_activity_applicable": is_alpaca_strategy(strategy_id, user_id=user_id),
-            "net_realized_pnl": round(net_realized, 8),
+            "net_realized_pnl": round(net_realized, 8) if not pnl_pending else None,
+            "pnl_pending_count": pnl_pending,
+            "pnl_status": "pending" if pnl_pending else "complete",
         }
 
-        return jsonify({'code': 1, 'msg': 'success', 'data': {
-            'trades': processed_rows, 'items': processed_rows, 'cost_summary': cost_summary,
-        }})
+        return jsonify({'code': 1, 'msg': 'success', 'data': _trade_payload(
+            processed_rows, leverage=leverage, market_type=market_type, strategy=st, cost_summary=cost_summary,
+        )})
     except Exception as e:
         logger.error(f"get_trades failed: {str(e)}")
         logger.error(traceback.format_exc())
@@ -283,6 +484,11 @@ def _build_strategy_equity_curve(user_id: int, strategy_id: int):
     if initial <= 0:
         initial = 1000.0
 
+    if str(st.get("execution_mode") or "signal").strip().lower() == "signal":
+        from app.services.virtual_trading import build_virtual_equity_curve
+
+        return build_virtual_equity_curve(strategy_id, initial), None
+
     with get_db_connection() as db:
         cur = db.cursor()
         cur.execute(
@@ -306,8 +512,8 @@ def _build_strategy_equity_curve(user_id: int, strategy_id: int):
         )
         rows = cur.fetchall() or []
         cur.execute(
-            """
-            SELECT COALESCE(SUM(unrealized_pnl), 0) AS u
+            f"""
+            SELECT COALESCE(SUM({POSITION_UNREALIZED_PNL_SQL}), 0) AS u
             FROM qd_strategy_positions
             WHERE strategy_id = ?
             """,
