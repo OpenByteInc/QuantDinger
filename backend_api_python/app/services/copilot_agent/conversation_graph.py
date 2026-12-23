@@ -11,7 +11,7 @@ from app.services.llm import LLMService, LLMAPIError
 from app.services.ai_token_meter import agent_balance_depleted, agent_wrap_up, validate_output
 from app.services.ai_token_pricing import MeteringError
 from app.services.copilot_agent.presentation import present_answer
-from app.utils.model_text import strip_code_fence
+from app.utils.model_text import json_object_text, strip_code_fence
 
 
 PORTFOLIO_RULES = """Report the snapshot timestamp with timezone, never substitute query time.
@@ -89,8 +89,15 @@ Treat interpretations such as false breakouts as hypotheses unless signal-path e
 def parse_decision(raw):
     text = strip_code_fence(raw)
     try:
-        # Some compatible providers leave literal newlines inside Markdown strings.
-        decision = json.loads(text, strict=False)
+        try:
+            # Some compatible providers leave literal newlines inside Markdown strings.
+            decision = json.loads(text, strict=False)
+        except ValueError:
+            # Some models wrap the JSON object in a stray tag or a sentence.
+            candidate = json_object_text(text)
+            if candidate is None or candidate == text:
+                raise
+            decision = json.loads(candidate, strict=False)
     except (ValueError, TypeError) as exc:
         logging.getLogger(__name__).warning('Invalid planner JSON: %s; length=%s', type(exc).__name__, len(text))
         raise ValueError('invalid_model_response') from None

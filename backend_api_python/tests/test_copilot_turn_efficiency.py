@@ -138,6 +138,19 @@ def test_usage_combines_routing_and_worker_without_counting_again():
     assert combined['total_tokens'] is None and combined['known_tokens'] == 300 and combined['pending']
 
 
+def test_planner_extracts_json_object_from_stray_tag_wrapper():
+    from app.services.copilot_agent.conversation_graph import parse_decision
+    tagged = ('<invoke name="x">\n</invoke>\n'
+              '{"call":{"tool":"backtest.read","arguments":{"run_id":1,"view":"configuration"}},"message":"Reading"}')
+    decision = parse_decision(tagged)
+    assert decision['call']['tool'] == 'backtest.read'
+    assert decision['message'] == 'Reading'
+    assert parse_decision('Here you go:\n```json\n{"answer":"done"}\n```\nThanks') == {'answer': 'done'}
+    for raw in ['<invoke name="x"></invoke>', 'plain Markdown answer without JSON', '<a>{"answer":"cut off']:
+        with pytest.raises(ValueError, match='invalid_model_response'):
+            parse_decision(raw)
+
+
 def test_planner_accepts_markdown_newlines_without_paid_repair():
     from app.services.copilot_agent.conversation_graph import parse_decision
     assert parse_decision('{"answer":"First line\n\tSecond line"}') == {'answer': 'First line\n\tSecond line'}
