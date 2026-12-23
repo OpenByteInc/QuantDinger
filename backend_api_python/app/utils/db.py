@@ -502,6 +502,10 @@ def _apply_init_sql(logger, *, strict: bool = False):
                 conn, logger, name="asset-overview-20261213",
                 path=Path(__file__).resolve().parent.parent.parent / "migrations" / "20261213_asset_overview.sql",
             )
+            _apply_migration_component(
+                conn, logger, name="watchlist-sort-order-20261223",
+                path=Path(__file__).resolve().parent.parent.parent / "migrations" / "20261223_watchlist_sort_order.sql",
+            )
         logger.info("Database bootstrap components are current")
         _migration_progress("all components complete")
     except Exception as exc:

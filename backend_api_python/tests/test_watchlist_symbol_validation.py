@@ -95,7 +95,7 @@ def test_watchlist_persists_only_a_logical_asset(monkeypatch):
     assert "INSERT INTO qd_watchlist (user_id, asset_id" in " ".join(sql.split())
     assert "exchange_id" not in sql
     assert "market_type" not in sql
-    assert params == (7, 41)
+    assert params == (7, 41, 7)
 
 
 def test_watchlist_requires_a_catalog_asset_id():

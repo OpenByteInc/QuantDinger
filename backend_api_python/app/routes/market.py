@@ -28,6 +28,7 @@ from app.services.market.watchlist import (
     list_watchlist,
     normalize_symbol,
     remove_watchlist_item,
+    reorder_watchlist,
     validate_watchlist_pair,
 )
 from app.services.market_context import default_crypto_exchange_id
@@ -342,6 +343,24 @@ def remove_watchlist():
         return jsonify({'code': 1, 'msg': 'success', 'data': None})
     except Exception as e:
         logger.error(f"remove_watchlist failed: {str(e)}")
+        logger.error(traceback.format_exc())
+        return jsonify({'code': 0, 'msg': str(e), 'data': None}), 500
+
+@market_blp.route('/watchlist/reorder', methods=['POST'])
+@login_required
+def reorder_watchlist_order():
+    """Persist the manual drag-and-drop order of the current user's watchlist."""
+    try:
+        data = request.get_json() or {}
+        asset_ids = data.get('asset_ids')
+        if asset_ids is None:
+            asset_ids = data.get('assetIds')
+        if not isinstance(asset_ids, list):
+            return jsonify({'code': 0, 'msg': 'market.assetIdsRequired', 'data': None}), 400
+        updated = reorder_watchlist(g.user_id, asset_ids)
+        return jsonify({'code': 1, 'msg': 'success', 'data': {'updated': updated}})
+    except Exception as e:
+        logger.error(f"reorder_watchlist failed: {str(e)}")
         logger.error(traceback.format_exc())
         return jsonify({'code': 0, 'msg': str(e), 'data': None}), 500
 

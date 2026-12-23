@@ -1501,6 +1501,7 @@ CREATE TABLE IF NOT EXISTS qd_watchlist (
     id SERIAL PRIMARY KEY,
     user_id INTEGER DEFAULT 1 REFERENCES qd_users(id) ON DELETE CASCADE,
     asset_id BIGINT NOT NULL REFERENCES qd_market_assets(id) ON DELETE CASCADE,
+    sort_order INTEGER,
     created_at TIMESTAMP DEFAULT NOW(),
     updated_at TIMESTAMP DEFAULT NOW(),
     CONSTRAINT uq_watchlist_user_asset UNIQUE(user_id, asset_id)
