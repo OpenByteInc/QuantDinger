@@ -39,11 +39,11 @@ def list_watchlist(user_id: int) -> list[dict]:
             """
             SELECT w.id, w.asset_id, a.asset_key, a.market, a.symbol, a.name,
                    a.asset_class, a.product_type, a.underlying_market,
-                   a.underlying_symbol, w.created_at, w.updated_at
+                   a.underlying_symbol, w.sort_order, w.created_at, w.updated_at
             FROM qd_watchlist w
             JOIN qd_market_assets a ON a.id = w.asset_id AND a.is_active = 1
             WHERE w.user_id = ?
-            ORDER BY w.id DESC
+            ORDER BY w.sort_order ASC NULLS LAST, w.id DESC
             """,
             (user_id,),
         )
@@ -91,11 +91,15 @@ def add_watchlist_item(
         cur = db.cursor()
         cur.execute(
             """
-            INSERT INTO qd_watchlist (user_id, asset_id, created_at, updated_at)
-            VALUES (?, ?, NOW(), NOW())
+            INSERT INTO qd_watchlist (user_id, asset_id, sort_order, created_at, updated_at)
+            VALUES (
+                ?, ?,
+                COALESCE((SELECT MIN(sort_order) FROM qd_watchlist WHERE user_id = ?), 0) - 1,
+                NOW(), NOW()
+            )
             ON CONFLICT (user_id, asset_id) DO UPDATE SET updated_at = NOW()
             """,
-            (user_id, asset["asset_id"]),
+            (user_id, asset["asset_id"], user_id),
         )
         db.commit()
         cur.close()
@@ -135,10 +139,46 @@ def get_user_watchlist_pairs(user_id: int) -> list[dict]:
             FROM qd_watchlist w
             JOIN qd_market_assets a ON a.id = w.asset_id AND a.is_active = 1
             WHERE w.user_id = ?
-            ORDER BY w.id DESC
+            ORDER BY w.sort_order ASC NULLS LAST, w.id DESC
             """,
             (user_id,),
         )
         rows = [dict(row) for row in (cur.fetchall() or [])]
         cur.close()
     return rows
+
+
+def reorder_watchlist(user_id: int, asset_ids: list) -> int:
+    """Persist the manual display order of one user's watchlist.
+
+    Only assets already saved by this user are touched, so a stale or hostile
+    payload cannot reorder another account's rows. Returns the number of rows
+    whose stored order actually changed.
+    """
+    ids: list[int] = []
+    for raw in asset_ids or []:
+        try:
+            value = int(raw)
+        except (TypeError, ValueError):
+            continue
+        if value > 0 and value not in ids:
+            ids.append(value)
+    if not ids:
+        return 0
+
+    updated = 0
+    with get_db_connection() as db:
+        cur = db.cursor()
+        for position, asset_id in enumerate(ids):
+            cur.execute(
+                """
+                UPDATE qd_watchlist
+                SET sort_order = ?, updated_at = NOW()
+                WHERE user_id = ? AND asset_id = ? AND COALESCE(sort_order, -2147483648) <> ?
+                """,
+                (position, user_id, asset_id, position),
+            )
+            updated += int(cur.rowcount or 0)
+        db.commit()
+        cur.close()
+    return updated
