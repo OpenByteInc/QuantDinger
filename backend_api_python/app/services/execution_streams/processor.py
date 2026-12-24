@@ -5,8 +5,9 @@ from __future__ import annotations
 import json
 import os
 from time import perf_counter
+from contextlib import contextmanager
 from datetime import datetime, timezone
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict, Iterator, Optional, Tuple
 
 from app.observability.trading import observe_projection
 from app.services.exchange_execution import load_strategy_configs, resolve_exchange_config
@@ -28,6 +29,8 @@ from app.services.live_trading.fill_accounting import (
 from app.services.execution_streams.fill_snapshot import prepare_event, complete_snapshot, combine_pending_snapshot
 
 logger = get_logger(__name__)
+
+_FUTU_QUOTE_FEE_CCY = {"HKD", "USD", "CNH", "CNY", "USDT", "USDC"}
 
 
 class ExecutionEventProcessor:
@@ -202,11 +205,98 @@ class ExecutionEventProcessor:
                     fee_ccy=currency,
                     fill_price=price,
                 )
+            if converted is None and client is None:
+                converted = amount
             if converted is None:
                 quote_known = False
             else:
                 quote_total += float(converted)
         return fees, quote_total if quote_known else None
+
+
+    def _fee_client_required(self, event: Dict[str, Any], exchange_config: Dict[str, Any]) -> bool:
+        components = self.repository.fee_components(int(event.get("id") or 0))
+        if not components:
+            return False
+        if all(row.get("quote_amount") is not None for row in components):
+            return False
+        exchange_id = str(
+            (exchange_config or {}).get("exchange_id") or event.get("exchange_id") or ""
+        ).strip().lower()
+        if exchange_id == "futu":
+            pending = [row for row in components if row.get("quote_amount") is None]
+            return not all(
+                str(row.get("currency") or "").upper() in _FUTU_QUOTE_FEE_CCY
+                for row in pending
+            )
+        return True
+
+    @contextmanager
+    def _fee_client(
+        self,
+        event: Dict[str, Any],
+        exchange_config: Dict[str, Any],
+        market_type: str,
+        *,
+        user_id: int | None = None,
+    ) -> Iterator[Any]:
+        existing = event.get("_client")
+        if existing is not None:
+            yield existing
+            return
+        if not self._fee_client_required(event, exchange_config):
+            yield None
+            return
+        exchange_id = str(
+            (exchange_config or {}).get("exchange_id") or event.get("exchange_id") or ""
+        ).strip().lower()
+        kwargs: Dict[str, Any] = {"market_type": market_type}
+        if user_id is not None:
+            kwargs["user_id"] = user_id
+        if exchange_id == "futu":
+            kwargs["need_quote"] = False
+        client = create_client(exchange_config, **kwargs)
+        try:
+            yield client
+        finally:
+            disconnect = getattr(client, "disconnect", None)
+            if callable(disconnect):
+                try:
+                    disconnect()
+                except Exception:
+                    pass
+
+    def _acquire_snapshot_client(
+        self,
+        event: Dict[str, Any],
+        exchange_config: Dict[str, Any],
+        market_type: str,
+        *,
+        user_id: int | None = None,
+    ) -> tuple[Any, bool]:
+        existing = event.get("_client")
+        if existing is not None:
+            return existing, False
+        exchange_id = str(
+            (exchange_config or {}).get("exchange_id") or event.get("exchange_id") or ""
+        ).strip().lower()
+        kwargs: Dict[str, Any] = {"market_type": market_type}
+        if user_id is not None:
+            kwargs["user_id"] = user_id
+        if exchange_id == "futu":
+            kwargs["need_quote"] = False
+        return create_client(exchange_config, **kwargs), True
+
+    @staticmethod
+    def _release_owned_client(client: Any, owned: bool) -> None:
+        if not owned or client is None:
+            return
+        disconnect = getattr(client, "disconnect", None)
+        if callable(disconnect):
+            try:
+                disconnect()
+            except Exception:
+                pass
 
     @staticmethod
     def _fee_storage(fees: Dict[str, float]) -> Tuple[float, str]:
@@ -216,6 +306,24 @@ class ExecutionEventProcessor:
         if fees:
             return 0.0, "MIXED"
         return 0.0, ""
+
+    @staticmethod
+    def _fill_progress(
+        *,
+        previous: float,
+        durable_recorded: float,
+        event_qty: float,
+        cumulative: float,
+        is_cumulative: bool,
+    ) -> Tuple[float, float]:
+        """Return the unrecorded delta and monotonic cumulative target."""
+        durable = max(0.0, float(previous), float(durable_recorded))
+        if is_cumulative or cumulative > 0:
+            target = max(durable, max(0.0, float(cumulative)))
+            return max(0.0, target - durable), target
+        ledger_ahead = max(0.0, durable - float(previous))
+        delta = max(0.0, max(0.0, float(event_qty)) - ledger_ahead)
+        return delta, durable + delta
 
     def _process_pending_order(self, event: Dict[str, Any], binding: Dict[str, Any]) -> None:
         sc = load_strategy_configs(int(binding.get("strategy_id") or 0))
@@ -231,15 +339,20 @@ class ExecutionEventProcessor:
             exchange_id=event.get("exchange_id") or "",
             market_type=event.get("market_type") or "swap",
         )
-        client = create_client(cfg, market_type=event.get("market_type") or "swap", user_id=int(sc.get("user_id") or 0))
-        event = complete_snapshot(prepare_event(event, client, cfg))
-        with get_db_transaction():
-            lock_strategy_fills(int(binding.get("strategy_id") or 0))
-            role = str(binding.get("matched_identifier_role") or "").strip().lower()
-            if role and role != "entry":
-                self._project_native_protection_fill(event, binding)
-            else:
-                self._project_pending_order(event, binding)
+        client, owned = self._acquire_snapshot_client(
+            event, cfg, event.get("market_type") or "swap", user_id=int(sc.get("user_id") or 0)
+        )
+        try:
+            event = complete_snapshot(prepare_event(event, client, cfg))
+            with get_db_transaction():
+                lock_strategy_fills(int(binding.get("strategy_id") or 0))
+                role = str(binding.get("matched_identifier_role") or "").strip().lower()
+                if role and role != "entry":
+                    self._project_native_protection_fill(event, binding)
+                else:
+                    self._project_pending_order(event, binding)
+        finally:
+            self._release_owned_client(client, owned)
 
     def _project_native_protection_fill(
         self,
@@ -285,10 +398,10 @@ class ExecutionEventProcessor:
         )
         market_type = str(event.get("market_type") or pending.get("market_type") or "swap")
         symbol = str(event.get("symbol") or pending.get("symbol") or "")
-        client = event.get("_client") or create_client(
-            exchange_config, market_type=market_type, user_id=int(sc.get("user_id") or 0)
-        )
-        fees, commission_quote = self._fees(event, client=client, symbol=symbol, price=price)
+        with self._fee_client(
+            event, exchange_config, market_type, user_id=int(sc.get("user_id") or 0)
+        ) as client:
+            fees, commission_quote = self._fees(event, client=client, symbol=symbol, price=price)
         commission, commission_ccy = self._fee_storage(fees)
         position_filled = self._spot_position_quantity(
             market_type=market_type,
@@ -481,10 +594,10 @@ class ExecutionEventProcessor:
             market_type=market_type,
         )
         exchange_config = event.get("_exchange_config") or exchange_config
-        client = event.get("_client") or create_client(
-            exchange_config, market_type=market_type, user_id=int(sc.get("user_id") or 0)
-        )
-        fees, commission_quote = self._fees(event, client=client, symbol=symbol, price=price)
+        with self._fee_client(
+            event, exchange_config, market_type, user_id=int(sc.get("user_id") or 0)
+        ) as client:
+            fees, commission_quote = self._fees(event, client=client, symbol=symbol, price=price)
         fees, commission_quote = self._incremental_fees(event, posted, delta, fees, commission_quote)
         commission, commission_ccy = self._fee_storage(fees)
 
@@ -639,13 +752,16 @@ class ExecutionEventProcessor:
             exchange_id=event.get("exchange_id") or "",
             market_type=event.get("market_type") or "swap",
         )
-        client = create_client(cfg, market_type=event.get("market_type") or "swap")
-        event = complete_snapshot(prepare_event(event, client, cfg))
-        with get_db_transaction():
-            lock_strategy_fills(int(binding.get("strategy_id") or 0))
-            if self._already_projected(int(event.get("id") or 0)):
-                return
-            self._project_grid(event, binding)
+        client, owned = self._acquire_snapshot_client(event, cfg, event.get("market_type") or "swap")
+        try:
+            event = complete_snapshot(prepare_event(event, client, cfg))
+            with get_db_transaction():
+                lock_strategy_fills(int(binding.get("strategy_id") or 0))
+                if self._already_projected(int(event.get("id") or 0)):
+                    return
+                self._project_grid(event, binding)
+        finally:
+            self._release_owned_client(client, owned)
 
     @staticmethod
     def _incremental_fees(event, posted, delta, fees, quote):
@@ -748,15 +864,15 @@ class ExecutionEventProcessor:
             run_after_commit(runner.engine._record_order_error, str(row.get("purpose") or ""),
                              RuntimeError(order_rejection_reason(event)))
         exchange_config = runner.exchange_config
-        client = event.get("_client") or create_client(
-            exchange_config, market_type=str(event.get("market_type") or "swap")
-        )
-        fees, commission_quote = self._fees(
-            event,
-            client=client,
-            symbol=str(event.get("symbol") or row.get("symbol") or ""),
-            price=price or float(event.get("cumulative_average_price") or 0),
-        )
+        with self._fee_client(
+            event, exchange_config, str(event.get("market_type") or "swap")
+        ) as client:
+            fees, commission_quote = self._fees(
+                event,
+                client=client,
+                symbol=str(event.get("symbol") or row.get("symbol") or ""),
+                price=price or float(event.get("cumulative_average_price") or 0),
+            )
         fees, commission_quote = self._incremental_fees(event, posted, delta, fees, commission_quote)
         commission, commission_ccy = self._fee_storage(fees)
         if delta <= 1e-12:
@@ -824,71 +940,74 @@ class ExecutionEventProcessor:
             exchange_id=event.get("exchange_id") or "",
             market_type=event.get("market_type") or "swap",
         )
-        client = create_client(cfg, market_type=event.get("market_type") or "swap", user_id=int(sc.get("user_id") or 0))
-        event = complete_snapshot(prepare_event(event, client, cfg))
-        with get_db_transaction():
-            lock_strategy_fills(strategy_id)
-            with get_db_connection() as db:
-                cur = db.cursor()
-                cur.execute("SELECT * FROM qd_strategy_trades WHERE id = %s FOR UPDATE", (trade_id,))
-                trade = cur.fetchone()
-                if not trade:
-                    raise RuntimeError("Grid market trade is not ready")
-                cur.execute(
-                    """INSERT INTO qd_execution_owner_projections
-                    (execution_event_id, owner_type, owner_id) VALUES (%s, 'grid_market', %s)
-                    ON CONFLICT DO NOTHING RETURNING execution_event_id""",
-                    (event["id"], trade_id),
-                )
-                if not cur.fetchone():
-                    cur.close()
-                    return
-                total = float(event.get("cumulative_quantity") or 0)
-                previous = float(trade.get("amount") or 0)
-                if total + 1e-12 < previous:
-                    cur.close()
-                    return
-                average = float(event["cumulative_average_price"])
-                delta, price = cumulative_delta(previous, float(trade.get("price") or 0), total, average)
-                native = self._json(trade.get("commission_breakdown"))
-                if not native and trade.get("commission_ccy") not in (None, "", "MIXED"):
-                    native = {trade["commission_ccy"]: float(trade.get("commission") or 0)}
-                posted = dict(quantity=previous, fees=native, quote=float(trade.get("commission_quote") or 0))
-                fees, quote = self._fees(event, client=client, symbol=event["symbol"], price=price or average)
-                fees, quote = self._incremental_fees(event, posted, delta, fees, quote)
-                if delta > 1e-12:
-                    signal = trade["type"]
-                    quantity = self._spot_position_quantity(
-                        market_type=event["market_type"],
-                        symbol=event["symbol"],
-                        signal_type=signal,
-                        gross_quantity=delta,
-                        fees=fees,
-                    )
-                    profit, _, _ = apply_fill_to_local_position(
-                        strategy_id=strategy_id,
-                        symbol=event["symbol"],
-                        signal_type=signal,
-                        filled=quantity,
-                        avg_price=price,
-                        leg=LegContext(
-                            market_type=event["market_type"], credential_id=int(trade.get("credential_id") or 0)
-                        ),
-                        strategy_run_id=int(trade.get("strategy_run_id") or 0),
-                    )
+        client, owned = self._acquire_snapshot_client(
+            event, cfg, event.get("market_type") or "swap", user_id=int(sc.get("user_id") or 0)
+        )
+        try:
+            event = complete_snapshot(prepare_event(event, client, cfg))
+            with get_db_transaction():
+                lock_strategy_fills(strategy_id)
+                with get_db_connection() as db:
+                    cur = db.cursor()
+                    cur.execute("SELECT * FROM qd_strategy_trades WHERE id = %s FOR UPDATE", (trade_id,))
+                    trade = cur.fetchone()
+                    if not trade:
+                        raise RuntimeError("Grid market trade is not ready")
                     cur.execute(
-                        """UPDATE qd_strategy_trades SET amount = %s, price = %s, value = %s,
-                        profit = CASE WHEN %s IS NULL THEN profit ELSE COALESCE(profit, 0) + %s END
-                        WHERE id = %s""",
-                        (total, average, total * average, profit, profit, trade_id),
+                        """INSERT INTO qd_execution_owner_projections
+                        (execution_event_id, owner_type, owner_id) VALUES (%s, 'grid_market', %s)
+                        ON CONFLICT DO NOTHING RETURNING execution_event_id""",
+                        (event["id"], trade_id),
                     )
-                if event.get("fee_status") in {"actual", "actual_zero"}:
-                    adjust_order_fee("id", trade_id, fees, quote, event["fee_status"], update_inventory=delta <= 1e-12)
-                cur.close()
+                    if not cur.fetchone():
+                        cur.close()
+                        return
+                    total = float(event.get("cumulative_quantity") or 0)
+                    previous = float(trade.get("amount") or 0)
+                    if total + 1e-12 < previous:
+                        cur.close()
+                        return
+                    average = float(event["cumulative_average_price"])
+                    delta, price = cumulative_delta(previous, float(trade.get("price") or 0), total, average)
+                    native = self._json(trade.get("commission_breakdown"))
+                    if not native and trade.get("commission_ccy") not in (None, "", "MIXED"):
+                        native = {trade["commission_ccy"]: float(trade.get("commission") or 0)}
+                    posted = dict(quantity=previous, fees=native, quote=float(trade.get("commission_quote") or 0))
+                    fees, quote = self._fees(event, client=client, symbol=event["symbol"], price=price or average)
+                    fees, quote = self._incremental_fees(event, posted, delta, fees, quote)
+                    if delta > 1e-12:
+                        signal = trade["type"]
+                        quantity = self._spot_position_quantity(
+                            market_type=event["market_type"],
+                            symbol=event["symbol"],
+                            signal_type=signal,
+                            gross_quantity=delta,
+                            fees=fees,
+                        )
+                        profit, _, _ = apply_fill_to_local_position(
+                            strategy_id=strategy_id,
+                            symbol=event["symbol"],
+                            signal_type=signal,
+                            filled=quantity,
+                            avg_price=price,
+                            leg=LegContext(
+                                market_type=event["market_type"], credential_id=int(trade.get("credential_id") or 0)
+                            ),
+                            strategy_run_id=int(trade.get("strategy_run_id") or 0),
+                        )
+                        cur.execute(
+                            """UPDATE qd_strategy_trades SET amount = %s, price = %s, value = %s,
+                            profit = CASE WHEN %s IS NULL THEN profit ELSE COALESCE(profit, 0) + %s END
+                            WHERE id = %s""",
+                            (total, average, total * average, profit, profit, trade_id),
+                        )
+                    if event.get("fee_status") in {"actual", "actual_zero"}:
+                        adjust_order_fee("id", trade_id, fees, quote, event["fee_status"], update_inventory=delta <= 1e-12)
+                    cur.close()
+        finally:
+            self._release_owned_client(client, owned)
 
     def _process_quick_trade(self, event: Dict[str, Any], binding: Dict[str, Any]) -> None:
-        trade_id = int(binding.get("owner_id") or 0)
-        event_id = int(event.get("id") or 0)
         config = resolve_exchange_config(
             {"credential_id": event.get("credential_id"), "exchange_id": event.get("exchange_id")},
             user_id=int(event.get("user_id") or 1),
@@ -900,8 +1019,18 @@ class ExecutionEventProcessor:
             exchange_id=event.get("exchange_id") or "",
             market_type=event.get("market_type") or "spot",
         )
-        client = create_client(config, market_type=event.get("market_type") or "spot", user_id=int(event.get("user_id") or 0))
-        event = complete_snapshot(prepare_event(event, client, config))
+        client, owned = self._acquire_snapshot_client(
+            event, config, event.get("market_type") or "spot", user_id=int(event.get("user_id") or 0)
+        )
+        try:
+            event = complete_snapshot(prepare_event(event, client, config))
+            self._process_quick_trade_body(event, binding, client)
+        finally:
+            self._release_owned_client(client, owned)
+
+    def _process_quick_trade_body(self, event: Dict[str, Any], binding: Dict[str, Any], client: Any) -> None:
+        trade_id = int(binding.get("owner_id") or 0)
+        event_id = int(event.get("id") or 0)
         with get_db_transaction():
             with get_db_connection() as db:
                 cur = db.cursor()

@@ -143,6 +143,8 @@ def load_live_frequency_frames(
     candidates: list[dict[str, object]],
     manifest: StrategyManifest,
     end_date: datetime,
+    exchange_config: dict[str, object] | None = None,
+    strict_data_source: bool = False,
     warn: Callable[[str], None] | None = None,
     warning_state: LiveFrameWarningState | None = None,
 ) -> dict[str, dict[str, pd.DataFrame]]:
@@ -157,6 +159,8 @@ def load_live_frequency_frames(
         manifest.frequencies,
         start_dates,
         end_date,
+        exchange_config=exchange_config,
+        strict_data_source=strict_data_source,
     )
     driving_frequency = manifest.driving_frequency
     driving_frames = bundles.get(driving_frequency, {})

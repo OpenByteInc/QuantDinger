@@ -35,6 +35,7 @@ _PREFIX_TAGS: list[tuple[str, str]] = [
     ("/api/portfolio", "Portfolio"),
     ("/api/ibkr", "IBKR"),
     ("/api/alpaca", "Alpaca"),
+    ("/api/futu", "Futu"),
     ("/api/{broker}", "Account"),
     ("/api/tiger", "Tiger Brokers"),
     ("/api/webull", "Webull"),
@@ -85,6 +86,7 @@ def register_human_blueprints(api: Api) -> None:
     from app.services.asset_overview.routes import assets_blp
     from app.routes.ibkr import ibkr_blp
     from app.routes.alpaca import alpaca_blp
+    from app.routes.futu import futu_blp
     from app.routes.openapi_brokers import openapi_brokers_blp
     from app.routes.global_market import global_market_blp
     from app.routes.community import community_blp
@@ -116,6 +118,7 @@ def register_human_blueprints(api: Api) -> None:
         (assets_blp, "/api/portfolio"),
         (ibkr_blp, "/api/ibkr"),
         (alpaca_blp, "/api/alpaca"),
+        (futu_blp, "/api/futu"),
         (openapi_brokers_blp, "/api"),
         (global_market_blp, "/api/global-market"),
         (community_blp, "/api/community"),

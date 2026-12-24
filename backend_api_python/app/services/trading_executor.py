@@ -845,6 +845,21 @@ class TradingExecutor:
             account_exchange = str(
                 exchange_config.get("exchange_id") or exchange_config.get("exchangeId") or ""
             ).strip().lower()
+            if execution_mode == "live" and account_exchange == "futu":
+                from app.services.futu_trading.config import normalize_trade_market
+
+                credential_market = normalize_trade_market(
+                    exchange_config.get("trade_market") or exchange_config.get("tradeMarket"),
+                    market_category=str(exchange_config.get("market_category") or ""),
+                )
+                strategy_markets = {
+                    str(member.get("market") or "")
+                    for member in candidates
+                    if str(member.get("market") or "") in {"HKStock", "USStock"}
+                }
+                expected_markets = {"HKStock": "HK", "USStock": "US"}
+                if any(expected_markets[market] != credential_market for market in strategy_markets):
+                    raise RuntimeError("strategyV2.futuCredentialMarketMismatch")
 
             from functools import partial
             from app.services.strategy_v2.market_data import load_strategy_frame
@@ -862,7 +877,11 @@ class TradingExecutor:
             _apply_market_data_defaults(candidates)
             if execution_mode == "live" and account_exchange:
                 for member in candidates:
-                    if member.get("market") == "Crypto":
+                    member_market = str(member.get("market") or "")
+                    if member_market == "Crypto" or (
+                        account_exchange == "futu"
+                        and member_market in {"HKStock", "USStock"}
+                    ):
                         member["exchange_id"] = account_exchange
                         member["key"] = _member_key(member)
                 from app.services.pending_orders.live_order_support import (
@@ -878,6 +897,9 @@ class TradingExecutor:
 
                 validate_product_account_environment(candidates, exchange_config)
 
+            strict_futu_market_data = (
+                execution_mode == "live" and account_exchange == "futu"
+            )
             frequency = program.manifest.driving_frequency
             ready_universe_symbols: set[str] = set()
             skipped_daily_symbols: set[str] = set()
@@ -911,6 +933,8 @@ class TradingExecutor:
                     manifest=program.manifest,
                     end_date=frame_end,
                     warning_state=frame_warning_state,
+                    exchange_config=exchange_config if strict_futu_market_data else None,
+                    strict_data_source=strict_futu_market_data,
                     warn=lambda message: append_strategy_log(
                         strategy_id,
                         "warning",
@@ -1092,10 +1116,38 @@ class TradingExecutor:
                 )
                 return
             static_universe = program.manifest.universe.kind == "static"
-            market_price_feed = acquire_runtime_feed(
-                mode=execution_mode, venue=account_exchange, static=static_universe,
-                instruments=candidates, rest_fallback=load_rest_prices,
-            )
+            if execution_mode == "live" and str(account_exchange or "").strip().lower() == "futu":
+                from app.services.futu_trading.quote_feed import FutuQuoteFeed
+                from app.services.market_price_stream import PriceFeedSnapshot
+
+                futu_feed = FutuQuoteFeed(
+                    exchange_config=exchange_config if isinstance(exchange_config, dict) else {},
+                    instruments=candidates,
+                    poll_interval_sec=float(trading_config.get("futu_quote_poll_sec") or 2.0),
+                )
+                futu_feed.start()
+
+                class _FutuRuntimeFeed:
+                    def snapshot(self, *, max_age_seconds: float = 10.0):
+                        raw = futu_feed.snapshot(max_age_seconds=max_age_seconds)
+                        stale = raw.get("source") == "futu_stale"
+                        prices = {} if stale else dict(raw.get("prices") or {})
+                        return PriceFeedSnapshot(
+                            prices=prices,
+                            source=str(raw.get("source") or "futu_quote"),
+                            age_ms=int(raw.get("age_ms") or 0),
+                            connected=bool(raw.get("connected")),
+                        )
+
+                    def release(self) -> None:
+                        futu_feed.stop()
+
+                market_price_feed = _FutuRuntimeFeed()
+            else:
+                market_price_feed = acquire_runtime_feed(
+                    mode=execution_mode, venue=account_exchange, static=static_universe,
+                    instruments=candidates, rest_fallback=load_rest_prices,
+                )
             state_store = RuntimeStateStore(
                 strategy_id=strategy_id,
                 strategy_run_id=run_id,
@@ -3433,6 +3485,32 @@ class TradingExecutor:
         missing = []
         from app.services.live_trading.factory import create_client
         from app.services.market_data_service import market_data
+
+        if exchange_id == "futu":
+            try:
+                client = client_holder.get("client")
+                if client is None:
+                    client = create_client(exchange_config, market_type="spot")
+                    client_holder["client"] = client
+                for member in candidates:
+                    market = str(member.get("market") or "")
+                    symbol = str(member.get("symbol") or "")
+                    if market not in {"HKStock", "USStock"} or not hasattr(client, "get_quote"):
+                        continue
+                    quote = client.get_quote(symbol, market)
+                    price = 0.0
+                    if isinstance(quote, dict) and quote.get("success"):
+                        price = float(quote.get("last") or quote.get("close") or 0.0)
+                    if price <= 0:
+                        raise RuntimeError(
+                            f"FUTU_EXECUTION_QUOTE_UNAVAILABLE:{market}:{symbol}:"
+                            f"{(quote or {}).get('error') or 'empty price'}"
+                        )
+                    prices[str(member.get("key") or "")] = price
+            except Exception as exc:
+                logger.warning("Futu execution-account price fetch failed: %s", exc)
+                raise RuntimeError(f"strategyV2.executionMarketDataUnavailable:{exc}") from exc
+            return prices
 
         for member in candidates:
             if str(member.get("market") or "") != "Crypto":

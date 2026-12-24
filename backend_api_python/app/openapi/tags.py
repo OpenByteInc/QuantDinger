@@ -23,6 +23,7 @@ AI_CHAT = "AIChat"
 QUICK_TRADE = "QuickTrade"
 IBKR = "IBKR"
 ALPACA = "Alpaca"
+FUTU = "Futu"
 FORTHRIGHT = "Forthright"
 
 ALL_TAGS = [
@@ -49,5 +50,6 @@ ALL_TAGS = [
     {"name": QUICK_TRADE, "description": "Manual quick trade (Internal)"},
     {"name": IBKR, "description": "Interactive Brokers adapter (Internal)"},
     {"name": ALPACA, "description": "Alpaca adapter (Internal)"},
+    {"name": FUTU, "description": "Futu OpenAPI / OpenD adapter (Internal)"},
     {"name": FORTHRIGHT, "description": "Forthright adapter (Internal)"},
 ]

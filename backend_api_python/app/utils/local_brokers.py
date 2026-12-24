@@ -1,11 +1,15 @@
-"""Local desktop broker policy for IBKR."""
+"""Local desktop broker policy for IBKR / Futu OpenD."""
 
 from __future__ import annotations
+
+import os
 
 from flask import g, has_request_context
 
 from app.utils.auth import _get_user_auth_state
 from app.utils.trading_venue_visibility import is_trading_venue_enabled
+
+LOCAL_DESKTOP_BROKERS = frozenset({"ibkr", "futu"})
 
 
 def _gateway_owner(user_id: int | None) -> int | None:
@@ -20,6 +24,16 @@ def _gateway_owner(user_id: int | None) -> int | None:
     return user_id
 
 
+def futu_local_broker_allowed() -> bool:
+    """Futu OpenD remains a self-hosted desktop gateway, gated by env allowlist."""
+    value = os.getenv("ALLOW_LOCAL_DESKTOP_BROKERS", "true").strip().lower()
+    return value in ("1", "true", "yes", "on")
+
+
+def is_local_desktop_broker(exchange_id: str) -> bool:
+    return str(exchange_id or "").strip().lower() in LOCAL_DESKTOP_BROKERS
+
+
 def local_desktop_brokers_allowed(user_id: int | None = None) -> bool:
     """A server-side TWS session is an administrator resource, not a tenant credential."""
     if not is_trading_venue_enabled("ibkr"):
@@ -31,7 +45,13 @@ def local_desktop_brokers_allowed(user_id: int | None = None) -> bool:
     return bool(owner and owner.get("status") == "active" and owner.get("role") == "admin")
 
 
-def desktop_broker_cloud_reject_message() -> str:
+def desktop_broker_cloud_reject_message(exchange_id: str = "ibkr") -> str:
+    if str(exchange_id or "ibkr").strip().lower() == "futu":
+        return (
+            "This server has disabled Futu local desktop broker access "
+            "(requires FutuOpenD). Deploy QuantDinger on your own machine "
+            "or private server and run FutuOpenD."
+        )
     return "IBKR_GATEWAY_ACCESS_DENIED"
 
 

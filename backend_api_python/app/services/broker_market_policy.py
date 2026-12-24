@@ -36,6 +36,8 @@ def _build_broker_markets() -> Dict[str, Dict[str, Set[str]]]:
         # US stocks via Interactive Brokers (TWS/Gateway, local desktop only)
         "ibkr": {"USStock": {"spot"}},
         "alpaca": {"USStock": {"spot"}},
+        # Futu OpenD: HK + US equities (spot, long-only)
+        "futu": {"HKStock": {"spot"}, "USStock": {"spot"}},
         "tiger": {"USStock": {"spot"}, "HKStock": {"spot"}},
         "webull": {"USStock": {"spot"}},
         "forthright": {"USStock": {"spot"}, "HKStock": {"spot"}},
@@ -55,7 +57,7 @@ BROKER_MARKETS: Dict[str, Dict[str, Set[str]]] = _build_broker_markets()
 # margin accounts, but neither _execute_ibkr_order nor _execute_alpaca_order
 # in pending_order_worker.py implement the short path (they reject any
 # signal containing 'short').
-LONG_ONLY_BROKERS: Set[str] = {"ibkr", "alpaca", "tiger", "webull"}
+LONG_ONLY_BROKERS: Set[str] = {"ibkr", "alpaca", "futu", "tiger", "webull"}
 
 
 # Map bot strategy type -> markets where that bot makes sense and can
@@ -74,7 +76,7 @@ BOT_TYPE_MARKETS: Dict[str, Set[str]] = {
 
 
 # Markets we recognize as legal canonical values. Anything outside this set
-# is considered analysis/backtest-only (e.g. CNStock, HKStock, MOEX, Futures
+# is considered analysis/backtest-only (e.g. CNStock, MOEX, Futures
 # generic) and may not be used for live strategies.
 LIVE_MARKET_CATEGORIES: Set[str] = {"Crypto", "USStock", "HKStock"}
 
@@ -230,7 +232,7 @@ def validate_strategy_config(
             f"long-only (got trade_direction='{td}'). For short selling "
             f"please use a perpetual-swap crypto exchange "
             f"(Binance/OKX/Bybit/Bitget) for crypto. "
-            f"Stock short selling on IBKR/Alpaca is not yet implemented."
+            f"Stock short selling on IBKR/Alpaca/Futu is not yet implemented."
         )
 
     # Rule 6: crypto short requires swap.

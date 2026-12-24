@@ -55,19 +55,27 @@ credentials_blp = Blueprint('credentials', __name__)
 @login_required
 def desktop_brokers_policy():
     """
-    Whether IBKR (local TWS or IB Gateway) may be configured on this deployment.
+    Whether IBKR / Futu (local TWS, IB Gateway, or FutuOpenD) may be configured.
     Frontend uses this to disable options and show guidance before save/test.
     """
-    from app.utils.local_brokers import desktop_broker_cloud_reject_message, local_desktop_brokers_allowed
+    from app.utils.local_brokers import (
+        desktop_broker_cloud_reject_message,
+        futu_local_broker_allowed,
+        local_desktop_brokers_allowed,
+    )
 
-    allowed = local_desktop_brokers_allowed()
+    ibkr_allowed = local_desktop_brokers_allowed()
+    futu_allowed = futu_local_broker_allowed()
+    brokers = [name for name, enabled in (('ibkr', ibkr_allowed), ('futu', futu_allowed)) if enabled]
     return jsonify(
         {
             'code': 1,
             'msg': 'success',
             'data': {
-                'allow_local_desktop_brokers': allowed,
-                'disabled_message': None if allowed else desktop_broker_cloud_reject_message(),
+                'allow_local_desktop_brokers': ibkr_allowed,
+                'allow_futu_local_broker': futu_allowed,
+                'local_desktop_brokers': brokers,
+                'disabled_message': None if ibkr_allowed else desktop_broker_cloud_reject_message(),
             },
         }
     )
@@ -107,7 +115,7 @@ def list_credentials():
         for row in rows:
             item = dict(row or {})
             exchange_id = str(item.get('exchange_id') or '').strip().lower()
-            if exchange_id not in {*CRYPTO_EXCHANGES, 'ibkr', 'alpaca', 'tiger', 'webull', 'forthright'}:
+            if exchange_id not in {*CRYPTO_EXCHANGES, 'ibkr', 'alpaca', 'futu', 'tiger', 'webull', 'forthright'}:
                 continue
             if not is_trading_venue_enabled(exchange_id):
                 continue
@@ -274,6 +282,50 @@ def test_credential(data):
             if hasattr(client, 'connect') and not client.connect():
                 raise ValueError('CREDENTIAL_CONNECTION_FAILED')
             return jsonify({'code': 1, 'msg': 'CREDENTIAL_CONNECTION_OK', 'data': None})
+        if exchange_id == 'futu':
+            from app.utils.local_brokers import desktop_broker_cloud_reject_message, futu_local_broker_allowed
+            from app.services.futu_trading.config import normalize_trade_env, normalize_trade_market
+
+            if not futu_local_broker_allowed():
+                raise ValueError(desktop_broker_cloud_reject_message('futu'))
+            trade_env = normalize_trade_env(
+                data.get('trade_env') or data.get('environment') or 'demo',
+                default='demo',
+            )
+            config = {
+                'exchange_id': exchange_id,
+                'futu_host': str(data.get('futu_host') or data.get('host') or '127.0.0.1').strip(),
+                'futu_port': int(data.get('futu_port') or data.get('port') or 11111),
+                'trade_env': trade_env,
+                'environment': trade_env,
+                'trade_market': normalize_trade_market(
+                    data.get('trade_market') or data.get('tradeMarket'),
+                    market_category=str(data.get('market_category') or ''),
+                ),
+                'security_firm': str(data.get('security_firm') or data.get('securityFirm') or 'FUTUSECURITIES').strip(),
+                'acc_id': int(data.get('acc_id') or data.get('accId') or 0),
+                'unlock_password': str(data.get('unlock_password') or data.get('unlockPassword') or ''),
+            }
+            client = create_client(config, market_type='spot', pooled=False)
+            try:
+                probe = client.probe_permissions() if hasattr(client, 'probe_permissions') else {}
+                return jsonify({
+                    'code': 1,
+                    'msg': 'CREDENTIAL_CONNECTION_OK',
+                    'data': {
+                        'environment': trade_env,
+                        'market_scope': 'spot',
+                        'probe': probe,
+                        'status': client.get_connection_status() if hasattr(client, 'get_connection_status') else {},
+                    },
+                })
+            finally:
+                disconnect = getattr(client, 'disconnect', None)
+                if callable(disconnect):
+                    try:
+                        disconnect()
+                    except Exception:
+                        pass
         return jsonify({'code': 0, 'msg': 'UNSUPPORTED_EXCHANGE', 'data': None}), 400
     except Exception as exc:
         return jsonify({'code': 0, 'msg': _credential_error(exc), 'data': None}), 400
@@ -286,7 +338,7 @@ def test_credential(data):
 def create_credential(data):
     """Create a new credential for the current user.
 
-    Supports crypto exchanges, IBKR (US stocks), and Alpaca.
+    Supports crypto exchanges, IBKR (US stocks), Alpaca, and Futu (HK/US).
     """
     try:
         user_id = g.user_id
@@ -299,8 +351,21 @@ def create_credential(data):
         if exchange_id == 'ibkr':
             from app.utils.local_brokers import desktop_broker_cloud_reject_message, local_desktop_brokers_allowed
 
-            if not local_desktop_brokers_allowed():
-                return jsonify({'code': 0, 'msg': desktop_broker_cloud_reject_message(), 'data': None}), 403
+            if not local_desktop_brokers_allowed(user_id):
+                return jsonify({
+                    'code': 0,
+                    'msg': desktop_broker_cloud_reject_message(),
+                    'data': None,
+                }), 403
+        if exchange_id == 'futu':
+            from app.utils.local_brokers import desktop_broker_cloud_reject_message, futu_local_broker_allowed
+
+            if not futu_local_broker_allowed():
+                return jsonify({
+                    'code': 0,
+                    'msg': desktop_broker_cloud_reject_message('futu'),
+                    'data': None,
+                }), 403
 
         config = {'exchange_id': exchange_id}
         hint = ''
@@ -343,6 +408,30 @@ def create_credential(data):
                 'ibkr_account': (data.get('ibkr_account') or '').strip()
             })
             hint = f"{config['ibkr_host']}:{config['ibkr_port']}"
+        elif exchange_id == 'futu':
+            from app.services.futu_trading.config import normalize_trade_env, normalize_trade_market
+
+            trade_env = normalize_trade_env(
+                data.get('trade_env') or data.get('environment') or 'demo',
+                default='demo',
+            )
+            trade_market = normalize_trade_market(
+                data.get('trade_market') or data.get('tradeMarket'),
+                market_category=str(data.get('market_category') or data.get('marketCategory') or ''),
+            )
+            config.update({
+                'futu_host': (data.get('futu_host') or data.get('host') or '127.0.0.1').strip(),
+                'futu_port': int(data.get('futu_port') or data.get('port') or 11111),
+                'trade_env': trade_env,
+                'environment': trade_env,
+                'trade_market': trade_market,
+                'security_firm': (data.get('security_firm') or data.get('securityFirm') or 'FUTUSECURITIES').strip(),
+                'acc_id': int(data.get('acc_id') or data.get('accId') or 0),
+                # Prefer GUI unlock; store only when explicitly provided for headless OpenD.
+                'unlock_password': str(data.get('unlock_password') or data.get('unlockPassword') or ''),
+                'market_category': 'USStock' if trade_market == 'US' else 'HKStock',
+            })
+            hint = f"{config['futu_host']}:{config['futu_port']} ({trade_env}/{trade_market})"
         elif exchange_id in CRYPTO_EXCHANGES:
             # Crypto exchanges
             try:

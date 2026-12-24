@@ -1107,6 +1107,9 @@ class StrategyV2BacktestService:
         frequency: str,
         start_date: datetime,
         end_date: datetime,
+        *,
+        exchange_config: dict[str, Any] | None = None,
+        strict_data_source: bool = False,
     ) -> tuple[dict[str, pd.DataFrame], list[dict[str, Any]]]:
         frames: dict[str, pd.DataFrame] = {}
         skipped: list[dict[str, Any]] = []
@@ -1122,6 +1125,8 @@ class StrategyV2BacktestService:
                 exchange_id=member.get("exchange_id") or "",
                 instrument_id=member.get("instrument_id") or "",
                 api_family=member.get("api_family") or "",
+                **({"exchange_config": exchange_config} if exchange_config is not None else {}),
+                **({"strict_data_source": True} if strict_data_source else {}),
             )
             return member, frame
 
@@ -1139,6 +1144,10 @@ class StrategyV2BacktestService:
                         continue
                     frames[member["key"]] = frame
                 except Exception as exc:
+                    if strict_data_source:
+                        raise RuntimeError(
+                            f"strategyV2.executionMarketDataUnavailable:{exc}"
+                        ) from exc
                     if isinstance(exc, MarketDataUnavailableError):
                         skipped.append({
                             "symbol": member.get("key") or "",
@@ -1155,6 +1164,9 @@ class StrategyV2BacktestService:
         frequencies: tuple[str, ...],
         start_dates: dict[str, datetime],
         end_date: datetime,
+        *,
+        exchange_config: dict[str, Any] | None = None,
+        strict_data_source: bool = False,
     ) -> tuple[dict[str, dict[str, pd.DataFrame]], list[dict[str, Any]]]:
         """Load every declared timeframe and retain only complete symbol bundles."""
         bundles: dict[str, dict[str, pd.DataFrame]] = {
@@ -1174,6 +1186,8 @@ class StrategyV2BacktestService:
                 exchange_id=member.get("exchange_id") or "",
                 instrument_id=member.get("instrument_id") or "",
                 api_family=member.get("api_family") or "",
+                **({"exchange_config": exchange_config} if exchange_config is not None else {}),
+                **({"strict_data_source": True} if strict_data_source else {}),
             )
             return member, frequency, frame
 
@@ -1204,6 +1218,10 @@ class StrategyV2BacktestService:
                         continue
                     bundles[frequency][member["key"]] = frame
                 except Exception as exc:
+                    if strict_data_source:
+                        raise RuntimeError(
+                            f"strategyV2.executionMarketDataUnavailable:{exc}"
+                        ) from exc
                     item: dict[str, Any] = {
                         "symbol": member.get("key") or "",
                         "frequency": frequency,

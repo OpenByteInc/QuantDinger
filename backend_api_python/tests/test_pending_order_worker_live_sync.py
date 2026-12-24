@@ -196,6 +196,7 @@ def test_claim_live_sent_order_transitions_the_claimed_row(monkeypatch):
             assert "COALESCE(filled, 0) <= 0" in sql
             assert "live_fee_sync:retry" in sql
             assert "live_fill_sync:retry_error" in sql
+            assert "futu" in sql
             assert params == (41, 90, 300)
 
         def fetchone(self):
@@ -260,6 +261,7 @@ def test_fetch_live_sent_orders_defers_recent_retry_errors(monkeypatch):
 
     select_sql, params = executed[1]
     assert "live_fill_sync:retry_error" in select_sql
+    assert "futu" in select_sql
     assert params == (90, 300, 50)
 
 

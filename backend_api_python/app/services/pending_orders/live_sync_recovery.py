@@ -23,6 +23,7 @@ REQUEUE_STALE_SQL = f"""
     SET status = {_PRIOR_STATUS}, dispatch_note = 'live_fill_sync:requeued_stale_sync', updated_at = NOW()
     WHERE status = 'syncing'
       AND LOWER(COALESCE(exchange_id, '')) NOT IN {STOCK_BROKERS_SQL}
+      AND LOWER(COALESCE(exchange_id, '')) <> 'futu'
       AND updated_at < NOW() - (%s * INTERVAL '1 second')
 """
 
@@ -46,6 +47,7 @@ _ELIGIBLE = f"""
             AND {_FEE_PENDING})
     )
     AND LOWER(COALESCE(exchange_id, '')) NOT IN {STOCK_BROKERS_SQL}
+    AND LOWER(COALESCE(exchange_id, '')) <> 'futu'
     AND COALESCE(exchange_id, '') <> ''
     AND (COALESCE(exchange_order_id, '') <> '' OR COALESCE(client_order_id, '') <> '')
 """

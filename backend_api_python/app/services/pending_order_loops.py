@@ -15,6 +15,7 @@ class PendingOrderLoops:
         self._dispatch_wake = {True: threading.Event(), False: threading.Event()}
         self._sync_wake = threading.Event()
         self._broker_sync_wake = threading.Event()
+        self._futu_sync_wake = threading.Event()
         self._dispatch_scheduler = None
 
     def _start_dispatch(self):
@@ -52,6 +53,9 @@ class PendingOrderLoops:
 
     def _run_exchange_sync_loop(self) -> None:
         self._run_fill_sync_loop(self._sync_wake, self._sync_live_sent_orders)
+
+    def _run_futu_sync_loop(self) -> None:
+        self._run_fill_sync_loop(self._futu_sync_wake, self._sync_futu_sent_orders)
 
     def _run_fill_sync_loop(self, wake, sync) -> None:
         """Do not make acknowledgements wait for full account scans."""

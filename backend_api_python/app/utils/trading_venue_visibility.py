@@ -10,6 +10,7 @@ from typing import Mapping, Optional, Set
 TRADING_VENUE_IDS = (
     "alpaca",
     "ibkr",
+    "futu",
     "tiger",
     "webull",
     "forthright",

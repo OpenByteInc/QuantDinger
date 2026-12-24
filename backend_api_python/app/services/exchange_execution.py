@@ -89,7 +89,16 @@ def safe_exchange_config_for_log(cfg: Dict[str, Any]) -> Dict[str, Any]:
     for key in ("private_key", "privateKey", "trade_password", "tradePassword"):
         if key in out:
             out[key] = "[redacted]"
-    for k in ["api_key", "secret_key", "passphrase", "apiKey", "secret", "password"]:
+    for k in [
+        "api_key",
+        "secret_key",
+        "passphrase",
+        "apiKey",
+        "secret",
+        "password",
+        "unlock_password",
+        "unlockPassword",
+    ]:
         if k in out and out.get(k):
             out[k] = mask_secret(str(out.get(k)))
     return out
