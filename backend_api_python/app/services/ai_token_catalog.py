@@ -11,7 +11,7 @@ from app.services.ai_token_pricing import MeteringError, RATE_KEYS, CACHE_KEYS, 
 DEFAULT_CONFIG = {'selected_channel': '', 'channels': [],
                   'run_budget': '50', 'max_attempts': 8,
                   'credits_per_usd': '0', 'markup': '1', 'payment_fee_percent': '0'}
-PROVIDERS = {'openrouter', 'openai', 'google', 'deepseek', 'grok', 'atlascloud', 'custom', 'minimax', 'litellm'}
+PROVIDERS = {'openrouter', 'openai', 'google', 'deepseek', 'grok', 'atlascloud', 'martllm', 'custom', 'minimax', 'litellm'}
 
 
 def load_catalog():
