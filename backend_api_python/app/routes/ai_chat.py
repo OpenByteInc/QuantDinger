@@ -2156,7 +2156,7 @@ def _macro_setup_guidance(indicator: str, provider_status: dict) -> list[dict]:
         },
         {
             "target": "Configured web search",
-            "settings": ["TAVILY_API_KEYS", "SEARCH_SEARXNG_BASE_URL", "SERPAPI_KEYS"],
+            "settings": ["TAVILY_API_KEYS", "SEARCH_SEARXNG_BASE_URL", "SERPAPI_KEYS", "SEARCHAPI_API_KEYS"],
             "reason": "Provides current macro releases, company news, symbol discovery, and source verification.",
         },
         {

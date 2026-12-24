@@ -5,6 +5,7 @@ import re
 from datetime import datetime
 from typing import List, Dict, Any, Optional, Callable
 from app.services.search_models import BaseSearchProvider, SearchResponse, SearchResult
+from app.services.searchapi_search import SearchApiSearchProvider
 
 from app.utils.logger import get_logger
 from app.utils.config_loader import load_addon_config
@@ -678,6 +679,11 @@ class SearchService:
             provider_map["serpapi"] = SerpAPISearchProvider(serpapi_keys)
             logger.info(f"SerpAPI search is configured with {len(serpapi_keys)} API key(s)")
 
+        searchapi_keys = APIKeys.SEARCHAPI_API_KEYS
+        if searchapi_keys:
+            provider_map["searchapi"] = SearchApiSearchProvider(searchapi_keys)
+            logger.info(f"SearchApi search is configured with {len(searchapi_keys)} API key(s)")
+
         alpha_key = APIKeys.ALPHA_VANTAGE_API_KEY
         if alpha_key:
             provider_map["alpha_vantage"] = AlphaVantageNewsProvider(alpha_key)
@@ -695,7 +701,7 @@ class SearchService:
         if preferred:
             self._providers.append(provider_map.pop(preferred))
 
-        for key in ("tavily", "searxng", "gdelt", "serpapi", "alpha_vantage", "google", "duckduckgo"):
+        for key in ("tavily", "searxng", "gdelt", "serpapi", "searchapi", "alpha_vantage", "google", "duckduckgo"):
             provider = provider_map.pop(key, None)
             if provider:
                 self._providers.append(provider)
@@ -718,6 +724,7 @@ class SearchService:
             "Tavily": bool(APIKeys.TAVILY_API_KEYS),
             "SearXNG": bool(SearXNGConfig.CONFIGURED),
             "SerpAPI": bool(APIKeys.SERPAPI_KEYS),
+            "SearchApi": bool(APIKeys.SEARCHAPI_API_KEYS),
             "AlphaVantage": bool(APIKeys.ALPHA_VANTAGE_API_KEY),
             "GDELT": self.provider not in {"none", "off", "disabled"},
             "DuckDuckGo": self.provider not in {"none", "off", "disabled"},
@@ -732,7 +739,7 @@ class SearchService:
                 "available": bool(active_available.get(name)),
                 "note": _search_provider_note(name, bool(configured.get(name)), name in active_names),
             }
-            for name in ("Tavily", "SearXNG", "GDELT", "SerpAPI", "AlphaVantage", "Google", "DuckDuckGo")
+            for name in ("Tavily", "SearXNG", "GDELT", "SerpAPI", "SearchApi", "AlphaVantage", "Google", "DuckDuckGo")
         ]
 
     def _effective_result_limit(self, requested: Optional[int]) -> int:
@@ -905,6 +912,8 @@ def _search_provider_note(name: str, configured: bool, registered: bool) -> str:
         return "Set SEARCH_SEARXNG_BASE_URL to enable SearXNG metasearch fallback."
     if name == "SerpAPI" and not configured:
         return "Set SERPAPI_KEYS to enable SerpAPI Google/Bing search."
+    if name == "SearchApi" and not configured:
+        return "Set SEARCHAPI_API_KEYS to enable Google search through SearchApi."
     if name == "AlphaVantage" and not configured:
         return "Set ALPHA_VANTAGE_API_KEY to enable company news and sentiment."
     if name == "GDELT" and configured:

@@ -207,6 +207,9 @@ def load_addon_config() -> Dict[str, Any]:
         # SerpAPI (Google/Bing scraper)
         ('SERPAPI_KEYS', 'serpapi.api_keys', 'string'),
 
+        # SearchApi (Google results)
+        ('SEARCHAPI_API_KEYS', 'searchapi.api_keys', 'string'),
+
         # Free/global news and company news/sentiment
         ('GDELT_BASE_URL', 'gdelt.base_url', 'string'),
         ('GDELT_TIMEOUT', 'gdelt.timeout', 'int'),
