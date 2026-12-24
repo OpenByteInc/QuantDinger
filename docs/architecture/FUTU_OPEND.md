@@ -43,11 +43,22 @@ Stored encrypted in `qd_exchange_credentials`:
 
 ## Operator APIs
 
-- `POST /api/futu/connect` — session connect
+Workbench protocol matches Tiger: connect saves a vault credential and later
+calls pass `credential_id`. Sessions are acquired from the process-wide OpenD
+pool (`create_futu_client()`).
+
+- `GET /api/futu/accounts` — saved Futu credentials for the current user
+- `POST /api/futu/connect` — probe OpenD, encrypt-save, return `saved` + `credential_id`
+- `GET /api/futu/status|account|positions|orders|quote` — `credential_id` query; reconnects from vault
+- `POST /api/futu/disconnect` — release the pooled session for `credential_id`
+- `DELETE /api/futu/order/<order_id>` — cancel an open order
 - `POST /api/futu/probe` — account + quote permission probe (**no orders**)
-- `GET /api/futu/account|positions|orders|quote`
 - `POST /api/credentials/test` with `exchange_id=futu`
 - `GET /api/policy/broker-market` — includes `futu` matrix
+
+Futu uses `futu_local_broker_allowed()` / `ALLOW_LOCAL_DESKTOP_BROKERS`. It is
+not gated by the IBKR admin-only desktop policy. Enable the venue with
+`ENABLED_TRADING_VENUES` (id `futu`).
 
 Live strategy orders still go through `pending_orders` → `trading-worker` → `FutuClient`.
 

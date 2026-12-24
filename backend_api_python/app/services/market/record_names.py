@@ -34,6 +34,16 @@ def enrich_broker_position_names(rows, broker):
         elif broker == "webull":
             product = str(row.get("instrument_type") or row.get("asset_class") or "").lower()
             market = "usstock" if product in {"equity", "stock", "us_equity", "etf"} else ""
+        elif broker == "futu":
+            market = str(row.get("market") or row.get("market_category") or "").lower()
+            market = {
+                "hk": "hkstock",
+                "us": "usstock",
+                "hkstock": "hkstock",
+                "usstock": "usstock",
+            }.get(market, market)
+            if not market:
+                market = {"HKD": "hkstock", "USD": "usstock"}.get(str(row.get("currency") or "").upper(), "")
         elif broker != "forthright":
             market = ""
         labels.append({"symbol": symbol, "market": market} if market in EQUITY_MARKETS else {})

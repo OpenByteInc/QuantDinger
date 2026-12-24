@@ -8306,6 +8306,26 @@ paths:
       schema:
         type: string
         minLength: 1
+  /api/futu/accounts:
+    get:
+      responses:
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HumanErrorEnvelope'
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HumanSuccessEnvelope'
+      summary: List saved Futu credentials for the current user.
+      tags:
+      - Futu
+      operationId: getApiFutuAccounts
+      x-visibility: internal
   /api/futu/status:
     get:
       responses:
@@ -8321,7 +8341,7 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/HumanSuccessEnvelope'
-      summary: Get FutuOpenD connection status for the current user session.
+      summary: Get FutuOpenD connection status for the selected credential.
       tags:
       - Futu
       operationId: getApiFutuStatus
@@ -8341,8 +8361,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/HumanSuccessEnvelope'
-      summary: Connect to FutuOpenD (diagnostics only — no orders placed).
-      description: 'Body: host, port, trade_env (demo|live), trade_market (HK|US),
+      summary: Connect to FutuOpenD, save the credential, and return credential_id.
+      description: 'Body: name, host, port, trade_env (demo|live), trade_market (HK|US),
 
         security_firm, acc_id, unlock_password (optional).'
       tags:
@@ -8449,6 +8469,33 @@ paths:
       - Futu
       operationId: getApiFutuOrders
       summary: Get Api Futu Orders
+      x-visibility: internal
+  /api/futu/order/{order_id}:
+    delete:
+      parameters:
+      - name: order_id
+        in: path
+        required: true
+        schema:
+          type: string
+          minLength: 1
+      responses:
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HumanErrorEnvelope'
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HumanSuccessEnvelope'
+      summary: Cancel a Futu order by id.
+      tags:
+      - Futu
+      operationId: deleteApiFutuOrder
       x-visibility: internal
   /api/futu/quote:
     get:
