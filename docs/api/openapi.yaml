@@ -5305,6 +5305,249 @@ paths:
       schema:
         type: integer
         minimum: 0
+  /api/strategies/{sid}/share:
+    get:
+      responses:
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HumanErrorEnvelope'
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HumanSuccessEnvelope'
+      summary: Read settings, issue or rotate a link, update visibility, or revoke.
+      tags:
+      - Strategy
+      operationId: getApiStrategiesSidShare
+      x-visibility: private
+      security:
+      - HumanJWT: []
+      parameters:
+      - name: sid
+        in: path
+        required: true
+        schema:
+          type: string
+    post:
+      responses:
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HumanErrorEnvelope'
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HumanSuccessEnvelope'
+      summary: Read settings, issue or rotate a link, update visibility, or revoke.
+      tags:
+      - Strategy
+      operationId: postApiStrategiesSidShare
+      x-visibility: private
+      security:
+      - HumanJWT: []
+      parameters:
+      - name: sid
+        in: path
+        required: true
+        schema:
+          type: string
+    put:
+      responses:
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HumanErrorEnvelope'
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HumanSuccessEnvelope'
+      summary: Read settings, issue or rotate a link, update visibility, or revoke.
+      tags:
+      - Strategy
+      operationId: putApiStrategiesSidShare
+      x-visibility: private
+      security:
+      - HumanJWT: []
+      parameters:
+      - name: sid
+        in: path
+        required: true
+        schema:
+          type: string
+    delete:
+      responses:
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HumanErrorEnvelope'
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HumanSuccessEnvelope'
+      summary: Read settings, issue or rotate a link, update visibility, or revoke.
+      tags:
+      - Strategy
+      operationId: deleteApiStrategiesSidShare
+      x-visibility: private
+      security:
+      - HumanJWT: []
+      parameters:
+      - name: sid
+        in: path
+        required: true
+        schema:
+          type: string
+    parameters:
+    - in: path
+      name: sid
+      required: true
+      schema:
+        type: integer
+        minimum: 0
+  /api/public/runs/{token}:
+    get:
+      responses:
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HumanErrorEnvelope'
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HumanSuccessEnvelope'
+      summary: Read the last published, field-filtered snapshot using a share link.
+      tags:
+      - Strategy
+      operationId: getApiPublicRunsToken
+      x-visibility: public
+      security: []
+      parameters:
+      - name: token
+        in: path
+        required: true
+        schema:
+          type: string
+    parameters:
+    - in: path
+      name: token
+      required: true
+      schema:
+        type: string
+        minLength: 1
+  /api/strategies/{sid}/ai-usage:
+    get:
+      responses:
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HumanErrorEnvelope'
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HumanSuccessEnvelope'
+        '404':
+          description: No owned AI investment deployment.
+      summary: Get Api Strategies Sid Ai Usage
+      tags:
+      - Strategy
+      operationId: getApiStrategiesSidAiUsage
+      description: Read private AI decision history or per-call credit receipts for
+        this deployment.
+      x-visibility: private
+      security:
+      - HumanJWT: []
+      parameters:
+      - name: view
+        in: query
+        schema:
+          type: string
+          enum:
+          - credits
+          - decisions
+          default: credits
+      - name: page
+        in: query
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 9999999
+          default: 1
+      - name: q
+        in: query
+        description: Decision text, symbol or review ID.
+        schema:
+          type: string
+          maxLength: 100
+      - name: action
+        in: query
+        description: Decision history only.
+        schema:
+          type: string
+          enum:
+          - hold
+          - rebalance
+          - exit
+          - failed
+          - discarded
+      - name: sid
+        in: path
+        required: true
+        schema:
+          type: string
+    parameters:
+    - in: path
+      name: sid
+      required: true
+      schema:
+        type: integer
+        minimum: 0
+  /api/strategies/ai-investment:
+    post:
+      responses:
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HumanErrorEnvelope'
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HumanSuccessEnvelope'
+      summary: Save a stopped, long-only model-driven deployment.
+      tags:
+      - Strategy
+      operationId: postApiStrategiesAiInvestment
+      x-visibility: private
+      security:
+      - HumanJWT: []
   /api/strategies/script-sources/publish-readiness:
     get:
       responses:

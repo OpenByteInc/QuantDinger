@@ -15,6 +15,7 @@ from app.openapi.schemas.high_risk import (
     ResetPasswordRequestSchema,
 )
 from app.config.settings import Config
+from app.services.strategy_share import resolve_referrer_id
 from app.services.auth_session import (
     build_frontend_login_redirect,
     get_login_client_type,
@@ -456,11 +457,10 @@ def login_with_code():
                 username = f"{base_username}_{counter}"
                 counter += 1
             
-            # Validate referral code (user ID)
             referred_by = None
             if referral_code:
                 try:
-                    referrer_id = int(referral_code)
+                    referrer_id = resolve_referrer_id(referral_code)
                     referrer = user_service.get_user_by_id(referrer_id)
                     if referrer and referrer.get('status') == 'active':
                         referred_by = referrer_id
@@ -791,11 +791,10 @@ def register(data):
         if not can_register:
             return jsonify({'code': 0, 'msg': registration_msg, 'data': None}), 429
         
-        # Validate referral code (user ID)
         referred_by = None
         if referral_code:
             try:
-                referrer_id = int(referral_code)
+                referrer_id = resolve_referrer_id(referral_code)
                 referrer = user_service.get_user_by_id(referrer_id)
                 if referrer and referrer.get('status') == 'active':
                     referred_by = referrer_id

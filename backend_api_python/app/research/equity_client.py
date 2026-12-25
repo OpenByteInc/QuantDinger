@@ -31,6 +31,24 @@ def read(market, symbol, entry, snapshot_id=None):
     return _read(market, symbol, snapshot_id)
 
 
+def cached_headlines(market, symbols):
+    if not symbols or not enabled(market, "professional"):
+        return {}
+    token = credential("RESEARCH_TOKEN")
+    if not token:
+        return {}
+    try:
+        with requests.Session() as session:
+            session.trust_env = False
+            response = session.post(os.environ["EQUITY_RESEARCH_URL"].rstrip("/") + "/research/v1/headlines",
+                                    json={"market": market, "symbols": symbols},
+                                    headers={"Authorization": "Bearer " + token},
+                                    timeout=(0.5, 2.5), allow_redirects=False)
+            return response.json() if response.status_code == 200 else {}
+    except (ValueError, requests.RequestException):
+        return {}
+
+
 def read_crypto_options(symbol):
     if not _permitted("Crypto", "professional"):
         return {}
