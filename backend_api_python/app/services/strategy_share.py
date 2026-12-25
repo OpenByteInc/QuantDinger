@@ -8,7 +8,7 @@ from datetime import timezone
 
 from app.services.ai_report_share import _token_hash, _TOKEN_PATTERN
 from app.services.run_share_details import disclosed_names, position, public_reviews
-from app.services.run_share_proof import TRADE_WINDOW, seal
+from app.services.run_share_history import pack_history, unpack_history
 from app.services.strategy_daily_pnl import _load_current_equity
 from app.utils.credential_crypto import decrypt_credential_blob, encrypt_credential_blob
 from app.utils.db_postgres import get_pg_connection, get_pg_transaction
@@ -45,23 +45,22 @@ def utc(dt):
 def _curve(cur, sid, uid, capital, current, now):
     cur.execute("""
         SELECT captured_at, equity, initial_capital FROM qd_strategy_equity_snapshots
-        WHERE strategy_id=%s AND user_id=%s ORDER BY captured_at DESC,id DESC LIMIT 8640
-    """, (sid, uid))
-    rows = []
-    for row in cur.fetchall():
-        if float(row["initial_capital"] or 0) != capital:
-            break
-        rows.append((row["captured_at"], float(row["equity"])))
-    rows.reverse()
-    rows.append((now, current))
-    peak, worst = capital, 0
+        WHERE strategy_id=%s AND user_id=%s AND initial_capital>0 AND captured_at<%s
+        ORDER BY captured_at, id
+    """, (sid, uid, now))
+    rows = cur.fetchall()
+    rows.append({"captured_at": now, "equity": current, "initial_capital": capital})
+    basis, peak, worst = None, 0, 0
     points = []
-    step = max(1, (len(rows) + 178) // 179)
-    for i, (at, value) in enumerate(rows):
+    for row in rows:
+        value = float(row["equity"])
+        initial = float(row["initial_capital"])
+        if initial != basis:
+            # A capital change starts a new drawdown basis, not a trading loss.
+            basis = peak = initial
         peak = max(peak, value)
         worst = max(worst, 1 - value / peak)
-        if not i % step or i == len(rows) - 1:
-            points.append([utc(at), round(100 * (value / capital - 1), 4)])
+        points.append([utc(row["captured_at"]), round(100 * (value / basis - 1), 4)])
     return points, round(worst * 100, 3)
 
 
@@ -195,7 +194,7 @@ def snapshot(cur, row, allowed):
     if "positions" in allowed:
         sql = ("SELECT symbol, side, size, entry_price, current_price, updated_at FROM qd_strategy_virtual_positions WHERE "
                if virtual else "SELECT symbol, side, size, entry_price, current_price, updated_at FROM qd_strategy_positions WHERE position_state='open' AND ")
-        cur.execute(sql + "strategy_id=%s AND user_id=%s AND size<>0 ORDER BY symbol, side LIMIT 200", (sid, uid))
+        cur.execute(sql + "strategy_id=%s AND user_id=%s AND size<>0 ORDER BY symbol, side, id", (sid, uid))
         detailed = POSITION_GRANT.issubset(allowed)
         data["positions"] = []
         for r in cur.fetchall():
@@ -211,11 +210,8 @@ def snapshot(cur, row, allowed):
             columns += ", 'virtual' AS fee_status" if virtual else ", fee_status"
         table = "qd_strategy_virtual_trades" if virtual else "qd_strategy_trades"
         cur.execute(f"""SELECT {columns} FROM {table} WHERE strategy_id=%s AND user_id=%s
-                        ORDER BY created_at DESC, id DESC LIMIT %s""", (sid, uid, TRADE_WINDOW + 1))
-        rows = cur.fetchall()
-        if len(rows) > TRADE_WINDOW:
-            data["earlierTrades"] = True
-        data["trades"] = [_trade(r, detailed) for r in rows[:TRADE_WINDOW]]
+                        ORDER BY created_at DESC, id DESC""", (sid, uid))
+        data["trades"] = [_trade(r, detailed) for r in cur.fetchall()]
     names = disclosed_names(cur, info.get("market_category"), data)
     if names:
         data["symbolNames"] = names
@@ -227,12 +223,7 @@ def _capture(cur, row):
     prefs = row["preferences"]
     data = snapshot(cur, row, prefs["fields"])
     data["referralCode"] = row["referral_code"]
-    previous = None
-    if data.get("earlierTrades"):
-        cur.execute("""SELECT payload FROM qd_run_public_frames WHERE strategy_id=%s
-                       ORDER BY captured_at DESC LIMIT 1""", (sid,))
-        previous = (cur.fetchone() or {}).get("payload")
-    seal(data, previous)
+    pack_history(cur, sid, data)
     cur.execute("INSERT INTO qd_run_public_frames (strategy_id, payload) VALUES (%s, %s)",
                 (sid, json.dumps(data, allow_nan=False)))
     cur.execute("UPDATE qd_run_shares SET captured_at=NOW() WHERE strategy_id=%s", (sid,))
@@ -240,6 +231,10 @@ def _capture(cur, row):
                    SELECT MAX(captured_at) FROM qd_run_public_frames
                    WHERE strategy_id=%s AND captured_at<=NOW()-%s*INTERVAL '1 minute')""",
                 (sid, sid, prefs["delay"]))
+    if cur.rowcount:
+        cur.execute("""DELETE FROM qd_run_public_blocks WHERE strategy_id=%s AND digest NOT IN (
+                       SELECT jsonb_array_elements_text(payload->'_blocks') FROM qd_run_public_frames
+                       WHERE strategy_id=%s)""", (sid, sid))
 
 
 def refresh_one(sid):
@@ -328,6 +323,7 @@ def manage(uid, sid, method, body):
         if not row:
             raise LookupError
         cur.execute("DELETE FROM qd_run_public_frames WHERE strategy_id=%s", (sid,))
+        cur.execute("DELETE FROM qd_run_public_blocks WHERE strategy_id=%s", (sid,))
         _capture(cur, row)
         result = _settings(row)
         if token:
@@ -339,21 +335,32 @@ def _settings(row):
     return {"active": True, **row["preferences"], "expiresAt": utc(row["expires_at"]) if row["expires_at"] else None}
 
 
-def read_public(token):
+def read_public(token, history=None):
     if not _TOKEN_PATTERN.fullmatch(token):
         return None
+    if history is not None and not re.fullmatch(r"[0-9a-f]{64}", history):
+        history = None
     with get_pg_connection() as db:
         cur = db.cursor()
-        cur.execute("""SELECT s.referral_code, (SELECT payload FROM qd_run_public_frames f WHERE f.strategy_id=s.strategy_id
-                       AND f.captured_at<=NOW()-(s.preferences->>'delay')::int*INTERVAL '1 minute'
-                       ORDER BY f.captured_at DESC LIMIT 1) AS payload
+        cur.execute("""SELECT s.referral_code, f.payload, ARRAY(
+                           SELECT b.payload FROM jsonb_array_elements_text(f.payload->'_blocks')
+                           WITH ORDINALITY AS k(digest, seq)
+                           LEFT JOIN qd_run_public_blocks b ON b.strategy_id=s.strategy_id AND b.digest=k.digest
+                           WHERE f.payload->>'historyId' IS DISTINCT FROM %s ORDER BY k.seq
+                       ) AS blocks
                        FROM qd_run_shares s JOIN qd_strategies_trading t ON t.id=s.strategy_id AND t.user_id=s.owner_id
+                       LEFT JOIN LATERAL (
+                           SELECT payload FROM qd_run_public_frames WHERE strategy_id=s.strategy_id
+                           AND captured_at<=NOW()-(s.preferences->>'delay')::int*INTERVAL '1 minute'
+                           ORDER BY captured_at DESC LIMIT 1
+                       ) f ON TRUE
                        WHERE (s.token_hash=%s OR s.alias_hash=%s) AND (s.expires_at IS NULL OR s.expires_at>NOW())""",
-                    (_token_hash(token), _token_hash(token)))
+                    (history, _token_hash(token), _token_hash(token)))
         row = cur.fetchone()
         if not row:
             return None
         data = dict(row["payload"] or {"pending": True})
         data.pop("mode", None)
         data["referralCode"] = row["referral_code"]
+        unpack_history(data, row.get("blocks"), history)
         return data

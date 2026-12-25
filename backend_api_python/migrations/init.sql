@@ -3615,6 +3615,13 @@ CREATE TABLE IF NOT EXISTS qd_run_public_frames (
     PRIMARY KEY (strategy_id, captured_at)
 );
 
+CREATE TABLE IF NOT EXISTS qd_run_public_blocks (
+    strategy_id INTEGER NOT NULL REFERENCES qd_run_shares(strategy_id) ON DELETE CASCADE,
+    digest TEXT NOT NULL,
+    payload JSONB NOT NULL,
+    PRIMARY KEY (strategy_id, digest)
+);
+
 CREATE TABLE IF NOT EXISTS qd_ai_investment_cycles (
     strategy_id INTEGER PRIMARY KEY REFERENCES qd_strategies_trading(id) ON DELETE CASCADE,
     run_id BIGINT NOT NULL,

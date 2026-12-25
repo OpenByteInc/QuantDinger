@@ -28,7 +28,7 @@ def manage_run_share(sid):
 @strategy_blp.route("/public/runs/<token>", methods=["GET"])
 def get_shared_run(token):
     """Read the last published, field-filtered snapshot using a share link."""
-    data = strategy_share.read_public(token)
+    data = strategy_share.read_public(token, request.args.get("history"))
     return _reply(data, 200 if data else 404)
 
 

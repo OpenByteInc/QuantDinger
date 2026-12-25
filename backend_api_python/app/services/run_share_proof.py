@@ -1,11 +1,11 @@
-"""Reproducible commitments to already public data. No claim of independent attestation."""
+"""Hash public run snapshots and verify downloaded files offline with Python alone."""
+from datetime import datetime
 from decimal import Decimal
 from hashlib import sha256
 import json
 import math
 
 VERSION = "qd-run-sha256-v1"
-TRADE_WINDOW = 50
 
 
 def _canonical(value):
@@ -55,3 +55,60 @@ def seal(frame, previous=None):
         proof.update(offset=offset, anchor=anchor, head=_advance(anchor, offset, rows))
     frame["proof"] = proof
     proof["digest"] = _hash(frame)
+
+
+def verify_export(frame):
+    """Check the exported frame without connecting to an API or a database."""
+    proof = frame["proof"]
+    meta = {k: v for k, v in proof.items() if k != "digest"}
+    if meta["version"] != VERSION or _hash({**frame, "proof": meta}) != proof["digest"]:
+        raise ValueError("Snapshot digest mismatch")
+    if "trades" not in frame:
+        if "head" in meta:
+            raise ValueError("Missing trades")
+        return
+    offset, anchor = meta["offset"], meta["anchor"]
+    if type(offset) is not int or offset < 0 or (offset and not frame.get("earlierTrades")):
+        raise ValueError("Invalid trade offset")
+    if not offset and anchor != _hash([VERSION, frame["referralCode"]]):
+        raise ValueError("Invalid trade anchor")
+    if _advance(anchor, offset, reversed(frame["trades"])) != meta["head"]:
+        raise ValueError("Trade chain mismatch")
+
+
+def verify_history(saved, latest):
+    """New fills are prepended. Every previously published fill must remain in order."""
+    verify_export(saved)
+    verify_export(latest)
+    if (saved["referralCode"] != latest["referralCode"] or not saved.get("trades")
+            or "trades" not in latest or latest.get("earlierTrades")
+            or datetime.fromisoformat(saved["asOf"]) > datetime.fromisoformat(latest["asOf"])):
+        raise ValueError("Need comparable snapshots and a full current history")
+    old, new = saved["trades"], latest["trades"]
+    if saved.get("earlierTrades"):
+        matches = any(new[i:i + len(old)] == old for i, row in enumerate(new) if row == old[0])
+    else:
+        matches = new[-len(old):] == old
+    if not matches:
+        raise ValueError("Published trade history differs")
+    return len(old)
+
+
+if __name__ == "__main__":
+    import argparse
+    from pathlib import Path
+
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("saved", type=Path)
+    parser.add_argument("latest", type=Path, nargs="?")
+    args = parser.parse_args()
+    try:
+        first = json.loads(args.saved.read_text(encoding="utf-8"))
+        if args.latest:
+            count = verify_history(first, json.loads(args.latest.read_text(encoding="utf-8")))
+            print(f"Both snapshots verified. {count} previously saved trades match.")
+        else:
+            verify_export(first)
+            print("Snapshot verified", first["proof"]["digest"])
+    except (OSError, ValueError, TypeError, KeyError, AttributeError) as error:
+        parser.error(str(error))
