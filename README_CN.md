@@ -1,4 +1,4 @@
-<!-- README source: sha256:6abb09ae91e13f3cd3e989e41f33b8c313936f397bd6b9b3539e5b91a48c3692 -->
+<!-- README source: sha256:01ea9f9ed634c43eb560b91544c99355da2a0483092a2d08bf1dac17109b8901 -->
 
 <div align="center">
   <a id="top"></a>
@@ -103,6 +103,17 @@
 </p>
 
 </div>
+
+<p align="center">
+  <strong>交易所邀请注册 · 最高 20% 手续费返佣</strong><br>
+  <a href="https://www.bsmkweb.net/register?ref=DINGER001">Binance</a> ·
+  <a href="https://www.gatesites.cc/share/VFFMBGONAA">Gate.io</a> ·
+  <a href="https://partner.bitget.expert/bg/M3MWW6">Bitget</a> ·
+  <a href="https://partner.bybit.com/b/DINGER">Bybit</a> ·
+  <a href="https://www.mitxcqvwnhj.com/join/QUANTDINGER">OKX</a> ·
+  <a href="https://www.htx.com/invite/zh-cn/1f?invite_code=dinger">HTX</a><br>
+  <sub>返佣比例和参与资格以各交易所规则为准。QuantDinger 可能获得推荐佣金。</sub>
+</p>
 
 <div align="center">
 
