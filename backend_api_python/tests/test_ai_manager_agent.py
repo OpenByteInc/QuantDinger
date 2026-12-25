@@ -233,14 +233,16 @@ def test_hk_lot_rejection_requires_fresh_decision(monkeypatch):
     obs = dict(state(), eligible=[symbol], prices={symbol: 79}, equity=50000, features={symbol: {"close": 78}})
     cfg = settings(market="HKStock", symbols=["00941.HK"], cap=100)
     plan = dict(targets=[dict(symbol=symbol, pct=10, reason="value")], outlook="test", review_minutes=60)
-    ask = Mock(side_effect=[dict(research=[symbol], thesis="test"), plan,
+    ask = Mock(side_effect=[plan,
                             dict(plan, targets=[dict(symbol=symbol, pct="hold", reason="one lot too large")])])
     monkeypatch.setattr(pm, "_ask", ask)
     monkeypatch.setattr(pm, "overview", lambda *_: {})
     monkeypatch.setattr(pm, "_research", lambda *_: {symbol: {}})
     monkeypatch.setattr("app.services.market.hk_board_lots.research_lots", lambda _: {symbol: 500})
     result = pm.manage(8, cfg, obs, "lots")
-    assert ask.call_args_list[0].args[-1]["universe"][0][-3:] == [500, 39500, 79]
+    first = ask.call_args_list[0].args
+    assert first[3] == "allocate"
+    assert first[-1]["instruments"][symbol]["board_lot"] == dict(shares=500, cost_hkd=39500, min_change_pct=79)
     assert "below_board_lot" in ask.call_args.args[4]
     assert result["targets"] == [] and result["action"] == "hold"
 
@@ -260,6 +262,38 @@ def test_truncated_screen_uses_one_new_compact_request(monkeypatch):
     with pytest.raises(LLMAPIError):
         pm.manage(8, settings(), state(), "busy")
     assert ask.call_count == 1
+
+
+def test_empty_hk_selection_keeps_verified_lots_without_adding_targets(monkeypatch):
+    a, b = "HKStock:00700.HK", "HKStock:00941.HK"
+    monkeypatch.setattr("app.services.market.hk_board_lots.research_lots", lambda _: {a: 100, b: 500})
+    monkeypatch.setattr(pm, "overview", lambda *_: {})
+    ask = Mock(side_effect=[dict(research=[], thesis="No affordable lots"),
+                            dict(targets=[], outlook="Wait", review_minutes=60)])
+    monkeypatch.setattr(pm, "_ask", ask)
+    obs = dict(state(), prices={a: 359, b: 79.2}, features={a: {}, b: {}}, eligible=[a, b], equity=100000)
+    cfg = settings(market="HKStock", symbols=["00700.HK", "00941.HK"])
+    assert pm.manage(8, cfg, obs, "lots")["action"] == "hold"
+    final = ask.call_args.args[-1]
+    assert final["instruments"] == {}
+    assert final["screen_lot_coverage"] == {"eligible": 2, "priced": 2}
+    assert final["screen_board_lots_hkd"][b]["cost_hkd"] == 39600
+
+
+def test_compact_retry_keeps_prior_observation_separate_from_model_claims(monkeypatch):
+    ask = Mock(side_effect=[LLMAPIError("limit", error_type="max_tokens_exceeded"),
+                            dict(targets=[dict(symbol=A, pct="hold", reason="watch")], outlook="Wait",
+                                 previous_observation={"pnl": 100}, review_minutes=30)])
+    monkeypatch.setattr(pm, "_ask", ask)
+    monkeypatch.setattr(pm, "_research", lambda *_: {A: {}})
+    monkeypatch.setattr(desk.ResearchDesk, "supplement", lambda *_: None)
+    previous = dict(at="2026-12-01", action="hold", reference_prices={A: 50, B: 40})
+    obs = dict(state(), eligible=[A], close_only=[B], experience={"accepted_plans_not_fills": [previous]})
+    plan = pm.manage(8, settings(symbols=["AAPL"]), obs, "retry")
+    assert "under 80 characters" in ask.call_args.args[-2]
+    assert ask.call_args.args[-1]["repair"]["reason"] == "output_limit"
+    assert plan["previous_observation"] == dict(at="2026-12-01", action="hold",
+                                               quoteChangePctNotPnl={A: -20.0}, levelsMetNow=[])
 
 
 def test_hk_exact_lot_threshold_does_not_round_up(monkeypatch):
@@ -482,6 +516,19 @@ def test_reviews_join_only_matching_orders_and_hide_identifiers():
     assert "private" not in json.dumps(review)
     assert review["accepted_plans_not_fills"] == [{"plan_number": 1, "action": "rebalance"}]
     assert "qd_strategy_virtual_trades" in cur.execute.call_args.args[0]
+
+
+def test_hold_records_fresh_reference_quotes_without_creating_a_target():
+    from app.services.ai_investment_memory import remember
+
+    cur = Mock()
+    observation = dict(prices={A: 40, B: 35}, close_only=[B], equity=1000)
+    decision = dict(action="hold", outlook="Watch", targets=[], rationale=[[A, "Wait"], [B, "Delayed"]])
+    remember(cur, dict(strategy_id=1, run_id=2, cycle_id="hold", requested_at=NOW,
+                       observation=observation, decision=decision))
+    saved = json.loads(cur.execute.call_args.args[1][2])["plans"][0]
+    assert saved["reference_prices"] == {A: 40}
+    assert not saved["targets"] and not saved["holdings_pct"]
 
 
 def test_follow_up_compares_observed_prices_without_making_up_fills():

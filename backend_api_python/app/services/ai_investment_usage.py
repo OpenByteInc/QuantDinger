@@ -51,6 +51,8 @@ def review_payload(cycle, row, result, state):
     return {
         "cycle": cycle, "at": row["requested_at"].isoformat(), "state": state,
         "per_target_receipts": True,
+        **({"input_receipts": result["input_receipts"]} if result.get("input_receipts") else {}),
+        **({"previous_observation": result["previous_observation"]} if result.get("previous_observation") else {}),
         "trigger": str(observation.get("trigger") or "").split(":")[0],
         "action": result.get("action"), "outlook": result.get("outlook", "")[:900],
         "rationale": result.get("rationale", []), "review_minutes": result.get("review_minutes"),
@@ -130,6 +132,8 @@ def _decisions(cur, uid, sid, page, *, query="", action="", page_size=PAGE_SIZE)
         deferred = {item["symbol"] for item in receipts if item["status"] == "deferred"}
         items.append({
             "execution": receipts,
+            **({"inputReceipts": plan["input_receipts"]} if plan.get("input_receipts") else {}),
+            **({"previousObservation": plan["previous_observation"]} if plan.get("previous_observation") else {}),
             "assessment": plan.get("assessment") or plan.get("review_of_previous"),
             "ref": plan["cycle"][-8:], "at": plan["at"], "state": plan.get("state", "consumed"),
             "trigger": plan.get("trigger"), "action": plan.get("action"),

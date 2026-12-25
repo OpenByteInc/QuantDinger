@@ -587,6 +587,7 @@ services:
       - RESEARCH_ENABLED=${RESEARCH_ENABLED:-true}
       - RESEARCH_MARKETS=${RESEARCH_MARKETS-USStock,HKStock,Crypto}
       - RESEARCH_ENTRIES=${RESEARCH_ENTRIES-stock,chat,professional}
+      - RESEARCH_EGRESS_APPROVED=${RESEARCH_EGRESS_APPROVED:-true}
       - QD_PROCESS_ROLE=celery
       - LOG_FORMAT=${LOG_FORMAT:-json}
       - CELERY_TASKS_ENABLED=true

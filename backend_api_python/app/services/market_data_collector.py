@@ -5,6 +5,7 @@ Reuse global market caches for macroeconomic data and sentiment.
 """
 
 import copy
+import math
 import os
 import re
 import tempfile
@@ -1780,72 +1781,32 @@ class MarketDataCollector:
             "field_metadata": {},
         }
 
-        payload = self._coinglass_get("/api/futures/fundingRate/exchange-list", {"symbol": symbol}, ttl_sec=90)
-        latest = self._pick_latest_item(payload)
-        result["funding_rate"] = self._pick_number(latest or payload, "oi_weighted_funding_rate", "funding_rate", "fundingRate")
+        # Use one symbol-matched summary. Exchange-list responses mix multiple coins or venues.
+        payload = self._coinglass_get("/api/futures/coins-markets", {"symbol_list": symbol}, ttl_sec=90)
+        row = next((item for item in self._extract_latest_items(payload)
+                    if str(item.get("symbol") or "").upper() == symbol.upper()), {})
+        for key, field, unit in (
+            ("funding_rate", "avg_funding_rate_by_oi", "percent"),
+            ("open_interest", "open_interest_usd", "usd"),
+            ("open_interest_change_24h", "open_interest_change_percent_24h", "percent"),
+            ("taker_buy_sell_ratio_24h", "long_short_ratio_24h", "ratio"),
+            ("long_liq_usd", "long_liquidation_usd_24h", "usd"),
+            ("short_liq_usd", "short_liquidation_usd_24h", "usd"),
+        ):
+            value = self._safe_num(row.get(field))
+            if value is None or not math.isfinite(value) or (unit != "percent" and value < 0):
+                continue
+            result[key] = value
+            result["source"] = "coinglass"
+            result["field_metadata"][key] = {
+                "unit": unit, "provider": "coinglass", "venue": "aggregate",
+                "product_type": "perpetual" if key == "funding_rate" else "futures",
+                "source_field": field,
+            }
+            if unit == "usd":
+                result["field_metadata"][key]["currency"] = "USD"
         if result["funding_rate"] is not None:
-            result["source"] = "coinglass"
             result["funding_rate_decimal"] = result["funding_rate"] / 100.0
-            result["field_metadata"]["funding_rate"] = {
-                "unit": "percent",
-                "provider": "coinglass",
-                "venue": "aggregate",
-                "product_type": "perpetual",
-            }
-
-        payload = self._coinglass_get("/api/futures/open-interest/exchange-list", {"symbol": symbol}, ttl_sec=90)
-        latest = self._pick_latest_item(payload)
-        result["open_interest"] = self._pick_number(
-            latest or payload,
-            "open_interest_usd",
-            "openInterestUsd",
-            "open_interest",
-            "openInterest",
-        )
-        result["open_interest_change_24h"] = self._pick_number(
-            latest or payload,
-            "open_interest_change_percent_24h",
-            "openInterestCh24h",
-            "openInterestChangePercent24h",
-            "open_interest_change_24h",
-        )
-        if result["open_interest"] is not None:
-            result["source"] = "coinglass"
-            result["field_metadata"]["open_interest"] = {
-                "unit": "usd",
-                "currency": "USD",
-                "provider": "coinglass",
-                "venue": "aggregate",
-                "product_type": "perpetual",
-            }
-        if result["open_interest_change_24h"] is not None:
-            result["field_metadata"]["open_interest_change_24h"] = {
-                "unit": "percent",
-                "provider": "coinglass",
-                "venue": "aggregate",
-                "product_type": "perpetual",
-            }
-
-        payload = self._coinglass_get(
-            "/api/futures/global-long-short-account-ratio/history",
-            {"symbol": symbol, "interval": "1d", "limit": 1},
-            ttl_sec=120,
-        )
-        latest = self._pick_latest_item(payload)
-        result["long_short_ratio"] = self._pick_number(
-            latest or payload,
-            "long_short_ratio",
-            "longShortRatio",
-            "global_account_long_short_ratio",
-        )
-        if result["long_short_ratio"] is not None:
-            result["source"] = "coinglass"
-            result["field_metadata"]["long_short_ratio"] = {
-                "unit": "ratio",
-                "provider": "coinglass",
-                "venue": "aggregate",
-                "product_type": "perpetual",
-            }
 
         # Never fill individual fields from unrelated venues.  A funding rate
         # from one exchange and OI from another is not a coherent snapshot.
@@ -1901,10 +1862,9 @@ class MarketDataCollector:
             )
             contract_response.raise_for_status()
             contract_payload = contract_response.json() or {}
-            decimal_rate = self._safe_num(
-                contract_payload.get("funding_rate")
-                or contract_payload.get("funding_rate_indicative")
-            )
+            decimal_rate = self._safe_num(contract_payload.get("funding_rate"))
+            if decimal_rate is None:
+                decimal_rate = self._safe_num(contract_payload.get("funding_rate_indicative"))
             if decimal_rate is not None:
                 result["funding_rate_decimal"] = decimal_rate
                 result["funding_rate"] = decimal_rate * 100.0
@@ -1926,7 +1886,17 @@ class MarketDataCollector:
             stats_response.raise_for_status()
             stats = stats_response.json() or []
             if stats:
+                stats = sorted(stats, key=lambda item: int(item.get("time") or 0))
                 latest = stats[-1]
+                result["stats_time"] = latest.get("time")
+                for field in ("long_liq_usd", "short_liq_usd"):
+                    amount = self._safe_num(latest.get(field))
+                    if amount is not None and amount >= 0:
+                        result[field] = amount
+                        result["field_metadata"][field] = {
+                            "unit": "usd", "provider": "gate_public", "venue": "gate",
+                            "product_type": "perpetual", "interval": "1d",
+                        }
                 result["open_interest"] = self._safe_num(latest.get("open_interest_usd"))
                 result["long_short_ratio"] = self._safe_num(latest.get("lsr_account"))
                 if len(stats) >= 2:

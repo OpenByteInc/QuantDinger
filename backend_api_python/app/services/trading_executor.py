@@ -322,6 +322,9 @@ class TradingExecutor:
         self._scheduler = CooperativeRuntimeScheduler(
             worker_count=self.evaluator_threads,
         )
+        from app.services.ai_investment_wakeup import InvestmentWakeups
+
+        self._investment_wakeups = InvestmentWakeups(self._scheduler)
         self._signal_pool = ThreadPoolExecutor(
             max_workers=self.evaluator_threads, thread_name_prefix="strategy-signal",
         )
@@ -692,6 +695,7 @@ class TradingExecutor:
         for strategy_id in routed_strategy_ids:
             self.unregister_market_streams(strategy_id)
         self._bar_close_clock.close()
+        self._investment_wakeups.close()
         self._scheduler.close(timeout=self.stop_join_timeout)
         self._signal_pool.shutdown(wait=False, cancel_futures=True)
         self._event_bus.close()
@@ -1154,6 +1158,7 @@ class TradingExecutor:
         stop_event = stop_event or threading.Event()
         run_id = 0
         exit_reason = "strategy stopped"
+        investment = None
         market_price_feed = None
         bar_subscriptions = []
         with self.lock:
@@ -1229,10 +1234,8 @@ class TradingExecutor:
             if self.external_bar_triggers and runtime_run.runtime_epoch != int(strategy.get("desired_runtime_epoch") or 1):
                 return
             run_id = int(runtime_run.strategy_run_id or 0)
-            investment = None
             if trading_config.get("ai_investment"):
-                from app.services.ai_investment_runtime import InvestmentMailbox
-                investment = InvestmentMailbox.bind(strategy_id, run_id, trading_config["ai_investment"], code)
+                investment = self._investment_wakeups.bind(strategy_id, run_id, trading_config["ai_investment"], code)
                 if execution_mode == "live" and account_exchange == "forthright" and credential_ref:
                     investment.trade_account = (user_id, credential_ref)
             prices = RuntimePrices(execution_mode)
@@ -2314,6 +2317,8 @@ class TradingExecutor:
                     expected_epoch=int(strategy.get("desired_runtime_epoch") or 1) if strategy else None,
                 )
         finally:
+            if investment is not None:
+                self._investment_wakeups.unregister(investment)
             self._release_runtime(
                 strategy_id, strategy, run_id, stop_event, session, state_store, market_price_feed,
                 bar_subscriptions, event_subscription_repository, cooldown_exit, exit_reason,
