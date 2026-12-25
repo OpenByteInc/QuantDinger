@@ -68,6 +68,13 @@ class InvestmentWakeups:
         self._boxes = {}
         self._next_check = 0
 
+    def bind(self, sid, run_id, config, code):
+        from app.services.ai_investment_runtime import InvestmentMailbox
+
+        box = InvestmentMailbox.bind(sid, run_id, config, code)
+        self.register(box)
+        return box
+
     def register(self, box):
         if not CacheConfig.ENABLED and not _tasks_enabled():
             return

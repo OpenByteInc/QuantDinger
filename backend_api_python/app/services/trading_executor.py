@@ -1235,9 +1235,7 @@ class TradingExecutor:
                 return
             run_id = int(runtime_run.strategy_run_id or 0)
             if trading_config.get("ai_investment"):
-                from app.services.ai_investment_runtime import InvestmentMailbox
-                investment = InvestmentMailbox.bind(strategy_id, run_id, trading_config["ai_investment"], code)
-                self._investment_wakeups.register(investment)
+                investment = self._investment_wakeups.bind(strategy_id, run_id, trading_config["ai_investment"], code)
                 if execution_mode == "live" and account_exchange == "forthright" and credential_ref:
                     investment.trade_account = (user_id, credential_ref)
             prices = RuntimePrices(execution_mode)
