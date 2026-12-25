@@ -32,6 +32,7 @@ from typing import Any, Callable, Iterator, Optional
 
 from app.utils.db import get_db_connection
 from app.utils.logger import get_logger
+from app.utils.timeutil import utc_now_naive
 from app.services.billing_service import BillingError, get_billing_service
 
 logger = get_logger(__name__)
@@ -98,7 +99,7 @@ def submit_job(
     the job row so reconnecting clients can replay the latest snapshot.
     """
     job_id = _new_job_id()
-    created_at = datetime.utcnow()
+    created_at = utc_now_naive()
     request_payload = dict(request_payload)
     with get_db_connection() as db:
         cur = db.cursor()
@@ -146,7 +147,7 @@ def submit_job(
     accepts_progress = _runner_accepts_progress(runner)
 
     def _run() -> None:
-        if not _set_status(job_id, "running", started_at=datetime.utcnow()):
+        if not _set_status(job_id, "running", started_at=utc_now_naive()):
             return
         row = get_job_for_worker(job_id)
         if row and row.get("status") == "cancelled":
@@ -244,7 +245,7 @@ def record_completed_job(
 ) -> dict:
     """Persist a completed synchronous agent action for idempotent replay."""
     job_id = _new_job_id()
-    now = datetime.utcnow()
+    now = utc_now_naive()
     with get_db_connection() as db:
         cur = db.cursor()
         cur.execute(

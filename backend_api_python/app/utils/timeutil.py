@@ -30,6 +30,11 @@ except Exception:  # pragma: no cover - fallback for very old runtimes
     ZoneInfo = None  # type: ignore[misc,assignment]
 
 
+def utc_now_naive() -> datetime:
+    """UTC wall time for the database's TIMESTAMP WITHOUT TIME ZONE columns."""
+    return datetime.now(timezone.utc).replace(tzinfo=None)
+
+
 def _db_naive_tzinfo() -> timezone:
     """Timezone for naive ``datetime`` values read from PostgreSQL.
 
@@ -109,4 +114,4 @@ def to_utc_iso(value: Any) -> Optional[str]:
     return dt_utc.replace(microsecond=0).isoformat().replace("+00:00", "Z")
 
 
-__all__ = ["to_utc_iso"]
+__all__ = ["to_utc_iso", "utc_now_naive"]

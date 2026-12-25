@@ -5,9 +5,9 @@ from __future__ import annotations
 import copy
 import json
 import time
-from datetime import datetime
 
 from app.celery_app import celery_app
+from app.utils.timeutil import utc_now_naive
 
 
 SUPPORTED_KINDS = frozenset(
@@ -69,7 +69,7 @@ def execute_agent_job(job_id: str) -> None:
     if not supports_kind(kind):
         raise ValueError(f"Unsupported durable agent job kind: {kind}")
 
-    if not agent_jobs._set_status(job_id, "running", started_at=datetime.utcnow()):
+    if not agent_jobs._set_status(job_id, "running", started_at=utc_now_naive()):
         return
     agent_jobs._publish_progress(job_id, {"phase": "running", "ts": time.time()})
     try:
