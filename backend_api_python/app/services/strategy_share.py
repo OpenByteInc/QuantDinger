@@ -7,6 +7,7 @@ import secrets
 from datetime import timezone
 
 from app.services.ai_report_share import _token_hash, _TOKEN_PATTERN
+from app.services.run_share_curve import public_curve as _curve
 from app.services.run_share_details import disclosed_names, position, public_reviews
 from app.services.run_share_history import pack_history, unpack_history
 from app.services.strategy_daily_pnl import _load_current_equity
@@ -40,28 +41,6 @@ def preferences(body):
 
 def utc(dt):
     return (dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)).astimezone(timezone.utc).isoformat()
-
-
-def _curve(cur, sid, uid, capital, current, now):
-    cur.execute("""
-        SELECT captured_at, equity, initial_capital FROM qd_strategy_equity_snapshots
-        WHERE strategy_id=%s AND user_id=%s AND initial_capital>0 AND captured_at<%s
-        ORDER BY captured_at, id
-    """, (sid, uid, now))
-    rows = cur.fetchall()
-    rows.append({"captured_at": now, "equity": current, "initial_capital": capital})
-    basis, peak, worst = None, 0, 0
-    points = []
-    for row in rows:
-        value = float(row["equity"])
-        initial = float(row["initial_capital"])
-        if initial != basis:
-            # A capital change starts a new drawdown basis, not a trading loss.
-            basis = peak = initial
-        peak = max(peak, value)
-        worst = max(worst, 1 - value / peak)
-        points.append([utc(row["captured_at"]), round(100 * (value / basis - 1), 4)])
-    return points, round(worst * 100, 3)
 
 
 def _trade(row, detailed):

@@ -388,7 +388,9 @@ def test_saved_evidence_and_portfolio_history_in_postgres(monkeypatch, client, a
             ids.append(repository.persist_run(user_id=owner, strategy_id=9, source_id=8, strategy_name='Fixture',
                 market='USStock,HKStock', symbol=symbol, timeframe='1d', start_date='2025-01-01',
                 end_date='2025-12-31', initial_capital=10000, commission=0, slippage=0, leverage=1,
-                manifest=manifest, params={'period': 5}, result={'totalReturn': 2, 'dataProvenance': provenance}, code=CODE))
+                manifest=manifest, params={'period': 5}, result={'totalReturn': 2, 'dataProvenance': provenance,
+                    'equityCurve': [{'time': f'2025-01-01T00:{i:02d}:00Z', 'value': 10000 + i}
+                                    for i in range(60)]}, code=CODE))
         with raw.cursor() as cur:
             cur.execute("UPDATE qd_backtest_runs SET created_at = '2026-01-31 23:59:59'")
         raw.commit()
@@ -401,6 +403,7 @@ def test_saved_evidence_and_portfolio_history_in_postgres(monkeypatch, client, a
         saved = repository.get_run(user_id=7, run_id=ids[0])
         assert evidence(saved, include_source=True)['source']['code'] == CODE
         assert saved['params'] == {'period': 5}
+        assert [p['value'] for p in saved['result']['equityCurve']] == [10000, 10059]
         response = client.get('/api/agent/v1/backtest/runs?market=USStock&symbol=aapl&limit=1', headers=HEADERS)
         assert response.status_code == 200
         assert response.get_json()['data']['items'][0]['id'] == ids[1]

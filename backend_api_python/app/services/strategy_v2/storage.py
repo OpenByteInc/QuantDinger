@@ -9,7 +9,7 @@ from typing import Any, Optional
 from app.utils.db import get_db_connection
 
 from .contract import strategy_source_code_hash
-from .curve_sampling import sample_equity_curve
+from .curve_sampling import CURVE_LIMIT, sample_backtest_curves
 
 
 class StrategyBacktestRepository:
@@ -235,32 +235,9 @@ class StrategyBacktestRepository:
             if isinstance(payload, dict):
                 trades.append(payload)
 
-        cur.execute(
-            """
-            WITH ranked AS (
-                SELECT point_time, point_value,
-                       ROW_NUMBER() OVER (ORDER BY point_index ASC) AS row_number,
-                       COUNT(*) OVER () AS row_count
-                FROM qd_backtest_equity_points
-                WHERE run_id = ?
-            )
-            SELECT point_time, point_value
-            FROM ranked
-            WHERE row_count <= 2400
-               OR row_number = 1
-               OR row_number = row_count
-               OR MOD(row_number - 1, GREATEST(1, CEIL(row_count / 2400.0)::INTEGER)) = 0
-            ORDER BY row_number ASC
-            """,
-            (int(run_id),),
-        )
-        equity_curve = [
-            {"time": row.get("point_time"), "value": _number(row.get("point_value"))}
-            for row in (cur.fetchall() or [])
-        ]
         return {
             "closedTrades": trades,
-            "equityCurve": equity_curve,
+            "equityCurve": load_legacy_equity_curve(cur, run_id),
             "historyStorage": {"version": 2, "lightweightLegacyRead": True},
         }
 
@@ -293,25 +270,6 @@ class StrategyBacktestRepository:
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())
                 """,
                 trade_rows,
-            )
-
-        equity_rows = [
-            (
-                run_id,
-                index,
-                str(point.get("time") or ""),
-                float(point.get("value") or 0),
-            )
-            for index, point in enumerate(result.get("equityCurve") or [], start=1)
-        ]
-        if equity_rows:
-            cur.executemany(
-                """
-                INSERT INTO qd_backtest_equity_points
-                (run_id, point_index, point_time, point_value, created_at)
-                VALUES (?, ?, ?, ?, NOW())
-                """,
-                equity_rows,
             )
 
     @staticmethod
@@ -377,6 +335,29 @@ class StrategyBacktestRepository:
         return item
 
 
+def load_legacy_equity_curve(cur, run_id: int) -> list[dict[str, Any]]:
+    """Read point rows written before curves were stored only in compact results."""
+    cur.execute(
+        """
+        WITH ranked AS (
+            SELECT point_time, point_value,
+                   ROW_NUMBER() OVER (ORDER BY point_index) AS n,
+                   COUNT(*) OVER () AS total
+            FROM qd_backtest_equity_points
+            WHERE run_id = %s
+        )
+        SELECT point_time, point_value FROM ranked
+        WHERE n = total OR MOD(n - 1, GREATEST(1, CEIL((total - 1)::numeric / %s)::bigint)) = 0
+        ORDER BY n
+        """,
+        (int(run_id), CURVE_LIMIT - 1),
+    )
+    return [
+        {"time": row.get("point_time") or "", "value": _number(row.get("point_value"))}
+        for row in (cur.fetchall() or [])
+    ]
+
+
 def _sample_evenly(rows: Any, limit: int) -> list[Any]:
     items = list(rows or []) if isinstance(rows, (list, tuple)) else []
     if len(items) <= limit:
@@ -401,14 +382,13 @@ def compact_backtest_result(result: dict[str, Any]) -> dict[str, Any]:
     )
     compact.pop("trades", None)
     compact.pop("rawTrades", None)
-    compact["equityCurve"] = sample_equity_curve(
-        result.get("equityCurve") or [], 1200,
+    compact["equityCurve"], compact["benchmarkCurve"] = sample_backtest_curves(
+        result.get("equityCurve") or [], result.get("benchmarkCurve") or [],
         _number(result.get("initialCapital"), _number(
             (result.get("executionAssumptions") or {}).get("initialCapital"),
         )),
     )
     for field, limit in (
-        ("benchmarkCurve", 1200),
         ("holdingSnapshots", 600),
         ("rebalanceRecords", 800),
         ("orderLedger", 1500),
@@ -424,11 +404,11 @@ def compact_backtest_result(result: dict[str, Any]) -> dict[str, Any]:
         if isinstance(snapshot, dict)
     }
     compact["historyStorage"] = {
-        "version": 2,
+        "version": 3,
         "compacted": True,
         "limits": {
-            "equityCurve": 1200,
-            "benchmarkCurve": 1200,
+            "equityCurve": CURVE_LIMIT,
+            "benchmarkCurve": CURVE_LIMIT,
             "holdingSnapshots": 600,
             "rebalanceRecords": 800,
             "orderLedger": 1500,

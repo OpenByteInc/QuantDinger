@@ -441,12 +441,38 @@ def _trade_row_timestamp(row: dict) -> int:
     return int(time.time())
 
 
+def _hourly_equity_curve(curve: list) -> list:
+    """Include the drawdown pair for clients that calculate the KPI locally."""
+    if len(curve) < 3:
+        return curve
+    keep = {0, len(curve) - 1}
+    previous_hour = None
+    peak = worst = 0.0
+    peak_index = 0
+    pair = (0, 0)
+    for index, point in enumerate(curve):
+        hour = point["time"] // 3600
+        if hour != previous_hour:
+            keep.add(index)
+            previous_hour = hour
+        value = point["equity"]
+        if value > peak:
+            peak, peak_index = value, index
+        if value < 0 and index in keep:
+            keep.add(peak_index)
+        if peak > 0 and (peak - value) / peak > worst:
+            worst = (peak - value) / peak
+            pair = peak_index, index
+    keep.update(pair)
+    return [curve[i] for i in sorted(keep)]
+
+
 def _strategy_performance_summary(initial: float, curve: list) -> dict:
     """Unified KPI math for strategy detail header + performance tab."""
     init = float(initial or 0.0)
     if init <= 0:
         init = 1000.0
-    latest = float(curve[-1].get("equity") or init) if curve else init
+    latest = float(curve[-1]["equity"]) if curve and curve[-1].get("equity") is not None else init
     total_return = latest - init
     total_return_pct = (total_return / init * 100.0) if init > 0 else 0.0
 
@@ -578,7 +604,7 @@ def get_equity_curve():
         if error:
             return jsonify({'code': 0, 'msg': error, 'data': []}), 404
 
-        return jsonify({'code': 1, 'msg': 'success', 'data': curve})
+        return jsonify({'code': 1, 'msg': 'success', 'data': _hourly_equity_curve(curve)})
     except Exception as e:
         logger.error(f"get_equity_curve failed: {str(e)}")
         logger.error(traceback.format_exc())
@@ -602,6 +628,7 @@ def get_strategy_performance():
         st = get_strategy_service().get_strategy(strategy_id, user_id=user_id) or {}
         initial = float(st.get('initial_capital') or (st.get('trading_config') or {}).get('initial_capital') or 0)
         summary = _strategy_performance_summary(initial, equity_data)
+        equity_data = _hourly_equity_curve(equity_data)
         return jsonify({
             'code': 1,
             'msg': 'success',

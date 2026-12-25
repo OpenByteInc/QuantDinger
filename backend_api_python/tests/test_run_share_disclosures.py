@@ -41,12 +41,12 @@ def test_curve_includes_first_sample_and_pre_reset_drawdown():
     now = start + timedelta(days=100)
     cur = Mock()
     cur.fetchall.return_value = [
-        dict(initial_capital=1000, equity=1250 if i == 0 else 1000,
+        dict(id=i+1, initial_capital=1000, equity=1250 if i == 0 else 1000,
              captured_at=start + timedelta(minutes=5 * i)) for i in range(9000)
-    ] + [dict(initial_capital=100, equity=101, captured_at=now - timedelta(minutes=1))]
+    ] + [dict(id=9001, initial_capital=100, equity=101, captured_at=now - timedelta(minutes=1))]
     points, drawdown = service._curve(cur, 1, 2, 100, 102, now)
     assert "LIMIT" not in cur.execute.call_args.args[0].upper()
-    assert len(points) == 9002
+    assert len(points) == 752
     assert points[0] == [service.utc(start), 25]
     assert points[-1] == [service.utc(now), 2]
     assert drawdown == 20
@@ -232,7 +232,8 @@ def test_delayed_snapshot_reads_only_published_blocks_postgres(monkeypatch):
         cur.execute(ddl)
         row = dict(strategy_id=1, referral_code="ref", preferences=dict(fields=["trades"], delay=15))
         fills = [dict(price=i) for i in range(1092, 0, -1)]
-        monkeypatch.setattr(service, "snapshot", lambda *_: dict(trades=fills, curve=[[1, 2], [2, 3]]))
+        publish = Mock(side_effect=lambda *_: dict(trades=fills, curve=[[1, 2], [2, 3]]))
+        monkeypatch.setattr(service, "snapshot", publish)
         service._capture(cur, row)
         assert service.read_public(token)["pending"]
         cur.execute("UPDATE qd_run_public_frames SET captured_at=now()-interval '16 minutes'")
@@ -240,13 +241,23 @@ def test_delayed_snapshot_reads_only_published_blocks_postgres(monkeypatch):
         service._capture(cur, row)
         visible = service.read_public(token)
         assert visible["trades"] == fills[1:] and visible["curve"] == [[1, 2], [2, 3]]
-        assert service.read_public(token, visible["historyId"])["reuseHistory"]
+        for _ in range(100):
+            assert service.read_public(token, visible["historyId"])["reuseHistory"]
+        assert publish.call_count == 2
+        cur.execute("SELECT count(*) AS n FROM qd_run_public_frames")
+        assert cur.fetchone()["n"] == 2
+        # Only the final trade block changed. Both delayed frames reuse the same curve.
+        cur.execute("""SELECT count(*) FILTER (WHERE payload @> '{"curve":[[1,2]]}') AS curves,
+                              count(*) AS total FROM qd_run_public_blocks""")
+        assert cur.fetchone() == {"curves": 1, "total": 5}
         assert service.read_public("y" * 43) is None
         cur.execute("""UPDATE qd_run_shares SET preferences='{"delay":0}';
                        UPDATE qd_run_public_frames SET captured_at=captured_at-interval '1 minute'""")
         row["preferences"]["delay"] = 0
         service._capture(cur, row)
         assert service.read_public(token, visible["historyId"])["trades"] == fills
+        cur.execute("SELECT count(*) AS n FROM qd_run_public_frames")
+        assert cur.fetchone()["n"] == 1
         cur.execute("SELECT count(*) AS n FROM qd_run_public_blocks")
         assert cur.fetchone()["n"] == 4
         cur.execute("UPDATE qd_run_shares SET expires_at=now()")

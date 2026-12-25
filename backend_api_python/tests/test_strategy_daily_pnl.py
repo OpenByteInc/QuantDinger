@@ -121,7 +121,8 @@ def equity_ledger(monkeypatch):
             self.inner = connection.cursor()
 
         def execute(self, query, params):
-            self.inner.execute(query.replace("%s", "?").replace("%%", "%"), params)
+            values = tuple(p.isoformat(" ") if isinstance(p, datetime) else p for p in params)
+            self.inner.execute(query.replace("%s", "?").replace("%%", "%"), values)
 
         def fetchone(self):
             return self.inner.fetchone()

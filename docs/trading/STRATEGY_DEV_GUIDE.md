@@ -77,6 +77,8 @@ Workflow:
 5. Inspect executions, closed trades, the order ledger, equity, and holdings.
 6. Create a deployment only after the backtest behaves as intended. New deployments start stopped.
 
+Backtest metrics use the full simulation. New saved results and chart responses group intraday equity and benchmark data by hour, with up to 512 points per series across the whole period. The equity series retains the endpoints, extremes, maximum drawdown pair and first insolvency boundary. Aligned benchmarks use the same timestamps. Use the reported metrics for analysis because chart samples omit intermediate moves.
+
 ---
 
 ## 2. Compiler requirements and authoring standard
