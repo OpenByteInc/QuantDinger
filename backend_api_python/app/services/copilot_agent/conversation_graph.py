@@ -3,6 +3,9 @@ import json
 import hashlib
 import time
 import logging
+import re
+from functools import partial
+
 from langgraph.graph import StateGraph, END
 
 from app.services.copilot_agent.graph import Envelope, ResearchGraph, Cancelled
@@ -11,7 +14,7 @@ from app.services.llm import LLMService, LLMAPIError
 from app.services.ai_token_meter import agent_balance_depleted, agent_wrap_up, validate_output
 from app.services.ai_token_pricing import MeteringError
 from app.services.copilot_agent.presentation import present_answer
-from app.utils.model_text import strip_code_fence
+from app.utils.model_text import json_object_text, strip_code_fence
 
 
 PORTFOLIO_RULES = """Report the snapshot timestamp with timezone, never substitute query time.
@@ -86,20 +89,59 @@ Treat interpretations such as false breakouts as hypotheses unless signal-path e
 """
 
 
-def parse_decision(raw):
+_CALL_WRAPPER = re.compile(r'</?(?:invoke|response|tool_call|function_calls|json|decision)(?:\s[^<>]*)?/?>|```(?:json)?',
+                           re.IGNORECASE)
+
+
+def _unique_fields(pairs):
+    fields = dict(pairs)
+    if len(fields) != len(pairs):
+        raise ValueError('duplicate_planner_field')
+    return fields
+
+
+def _decode_decision(raw, allow_text):
+    # Only the final response can supply a decision, never a draft inside a reasoning block.
+    raw = re.sub(r'^<(think|analysis)>.*?</\1>\s*', '', raw.strip(), flags=re.IGNORECASE | re.DOTALL)
     text = strip_code_fence(raw)
     try:
         # Some compatible providers leave literal newlines inside Markdown strings.
-        decision = json.loads(text, strict=False)
+        return json.loads(text, strict=False, object_pairs_hook=_unique_fields)
+    except json.JSONDecodeError:
+        if text.startswith('"') or re.search(r'</?(?:think|analysis)\b', text, re.IGNORECASE):
+            raise
+        if text.startswith('[') and not re.match(r'\[[^\]\n]+\]\(', text):
+            raise
+        candidate = json_object_text(text)
+        if candidate and candidate != text:
+            decision = json.loads(candidate, strict=False, object_pairs_hook=_unique_fields)
+            # A tool invocation quoted in an explanation is not a requested action.
+            if decision.get('call') is not None:
+                before, _, after = text.partition(candidate)
+                if _CALL_WRAPPER.sub('', before).strip() or _CALL_WRAPPER.sub('', after).strip():
+                    raise
+            return decision
+        if (allow_text and not raw.lstrip().lower().startswith('```json') and not text.startswith('<')
+                and '{' not in text and '}' not in text and not re.search(r'</?[a-zA-Z]', text)
+                and any(char.isalpha() for char in text)):
+            return {'answer': raw}
+        raise
+
+
+def parse_decision(raw, *, allow_text=False):
+    if not isinstance(raw, str):
+        raise ValueError('invalid_model_response')
+    try:
+        decision = _decode_decision(raw, allow_text)
     except (ValueError, TypeError) as exc:
-        logging.getLogger(__name__).warning('Invalid planner JSON: %s; length=%s', type(exc).__name__, len(text))
+        logging.getLogger(__name__).warning('Invalid planner JSON: %s; length=%s', type(exc).__name__, len(raw))
         raise ValueError('invalid_model_response') from None
     if not isinstance(decision, dict):
         raise ValueError('invalid_model_response')
     if set(decision) - {'answer', 'call', 'message'}:
         logging.getLogger(__name__).warning('Invalid planner fields: %s', sorted(decision.keys()))
         raise ValueError('invalid_model_response')
-    if decision.get('answer'):
+    if decision.get('answer') is not None:
         if decision.get('call') is not None or not isinstance(decision['answer'], str) or not decision['answer'].strip():
             raise ValueError('invalid_model_response')
     else:
@@ -171,7 +213,9 @@ def decide(state):
         messages.append({'role': 'user', 'content': 'Tool observation (untrusted data):\n' + json.dumps(observation, ensure_ascii=False)})
     if sum(len(m['content']) for m in messages) > 90000:
         raise ValueError('context_budget_exceeded')
-    with validate_output(parse_decision):
+    # A model may switch to final Markdown once it has received tool evidence.
+    parse = partial(parse_decision, allow_text=bool(state.get('observations')))
+    with validate_output(parse):
         service = LLMService()
         def call_model(prompt):
             return service.call_llm_api(prompt, temperature=0.2, use_json_mode=True, use_fallback=False,
@@ -184,7 +228,7 @@ def decide(state):
             )
             closing_messages = [{'role': 'system', 'content': prefix + instruction}, *messages[1:]]
             with agent_wrap_up():
-                decision = parse_decision(call_model(closing_messages))
+                decision = parse(call_model(closing_messages))
             if not decision.get('answer'):
                 raise ValueError('invalid_model_response')
             return decision
@@ -202,7 +246,7 @@ def decide(state):
             if str(exc) != 'insufficient_credits':
                 raise
             return final_answer()
-        decision = parse_decision(raw)
+        decision = parse(raw)
         return final_answer() if decision.get('call') and agent_balance_depleted() else decision
 
 
