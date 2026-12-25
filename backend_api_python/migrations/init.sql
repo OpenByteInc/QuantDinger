@@ -586,6 +586,25 @@ ON qd_script_templates(is_active, sort_order);
 -- 3. Strategy Positions
 -- =============================================================================
 
+CREATE TABLE IF NOT EXISTS qd_external_position_adjustments (
+    position_id BIGINT PRIMARY KEY,
+    user_id INTEGER NOT NULL REFERENCES qd_users(id) ON DELETE CASCADE,
+    strategy_id INTEGER NOT NULL REFERENCES qd_strategies_trading(id) ON DELETE CASCADE,
+    strategy_run_id INTEGER NOT NULL,
+    credential_id INTEGER NOT NULL,
+    exchange_id VARCHAR(50) NOT NULL,
+    market_type VARCHAR(20) NOT NULL,
+    symbol VARCHAR(50) NOT NULL,
+    side VARCHAR(10) NOT NULL,
+    quantity DECIMAL(20,8) NOT NULL CHECK (quantity > 0),
+    entry_price DECIMAL(20,8) NOT NULL,
+    remaining_qty DECIMAL(20,8) NOT NULL CHECK (remaining_qty >= 0),
+    through_trade_id BIGINT NOT NULL,
+    created_at TIMESTAMP NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS idx_external_adjustment_leg
+    ON qd_external_position_adjustments(strategy_id, symbol, side, through_trade_id);
+
 CREATE TABLE IF NOT EXISTS qd_strategy_positions (
     id SERIAL PRIMARY KEY,
     user_id INTEGER NOT NULL DEFAULT 1 REFERENCES qd_users(id) ON DELETE CASCADE,
@@ -3570,4 +3589,38 @@ CREATE TABLE IF NOT EXISTS qd_manual_order_requests (
     response_status INTEGER,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     PRIMARY KEY (user_id, route, request_id)
+);
+
+CREATE TABLE IF NOT EXISTS qd_run_shares (
+    strategy_id INTEGER PRIMARY KEY REFERENCES qd_strategies_trading(id) ON DELETE CASCADE,
+    owner_id INTEGER NOT NULL REFERENCES qd_users(id) ON DELETE CASCADE,
+    token_hash CHAR(64) NOT NULL UNIQUE,
+    preferences JSONB NOT NULL,
+    expires_at TIMESTAMPTZ,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    captured_at TIMESTAMPTZ
+);
+
+ALTER TABLE qd_run_shares
+    ADD COLUMN IF NOT EXISTS encrypted_token TEXT,
+    ADD COLUMN IF NOT EXISTS alias_hash CHAR(64),
+    ADD COLUMN IF NOT EXISTS referral_code VARCHAR(35) NOT NULL DEFAULT ('rs_' || replace(gen_random_uuid()::text, '-', ''));
+CREATE UNIQUE INDEX IF NOT EXISTS idx_run_share_alias ON qd_run_shares(alias_hash) WHERE alias_hash IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS idx_run_share_referral ON qd_run_shares(referral_code);
+
+CREATE TABLE IF NOT EXISTS qd_run_public_frames (
+    strategy_id INTEGER NOT NULL REFERENCES qd_run_shares(strategy_id) ON DELETE CASCADE,
+    captured_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    payload JSONB NOT NULL,
+    PRIMARY KEY (strategy_id, captured_at)
+);
+
+CREATE TABLE IF NOT EXISTS qd_ai_investment_cycles (
+    strategy_id INTEGER PRIMARY KEY REFERENCES qd_strategies_trading(id) ON DELETE CASCADE,
+    run_id BIGINT NOT NULL,
+    cycle_id VARCHAR(32) NOT NULL,
+    requested_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    state VARCHAR(12) NOT NULL,
+    observation JSONB NOT NULL,
+    decision JSONB
 );
