@@ -5436,6 +5436,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/HumanSuccessEnvelope'
+        '404':
+          description: Unknown, expired or revoked link.
       summary: Read the last published, field-filtered snapshot using a share link.
       tags:
       - Strategy
@@ -5443,6 +5445,17 @@ paths:
       x-visibility: public
       security: []
       parameters:
+      - name: history
+        in: query
+        required: false
+        description: Optional historyId from the same link. Omit to retrieve the full
+          published snapshot. If reuseHistory is true, restore the prior trades when
+          present, prepend the prior curve without its last point to the returned
+          curve when present, and remove reuseHistory before verifying the snapshot
+          digest.
+        schema:
+          type: string
+          pattern: ^[0-9a-f]{64}$
       - name: token
         in: path
         required: true

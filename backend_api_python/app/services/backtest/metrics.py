@@ -9,7 +9,7 @@ from typing import Any
 
 import pandas as pd
 
-from app.services.market_schedule import CALENDAR_BY_MARKET, equity_bar_session_date
+from app.services.market_schedule import CALENDAR_BY_MARKET, MarketScheduleError, _calendar, equity_bar_session_date
 
 __all__ = [
     "DEFAULT_INFORMATION_RATIO_BANDS",
@@ -573,19 +573,16 @@ def _valid_interval_mask(index: pd.DatetimeIndex, frequency: str, market: str) -
 
 
 def _are_consecutive_equity_sessions(start: pd.Timestamp, end: pd.Timestamp, market: str) -> bool:
-    calendar_code = CALENDAR_BY_MARKET.get(str(market or "").strip())
-    if not calendar_code:
+    if str(market or "").strip() not in CALENDAR_BY_MARKET:
         return False
     start_date = equity_bar_session_date(start, market)
     end_date = equity_bar_session_date(end, market)
     if start_date == end_date:
         return False
     try:
-        import exchange_calendars
-
-        calendar = exchange_calendars.get_calendar(calendar_code)
+        calendar = _calendar(market)
         sessions = calendar.sessions_in_range(pd.Timestamp(start_date), pd.Timestamp(end_date))
-    except (ImportError, ValueError):
+    except (MarketScheduleError, ValueError):
         return False
     if len(sessions) != 2:
         return False

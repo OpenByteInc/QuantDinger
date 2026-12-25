@@ -273,6 +273,17 @@ def enrich_spec(spec_dict: dict) -> dict:
             _normalize_operation_docs(op)
             if path == "/api/public/runs/{token}":
                 op.update({"x-visibility": "public", "security": []})
+                op["parameters"] = [{
+                    "name": "history", "in": "query", "required": False,
+                    "description": (
+                        "Optional historyId from the same link. Omit to retrieve the full published snapshot. "
+                        "If reuseHistory is true, restore the prior trades when present, prepend the prior curve "
+                        "without its last point to the returned curve when present, and remove reuseHistory "
+                        "before verifying the snapshot digest."
+                    ),
+                    "schema": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+                }]
+                op["responses"]["404"] = {"description": "Unknown, expired or revoked link."}
             elif path in {"/api/strategies/{sid}/share", "/api/strategies/ai-investment", "/api/strategies/{sid}/ai-usage"}:
                 op.update({"x-visibility": "private", "security": [{"HumanJWT": []}]})
             if path == "/api/strategies/{sid}/ai-usage":

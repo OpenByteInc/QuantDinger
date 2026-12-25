@@ -3481,6 +3481,14 @@ CREATE TABLE IF NOT EXISTS qd_fundamental_sync_items (
     UNIQUE(job_id, market, symbol)
 );
 CREATE INDEX IF NOT EXISTS idx_fundamental_sync_pending ON qd_fundamental_sync_items(status, retry_at);
+CREATE TABLE IF NOT EXISTS qd_market_holidays (
+    exchange_code VARCHAR(8) NOT NULL,
+    calendar_year SMALLINT NOT NULL,
+    holidays DATE[] NOT NULL CHECK (cardinality(holidays) > 0),
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    PRIMARY KEY (exchange_code, calendar_year)
+);
+
 CREATE TABLE IF NOT EXISTS qd_fundamental_sync_schedules (
     id BIGSERIAL PRIMARY KEY,
     universe_id BIGINT NOT NULL UNIQUE REFERENCES qd_universes(id) ON DELETE CASCADE,
@@ -3613,6 +3621,13 @@ CREATE TABLE IF NOT EXISTS qd_run_public_frames (
     captured_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     payload JSONB NOT NULL,
     PRIMARY KEY (strategy_id, captured_at)
+);
+
+CREATE TABLE IF NOT EXISTS qd_run_public_blocks (
+    strategy_id INTEGER NOT NULL REFERENCES qd_run_shares(strategy_id) ON DELETE CASCADE,
+    digest TEXT NOT NULL,
+    payload JSONB NOT NULL,
+    PRIMARY KEY (strategy_id, digest)
 );
 
 CREATE TABLE IF NOT EXISTS qd_ai_investment_cycles (
