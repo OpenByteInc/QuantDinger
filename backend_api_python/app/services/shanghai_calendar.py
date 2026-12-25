@@ -58,8 +58,10 @@ def parse_sse_holidays(html: str) -> tuple[int, tuple[date, ...]]:
 
     doc = BeautifulSoup(html, "html.parser")
     heading = doc.find("strong", string=re.compile(r"^\s*\d{4}年休市安排\s*$"))
-    table = heading.find_next("table") if heading else None
-    if not table:
+    if heading is None:
+        raise ValueError("Missing annual SSE heading")
+    table = heading.find_next("table")
+    if table is None:
         raise ValueError("Missing annual SSE schedule")
     year = int(heading.get_text(strip=True)[:4])
     seen = set()

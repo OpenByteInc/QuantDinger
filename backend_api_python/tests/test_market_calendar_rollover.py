@@ -132,7 +132,8 @@ def test_annual_page_agrees_with_bundled_calendar():
 
 
 @pytest.mark.parametrize("bad", [
-    "", annual_page().replace("端午节", "元旦"), annual_page().replace("2027", "2028"),
+    "", "<strong>2027年休市安排</strong>", annual_page().replace("端午节", "元旦"),
+    annual_page().replace("2027", "2028"),
     annual_page().replace("1月4日", "1月5日"), annual_page().split("<tr><td>国庆节")[0],
 ])
 def test_malformed_or_partial_schedule_is_rejected(bad):
