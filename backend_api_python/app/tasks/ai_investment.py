@@ -103,6 +103,10 @@ def allocate(sid, cycle):
 
             record_review(sid, cycle, row, result, done["state"], cur=cur)
     if done:
+        if done["state"] == "ready":
+            from app.services.ai_investment_wakeup import notify_ready
+
+            notify_ready(sid, row["run_id"], cycle)
         if done["state"] == "discarded":
             notes = ["AI allocation expired"]
         for note in notes:

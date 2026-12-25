@@ -9,7 +9,8 @@ def remember(cur, row):
     observation = row["observation"]
     tracked = dict.fromkeys([*(t["symbol"] for t in plan["targets"]), *plan.get("watch", {}),
                              *plan.get("price_levels", {}),
-                             *observation.get("weights", {})])
+                             *observation.get("weights", {}),
+                             *(key for key, _ in plan.get("rationale", []))])
     delayed = set(observation.get("close_only", ()))
     prices = observation.get("prices", {})
     record = dict(

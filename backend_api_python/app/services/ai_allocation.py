@@ -57,26 +57,30 @@ def _check_history(reason, rows):
             raise ValueError("unsupported_average_period")
 
 
-def evidence(key):
+def snapshot(key):
     from app.research import equity_client
     from app.research.equity_context import card
+    from app.services.ai_manager_evidence import project
 
     asset = parse_instrument(key)
     research, bars = {}, []
     if equity_client.enabled(asset.market, "professional"):
         try:
             result = equity_client.read(asset.market, asset.symbol, "professional")
+            research["status"] = result.get("status", "unavailable")
             data = equity_client.analysis_data(result)
             if data:
                 bars = data.get("kline") or []
-                report = card(data)
-                research = {"as_of": data.get("collected_at"), "status": result["status"]}
-                for field in ("financial_periods", "fundamental", "news", "events", "options", "macro"):
-                    value = report.get(field)
-                    if value:
-                        research[field] = json.dumps(value, ensure_ascii=False, default=str)[:900]
+                research.update(as_of=data.get("collected_at"), snapshot_id=data["research_evidence"]["id"])
+                research.update(project(card(data)))
         except Exception:
-            pass
+            research["status"] = "unavailable"
+    return research, bars
+
+
+def evidence(key):
+    asset = parse_instrument(key)
+    research, bars = snapshot(key)
     if not bars:
         from app.data_sources.factory import DataSourceFactory
 
@@ -92,9 +96,19 @@ def evidence(key):
 def decide(uid, cfg, state, request_key):
     if cfg.get("frequency") == "adaptive":
         from app.services.ai_manager import manage
+        from app.services.ai_manager_evidence import receipts
+        from app.services.ai_manager_market import market_context
 
-        return manage(uid, cfg, state, request_key)
+        trail = []
+        token = receipts.set(trail)
+        try:
+            context = market_context(uid, cfg, state)
+            plan = manage(uid, cfg, dict(state, market_context=context), request_key)
+            return dict(plan, input_receipts=trail)
+        finally:
+            receipts.reset(token)
 
+    from app.services.ai_manager import model_messages
     from app.services.ai_token_meter import billing_actor
     from app.services.copilot_agent.model_context import model_context
     from app.services.llm import LLMService
@@ -129,11 +143,11 @@ def decide(uid, cfg, state, request_key):
         "Prefer hold over minor turnover. Provide short factual reasons in the requested language, no internal reasoning."
     )
     with model_context(cfg["model"], cfg["channel"]), billing_actor(uid, "ai_investment", request_key=request_key):
+        messages = model_messages(cfg["model"], instruction + " Language: " + cfg.get("language", "en-US"), payload)
         raw = LLMService(billing_user_id=uid).call_llm_api(
-            [{"role": "system", "content": instruction + " Language: " + cfg.get("language", "en-US")},
-             {"role": "user", "content": json.dumps(payload, ensure_ascii=False, default=str, allow_nan=False)}],
+            messages,
             model=cfg["model"], temperature=0.2, use_json_mode=True, use_fallback=False, try_alternative_providers=False)
-    return validate_targets(cfg, state, research, parse_plan(raw, decision_id))
+    return validate_targets(cfg, state, json.loads(messages[1]["content"])["research"], parse_plan(raw, decision_id))
 
 
 def validate_targets(cfg, state, research, response):

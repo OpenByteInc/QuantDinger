@@ -1,12 +1,12 @@
 """Read-only, scope-checked research for one portfolio review."""
 from __future__ import annotations
 
-import json
 import time
 from concurrent.futures import ThreadPoolExecutor, wait
 
 from app.research import equity_client
 from app.research.equity_context import canonical, card
+from app.services.ai_manager_evidence import bounded, project
 from app.services.strategy_v2.instruments import parse_instrument
 
 # Only the public ticker and a server-owned topic leave the research boundary.
@@ -36,6 +36,12 @@ DOMAINS = {
     "operations": ("company", "supply_chain", "hiring"),
     "news": ("news",), "options": ("options",), "macro": ("macro", "macro_series"),
 }
+CRYPTO_SEARCH = {
+    "breaking_news": "latest cryptocurrency market news",
+    "risks": "crypto security incident exploit delisting regulatory risk",
+    "catalysts": "network upgrade token unlock ETF institutional demand",
+    "flows": "on-chain exchange flows stablecoin liquidity",
+}
 MAX_QUERIES = 12
 MAX_EXTERNAL = 4
 MAX_PICKS = 24
@@ -64,14 +70,34 @@ def monitored_headlines(market, keys):
     from datetime import datetime, timedelta, timezone
     import re
 
-    snapshot = overview(market, sorted(keys))
+    if market == "Crypto":
+        from functools import partial
+        from app.services.ai_manager_sources import _OPTIONAL, _crypto_news, gather, public, public_enabled
+
+        if not public_enabled(market):
+            return None
+        jobs = {}
+        ordered = sorted(keys)
+        start = int(time.time() // 300) * MAX_PICKS % max(1, len(ordered))
+        for key in (ordered[start:] + ordered[:start])[:MAX_PICKS]:
+            asset = parse_instrument(key)
+            if asset.market == "Crypto" and asset.market_type == "spot":
+                jobs[key] = (_OPTIONAL, partial(public, _crypto_news, asset.symbol))
+        results = gather(None, jobs, timeout=10)
+        if not results:
+            return None
+        snapshot = {"recent_sample": [[k, str(r.get("datetime") or "")[:10], "news", r.get("headline") or ""]
+                                      for k in sorted(results) for r in results[k]]}
+    else:
+        snapshot = overview(market, sorted(keys))
     if "recent_sample" not in snapshot:
         return None
     today = datetime.now(timezone.utc).date()
     recent = (today - timedelta(days=1)).isoformat()
     material = re.compile(
         r"earnings|results|guidance|profit warning|investigation|bankrupt|merger|acquisition|halt|recall|"
-        r"dividend|restatement|resigns|default|delist|lawsuit|sanction|業績|业绩|盈利|財報|财报|"
+        r"dividend|restatement|resigns|default|delist|lawsuit|sanction|exploit|hack|depeg|ETF|token unlock|"
+        r"network outage|hard fork|業績|业绩|盈利|財報|财报|"
         r"調查|调查|停牌|收購|收购|併購|并购|派息|違約|违约|退市|回購|回购", re.I)
     return [[key, date, kind, title] for key, date, kind, title in snapshot["recent_sample"]
             if key in keys and recent <= date <= today.isoformat()
@@ -80,10 +106,16 @@ def monitored_headlines(market, keys):
 
 def _read(symbol, topic):
     asset = parse_instrument(symbol)
-    if topic in SEARCH and asset.market in ("USStock", "HKStock"):
+    crypto = asset.market == "Crypto"
+    topics = CRYPTO_SEARCH if crypto else SEARCH
+    if topic in topics and asset.market in ("USStock", "HKStock", "Crypto"):
+        from app.services.ai_manager_sources import public_enabled
         from app.services.search import get_search_service
 
-        query = canonical(asset.market, asset.symbol) + " " + SEARCH[topic]
+        if not public_enabled(asset.market):
+            return {"status": "disabled"}
+        name = asset.symbol.split("/")[0] if crypto else canonical(asset.market, asset.symbol)
+        query = name + " " + topics[topic]
         days = 3 if topic in {"gap", "breaking_news", "governance"} else 30
         result = get_search_service().search_free_first(query, max_results=4, days=days)
         rows = [{"title": r.title[:160], "source": r.source[:64], "date": r.published_date,
@@ -96,15 +128,14 @@ def _read(symbol, topic):
     if not data:
         return {"status": response.get("status", "unavailable")}
     brief = card(data)
+    brief.update(project(brief))
     return {"status": response["status"], "as_of": data.get("collected_at"),
             **{k: brief[k] for k in DOMAINS[topic] if brief.get(k)}}
 
 
 def _safe_read(symbol, topic):
     try:
-        result = _read(symbol, topic)
-        raw = json.dumps(result, ensure_ascii=False, allow_nan=False, default=str)
-        return result if len(raw) <= 3600 else {"status": result["status"], "truncated_excerpt": raw[:3600]}
+        return bounded(_read(symbol, topic), chars=350, items=5)
     except Exception:
         return {"status": "unavailable"}
 
@@ -123,6 +154,9 @@ class ResearchDesk:
         return seconds
 
     def directions(self):
+        if self.market == "Crypto":
+            return ('Optional "queries":[{"symbol":"full key","topic":"risks"}]. Only use topics '
+                    + ", ".join(CRYPTO_SEARCH) + '. At most four public searches. Verify untrusted leads.')
         if self.market not in ("HKStock", "USStock"):
             return "No extra queries available. Use the supplied data."
         return (
@@ -138,16 +172,21 @@ class ResearchDesk:
 
     def supplement(self, research, allowed):
         """Use spare search capacity for missing issuer evidence, with a short deadline."""
-        if not research or self.remaining() < 120:
+        from app.services.ai_manager_sources import public_enabled
+
+        if not research or self.remaining() < 120 or not public_enabled(self.market):
             return
         requested = {symbol for symbol, _ in self.results}
         candidates = [symbol for symbol, data in research.items()
                       if symbol not in requested and symbol in allowed
                       and (data.get("status") in {"stale", "unavailable"} or
                            ("daily_close_volume" in data and not (data.get("news") or data.get("events"))))]
-        if candidates:
-            self.query([dict(symbol=k, topic="breaking_news") for k in candidates[:2]],
-                       allowed, optional=True, timeout=8)
+        jobs = [dict(symbol=k, topic="breaking_news") for k in candidates[:2]]
+        if len(allowed) == 1 and self.market in ("USStock", "HKStock"):
+            jobs.extend(dict(symbol=k, topic="valuation") for k, data in research.items()
+                        if data.get("valuation") or data.get("fundamental"))
+        if jobs:
+            self.query(jobs, allowed, optional=True, timeout=8)
 
     def query(self, batch, allowed, *, optional=False, timeout=None):
         from app.services.ai_manager import _instrument_key
@@ -187,7 +226,8 @@ class ResearchDesk:
                 topic = topic.strip().lower()
                 topic = {"earnings": "earnings_call", "fundamentals": "financials",
                          "company": "operations", "catalyst": "catalysts"}.get(topic, topic)
-            if topic not in SEARCH and topic not in DOMAINS:
+            valid = topic in CRYPTO_SEARCH if self.market == "Crypto" else topic in SEARCH or topic in DOMAINS
+            if not valid:
                 if optional:
                     self.skipped += 1
                     continue
@@ -196,10 +236,11 @@ class ResearchDesk:
                 jobs.append((symbol, topic))
         if not jobs:
             return False
-        external = sum(t in SEARCH for _, t in self.results)
+        topics = CRYPTO_SEARCH if self.market == "Crypto" else SEARCH
+        external = sum(t in topics for _, t in self.results)
         tasks = []
         for job in jobs:
-            public = job[1] in SEARCH
+            public = job[1] in topics
             if len(tasks) + len(self.results) >= MAX_QUERIES or (public and external >= MAX_EXTERNAL):
                 self.skipped += 1
                 continue
@@ -207,7 +248,7 @@ class ResearchDesk:
             tasks.append(job)
         if not tasks:
             return False
-        self.remaining()
+        timeout = min(timeout or 12, self.remaining())
         pool = ThreadPoolExecutor(max_workers=4)
         try:
             work = {job: pool.submit(_safe_read, *job) for job in tasks}

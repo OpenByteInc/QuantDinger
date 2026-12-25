@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import math
 import threading
+import time
 import uuid
 from datetime import datetime, timezone
 from decimal import Decimal
@@ -12,7 +13,7 @@ from app.services.ai_investment import INTERVALS, number
 from app.services.ai_manager import (
     ADAPTIVE, alert_baselines, failed_watch, history_features, review_event, scheduled_review, universe,
 )
-from app.utils.db_postgres import get_pg_transaction
+from app.utils.db_postgres import get_pg_transaction, run_after_commit
 from app.utils.strategy_runtime_logs import append_strategy_log
 
 ACTIVE = """
@@ -199,6 +200,9 @@ class InvestmentMailbox:
     def __init__(self, sid, run_id, config):
         self.sid, self.run_id, self.cfg = sid, run_id, config
         self.next_poll = 0
+        self._waiting = None
+        self._wait_until = 0
+        self._ready = threading.Event()
         self.manager = config.get("frequency") == ADAPTIVE
         self.batch_equities = self.manager and config.get("market") in ("USStock", "HKStock")
         self.frames = None
@@ -214,6 +218,29 @@ class InvestmentMailbox:
         self.headline_request = None
         self.headline_baseline = None
         self.next_headlines = 0
+
+    def _queued(self, cur, cycle):
+        if cur.rowcount == 1:
+            run_after_commit(self._request, cycle)
+
+    def _request(self, cycle):
+        from app.services.ai_investment_wakeup import enqueue
+
+        self._wait_for(cycle)
+        enqueue(self.sid, cycle)
+
+    def _wait_for(self, cycle, age=0):
+        self._waiting = cycle
+        self._wait_until = time.monotonic() + 300 - float(age)
+
+    def awaiting_result(self):
+        return self._waiting is not None and not self._ready.is_set() and time.monotonic() < self._wait_until
+
+    def flag_ready(self, cycle):
+        if not cycle or self._waiting != cycle or self._ready.is_set():
+            return False
+        self._ready.set()
+        return True
 
     def _trade_gate(self):
         from app.services.openapi_brokers.forthright_authorization import authorization_block_reason
@@ -291,7 +318,8 @@ class InvestmentMailbox:
         from app.services.strategy_runtime.price_freshness import filter_execution_prices
 
         prices = tick.active_prices
-        if (tick.price_clock < self.next_poll or not tick.execution_session_open
+        expedited = self._ready.is_set()
+        if ((tick.price_clock < self.next_poll and not expedited) or not tick.execution_session_open
                 or (not prices and (not self.batch_equities or tick.equity_positions))
                 or tick.equity_stop_reason or tick.protected or tick.pending_count or not tick.positions_prices_fresh
                 or equity_order_session_error(self.cfg["market"], now=tick.risk_timestamp)):
@@ -299,6 +327,10 @@ class InvestmentMailbox:
         if (self.manager and self.cfg["market"] == "USStock" and
                 equity_daily_execution_session("USStock", now=tick.risk_timestamp, opening_delay_minutes=30) is None):
             return [], prices
+        if expedited:
+            self._waiting = None
+            self._ready.clear()
+            self.next_poll = tick.price_clock
         if self.trade_account:
             blocked = yield from lane.run(self._trade_gate)
             if blocked != self.trade_block:
@@ -336,10 +368,10 @@ class InvestmentMailbox:
             self.next_poll = tick.price_clock + 30
             return [], prices
         targets = yield from lane.run(self.poll, tick.price_clock, prices, tick.equity_positions,
-                                      tick.current_equity, frames, uid, candidates)
+                                      tick.current_equity, frames, uid, candidates, expedited)
         return targets, prices
 
-    def poll(self, clock, prices, positions, equity, frames=None, uid=None, candidates=None):
+    def poll(self, clock, prices, positions, equity, frames=None, uid=None, candidates=None, expedited=False):
         if clock < self.next_poll:
             return []
         self.next_poll = clock + (30 if self.manager else 10)
@@ -348,7 +380,8 @@ class InvestmentMailbox:
                      else observation(self.cfg, prices, positions, equity))
             if not state:
                 return []
-            if self.batch_equities:
+            # A completed plan cannot use new headlines. Keep optional I/O on periodic polls.
+            if not expedited and (self.batch_equities or (self.manager and self.cfg["market"] == "Crypto")):
                 self._check_headlines(clock, state)
             targets = self._exchange(state)
             # Only publish a committed limit to the independent risk loop.
@@ -422,6 +455,10 @@ class InvestmentMailbox:
                                 FROM qd_ai_investment_cycles c WHERE strategy_id=%s AND run_id=%s
                                 AND {ACTIVE} FOR UPDATE""", (self.sid, self.run_id))
                 previous = cur.fetchone()
+                if previous and previous["state"] in ("queued", "thinking"):
+                    self._wait_for(previous["cycle_id"], previous["age"])
+                else:
+                    self._waiting = None
                 memo = (previous or {}).get("decision") or {}
                 alarms = memo
                 if previous and previous["state"] == "failed":
@@ -464,20 +501,24 @@ class InvestmentMailbox:
                             state["headlines"] = baseline
                     state["previous"] = previous_review(previous)
                     state["alert_prices"] = alert_baselines(previous)
+                    cycle = uuid.uuid4().hex
                     cur.execute("""INSERT INTO qd_ai_investment_cycles AS c
                                 (strategy_id,run_id,cycle_id,state,observation) VALUES (%s,%s,%s,'queued',%s)
                                 ON CONFLICT(strategy_id) DO UPDATE SET run_id=EXCLUDED.run_id,cycle_id=EXCLUDED.cycle_id,
                                 state='queued',requested_at=NOW(),observation=EXCLUDED.observation,decision=NULL
                                 WHERE c.run_id<EXCLUDED.run_id OR
                                 (c.run_id=EXCLUDED.run_id AND c.cycle_id=%s)""",
-                                (self.sid, self.run_id, uuid.uuid4().hex, json.dumps(state, allow_nan=False),
+                                (self.sid, self.run_id, cycle, json.dumps(state, allow_nan=False),
                                  (previous or {}).get("cycle_id")))
+                    self._queued(cur, cycle)
                     return []
             cur.execute(f"""UPDATE qd_ai_investment_cycles c SET state='consumed'
                         WHERE strategy_id=%s AND run_id=%s AND state='ready' AND {ACTIVE}
                         AND requested_at>=NOW()-INTERVAL '5 minutes' RETURNING *""", (self.sid, self.run_id))
             row = cur.fetchone()
             if row:
+                self._waiting = None
+                self._ready.clear()
                 skipped = []
                 result = orders(row, state, self.cfg, skipped)
                 if skipped:
@@ -505,12 +546,14 @@ class InvestmentMailbox:
                 return result
             if self.manager:
                 return []
+            cycle = uuid.uuid4().hex
             cur.execute("""INSERT INTO qd_ai_investment_cycles AS c
                         (strategy_id,run_id,cycle_id,state,observation) VALUES (%s,%s,%s,'queued',%s)
                         ON CONFLICT(strategy_id) DO UPDATE SET run_id=EXCLUDED.run_id,cycle_id=EXCLUDED.cycle_id,
                         state='queued',requested_at=NOW(),observation=EXCLUDED.observation,decision=NULL
                         WHERE c.run_id<EXCLUDED.run_id OR
                         (c.run_id=EXCLUDED.run_id AND c.requested_at<=NOW()-%s*INTERVAL '1 second')""",
-                        (self.sid, self.run_id, uuid.uuid4().hex, json.dumps(state, allow_nan=False),
+                        (self.sid, self.run_id, cycle, json.dumps(state, allow_nan=False),
                          INTERVALS[self.cfg["frequency"]]))
+            self._queued(cur, cycle)
             return []

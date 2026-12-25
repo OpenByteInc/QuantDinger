@@ -297,6 +297,7 @@ def fetch_order_book(
     market_type: str = "swap",
     limit: int = 25,
     timeout: float = 4.0,
+    remember_for_execution: bool = True,
 ) -> Dict[str, Any]:
     exchange = str(exchange_id or "").strip().lower()
     if not is_supported_crypto_exchange(exchange):
@@ -316,7 +317,8 @@ def fetch_order_book(
     payload = response.json()
     from app.services.quick_trade.entry_quotes import remember_public_book
 
-    remember_public_book(exchange, normalized_market_type, parts, params, payload)
+    if remember_for_execution:
+        remember_public_book(exchange, normalized_market_type, parts, params, payload)
     contract_multiplier = 1.0
     if normalized_market_type != "spot":
         contract_multiplier = _contract_multiplier(
