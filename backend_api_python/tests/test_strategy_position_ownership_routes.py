@@ -46,6 +46,30 @@ def test_ownership_repair_does_not_expose_internal_exception(app, monkeypatch):
     assert "private exchange detail" not in str(payload)
 
 
+@pytest.mark.parametrize(
+    "reason", ["stop", "snapshot", "orders", "balance", "shared", "changed", "evidence", "private detail"]
+)
+def test_external_close_review_returns_only_public_reasons(app, monkeypatch, reason):
+    from app.services.live_trading import external_close_review
+
+    def blocked(**kwargs):
+        raise external_close_review.ReviewBlocked(reason)
+
+    monkeypatch.setattr(routes, "_repair_guard", lambda *args: nullcontext())
+    monkeypatch.setattr(routes, "_load_ownership_rows", lambda *a, **kw: ([], {"allowed": {"BTC/USDT"}}))
+    monkeypatch.setattr(external_close_review, "review_external_close", blocked)
+    with app.test_request_context(
+        "/api/strategies/position-ownership/repair",
+        method="POST",
+        json={"id": 1, "symbol": "BTC/USDT", "side": "long", "action": "reconcile_external_close"},
+    ):
+        g.user_id = 1
+        payload = inspect.unwrap(routes.repair_position_ownership_route)().get_json()
+
+    expected = "evidence" if reason == "private detail" else reason
+    assert payload == {"code": 1, "msg": "success", "data": {"status": "needs_review", "reason": expected}}
+
+
 def test_ownership_repair_rejects_non_numeric_strategy_id(app):
     with app.test_request_context(
         "/api/strategies/position-ownership/repair",

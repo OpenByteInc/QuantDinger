@@ -230,7 +230,7 @@ def repair_position_ownership_route():
                         symbol=wanted, side=side,
                     )
                 except ReviewBlocked as exc:
-                    result = {"status": "needs_review", "reason": str(exc)}
+                    result = {"status": "needs_review", "reason": exc.public_reason}
                 return jsonify({"code": 1, "msg": "success", "data": result})
             rows, context = _load_ownership_rows(strategy_id, int(g.user_id), fresh=True)
             if str(context["exchange"].get("exchange_id") or "").lower() == "alpaca":

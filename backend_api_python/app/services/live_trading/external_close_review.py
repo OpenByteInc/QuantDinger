@@ -28,6 +28,11 @@ BROKERS = {"alpaca", "ibkr", "forthright", "tiger", "webull"}
 class ReviewBlocked(Exception):
     """Expected refusal. Must escape the write transaction."""
 
+    def __init__(self, reason: str = "evidence"):
+        super().__init__(reason)
+        codes = ("stop", "snapshot", "orders", "balance", "shared", "changed", "evidence")
+        self.public_reason = next((code for code in codes if code == reason), "evidence")
+
 
 def _require(condition, reason="evidence"):
     if not condition:
