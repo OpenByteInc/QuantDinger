@@ -209,7 +209,7 @@ def test_ask_binds_decision_and_only_sends_explicit_research_priorities(monkeypa
     monkeypatch.setattr(pm, "_remaining_budget", lambda uid, key: 5)
     monkeypatch.setattr("app.services.copilot_agent.model_context.model_context", lambda *a: nullcontext())
     monkeypatch.setattr(LLMService, "__init__", lambda self, **kw: None)
-    key = "ai-invest-1234567890ab"
+    cycle_id = "ai-invest-1234567890ab"
     decision_id = "1234567890ab-" + stage
     cfg = validate(dict(name="Manager", model="test", mode="signal", capital=5000, frequency="adaptive",
                         market="USStock", symbols=["AAPL"], **({"weights": priorities} if priorities else {})))
@@ -228,4 +228,4 @@ def test_ask_binds_decision_and_only_sends_explicit_research_priorities(monkeypa
 
     monkeypatch.setattr(LLMService, "call_llm_api", call)
     with pytest.raises(ValueError, match="unmatched_plan"):
-        pm._ask(1, cfg, key, stage, "test", {})
+        pm._ask(1, cfg, cycle_id, stage, "test", {})
