@@ -7,7 +7,7 @@ from typing import Any, Dict, Optional
 
 from app.services.live_trading.base import LiveOrderResult, LiveTradingError
 from app.services.live_trading.bitget_spot import BitgetSpotClient
-from app.services.live_trading.symbols import to_bitget_um_symbol
+from app.services.live_trading.symbols import ticker_for_symbol, to_bitget_um_symbol
 from app.utils.numeric_precision import format_decimal
 
 
@@ -66,8 +66,10 @@ class BitgetRealityClient(BitgetSpotClient):
             params={"category": "SPOT", "symbol": sym},
         )
         data = raw.get("data") if isinstance(raw, dict) else None
-        items = data if isinstance(data, list) else data.get("list", []) if isinstance(data, dict) else []
-        result = dict(items[0]) if items and isinstance(items[0], dict) else dict(data) if isinstance(data, dict) else {}
+        rows = data.get("list", data) if isinstance(data, dict) else data
+        result = dict(ticker_for_symbol(rows, sym))
+        if not result:
+            return {}
         result.setdefault("last", result.get("lastPrice"))
         result.setdefault("high", result.get("highPrice24h"))
         result.setdefault("low", result.get("lowPrice24h"))

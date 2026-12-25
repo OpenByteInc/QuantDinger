@@ -623,6 +623,7 @@ class IBKRClient:
             if not requested:
                 return OrderResult(success=False, message="Missing client_order_id")
             trades = []
+            completed_reads = set()
             for method_name, args in (
                 ("reqAllOpenOrders", ()),
                 ("openTrades", ()),
@@ -634,6 +635,7 @@ class IBKRClient:
                     continue
                 try:
                     trades.extend(list(method(*args) or []))
+                    completed_reads.add(method_name)
                 except Exception:
                     continue
             for trade in trades:
@@ -644,7 +646,8 @@ class IBKRClient:
                 success=True,
                 status="Unknown",
                 message="Order not found by orderRef in the current IBKR session",
-                raw={"orderRef": requested},
+                raw={"orderRef": requested, "client_lookup_empty":
+                     {"reqAllOpenOrders", "reqCompletedOrders"}.issubset(completed_reads)},
             )
         except Exception as e:
             logger.error(f"Get order status by orderRef failed: {e}")

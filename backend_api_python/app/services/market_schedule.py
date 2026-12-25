@@ -229,7 +229,8 @@ def resample_equity_klines(rows, market: str, source_seconds: int, target_second
     return merged
 
 
-def equity_daily_execution_session(market: str, regular_only: bool = True, now: Optional[datetime] = None) -> Optional[datetime]:
+def equity_daily_execution_session(market: str, regular_only: bool = True, now: Optional[datetime] = None,
+                                   *, opening_delay_minutes: int = 5) -> Optional[datetime]:
     """Use the next regular open for brokers, or completed reference data for venues."""
     current = _utc(now)
     if not regular_only:
@@ -238,7 +239,7 @@ def equity_daily_execution_session(market: str, regular_only: bool = True, now: 
     today = pd.Timestamp(pd.Timestamp(current).tz_convert(calendar.tz).date())
     if not calendar.is_session(today):
         return None
-    opens = _python_utc(calendar.session_open(today)) + timedelta(minutes=5)
+    opens = _python_utc(calendar.session_open(today)) + timedelta(minutes=opening_delay_minutes)
     closes = _python_utc(calendar.session_close(today))
     if not opens <= current < closes:
         return None

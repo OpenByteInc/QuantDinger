@@ -20,6 +20,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import urlencode, urlparse
 
 from app.services.live_trading.base import BaseRestClient, LiveOrderResult, LiveTradingError
+from app.services.live_trading.public_specs import public_spec
 from app.services.live_trading import htx_v5
 from app.services.live_trading.symbols import to_htx_contract_code, to_htx_spot_symbol
 from app.services.pending_orders.error_classification import classify_exchange_order_error
@@ -246,7 +247,10 @@ class HtxClient(BaseRestClient):
         if htx_v5.v5_ok(raw):
             return raw
         err = htx_v5.v5_err_message(raw)
-        if _allow_mode_upgrade and htx_v5.is_single_asset_mode_unavailable(err):
+        if (
+            method == "POST" and path == "/v5/trade/order"
+            and _allow_mode_upgrade and htx_v5.is_single_asset_mode_unavailable(err)
+        ):
             if self._try_upgrade_to_multi_asset_mode():
                 return self._swap_v5_request(
                     method,
@@ -496,13 +500,8 @@ class HtxClient(BaseRestClient):
         params: Dict[str, Any] = {}
         if contract_code:
             params["contract_code"] = contract_code
-        try:
-            raw = self._swap_v5_request("GET", "/v5/trade/position/opens", params=params or None)
-        except LiveTradingError:
-            body: Dict[str, Any] = {}
-            if contract_code:
-                body["contract_code"] = contract_code
-            raw = self._swap_v5_request("POST", "/v5/trade/position_all", json_body=body)
+        # HTX position_all closes positions. A failed read must propagate as unknown.
+        raw = self._swap_v5_request("GET", "/v5/trade/position/opens", params=params or None)
         return htx_v5.normalize_positions(raw)
 
     def get_ticker(self, *, symbol: str) -> Dict[str, Any]:
@@ -512,9 +511,15 @@ class HtxClient(BaseRestClient):
             raw = self._swap_public_request(
                 "GET", "/linear-swap-ex/market/detail/merged", params={"contract_code": to_htx_contract_code(symbol)}
             )
+        channel = raw.get("ch") if isinstance(raw, dict) else None
+        if channel:
+            native = to_htx_spot_symbol(symbol) if self.market_type == "spot" else to_htx_contract_code(symbol)
+            if not str(channel).upper().startswith(f"MARKET.{native.upper()}."):
+                return {}
         tick = raw.get("tick") if isinstance(raw, dict) else {}
         return tick if isinstance(tick, dict) else {}
 
+    @public_spec("contract_code")
     def get_contract_info(self, *, symbol: str) -> Dict[str, Any]:
         key = to_htx_contract_code(symbol)
         cached = self._contract_cache.get(key)
@@ -530,6 +535,7 @@ class HtxClient(BaseRestClient):
             self._contract_cache[key] = (now, obj)
         return obj
 
+    @public_spec("symbol")
     def get_spot_symbol_info(self, *, symbol: str) -> Dict[str, Any]:
         """Return native public spot precision and minimum-order metadata."""
         native = to_htx_spot_symbol(symbol)
@@ -677,6 +683,9 @@ class HtxClient(BaseRestClient):
     def _place_swap_order(self, body: Dict[str, Any]) -> LiveOrderResult:
         req = dict(body)
         req.setdefault("margin_mode", self._default_margin_mode())
+        for key in ("volume", "price", "client_order_id"):
+            if req.get(key) is not None:
+                req[key] = format(Decimal(str(req[key])), "f") if key == "price" else str(req[key])
         raw = self._swap_v5_request("POST", "/v5/trade/order", json_body=req)
         norm = htx_v5.normalize_order_place(raw)
         data = norm.get("data") or {}
@@ -791,9 +800,14 @@ class HtxClient(BaseRestClient):
         v5_candidates = htx_v5.swap_order_body_variants(
             preferred_hedge=v5_mode, **v5_common
         )
+        attempted_sides = set()
         idx = 0
         while idx < len(v5_candidates):
             req = v5_candidates[idx]
+            if req.get("position_side") in attempted_sides:
+                idx += 1
+                continue
+            attempted_sides.add(req.get("position_side"))
             try:
                 hedge = req.get("position_side") in ("long", "short")
                 self._pos_mode_cache[contract_code.upper()] = (time.time(), hedge)
@@ -855,7 +869,10 @@ class HtxClient(BaseRestClient):
         reduce_only: bool = False,
         pos_side: str = "",
         client_order_id: Optional[str] = None,
+        quote_currency: bool = False,
     ) -> LiveOrderResult:
+        if quote_currency and (self.market_type != "spot" or side.lower() != "buy" or reduce_only):
+            raise LiveTradingError("Invalid quote currency order")
         if self.market_type == "spot":
             account_id = self._get_spot_account_id()
             sd = str(side or "").strip().lower()
@@ -865,7 +882,7 @@ class HtxClient(BaseRestClient):
             if amount <= 0:
                 raise LiveTradingError("Invalid qty")
             order_type = f"{sd}-market"
-            if sd == "buy":
+            if sd == "buy" and not quote_currency:
                 tick = self.get_ticker(symbol=symbol)
                 last = float(tick.get("close") or tick.get("price") or tick.get("lastPrice") or 0)
                 if last <= 0:
@@ -1020,11 +1037,14 @@ class HtxClient(BaseRestClient):
             order_id=order_id,
             client_order_id=client_order_id,
         )
-        try:
-            raw = self._swap_v5_request("GET", "/v5/trade/order", params=params)
-        except LiveTradingError:
-            raw = self._swap_v5_request("GET", "/v5/trade/order/details", params=params)
-        return htx_v5.normalize_order_detail(raw)
+        raw = self._swap_v5_request("GET", "/v5/trade/order", params=params)
+        if isinstance(raw.get("data"), list) and len(raw["data"]) > 1:
+            raise LiveTradingError("Ambiguous HTX swap order response")
+        order = htx_v5.normalize_order_detail(raw)
+        for key, expected in params.items():
+            if order.get(key) not in (None, "") and str(order[key]) != str(expected):
+                raise LiveTradingError(f"HTX swap order {key} mismatch")
+        return order
 
     def get_order_match_results(
         self,
@@ -1041,20 +1061,20 @@ class HtxClient(BaseRestClient):
                 "GET",
                 f"/v1/order/orders/{str(order_id)}/matchresults",
             )
+        # V5 details accepts only the venue order ID. An unfiltered query includes other orders.
+        if not order_id:
+            raise LiveTradingError("HTX swap match results require order_id")
         params = htx_v5.build_order_query_params(
             contract_code=to_htx_contract_code(symbol),
             order_id=order_id,
-            client_order_id=client_order_id,
         )
         try:
-            return self._swap_v5_request(
+            raw = self._swap_v5_request(
                 "GET",
                 "/v5/trade/order/details",
                 params=params,
             )
         except LiveTradingError as exc:
-            if not order_id:
-                raise
             endpoint = (
                 "/linear-swap-api/v1/swap_order_detail"
                 if self.margin_mode == "isolated"
@@ -1074,6 +1094,11 @@ class HtxClient(BaseRestClient):
                     "order_id": str(order_id),
                 },
             )
+        data = raw.get("data")
+        for fill in data if isinstance(data, list) else [data]:
+            if isinstance(fill, dict) and fill.get("order_id") is not None and str(fill["order_id"]) != str(order_id):
+                raise LiveTradingError("HTX swap match order_id mismatch")
+        return raw
 
     @staticmethod
     def _match_fee_breakdown(raw: Dict[str, Any], *, default_ccy: str = "") -> Dict[str, float]:
@@ -1230,7 +1255,7 @@ class HtxClient(BaseRestClient):
                 try:
                     match_raw = self.get_order_match_results(
                         symbol=symbol,
-                        order_id=str(order_id or ""),
+                        order_id=str(order_id or last.get("order_id_str") or last.get("order_id") or ""),
                         client_order_id=str(client_order_id or ""),
                     )
                     match_fees = self._match_fee_breakdown(

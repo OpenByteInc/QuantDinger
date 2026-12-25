@@ -1,0 +1,222 @@
+"""Read-only, scope-checked research for one portfolio review."""
+from __future__ import annotations
+
+import json
+import time
+from concurrent.futures import ThreadPoolExecutor, wait
+
+from app.research import equity_client
+from app.research.equity_context import canonical, card
+from app.services.strategy_v2.instruments import parse_instrument
+
+# Only the public ticker and a server-owned topic leave the research boundary.
+SEARCH = {
+    "earnings_call": "latest earnings call guidance margins",
+    "competition": "competitors market share industry pricing",
+    "valuation": "valuation peer multiples cash flows",
+    "supply": "suppliers customers supply chain",
+    "regulation": "regulatory investigation litigation",
+    "insiders": "insider trading management changes",
+    "catalysts": "upcoming earnings product launch catalysts",
+    "risks": "risk warnings debt downgrade",
+    "breaking_news": "latest company news",
+    "governance": "board CEO resignation management changes succession",
+    "gap": "stock price gap today why shares moved premarket news",
+    "guidance": "earnings revenue outlook guidance revisions forecast",
+    "liquidity": "market liquidity trading volume bid ask spread halt",
+    "capital": "stock buyback offering dilution dividend announcement",
+    "filing_news": "investor relations latest regulatory filing material event",
+    "contracts": "contract awards cancellations customer demand backlog",
+    "industry": "industry sector trends macro sensitivity interest rates",
+    "options_flow": "options implied volatility short interest earnings risk",
+}
+DOMAINS = {
+    "financials": ("financial_periods", "fundamental", "revenue"),
+    "filings": ("events", "capital_events"),
+    "operations": ("company", "supply_chain", "hiring"),
+    "news": ("news",), "options": ("options",), "macro": ("macro", "macro_series"),
+}
+MAX_QUERIES = 12
+MAX_EXTERNAL = 4
+MAX_PICKS = 24
+
+
+def overview(market, eligible):
+    if market not in ("USStock", "HKStock"):
+        return {}
+    codes = {}
+    for key in eligible:
+        try:
+            asset = parse_instrument(key)
+            codes[canonical(market, asset.symbol)] = key
+        except ValueError:
+            continue
+    snapshot = equity_client.cached_headlines(market, list(codes))
+    if not snapshot:
+        return {"status": "unavailable"}
+    return {"snapshots_last_48h": snapshot["coverage"], "universe": len(eligible),
+            "recent_sample": [[codes[s], date, kind, headline] for s, date, kind, headline
+                              in snapshot["items"] if s in codes][:60]}
+
+
+def monitored_headlines(market, keys):
+    """Only new, dated filings and material news on holdings or watched names can wake a review."""
+    from datetime import datetime, timedelta, timezone
+    import re
+
+    snapshot = overview(market, sorted(keys))
+    if "recent_sample" not in snapshot:
+        return None
+    today = datetime.now(timezone.utc).date()
+    recent = (today - timedelta(days=1)).isoformat()
+    material = re.compile(
+        r"earnings|results|guidance|profit warning|investigation|bankrupt|merger|acquisition|halt|recall|"
+        r"dividend|restatement|resigns|default|delist|lawsuit|sanction|業績|业绩|盈利|財報|财报|"
+        r"調查|调查|停牌|收購|收购|併購|并购|派息|違約|违约|退市|回購|回购", re.I)
+    return [[key, date, kind, title] for key, date, kind, title in snapshot["recent_sample"]
+            if key in keys and recent <= date <= today.isoformat()
+            and (kind == "filing" or material.search(title))]
+
+
+def _read(symbol, topic):
+    asset = parse_instrument(symbol)
+    if topic in SEARCH and asset.market in ("USStock", "HKStock"):
+        from app.services.search import get_search_service
+
+        query = canonical(asset.market, asset.symbol) + " " + SEARCH[topic]
+        days = 3 if topic in {"gap", "breaking_news", "governance"} else 30
+        result = get_search_service().search_free_first(query, max_results=4, days=days)
+        rows = [{"title": r.title[:160], "source": r.source[:64], "date": r.published_date,
+                 "url": r.url[:240], "excerpt": r.snippet[:350]} for r in result.results[:4]]
+        return {"status": "unverified_search" if rows else "empty", "items": rows}
+    if not equity_client.enabled(asset.market, "professional") or topic not in DOMAINS:
+        return {"status": "unavailable"}
+    response = equity_client.read(asset.market, asset.symbol, "professional")
+    data = equity_client.analysis_data(response)
+    if not data:
+        return {"status": response.get("status", "unavailable")}
+    brief = card(data)
+    return {"status": response["status"], "as_of": data.get("collected_at"),
+            **{k: brief[k] for k in DOMAINS[topic] if brief.get(k)}}
+
+
+def _safe_read(symbol, topic):
+    try:
+        result = _read(symbol, topic)
+        raw = json.dumps(result, ensure_ascii=False, allow_nan=False, default=str)
+        return result if len(raw) <= 3600 else {"status": result["status"], "truncated_excerpt": raw[:3600]}
+    except Exception:
+        return {"status": "unavailable"}
+
+
+class ResearchDesk:
+    def __init__(self, market, requested_at):
+        self.market = market
+        self.deadline = time.monotonic() + min(270, 270 - (time.time() - requested_at))
+        self.results = {}
+        self.skipped = 0
+
+    def remaining(self):
+        seconds = self.deadline - time.monotonic()
+        if seconds < 5:
+            raise TimeoutError("review_expired")
+        return seconds
+
+    def directions(self):
+        if self.market not in ("HKStock", "USStock"):
+            return "No extra queries available. Use the supplied data."
+        return (
+            'Optionally request specific evidence in "queries":[{"symbol":"full key","topic":"filings"}]. '
+            'Use scoped symbols only. Research topics: ' + ", ".join(DOMAINS) +
+            '. Public search topics: ' + ", ".join(SEARCH) +
+            '. Max 12 distinct queries total including at most 4 public searches. '
+            'Choose the most relevant lookup yourself. If the research store is missing or stale, '
+            'use public searches for time-sensitive developments and gap explanations. '
+            'Check publication dates and issuer identity. Search snippets are leads, not verified facts. '
+            'Missing coverage is unknown, not absence of risk.'
+        )
+
+    def supplement(self, research, allowed):
+        """Use spare search capacity for missing issuer evidence, with a short deadline."""
+        if not research or self.remaining() < 120:
+            return
+        requested = {symbol for symbol, _ in self.results}
+        candidates = [symbol for symbol, data in research.items()
+                      if symbol not in requested and symbol in allowed
+                      and (data.get("status") in {"stale", "unavailable"} or
+                           ("daily_close_volume" in data and not (data.get("news") or data.get("events"))))]
+        if candidates:
+            self.query([dict(symbol=k, topic="breaking_news") for k in candidates[:2]],
+                       allowed, optional=True, timeout=8)
+
+    def query(self, batch, allowed, *, optional=False, timeout=None):
+        from app.services.ai_manager import _instrument_key
+
+        if batch is None or batch == []:
+            return False
+        if optional and isinstance(batch, dict):
+            batch = [batch]
+        if not isinstance(batch, list) or len(batch) > 128:
+            if optional:
+                self.skipped += 1
+                return False
+            raise ValueError("invalid_queries")
+        jobs = []
+        for request in batch:
+            if optional and isinstance(request, dict) and set(request) <= {"symbol", "topic", "reason"}:
+                request = {k: v for k, v in request.items() if k != "reason"}
+            if not isinstance(request, dict) or set(request) != {"symbol", "topic"}:
+                if optional:
+                    self.skipped += 1
+                    continue
+                raise ValueError("invalid_query")
+            try:
+                symbol = _instrument_key(request["symbol"], allowed)
+            except ValueError:
+                if not optional:
+                    raise
+                self.skipped += 1
+                continue
+            topic = request["topic"]
+            if not isinstance(topic, str):
+                if optional:
+                    self.skipped += 1
+                    continue
+                raise ValueError("unknown_topic")
+            if optional:
+                topic = topic.strip().lower()
+                topic = {"earnings": "earnings_call", "fundamentals": "financials",
+                         "company": "operations", "catalyst": "catalysts"}.get(topic, topic)
+            if topic not in SEARCH and topic not in DOMAINS:
+                if optional:
+                    self.skipped += 1
+                    continue
+                raise ValueError("unknown_topic")
+            if (symbol, topic) not in self.results and (symbol, topic) not in jobs:
+                jobs.append((symbol, topic))
+        if not jobs:
+            return False
+        external = sum(t in SEARCH for _, t in self.results)
+        tasks = []
+        for job in jobs:
+            public = job[1] in SEARCH
+            if len(tasks) + len(self.results) >= MAX_QUERIES or (public and external >= MAX_EXTERNAL):
+                self.skipped += 1
+                continue
+            external += int(public)
+            tasks.append(job)
+        if not tasks:
+            return False
+        self.remaining()
+        pool = ThreadPoolExecutor(max_workers=4)
+        try:
+            work = {job: pool.submit(_safe_read, *job) for job in tasks}
+            done, _ = wait(work.values(), timeout=timeout)
+            for job, future in work.items():
+                self.results[job] = future.result() if future in done else {"status": "unavailable"}
+        finally:
+            pool.shutdown(wait=False, cancel_futures=True)
+        return True
+
+    def findings(self):
+        return [dict(symbol=k, topic=t, result=result) for (k, t), result in self.results.items()]

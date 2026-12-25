@@ -145,11 +145,13 @@ def load_live_frequency_frames(
     end_date: datetime,
     warn: Callable[[str], None] | None = None,
     warning_state: LiveFrameWarningState | None = None,
+    daily_lookback_days: int = 0,
 ) -> dict[str, dict[str, pd.DataFrame]]:
     """Load a complete live frame bundle for all declared strategy timeframes."""
     start_dates = {
         frequency: end_date
-        - timedelta(days=live_history_days(frequency, manifest.warmup_bars, candidates))
+        - timedelta(days=max(live_history_days(frequency, manifest.warmup_bars, candidates),
+                             daily_lookback_days if frequency == "1d" else 0))
         for frequency in manifest.frequencies
     }
     bundles, skipped = service.fetch_frequency_frames(

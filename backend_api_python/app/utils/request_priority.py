@@ -14,6 +14,21 @@ class Priority(IntEnum):
 
 
 _priority = ContextVar("exchange_request_priority", default=Priority.NORMAL)
+_position_quotes = ContextVar("position_quotes", default=False)
+
+
+def reading_positions() -> bool:
+    return _position_quotes.get()
+
+
+@contextmanager
+def position_quotes():
+    """Keep a held-quote request out of bulk scan queues, including fallbacks."""
+    token = _position_quotes.set(True)
+    try:
+        yield
+    finally:
+        _position_quotes.reset(token)
 
 
 def current_priority() -> Priority:

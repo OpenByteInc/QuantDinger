@@ -1,6 +1,7 @@
 """Durable, strategy-scoped cancellation requests and exchange dispatch."""
 import json
 from app.utils.db import get_db_connection
+from app.utils.db_postgres import order_step_connection
 from app.utils.logger import get_logger
 
 logger = get_logger(__name__)
@@ -16,6 +17,10 @@ def persist_cancellations(context, service):
             UPDATE pending_orders po
             SET payload_json = (COALESCE(NULLIF(po.payload_json, ''), '{}')::jsonb
                     || '{"strategy_cancel_requested": true}'::jsonb)::text,
+                dispatch_note = CASE WHEN po.status = 'sent' AND po.exchange_id = 'forthright'
+                                      AND po.dispatch_note IN ('broker_fill_sync:retry_30',
+                                          'broker_fill_sync:retry_120', 'broker_fill_sync:retry_900')
+                                     THEN 'broker_fill_sync:retry' ELSE po.dispatch_note END,
                 status = CASE WHEN po.status = 'pending' AND COALESCE(po.attempts, 0) = 0
                               AND COALESCE(po.exchange_order_id, '') = ''
                               THEN 'cancelled' ELSE po.status END,
@@ -45,15 +50,18 @@ def persist_cancellations(context, service):
 def intercept_cancelled_dispatch(order_row):
     if not order_row.get('order_intent_id'):
         return False
-    with get_db_connection() as db:
+    with order_step_connection(get_db_connection) as db:
         cur = db.cursor()
-        cur.execute('SELECT * FROM pending_orders WHERE id = %s FOR UPDATE', (order_row['id'],))
+        cur.execute('''SELECT id, status, exchange_order_id, order_intent_id, payload_json
+                       FROM pending_orders WHERE id = %s FOR UPDATE''', (order_row['id'],))
         row = cur.fetchone()
         if not row:
+            cur.close()
             return True
         payload = row.get('payload_json') or '{}'
         payload = json.loads(payload) if isinstance(payload, str) else payload
         if not payload.get('strategy_cancel_requested'):
+            cur.close()
             return False
         if row['status'] == 'processing':
             # The fetched row predates the claim; zero attempts proves no earlier dispatch.

@@ -119,6 +119,30 @@ def test_storage_and_acknowledgement_failures_do_not_duplicate(harness, failure)
     assert not state.cancels
 
 
+@pytest.mark.parametrize("exchange", ["binance", "okx", "bybit", "bitget", "gate", "htx"])
+def test_unconfirmed_entry_cannot_block_confirmed_inventory_exit(harness, exchange):
+    new_engine, _, state = harness
+    engine = new_engine(exchange)
+    state.error = TimeoutError("unknown entry")
+    assert not submit(engine)
+    state.error = None
+    assert not submit(engine, cell=2)
+    assert submit(engine, cell=2, exit_order=True)
+    assert [item["reduce_only"] for item in state.submits] == [False, True]
+    assert [item.status for item in state.rows] == ["pending", "open"]
+
+
+@pytest.mark.parametrize("exchange", ["bybit", "bitget"])
+def test_client_id_echo_is_not_a_venue_ack(harness, exchange):
+    new_engine, _, state = harness
+    state.during_submit = lambda: setattr(state, "order_id", state.rows[0].client_order_id)
+    engine = new_engine(exchange)
+    assert not submit(engine)
+    assert not submit(engine)
+    assert len(state.submits) == 1
+    assert state.rows[0].status == "pending" and not state.rows[0].exchange_order_id
+
+
 def test_explicit_rejection_releases_pending_intent(harness):
     new_engine, repo, state = harness
     state.error = LiveTradingError("Bybit retCode=10006: Too many visits")

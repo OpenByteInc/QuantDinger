@@ -106,6 +106,7 @@ class _PersistentRpcSocket:
         self.authenticate = authenticate
         self._socket: Any = None
         self._lock = threading.RLock()
+        self._retired = False
         self._last_used = 0.0
         self._retry_after = 0.0
         self._heartbeat_stop = threading.Event()
@@ -124,6 +125,16 @@ class _PersistentRpcSocket:
                     sock.close()
                 except Exception:
                     pass
+
+    def retire_if_idle(self) -> bool:
+        if not self._lock.acquire(blocking=False):
+            return False
+        try:
+            self._retired = True
+            self._heartbeat_stop.set()
+            return True
+        finally:
+            self._lock.release()
 
     def _start_heartbeat(self) -> None:
         interval = _float_env(
@@ -221,6 +232,8 @@ class _PersistentRpcSocket:
     def ensure_connected(self) -> bool:
         """Open and authenticate the socket before the first order is submitted."""
         with self._lock:
+            if self._retired:
+                return False
             if self._socket is not None:
                 return True
             self._connect()
@@ -234,6 +247,8 @@ class _PersistentRpcSocket:
         terminal: Optional[Callable[[Dict[str, Any]], bool]] = None,
     ) -> Dict[str, Any]:
         with self._lock:
+            if self._retired:
+                raise WebSocketOrderUnavailable("Order socket retired before submission")
             started_at = time.monotonic()
             idle_reconnect = _float_env(
                 "LIVE_TRADING_WS_ORDER_IDLE_RECONNECT_SEC", 20.0, 5.0, 300.0
@@ -301,11 +316,17 @@ def _connection(
     authenticate: Optional[Callable[[Any], None]] = None,
 ) -> _PersistentRpcSocket:
     key = _pool_key(venue, url, api_key, qualifier)
+    stale = None
     with _pool_lock:
         existing = _pool.get(key)
         if existing is not None:
             _pool.move_to_end(key)
             return existing
+        if len(_pool) >= _max_connections():
+            victim = next((k for k, v in _pool.items() if v.retire_if_idle()), None)
+            if victim is None:
+                raise WebSocketOrderUnavailable("All order sockets are busy before submission")
+            stale = _pool.pop(victim)
         conn = _PersistentRpcSocket(
             venue=venue,
             url=url,
@@ -313,10 +334,10 @@ def _connection(
             authenticate=authenticate,
         )
         _pool[key] = conn
-        while len(_pool) > _max_connections():
-            _, stale = _pool.popitem(last=False)
-            stale.close()
-        return conn
+    # Socket shutdown must not serialize unrelated accounts behind a network call.
+    if stale is not None:
+        stale.close()
+    return conn
 
 
 def close_websocket_order_pool() -> None:

@@ -96,6 +96,7 @@ def configure_derivatives_account(
     symbol: str,
     leverage: float,
     margin_mode: str,
+    position_configuration: Dict[str, Any] | None = None,
 ) -> Dict[str, Any]:
     """Apply requested leverage and margin mode or reject the order."""
     from app.services.live_trading.binance import BinanceFuturesClient
@@ -122,9 +123,14 @@ def configure_derivatives_account(
     }
 
     if isinstance(client, BinanceFuturesClient):
+        from app.services.live_trading.symbols import to_binance_futures_symbol
+
         observed_before: Dict[str, Any] | None = None
         try:
-            observed_before = client.get_symbol_configuration(symbol=symbol) or None
+            if position_configuration and position_configuration.get("symbol") == to_binance_futures_symbol(symbol):
+                observed_before = position_configuration
+            else:
+                observed_before = client.get_symbol_configuration(symbol=symbol) or None
         except Exception:
             observed_before = None
         if observed_before:

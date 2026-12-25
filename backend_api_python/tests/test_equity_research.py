@@ -161,6 +161,38 @@ def test_internal_reader_accepts_only_authenticated_service_requests(enabled, mo
     assert reader.post(endpoint, json=payload, headers=headers).get_json() == {"status": "pending"}
 
 
+def test_scoped_headlines_require_auth_and_filter_dates(monkeypatch, enabled):
+    from contextlib import nullcontext
+    from unittest.mock import Mock
+    from app.research import equity_store
+
+    endpoint = "/research/v1/headlines"
+    reader = Client(api, use_cookies=False)
+    payload = {"market": "USStock", "symbols": ["AAPL", "AAPL"]}
+    headers = {"Authorization": "Bearer " + os.environ["RESEARCH_TOKEN"]}
+    cur = Mock()
+    cursor = Mock(return_value=nullcontext(cur))
+    monkeypatch.setattr(equity_store, "cursor", cursor)
+    assert reader.post(endpoint, json=payload).status_code == 403
+    for symbols in ([], ["AAPL"] * 1201, ["../AAPL"], ["00700.HK"], [1]):
+        assert reader.post(endpoint, json=dict(payload, symbols=symbols), headers=headers).status_code == 400
+    cursor.assert_not_called()
+    cur.fetchall.return_value = [
+        ("AAPL", NOW, {"headline": "New", "datetime": "2025-11-27T06:00:00Z"},
+         {"headline": "Stale", "filing_date": "2024-11-27"}),
+    ]
+    assert reader.post(endpoint, json=payload, headers=headers).get_json() == {
+        "coverage": 1, "items": [["AAPL", "2025-11-27", "news", "New"]]}
+    cursor.assert_called_once_with(reader=True)
+    assert cur.execute.call_args.args[1] == (["AAPL"], "USStock")
+    cur.fetchall.return_value = [
+        ("00700.HK", NOW, {"headline": "Future", "datetime": "2025-11-30"},
+         {"headline": "Notice", "filing_date": "2025-11-22"}),
+    ]
+    assert equity_store.headlines("HKStock", ["00700.HK"])["items"] == [
+        ["00700.HK", "2025-11-22", "filing", "Notice"]]
+
+
 def test_reader_failure_does_not_contact_broker_or_shared_factory(monkeypatch, enabled):
     monkeypatch.setattr(ai_chat, "KlineService", pytest.fail)
     def offline(*args, **kwargs):

@@ -41,6 +41,7 @@ from .contract import (
     compile_strategy_v2, validate_protection_keys,
 )
 from .data import MultiAssetDataPortal
+from .instruments import parse_instrument
 from .equity import fees as equity_fees, session_date, market_of
 from .readiness import ASIAN_EQUITY_MARKETS
 from .frequencies import frequency_seconds, normalize_frequency, periods_per_year
@@ -2748,33 +2749,11 @@ class StrategyV2BacktestRunner:
         }
 
 
-class StrategyV2LiveSession:
-    """Stateful bar-event session shared by signal-only and live deployments."""
+class LiveRiskSession:
+    """Ledger-bound protection and deployment limits. Never loads strategy code or bars."""
 
-    def __init__(
-        self,
-        *,
-        code: str,
-        frames: Mapping[str, pd.DataFrame],
-        frequency_frames: Mapping[str, Mapping[str, pd.DataFrame]] | None = None,
-        initial_capital: float,
-        params: Mapping[str, Any] | None = None,
-        deployment_risk: Mapping[str, Any] | None = None,
-        universe_resolver=None,
-        schedule_timezone: str = "UTC",
-        discovery_snapshot: Mapping[str, Any] | None = None,
-    ) -> None:
-        self.program = compile_strategy_v2(
-            code,
-            discovery_snapshot=discovery_snapshot,
-        )
-        self._universe_resolver = universe_resolver
-        self.portal = MultiAssetDataPortal(
-            frames,
-            frequency_frames=frequency_frames,
-            driving_frequency=self.program.manifest.driving_frequency,
-            universe_resolver=universe_resolver,
-        )
+    def __init__(self, *, initial_capital, deployment_risk=None, portal=None, params=None):
+        self.portal = portal
         self.portfolio = PortfolioState(initial_capital, initial_capital, total_value=initial_capital)
         runtime_params = dict(params or {})
         if deployment_risk is not None:
@@ -2785,13 +2764,6 @@ class StrategyV2LiveSession:
             params=runtime_params,
         )
         self.context.live_order_cancellation = True
-        self.persist_strategy_state = (
-            _truthy(self.program.namespace.get("PERSIST_RUNTIME_STATE"))
-            or _truthy(self.context.params.get("persist_runtime_state"))
-        )
-        self.last_processed: pd.Timestamp | None = None
-        self.schedule_timezone = _resolve_schedule_timezone(schedule_timezone)
-        self.last_schedule_check: pd.Timestamp | None = None
         self.protection_engine = ProtectionEngine()
         self.protection_specs: dict[str, ProtectionSpec] = {}
         self.protection_states: dict[str, ProtectionState] = {}
@@ -2803,99 +2775,12 @@ class StrategyV2LiveSession:
         self.deployment_risk = dict(deployment_risk or {})
         self._deployment_equity_exit_pending = False
         self._deployment_equity_stop_reason = ""
-        self._bind_runtime_api()
 
-    def process(
-        self,
-        frames: Mapping[str, pd.DataFrame],
-        *,
-        frequency_frames: Mapping[str, Mapping[str, pd.DataFrame]] | None = None,
-        schedule_time: Any = None,
-    ) -> tuple[list[OrderIntent], list[str], pd.Timestamp]:
-        portal = MultiAssetDataPortal(
-            frames,
-            frequency_frames=frequency_frames,
-            driving_frequency=self.program.manifest.driving_frequency,
-            universe_resolver=self._universe_resolver,
-        )
-        if portal.timestamps.empty:
-            raise StrategyV2ContractError("strategyV2.noMarketData")
-        timestamp = pd.Timestamp(portal.timestamps[-1])
-        schedule_clock = self._schedule_clock(schedule_time)
-        bar_advanced = self.last_processed is None or timestamp > self.last_processed
+    def session_snapshot(self):
+        return {"protection": self.protection_snapshot()}
 
-        self.portal = portal
-        self.context.refresh_portal(portal)
-        self.context.previous_trading_date = self.last_processed
-        portal.set_clock(timestamp, include_current=True)
-
-        if bar_advanced and (
-            self.last_processed is None or timestamp.date() != self.last_processed.date()
-        ):
-            self.context.current_dt = timestamp
-            self._invoke("before_trading_start", self.context, self.context.data)
-
-        due_schedules = self._due_live_schedules(schedule_clock)
-        for schedule_index, schedule, scheduled_at in due_schedules:
-            # Schedule IDs must not depend on intervening bar/risk orders.
-            self.context.current_dt = scheduled_at
-            previous_scope = self.context._order_scope
-            self.context._order_scope = (f"{scheduled_at.isoformat()}:{schedule_index}", {})
-            try:
-                self._invoke(schedule.callback, self.context, self.context.data)
-            finally:
-                self.context._order_scope = previous_scope
-        if bar_advanced:
-            self.context.current_dt = timestamp
-            if self.program.manifest.strategy_type == "portfolio" and not self.program.manifest.schedules:
-                self._invoke("on_rebalance", self.context, portal.panel())
-            self._invoke("handle_data", self.context, self.context.data)
-        orders = self.context.flush_orders()
-        self._capture_protection_intents(orders)
-        logs = self.context.flush_logs()
-        self.last_schedule_check = max(self.last_schedule_check or schedule_clock, schedule_clock)
-        if bar_advanced:
-            self.last_processed = timestamp
-        return orders, logs, timestamp
-
-    def has_due_schedule(self, schedule_time: Any = None) -> bool:
-        if not self.program.manifest.schedules:
-            return False
-        return bool(self._due_live_schedules(self._schedule_clock(schedule_time)))
-
-    def _due_live_schedules(self, schedule_clock: pd.Timestamp):
-        previous = self.last_schedule_check
-        if previous is None or schedule_clock <= previous:
-            return []
-        due = []
-        for schedule_index, schedule in enumerate(self.program.manifest.schedules):
-            scheduled_at = StrategyV2BacktestRunner._schedule_occurrence(
-                schedule,
-                schedule_clock,
-                "1m",
-            )
-            if scheduled_at > schedule_clock:
-                if schedule.frequency == "monthly":
-                    previous_period = schedule_clock.replace(day=1) - pd.DateOffset(days=1)
-                else:
-                    previous_period = schedule_clock - pd.DateOffset(
-                        days=7 if schedule.frequency == "weekly" else 1,
-                    )
-                scheduled_at = StrategyV2BacktestRunner._schedule_occurrence(schedule, previous_period, "1m")
-            if (
-                previous < scheduled_at <= schedule_clock
-                and schedule_clock - scheduled_at <= _LIVE_SCHEDULE_GRACE
-            ):
-                due.append((schedule_index, schedule, scheduled_at))
-        return due
-
-    def _schedule_clock(self, value: Any = None) -> pd.Timestamp:
-        if value is None:
-            return pd.Timestamp.now(tz=self.schedule_timezone)
-        current = pd.Timestamp(value)
-        if current.tzinfo is None:
-            return current.tz_localize(self.schedule_timezone)
-        return current.tz_convert(self.schedule_timezone)
+    def evaluate_equity_risk(self, *, timestamp=None):
+        return self._evaluate_deployment_equity_risk(timestamp=timestamp)
 
     def _restore_bound_protections(self) -> None:
         # Keep references only for the last synchronized ledger. Mutations like
@@ -2924,7 +2809,7 @@ class StrategyV2LiveSession:
             suffix_side = _normalize_position_side(suffix) if separator else ""
             resolve_symbol = source_symbol if suffix_side else source_key
             try:
-                symbol = self.portal.resolve_key(resolve_symbol)
+                symbol = self.portal.resolve_key(resolve_symbol) if self.portal is not None else resolve_symbol
             except Exception:
                 symbol = str(resolve_symbol)
             amount = float(raw.get("amount") or 0.0)
@@ -3091,35 +2976,6 @@ class StrategyV2LiveSession:
             state.disabled_reasons.add(decision.reason)
         return exits
 
-    def evaluate_equity_risk(
-        self,
-        *,
-        timestamp: object = None,
-    ) -> tuple[list[OrderIntent], list[str], str]:
-        """Evaluate deployment and source portfolio-wide risk on every live tick.
-
-        Deployment limits are owned by the running strategy instance and apply
-        to every Strategy API V2 source. Generated system templates may also
-        expose ``_equity_risk_exit`` for their source-defined behaviour.
-        """
-        deployment_result = self._evaluate_deployment_equity_risk(timestamp=timestamp)
-        if deployment_result[2]:
-            return deployment_result
-        callback = self.program.namespace.get("_equity_risk_exit")
-        if not callable(callback):
-            return [], [], ""
-        self.context.current_dt = pd.Timestamp(timestamp or pd.Timestamp.now(tz="UTC"))
-        callback(self.context)
-        orders = self.context.flush_orders()
-        self._capture_protection_intents(orders)
-        logs = self.context.flush_logs()
-        reason = str(
-            getattr(self.program.state, "equity_stop_reason", "") or ""
-        ).strip()
-        if not reason and orders:
-            reason = str(orders[0].reason or "").strip()
-        return orders, logs, reason
-
     def _evaluate_deployment_equity_risk(
         self,
         *,
@@ -3177,48 +3033,10 @@ class StrategyV2LiveSession:
         self._deployment_equity_stop_reason = reason
         return orders, [], reason
 
-    def evaluate_price_tick(
-        self,
-        prices: Mapping[str, float],
-        *,
-        timestamp: object = None,
-    ) -> tuple[list[OrderIntent], list[str]]:
-        """Run the optional live-price hook without advancing the K-line clock.
-
-        System robot templates use this hook for price-level strategies such as
-        martingale.  Indicator strategies deliberately omit it and therefore
-        remain closed-bar driven.  The caller is responsible for freshness
-        checks before invoking the hook so stale REST/stream cache values can
-        never open or scale a position.
-        """
-        callback = self.program.namespace.get("on_price_tick")
-        if not callable(callback):
-            return [], []
-        normalized: dict[str, float] = {}
-        for raw_symbol, raw_price in (prices or {}).items():
-            try:
-                symbol = self.portal.resolve_key(raw_symbol)
-                price = float(raw_price or 0.0)
-            except Exception:
-                continue
-            if price > 0 and math.isfinite(price):
-                normalized[symbol] = price
-        if not normalized:
-            return [], []
-        tick_time = pd.Timestamp(timestamp or pd.Timestamp.now(tz="UTC"))
-        self.context.current_dt = tick_time
-        callback(self.context, normalized)
-        orders = self.context.flush_orders()
-        self._capture_protection_intents(orders)
-        return orders, self.context.flush_logs()
-
     def release_equity_risk_exit(self) -> None:
         """Re-arm an equity exit after its async submission failed."""
         self._deployment_equity_exit_pending = False
         self._deployment_equity_stop_reason = ""
-        callback = self.program.namespace.get("_release_equity_risk_exit")
-        if callable(callback):
-            callback()
 
     def pending_protection_exit_symbols(self) -> set[str]:
         """Return symbols whose protection close has already been dispatched."""
@@ -3239,77 +3057,6 @@ class StrategyV2LiveSession:
         state = self.protection_states.get(position_key)
         if state is not None and reason:
             state.disabled_reasons.discard(reason)
-
-    def session_snapshot(self) -> dict[str, Any]:
-        snapshot = {
-            "version": 3,
-            "protection": self.protection_snapshot(),
-        }
-        if self.context._cancelled_order_ids:
-            snapshot["cancelRequests"] = sorted(self.context._cancelled_order_ids)
-        # The processed bar belongs to the run, even when user state is transient.
-        if self.last_processed is not None:
-            snapshot["lastProcessed"] = pd.Timestamp(self.last_processed).isoformat()
-        if (self.persist_strategy_state or self.program.manifest.schedules
-                or self.program.manifest.strategy_type == "portfolio"):
-            snapshot.setdefault("lastProcessed", None)
-            snapshot["lastScheduleCheck"] = (
-                pd.Timestamp(self.last_schedule_check).isoformat()
-                if self.last_schedule_check is not None else None
-            )
-        if self.program.manifest.schedules:
-            snapshot["orderSequence"] = int(self.context._order_sequence)
-        if self.persist_strategy_state:
-            snapshot.update({
-                "strategyState": _snapshot_state_value(
-                    dict(vars(self.program.state))
-                ),
-                "orderStatuses": self.context.order_status_snapshot(),
-                "exitReasons": self.context.exit_reason_snapshot(),
-            })
-        return snapshot
-
-    def restore_session_snapshot(self, values: Mapping[str, Any] | None) -> None:
-        raw = dict(values or {})
-        if not raw:
-            return
-        self.context._cancelled_order_ids.update(str(ref) for ref in raw.get("cancelRequests", []))
-        protection = raw.get("protection")
-        if isinstance(protection, Mapping):
-            self.restore_protection_snapshot(protection)
-        elif "states" in raw or "specs" in raw:
-            # Backward compatibility with the old protection-only snapshot.
-            self.restore_protection_snapshot(raw)
-        if raw.get("lastProcessed"):
-            self.last_processed = _snapshot_timestamp(raw["lastProcessed"])
-        if raw.get("lastScheduleCheck") and (
-            self.persist_strategy_state or self.program.manifest.schedules
-            or self.program.manifest.strategy_type == "portfolio"
-        ):
-            self.last_schedule_check = _snapshot_timestamp(raw["lastScheduleCheck"])
-        if self.program.manifest.schedules:
-            try:
-                self.context._order_sequence = max(
-                    0,
-                    int(raw.get("orderSequence") or 0),
-                )
-            except (TypeError, ValueError):
-                self.context._order_sequence = 0
-        if self.persist_strategy_state:
-            strategy_state = raw.get("strategyState")
-            if isinstance(strategy_state, Mapping):
-                for name, value in _restore_state_value(strategy_state).items():
-                    setattr(self.program.state, str(name), value)
-            self.context.update_order_statuses(
-                raw.get("orderStatuses")
-                if isinstance(raw.get("orderStatuses"), Mapping)
-                else {}
-            )
-            self.context.restore_exit_reasons(
-                raw.get("exitReasons")
-                if isinstance(raw.get("exitReasons"), Mapping)
-                else {}
-            )
 
     def protection_snapshot(self) -> dict[str, Any]:
         return {
@@ -3386,6 +3133,287 @@ class StrategyV2LiveSession:
                 if position_key not in self._protection_exit_pending:
                     self._protection_exit_targets.pop(position_key, None)
                     self._protection_exit_reasons.pop(position_key, None)
+
+
+class StrategyV2LiveSession(LiveRiskSession):
+    """Stateful bar-event session shared by signal-only and live deployments."""
+
+    def __init__(
+        self,
+        *,
+        code: str,
+        frames: Mapping[str, pd.DataFrame],
+        frequency_frames: Mapping[str, Mapping[str, pd.DataFrame]] | None = None,
+        initial_capital: float,
+        params: Mapping[str, Any] | None = None,
+        deployment_risk: Mapping[str, Any] | None = None,
+        universe_resolver=None,
+        schedule_timezone: str = "UTC",
+        discovery_snapshot: Mapping[str, Any] | None = None,
+    ) -> None:
+        self.program = compile_strategy_v2(
+            code,
+            discovery_snapshot=discovery_snapshot,
+        )
+        self._universe_resolver = universe_resolver
+        self.portal = MultiAssetDataPortal(
+            frames,
+            frequency_frames=frequency_frames,
+            driving_frequency=self.program.manifest.driving_frequency,
+            universe_resolver=universe_resolver,
+        )
+        super().__init__(initial_capital=initial_capital, deployment_risk=deployment_risk,
+                         portal=self.portal, params=params)
+        self.persist_strategy_state = (
+            _truthy(self.program.namespace.get("PERSIST_RUNTIME_STATE"))
+            or _truthy(self.context.params.get("persist_runtime_state"))
+        )
+        self.last_processed: pd.Timestamp | None = None
+        self.schedule_timezone = _resolve_schedule_timezone(schedule_timezone)
+        self.last_schedule_check: pd.Timestamp | None = None
+        self._bind_runtime_api()
+
+    def process(
+        self,
+        frames: Mapping[str, pd.DataFrame],
+        *,
+        frequency_frames: Mapping[str, Mapping[str, pd.DataFrame]] | None = None,
+        schedule_time: Any = None,
+    ) -> tuple[list[OrderIntent], list[str], pd.Timestamp]:
+        portal = MultiAssetDataPortal(
+            frames,
+            frequency_frames=frequency_frames,
+            driving_frequency=self.program.manifest.driving_frequency,
+            universe_resolver=self._universe_resolver,
+        )
+        if portal.timestamps.empty:
+            raise StrategyV2ContractError("strategyV2.noMarketData")
+        timestamp = pd.Timestamp(portal.timestamps[-1])
+        schedule_clock = self._schedule_clock(schedule_time)
+        bar_advanced = self.last_processed is None or timestamp > self.last_processed
+
+        self.portal = portal
+        self.context.refresh_portal(portal)
+        self.context.previous_trading_date = self.last_processed
+        portal.set_clock(timestamp, include_current=True)
+
+        if bar_advanced and (
+            self.last_processed is None or timestamp.date() != self.last_processed.date()
+        ):
+            self.context.current_dt = timestamp
+            self._invoke("before_trading_start", self.context, self.context.data)
+
+        due_schedules = self._due_live_schedules(schedule_clock)
+        for schedule_index, schedule, scheduled_at in due_schedules:
+            # Schedule IDs must not depend on intervening bar/risk orders.
+            self.context.current_dt = scheduled_at
+            previous_scope = self.context._order_scope
+            self.context._order_scope = (f"{scheduled_at.isoformat()}:{schedule_index}", {})
+            try:
+                self._invoke(schedule.callback, self.context, self.context.data)
+            finally:
+                self.context._order_scope = previous_scope
+        if bar_advanced:
+            self.context.current_dt = timestamp
+            if self.program.manifest.strategy_type == "portfolio" and not self.program.manifest.schedules:
+                self._invoke("on_rebalance", self.context, portal.panel())
+            self._invoke("handle_data", self.context, self.context.data)
+        orders = self.context.flush_orders()
+        self._capture_protection_intents(orders)
+        logs = self.context.flush_logs()
+        self.last_schedule_check = max(self.last_schedule_check or schedule_clock, schedule_clock)
+        if bar_advanced:
+            self.last_processed = timestamp
+        return orders, logs, timestamp
+
+    def has_due_schedule(self, schedule_time: Any = None) -> bool:
+        if not self.program.manifest.schedules:
+            return False
+        return bool(self._due_live_schedules(self._schedule_clock(schedule_time)))
+
+    def _due_live_schedules(self, schedule_clock: pd.Timestamp):
+        previous = self.last_schedule_check
+        if previous is None or schedule_clock <= previous:
+            return []
+        due = []
+        for schedule_index, schedule in enumerate(self.program.manifest.schedules):
+            scheduled_at = StrategyV2BacktestRunner._schedule_occurrence(
+                schedule,
+                schedule_clock,
+                "1m",
+            )
+            if scheduled_at > schedule_clock:
+                if schedule.frequency == "monthly":
+                    previous_period = schedule_clock.replace(day=1) - pd.DateOffset(days=1)
+                else:
+                    previous_period = schedule_clock - pd.DateOffset(
+                        days=7 if schedule.frequency == "weekly" else 1,
+                    )
+                scheduled_at = StrategyV2BacktestRunner._schedule_occurrence(schedule, previous_period, "1m")
+            if (
+                previous < scheduled_at <= schedule_clock
+                and schedule_clock - scheduled_at <= _LIVE_SCHEDULE_GRACE
+            ):
+                due.append((schedule_index, schedule, scheduled_at))
+        return due
+
+    def _schedule_clock(self, value: Any = None) -> pd.Timestamp:
+        if value is None:
+            return pd.Timestamp.now(tz=self.schedule_timezone)
+        current = pd.Timestamp(value)
+        if current.tzinfo is None:
+            return current.tz_localize(self.schedule_timezone)
+        return current.tz_convert(self.schedule_timezone)
+
+    def evaluate_equity_risk(
+        self,
+        *,
+        timestamp: object = None,
+    ) -> tuple[list[OrderIntent], list[str], str]:
+        """Evaluate deployment and source portfolio-wide risk on every live tick.
+
+        Deployment limits are owned by the running strategy instance and apply
+        to every Strategy API V2 source. Generated system templates may also
+        expose ``_equity_risk_exit`` for their source-defined behaviour.
+        """
+        deployment_result = self._evaluate_deployment_equity_risk(timestamp=timestamp)
+        if deployment_result[2]:
+            return deployment_result
+        callback = self.program.namespace.get("_equity_risk_exit")
+        if not callable(callback):
+            return [], [], ""
+        self.context.current_dt = pd.Timestamp(timestamp or pd.Timestamp.now(tz="UTC"))
+        callback(self.context)
+        orders = self.context.flush_orders()
+        self._capture_protection_intents(orders)
+        logs = self.context.flush_logs()
+        reason = str(
+            getattr(self.program.state, "equity_stop_reason", "") or ""
+        ).strip()
+        if not reason and orders:
+            reason = str(orders[0].reason or "").strip()
+        return orders, logs, reason
+
+    def evaluate_price_tick(
+        self,
+        prices: Mapping[str, float],
+        *,
+        timestamp: object = None,
+    ) -> tuple[list[OrderIntent], list[str]]:
+        """Run the optional live-price hook without advancing the K-line clock.
+
+        System robot templates use this hook for price-level strategies such as
+        martingale.  Indicator strategies deliberately omit it and therefore
+        remain closed-bar driven.  The caller is responsible for freshness
+        checks before invoking the hook so stale REST/stream cache values can
+        never open or scale a position.
+        """
+        callback = self.program.namespace.get("on_price_tick")
+        if not callable(callback):
+            return [], []
+        normalized: dict[str, float] = {}
+        for raw_symbol, raw_price in (prices or {}).items():
+            try:
+                symbol = self.portal.resolve_key(raw_symbol)
+                # Frame lookup supports bare ticker aliases. Never use that
+                # fallback to relabel an explicit venue or product on a tick.
+                if symbol != raw_symbol and "@" in str(raw_symbol):
+                    incoming = parse_instrument(raw_symbol)
+                    selected = parse_instrument(symbol)
+                    if (incoming.exchange_id and incoming.exchange_id != selected.exchange_id) or (
+                        incoming.market_type != selected.market_type
+                    ):
+                        continue
+                price = float(raw_price or 0.0)
+            except Exception:
+                continue
+            if price > 0 and math.isfinite(price):
+                normalized[symbol] = price
+        if not normalized:
+            return [], []
+        tick_time = pd.Timestamp(timestamp or pd.Timestamp.now(tz="UTC"))
+        self.context.current_dt = tick_time
+        callback(self.context, normalized)
+        orders = self.context.flush_orders()
+        self._capture_protection_intents(orders)
+        return orders, self.context.flush_logs()
+
+    def release_equity_risk_exit(self) -> None:
+        super().release_equity_risk_exit()
+        callback = self.program.namespace.get("_release_equity_risk_exit")
+        if callable(callback):
+            callback()
+
+    def session_snapshot(self) -> dict[str, Any]:
+        snapshot = {
+            "version": 3,
+            "protection": self.protection_snapshot(),
+        }
+        if self.context._cancelled_order_ids:
+            snapshot["cancelRequests"] = sorted(self.context._cancelled_order_ids)
+        # The processed bar belongs to the run, even when user state is transient.
+        if self.last_processed is not None:
+            snapshot["lastProcessed"] = pd.Timestamp(self.last_processed).isoformat()
+        if (self.persist_strategy_state or self.program.manifest.schedules
+                or self.program.manifest.strategy_type == "portfolio"):
+            snapshot.setdefault("lastProcessed", None)
+            snapshot["lastScheduleCheck"] = (
+                pd.Timestamp(self.last_schedule_check).isoformat()
+                if self.last_schedule_check is not None else None
+            )
+        if self.program.manifest.schedules:
+            snapshot["orderSequence"] = int(self.context._order_sequence)
+        if self.persist_strategy_state:
+            snapshot.update({
+                "strategyState": _snapshot_state_value(
+                    dict(vars(self.program.state))
+                ),
+                "orderStatuses": self.context.order_status_snapshot(),
+                "exitReasons": self.context.exit_reason_snapshot(),
+            })
+        return snapshot
+
+    def restore_session_snapshot(self, values: Mapping[str, Any] | None) -> None:
+        raw = dict(values or {})
+        if not raw:
+            return
+        self.context._cancelled_order_ids.update(str(ref) for ref in raw.get("cancelRequests", []))
+        protection = raw.get("protection")
+        if isinstance(protection, Mapping):
+            self.restore_protection_snapshot(protection)
+        elif "states" in raw or "specs" in raw:
+            # Backward compatibility with the old protection-only snapshot.
+            self.restore_protection_snapshot(raw)
+        if raw.get("lastProcessed"):
+            self.last_processed = _snapshot_timestamp(raw["lastProcessed"])
+        if raw.get("lastScheduleCheck") and (
+            self.persist_strategy_state or self.program.manifest.schedules
+            or self.program.manifest.strategy_type == "portfolio"
+        ):
+            self.last_schedule_check = _snapshot_timestamp(raw["lastScheduleCheck"])
+        if self.program.manifest.schedules:
+            try:
+                self.context._order_sequence = max(
+                    0,
+                    int(raw.get("orderSequence") or 0),
+                )
+            except (TypeError, ValueError):
+                self.context._order_sequence = 0
+        if self.persist_strategy_state:
+            strategy_state = raw.get("strategyState")
+            if isinstance(strategy_state, Mapping):
+                for name, value in _restore_state_value(strategy_state).items():
+                    setattr(self.program.state, str(name), value)
+            self.context.update_order_statuses(
+                raw.get("orderStatuses")
+                if isinstance(raw.get("orderStatuses"), Mapping)
+                else {}
+            )
+            self.context.restore_exit_reasons(
+                raw.get("exitReasons")
+                if isinstance(raw.get("exitReasons"), Mapping)
+                else {}
+            )
 
     def _bind_runtime_api(self) -> None:
         ctx = self.context

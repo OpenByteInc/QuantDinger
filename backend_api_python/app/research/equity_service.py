@@ -20,7 +20,8 @@ def _reply(data, status=200):
 @Request.application
 def api(request):
     """Serve the internal reader without browser sessions or cookie authentication."""
-    if request.path != "/research/v1/context":
+    headlines = request.path == "/research/v1/headlines"
+    if not headlines and request.path != "/research/v1/context":
         return _reply({"status": "not_found"}, 404)
     if request.method != "POST":
         return Response(status=405, headers={"Allow": "POST"})
@@ -30,11 +31,13 @@ def api(request):
     if not token or not secrets.compare_digest(request.headers.get("Authorization", "").encode(),
                                               ("Bearer " + token).encode()):
         return _reply({"status": "forbidden"}, 403)
-    request.max_content_length = 2048
+    request.max_content_length = 16384 if headlines else 2048
     params = request.get_json(silent=True)
-    if not isinstance(params, dict) or not all(isinstance(v, str) for v in params.values()):
+    if not isinstance(params, dict) or (not headlines and not all(isinstance(v, str) for v in params.values())):
         return _reply({"status": "invalid"}, 400)
     try:
+        if headlines:
+            return _reply(store.headlines(**params))
         return _reply(store.query(**params))
     except (ValueError, TypeError, OverflowError):
         return _reply({"status": "invalid"}, 400)

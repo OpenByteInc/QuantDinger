@@ -213,3 +213,33 @@ def test_hk_strategy_exit_preserves_manual_and_other_strategy_holdings(monkeypat
     assert observed[0]["account_qty"] == 500
     assert observed[0]["strategy_qty"] == 200
     assert normalized == [500, 100]
+
+
+@pytest.mark.parametrize("owned,account,salable,limit", [
+    (3.25, 15.25, 15.25, 3.25),
+    (3.25, 9, 9, 1),
+    (3.25, 15.25, 1.5, 1.5),
+    (0, 12, 12, 0),
+    (3.25, 8, 8, 0),
+])
+def test_forthright_us_exit_cannot_consume_another_strategy(monkeypatch, owned, account, salable, limit):
+    from app.services.live_trading import alpaca_ownership as guard
+
+    monkeypatch.setattr(guard, "ensure_alpaca_settled", lambda **kw: None)
+    monkeypatch.setattr(guard, "list_strategy_allocations_for_account", lambda **kw: [
+        {"strategy_id": 1, "side": "long", "size": owned},
+        {"strategy_id": 2, "side": "long", "size": 8},
+    ])
+    monkeypatch.setattr(guard, "evaluate_and_record_ownership", lambda **kw: SimpleNamespace(allowed=True))
+    client = SimpleNamespace(
+        get_positions=lambda **kw: [{"symbol": "ROST", "quantity": account, "salable_qty": salable}],
+        get_orders=lambda **kw: [],
+        normalize_strategy_quantity=lambda symbol, amount: amount,
+    )
+    params = dict(client=client, strategy_id=1, user_id=7, credential_id=11, symbol="ROST",
+                  signal_type="close_long", amount=100, order_id=3, exchange_id="forthright")
+    if not limit:
+        with pytest.raises(ValueError, match="noStrategyInventory"):
+            guard.guarded_alpaca_quantity(**params)
+    else:
+        assert guard.guarded_alpaca_quantity(**params) == limit

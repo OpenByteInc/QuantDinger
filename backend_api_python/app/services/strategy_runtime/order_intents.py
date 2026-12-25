@@ -108,9 +108,6 @@ class OrderIntentService:
         key = str(idempotency_key or "").strip()[:180]
         if not key:
             raise ValueError("idempotency_key is required")
-        existing = self.get_by_key(key)
-        if existing is not None and existing.id > 0:
-            return existing
         try:
             safe_payload = json.loads(json.dumps(payload or {}, default=str))
         except Exception:
@@ -133,6 +130,7 @@ class OrderIntentService:
                      %s, %s, %s, %s, %s, %s,
                      'intent_created', %s, %s, %s, NOW(), NOW())
                     ON CONFLICT(strategy_run_id, idempotency_key) DO NOTHING
+                    RETURNING id
                     """,
                     (
                         self.strategy_run_id,
@@ -159,9 +157,10 @@ class OrderIntentService:
                         json.dumps(safe_payload, ensure_ascii=False),
                     ),
                 )
-                intent_id = int(cur.lastrowid or 0)
+                intent_id = int((cur.fetchone() or {}).get("id") or 0)
                 if intent_id <= 0:
-                    # ON CONFLICT DO NOTHING with auto RETURNING can leave no id.
+                    # A new statement sees the committed winner even if the INSERT
+                    # had to wait on a concurrent creator of the same intent.
                     cur.execute(
                         """
                         SELECT id, status
@@ -208,7 +207,7 @@ class OrderIntentService:
                         soi.status,
                         COALESCE(SUM(sof.quantity), 0) AS filled_quantity,
                         COALESCE(SUM(sof.notional), 0) AS filled_notional,
-                        COALESCE(SUM(sof.fee), 0) AS fee
+                        COALESCE(SUM(COALESCE(sof.commission_quote, sof.fee)), 0) AS fee
                     FROM strategy_order_intents soi
                     LEFT JOIN strategy_order_fills sof
                       ON sof.order_intent_id = soi.id

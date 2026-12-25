@@ -6,6 +6,7 @@ from typing import Any, Dict
 
 from app.services.live_trading.fill_accounting import PENDING_ORDER_HAS_UNPOSTED_FILL
 from app.services.pending_orders.alpaca_sync_persistence import STOCK_BROKERS_SQL
+from app.services.pending_orders.unresolved import LOOKUP_DUE
 from app.utils.db import get_db_connection
 from app.utils.logger import get_logger
 
@@ -34,7 +35,8 @@ _FEE_PENDING = """EXISTS (
 
 # The list and atomic claim must agree, including after another worker retries a read.
 _ELIGIBLE = f"""
-    (COALESCE(dispatch_note, '') <> 'live_fill_sync:retry_error'
+    {LOOKUP_DUE}
+    AND (COALESCE(dispatch_note, '') <> 'live_fill_sync:retry_error'
         OR updated_at < NOW() - (%s * INTERVAL '1 second'))
     AND (
         status = 'sent'

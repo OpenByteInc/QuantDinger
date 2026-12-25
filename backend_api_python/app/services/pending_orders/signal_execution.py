@@ -59,7 +59,7 @@ def dispatch_virtual_signal_order(
     resolved_notification_config = individual_notification_config(resolved_notification_config, payload)
 
     stake_quote = calc_notional_value(price, amount) or amount
-    results = worker._notifier.notify_signal(
+    message_args = dict(
         strategy_id=int(strategy_id or 0),
         strategy_name=str(strategy_name or ""),
         symbol=str(symbol or ""),
@@ -79,14 +79,68 @@ def dispatch_virtual_signal_order(
             "virtual_fill_price": float(virtual_fill.get("fill_price") or 0.0),
             "deferred_reason": str(virtual_fill.get("deferred_reason") or ""),
         },
-    ) if resolved_notification_config.get("channels") or not payload.get("rebalance_group_id") else {}
+    )
+    virtual_status = str(virtual_fill.get("status") or "filled").strip().lower()
+    virtual_note = f"virtual_{virtual_status}={int(virtual_fill.get('virtual_order_id') or 0)}"
+    group = payload.get("rebalance_group_id")
+    individual = bool(resolved_notification_config.get("channels") or not group)
+    initial_note = (f"{virtual_note};notification_pending" if individual
+                    else f"{virtual_note};batch_notification_pending={group}")[:200]
+    worker._mark_sent(
+        order_id=order_id,
+        note=initial_note,
+        filled=float(virtual_fill.get("fill_quantity") or 0.0),
+        avg_price=float(virtual_fill.get("fill_price") or 0.0),
+        executed_at=int(time.time()) if virtual_status == "filled" else None,
+        final_filled=virtual_status == "filled",
+        preserve_intent_terminal=True,
+    )
+
+    def deliver():
+        try:
+            results = worker._notifier.notify_signal(**message_args) if individual else {}
+        except Exception as exc:
+            logger.warning("Virtual notification failed pending_id=%s err=%s", order_id, type(exc).__name__)
+            results = {}
+        try:
+            note, level, message = _notification_outcome(
+                results or {}, virtual_fill, virtual_status, virtual_note, payload,
+                resolved_notification_config, symbol, order_id,
+            )
+            append_log(int(strategy_id or 0), level, message)
+            if individual:
+                _record_delivery(order_id, initial_note, note[:200])
+        except Exception:
+            logger.warning("Virtual notification reporting failed pending_id=%s", order_id, exc_info=True)
+
+    scheduler = getattr(worker, "_dispatch_scheduler", None)
+    if individual and scheduler and scheduler.schedule_notice(strategy_id, deliver):
+        return
+    deliver()
+
+
+def _record_delivery(order_id, initial_note, note):
+    from app.utils.db import get_db_connection
+
+    with get_db_connection() as db:
+        cur = db.cursor()
+        cur.execute(
+            """UPDATE pending_orders SET dispatch_note = %s
+               WHERE id = %s AND execution_mode = 'signal' AND dispatch_note = %s
+                 AND status IN ('sent', 'filled')""",
+            (note, order_id, initial_note),
+        )
+        db.commit()
+        cur.close()
+
+
+def _notification_outcome(results, virtual_fill, virtual_status, virtual_note, payload,
+                          resolved_notification_config, symbol, order_id):
 
     attempted = list(results.keys())
     ok_channels = [channel for channel, result in results.items() if (result or {}).get("ok")]
     fail_channels = [channel for channel, result in results.items() if not (result or {}).get("ok")]
-    virtual_status = str(virtual_fill.get("status") or "filled").strip().lower()
     deferred_reason = str(virtual_fill.get("deferred_reason") or "").strip().lower()
-    virtual_note = f"virtual_{virtual_status}={int(virtual_fill.get('virtual_order_id') or 0)}"
 
     if not results and payload.get("rebalance_group_id"):
         note = f"{virtual_note};batch_notification_pending={payload['rebalance_group_id']}"
@@ -122,13 +176,4 @@ def dispatch_virtual_signal_order(
         else:
             message = "strategyRuntime.virtualFillNotificationFailed"
 
-    worker._mark_sent(
-        order_id=order_id,
-        note=note[:200],
-        filled=float(virtual_fill.get("fill_quantity") or 0.0),
-        avg_price=float(virtual_fill.get("fill_price") or 0.0),
-        executed_at=int(time.time()) if virtual_status == "filled" else None,
-        final_filled=virtual_status == "filled",
-        preserve_intent_terminal=True,
-    )
-    append_log(int(strategy_id or 0), level, message)
+    return note, level, message

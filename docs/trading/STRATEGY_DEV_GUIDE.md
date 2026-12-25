@@ -1197,7 +1197,7 @@ Every system preset must satisfy these rules:
 
 Robot templates generate editable Strategy API V2 source. The generated source—not the preview alone—is the deployable contract. Verify it after every manual edit.
 
-Current generated-source contract revisions are <code>GRID_TEMPLATE_VERSION = 6</code> for grid, <code>DCA_TEMPLATE_VERSION = 6</code> for DCA, and <code>ROBOT_TEMPLATE_VERSION = 6</code> for martingale and layered martingale. These constants help diagnose generated source; they do not replace manifest or preflight validation.
+Grid, DCA and both martingale templates generate revision 7. At runtime startup, the executor upgrades recognized revision 6 DCA and martingale callbacks in memory when their function bodies still match the builder. Saved source and customized callbacks stay unchanged. Regenerate a template to backtest the revision 7 logic against an older saved version.
 
 | Template | Trigger and sizing | Current boundary |
 | --- | --- | --- |
@@ -1217,14 +1217,16 @@ DCA rules:
 
 - The interval is measured in elapsed minutes, not “number of K-lines.” The handler can only act when a subscribed bar is processed, so an interval shorter than the source timeframe becomes effective on the next available bar.
 - Each purchase is capped by both per-order percentage and total cycle budget. Optional price filters, take-profit, hard stop, and trailing protection do not remove the need for a maximum order count.
-- A submitted purchase first becomes pending. Only a <code>filled</code> result from <code>get_order_status</code> increments the order count and charges actual filled notional plus fees to cycle spend; calling <code>order_value</code> does not imply a fill.
-- <code>partial</code> remains pending and must not be treated as fully filled. <code>rejected</code>, <code>failed</code>, <code>cancelled/canceled</code>, or <code>expired</code> releases pending state without consuming count or filled budget, and a retry uses a new stable client reference.
+- A partial fill remains pending until the order is terminal. A purchase with fills counts once and consumes executed notional plus fees, including when the remainder is cancelled or expires. A rejection with no fills releases the reference without spending budget or consuming a purchase.
+- The bot waits for a pending close to settle. If a scheduled protection close is rejected while inventory remains, it retries with a new reference on the next eligible bar.
 - Generated DCA source enables <code>PERSIST_RUNTIME_STATE</code>. After an exit, reset the cycle only when the account position is confirmed flat and an explicit exit reason exists; a short position-sync delay must not start a duplicate cycle.
 
 Martingale rules:
 
 - Each level needs a price trigger, planned allocation, maximum attempts, stable client reference, and confirmed-fill transition.
 - Generated martingale and layered-martingale sources enable <code>PERSIST_RUNTIME_STATE</code>. Preserve the recovery and final-sweep logic when editing them.
+- Live entries use the current venue and product price. Spot protections follow the strategy's unqualified position side. Swap protections follow the specific long or short leg. Pending protection exits pause entry callbacks.
+- A batch can include several crossed levels. After a partial cancellation, retries subtract the fills and fees already charged to those levels. The final level uses the remaining cycle budget after fees.
 - A rejected or partial order must not advance a level as if fully filled. After restart, reconcile state with the strategy-owned position before issuing another level or close.
 - Martingale is a high-tail-risk sizing method. Always cap total deployed capital, levels, leverage, stop loss, and restart-after-stop behavior.
 

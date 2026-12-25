@@ -170,7 +170,9 @@ def test_htx_signed_post_reads_are_limited_and_separate_from_trading(guard):
     assert write.lane == "write"
     assert read.endpoint != write.endpoint
     assert "private-key" not in read.endpoint
-    assert guard.scope("https://api.hbdm.com/v5/trade/position_all", "POST", params=params).lane == "account"
+    assert guard.scope("https://api.hbdm.com/v5/trade/position_all", "POST", params=params).lane == "write"
+    assert guard.scope("https://api.hbdm.com/v5/trade/position", "POST", params=params).lane == "write"
+    assert guard.scope("https://api.hbdm.com/v5/trade/position/opens", "GET", params=params).lane == "account"
 
 
 def test_read_budget_is_shared_across_clients_but_not_spent_by_writes(guard, monkeypatch):

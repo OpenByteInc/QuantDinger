@@ -12,6 +12,22 @@ def _reset_transport():
     http_transport.close_exchange_http_transport()
 
 
+def test_broker_sessions_share_only_transport_and_disconnect_is_local(monkeypatch):
+    from app.services.openapi_brokers.base import _HttpClient
+
+    first, other = (_HttpClient("https://example.invalid") for _ in range(2))
+    first.session.headers["X-Account"] = "a"
+    first.session.cookies.set("test", "first")
+    assert first.session is not other.session
+    assert "X-Account" not in other.session.headers and not other.session.cookies
+    adapter = first.session.get_adapter(first.base_url)
+    assert adapter is other.session.get_adapter(other.base_url)
+    closed = []
+    monkeypatch.setattr(adapter, "close", lambda: closed.append(True))
+    first.disconnect()
+    assert not first.session.cookies and not closed
+
+
 def test_pool_is_bounded_and_never_retries_orders(monkeypatch):
     monkeypatch.setenv("LIVE_TRADING_HTTP_POOL_CONNECTIONS", "7")
     monkeypatch.setenv("LIVE_TRADING_HTTP_POOL_MAXSIZE", "11")

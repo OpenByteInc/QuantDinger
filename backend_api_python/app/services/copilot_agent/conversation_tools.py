@@ -69,6 +69,22 @@ def json_native(value):
     return json.loads(json.dumps(value, ensure_ascii=False, default=str))
 
 
+def _source_parameters(source):
+    rows = (source.get('param_schema') or {}).get('params')
+    params = {}
+    if isinstance(rows, list):
+        for row in rows:
+            if not isinstance(row, dict) or 'default' not in row:
+                continue
+            name = row.get('name')
+            if isinstance(name, str) and name.strip():
+                params[name] = row['default']
+    explicit = (source.get('metadata') or {}).get('params')
+    if isinstance(explicit, dict):
+        params.update(explicit)
+    return params
+
+
 class ConversationTools:
     def execute(self, state, call):
         name, args, uid = call['tool'], call['arguments'], state['user_id']
@@ -112,7 +128,7 @@ class ConversationTools:
             if not source:
                 raise ValueError('source_unavailable')
             return {'id': source['id'], 'name': source['name'], 'scope': 'current_source',
-                    'source': source_context(source.get('code') or '', (source.get('metadata') or {}).get('params', {}))}
+                    'source': source_context(source.get('code') or '', _source_parameters(source))}
         service = BacktestReviewService()
         if name == 'backtest.read':
             from app.services.copilot_agent.context import backtest_context

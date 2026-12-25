@@ -53,6 +53,8 @@ class SymbolParts:
 
 def normalize_symbol(symbol: str) -> SymbolParts:
     raw = str(symbol or "").strip().upper()
+    if "/" in raw and raw.endswith((":USDT", ":USDC", ":USD")):
+        raw = raw.rsplit(":", 1)[0]
     if ":" in raw:
         raw = raw.rsplit(":", 1)[-1]
     for suffix in ("-SWAP", "_SWAP", "/SWAP", "SWAP", "-PERP", "_PERP", "PERP"):
@@ -245,6 +247,9 @@ def _request_spec(exchange_id: str, parts: SymbolParts, market_type: str, limit:
     if exchange_id == "binance":
         base = "https://api.binance.com" if spot else "https://fapi.binance.com"
         path = "/api/v3/depth" if spot else "/fapi/v1/depth"
+        if not spot:
+            # USD-M depth accepts discrete levels. Trim to the UI limit after reading.
+            limit = next(depth for depth in (5, 10, 20, 50, 100, 500, 1000) if depth >= limit)
         return base + path, {"symbol": parts.compact, "limit": limit}
     if exchange_id == "okx":
         inst_id = parts.dashed if spot else f"{parts.dashed}-SWAP"
@@ -309,6 +314,9 @@ def fetch_order_book(
     )
     response.raise_for_status()
     payload = response.json()
+    from app.services.quick_trade.entry_quotes import remember_public_book
+
+    remember_public_book(exchange, normalized_market_type, parts, params, payload)
     contract_multiplier = 1.0
     if normalized_market_type != "spot":
         contract_multiplier = _contract_multiplier(

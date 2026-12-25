@@ -106,6 +106,25 @@ def exchange_executable_base_quantity(
     return quantity
 
 
+def spot_exit_below_minimum(client: Any, *, exchange_id: str, symbol: str, quantity: float) -> bool:
+    """Only suppress a market sell on confirmed venue rules and a current price."""
+    from app.services.live_trading.spot_sizing import fetch_spot_last_price
+    from app.services.strategy_runtime.exit_residuals import evaluate_exit_residual
+
+    try:
+        if not quantity or quantity <= 0:
+            return False
+        rules = _instrument_rules.get_rules(symbol, exchange_id=exchange_id, market_type="spot", client=client)
+        needs_price = rules.min_notional > 0 and rules.normalize_amount(quantity) > 0
+        return evaluate_exit_residual(
+            local_size=quantity, total_size=quantity, available_size=quantity,
+            price=fetch_spot_last_price(client, symbol=symbol) if needs_price else 0, rules=rules,
+        ).classified
+    except Exception:
+        # A missing quote is not proof that an exit is untradeable.
+        return False
+
+
 def exchange_quantity_snapshot(
     client: Any,
     *,

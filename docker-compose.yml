@@ -491,6 +491,7 @@ services:
       STRATEGY_COMMANDS_ENABLED: "false"
       DB_POOL_MIN: ${TRADING_DB_POOL_MIN:-4}
       DB_POOL_MAX: ${TRADING_DB_POOL_MAX:-32}
+      PENDING_ORDER_ACCOUNT_CONCURRENCY: ${PENDING_ORDER_ACCOUNT_CONCURRENCY:-24}
       DB_APPLICATION_NAME: quantdinger-trading
       KAFKA_CLIENT_ID: quantdinger-trading
     networks:

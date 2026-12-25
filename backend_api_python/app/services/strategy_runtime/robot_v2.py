@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+import hashlib
 import re
 from typing import Any
 
@@ -613,9 +614,64 @@ def handle_data(context, data):
     return constants + body
 
 
+# Only replace unedited builder callbacks. The constants above initialize()
+# contain each deployment's instrument, allocations and risk settings.
+_V6_BODIES = {
+    ("dca", "spot", "long"): "5574510359a9551d31502c332148b2a858f90052210d7bba2196f3fa7d716927",
+    ("martingale", "spot", "long"): "e0def3932656f39d9a0c37a9fd272b82272e71516892cb333cf778d6e4b6af1e",
+    ("martingale", "swap", "long"): "879eae010843350f6c31d4e8acd192b7b00e007e0c7fcbd96d06311620a052a3",
+    ("martingale", "swap", "short"): "5d5d15290aba8415da5b737e94aaf16e33ece63da045a6183156401771bc4e44",
+}
+
+
+def _upgrade_v6_callbacks(source: str, kind: str) -> str:
+    family = "martingale" if kind == "layered_martingale" else kind
+    if family not in {"dca", "martingale"}:
+        return source
+    version = "DCA_TEMPLATE_VERSION" if family == "dca" else "ROBOT_TEMPLATE_VERSION"
+    header, marker, tail = source.replace("\r\n", "\n").partition("def initialize(context):")
+    if not marker or f"{version} = 6" not in header.splitlines():
+        return source
+    instrument = re.search(r"(?m)^INSTRUMENT = 'Crypto:[^'\n]+@(spot|swap)'$", header)
+    if not instrument:
+        return source
+    market = instrument.group(1)
+    side = "short" if "POSITION_SIDE = 'short'" in header.splitlines() else "long"
+    digest = hashlib.sha256((marker + tail).strip().encode()).hexdigest()
+    if digest != _V6_BODIES.get((family, market, side)):
+        return source
+    template = build_robot_v2_source(kind, {"side": side}, {}, symbol="", market_type=market, timeframe="")
+    if market == "spot" and family == "martingale":
+        header = header.replace("\nPOSITION_SIDE = 'long'\n", "\nPOSITION_SIDE = ''\n")
+    header = header.replace(f"\n{version} = 6\n", f"\n{version} = 7\n")
+    return header + marker + template.partition(marker)[2].rstrip()
+
+
+def restore_spot_robot_protection(snapshot: dict, code: str, kind: str, active_key: str) -> None:
+    """Repair a v6 unbound spot spec before the first risk tick, including warmup."""
+    if kind not in {"martingale", "layered_martingale"} or "ROBOT_TEMPLATE_VERSION = 7" not in code:
+        return
+    match = re.search(r"(?m)^INSTRUMENT = '(Crypto:[^'\n]+@spot)'\r?$", code)
+    if not match or "POSITION_SIDE = ''" not in code.splitlines():
+        return
+    key = str(active_key or "")
+    if key != match.group(1) and not (
+        key.partition("@")[0] == match.group(1).partition("@")[0] and key.endswith(":spot")
+    ):
+        return
+    legacy = key + "::long"
+    protection = snapshot.get("protection") or {}
+    specs = protection.get("specs") or {}
+    states = protection.get("states") or {}
+    if legacy in specs and legacy not in states and key not in states and key not in specs:
+        specs[key] = specs.pop(legacy)
+
+
 def migrate_legacy_robot_v2_source(code: str, kind: str) -> str:
-    """Convert legacy absolute robot allocations to run-capital weights."""
+    """Upgrade unedited robot callbacks or legacy absolute allocations for this run."""
     source = str(code or "")
+    if kind in {"dca", "martingale", "layered_martingale"} and "_TEMPLATE_VERSION = 6" in source:
+        return _upgrade_v6_callbacks(source, kind)
     if not source or "AMOUNT_WEIGHTS =" in source:
         return source
     amount_match = re.search(r"(?m)^AMOUNTS = (.+)$", source)
@@ -710,7 +766,7 @@ def _build_dca_v2_source(
         f"TRAILING_CALLBACK = {trailing_callback!r}\n"
         f"{_equity_risk_constants(config)}"
         "PERSIST_RUNTIME_STATE = True\n"
-        "DCA_TEMPLATE_VERSION = 6\n"
+        "DCA_TEMPLATE_VERSION = 7\n"
     )
     body = f'''
 
@@ -729,6 +785,9 @@ def initialize(context):
     g.dca_attempt = 0
     g.dca_cycle_no = 1
     g.dca_exit_pending = False
+    g.dca_exit_ref = ""
+    g.dca_exit_reason = ""
+    g.dca_exit_attempt = 0
     g.equity_peak_return = 0.0
     g.equity_trailing_armed = False
     g.equity_halted = False
@@ -746,6 +805,9 @@ def _reset():
     g.dca_pending_value = 0.0
     g.dca_attempt = 0
     g.dca_exit_pending = False
+    g.dca_exit_ref = ""
+    g.dca_exit_reason = ""
+    g.dca_exit_attempt = 0
     g.dca_cycle_no += 1
 
 
@@ -766,22 +828,17 @@ def _reconcile_purchase():
         return
     status = get_order_status(reference)
     name = _status_name(status)
-    if name == "filled":
-        settled_value = (
-            float(status.get("filled_notional") or 0.0)
-            + float(status.get("fee") or 0.0)
-        )
-        if settled_value <= 0:
-            settled_value = float(g.dca_pending_value or 0.0)
-        g.dca_spent_value += settled_value
+    if name not in ("filled", "rejected", "failed", "cancelled", "canceled", "expired"):
+        return
+    notional = float(status.get("filled_notional") or 0.0)
+    if name == "filled" or notional > 0 or float(status.get("filled_quantity") or 0.0) > 0:
+        g.dca_spent_value += (notional or g.dca_pending_value) + float(status.get("fee") or 0.0)
         g.dca_order_count += 1
-        g.dca_pending_ref = ""
-        g.dca_pending_value = 0.0
         g.dca_attempt = 0
-    elif name in ("rejected", "failed", "cancelled", "canceled", "expired"):
-        g.dca_pending_ref = ""
-        g.dca_pending_value = 0.0
+    else:
         g.dca_attempt += 1
+    g.dca_pending_ref = ""
+    g.dca_pending_value = 0.0
 
 
 {EQUITY_RISK_HELPERS}
@@ -809,18 +866,24 @@ def _release_equity_risk_exit():
     g.equity_stop_reason = ""
 
 
+def _request_dca_exit(reason):
+    reference = "dca:%s:exit:%s" % (g.dca_cycle_no, g.dca_exit_attempt)
+    g.dca_exit_ref = order_target_value(INSTRUMENT, 0.0, reason=reason, client_order_id=reference)
+    g.dca_exit_attempt += 1
+    g.dca_exit_reason = reason
+    g.dca_exit_pending = True
+
+
 def _risk_exit(price):
     amount, average = _position_state()
     if amount == 0 or average <= 0:
         return False
     profit = (price - average) / average
     if TAKE_PROFIT > 0 and profit >= TAKE_PROFIT:
-        order_target_value(INSTRUMENT, 0.0, reason="dca_take_profit")
-        g.dca_exit_pending = True
+        _request_dca_exit("dca_take_profit")
         return True
     if HARD_STOP > 0 and -profit >= HARD_STOP:
-        order_target_value(INSTRUMENT, 0.0, reason="dca_hard_stop")
-        g.dca_exit_pending = True
+        _request_dca_exit("dca_hard_stop")
         return True
     return False
 
@@ -846,11 +909,19 @@ def handle_data(context, data):
     if amount == 0 and not g.dca_pending_ref:
         exit_reason = ""
         if g.dca_exit_pending or g.dca_order_count > 0:
-            exit_reason = consume_last_exit_reason(INSTRUMENT) or ""
+            exit_reason = consume_last_exit_reason(get_position(INSTRUMENT).symbol) or ""
         if g.dca_exit_pending or exit_reason:
             _reset()
             return
-    if g.equity_halted or g.dca_pending_ref or g.dca_exit_pending:
+        if g.dca_order_count > 0:
+            return
+    if g.equity_halted or g.dca_pending_ref:
+        return
+    if g.dca_exit_pending:
+        if g.dca_exit_ref and _status_name(get_order_status(g.dca_exit_ref)) in (
+            "rejected", "failed", "cancelled", "canceled", "expired"
+        ):
+            _request_dca_exit(g.dca_exit_reason)
         return
     if _equity_risk_exit(context):
         return
@@ -873,7 +944,8 @@ def handle_data(context, data):
     budget_value = g.dca_cycle_capital * DCA_TOTAL_BUDGET_PCT
     purchase_value = g.dca_cycle_capital * DCA_ORDER_PCT
     remaining_value = max(0.0, budget_value - g.dca_spent_value)
-    purchase_value = min(purchase_value, remaining_value)
+    fee_rate = max(0.0, float(context.params.get("commission", context.params.get("fee_rate", 0.0)) or 0.0))
+    purchase_value = min(purchase_value, remaining_value / (1.0 + fee_rate))
     if purchase_value <= 0:
         return
     reference = "dca:%s:order:%s:attempt:%s" % (
@@ -976,7 +1048,7 @@ def build_robot_v2_source(
         f"DYNAMIC_ANCHOR = {dynamic_anchor!r}\n"
         f"AMOUNT_WEIGHTS = {amount_weights!r}\n"
         f"DIRECTION = {direction!r}\n"
-        f"POSITION_SIDE = {'short' if direction < 0 else 'long'!r}\n"
+        f"POSITION_SIDE = {side if market_type == 'swap' else ''!r}\n"
         f"TAKE_PROFIT = {take_profit!r}\n"
         f"HARD_STOP = {hard_stop!r}\n"
         f"TRAILING_TAKE_PROFIT_ENABLED = {trailing_enabled!r}\n"
@@ -988,7 +1060,7 @@ def build_robot_v2_source(
         f"RESTART_AFTER_STOP = {restart_after_stop!r}\n"
         "ENTRY_TRIGGER_MODE = 'realtime_price'\n"
         "PERSIST_RUNTIME_STATE = True\n"
-        "ROBOT_TEMPLATE_VERSION = 6\n"
+        "ROBOT_TEMPLATE_VERSION = 7\n"
         "FINAL_SWEEP_MIN_QUOTE = 1.0\n"
     )
     initialize = (
@@ -1005,12 +1077,15 @@ def build_robot_v2_source(
         "    g.level_statuses = ['ready' for _ in PRICE_LEVELS]\n"
         "    g.level_refs = ['' for _ in PRICE_LEVELS]\n"
         "    g.level_spend = [0.0 for _ in PRICE_LEVELS]\n"
+        "    g.level_settled = [0.0 for _ in PRICE_LEVELS]\n"
         "    g.level_planned = [0.0 for _ in PRICE_LEVELS]\n"
         "    g.level_attempts = [0 for _ in PRICE_LEVELS]\n"
         "    g.cycle_no = 1\n"
         "    g.halted_after_stop = False\n"
         "    g.recovery_required = False\n"
         "    g.exit_pending_reason = ''\n"
+        "    g.exit_ref = ''\n"
+        "    g.exit_attempt = 0\n"
         "    g.cooldown_bar = ''\n"
         "    g.final_sweep_ref = ''\n"
         "    g.final_sweep_done = False\n"
@@ -1136,9 +1211,12 @@ def _new_cycle():
     g.level_statuses = ["ready" for _ in PRICE_LEVELS]
     g.level_refs = ["" for _ in PRICE_LEVELS]
     g.level_spend = [0.0 for _ in PRICE_LEVELS]
+    g.level_settled = [0.0 for _ in PRICE_LEVELS]
     g.level_planned = [0.0 for _ in PRICE_LEVELS]
     g.level_attempts = [0 for _ in PRICE_LEVELS]
     g.exit_pending_reason = ""
+    g.exit_ref = ""
+    g.exit_attempt = 0
     g.final_sweep_ref = ""
     g.final_sweep_done = False
     g.cycle_no += 1
@@ -1152,7 +1230,7 @@ def _reconcile_orders():
     processed = []
     for index in range(len(PRICE_LEVELS)):
         reference = str(g.level_refs[index] or "")
-        if not reference or reference in processed:
+        if not reference or reference in processed or g.level_statuses[index] == "filled":
             continue
         processed.append(reference)
         indexes = [
@@ -1162,33 +1240,36 @@ def _reconcile_orders():
         ]
         status = get_order_status(reference)
         name = _status_name(status)
-        filled_spend = (
-            float(status.get("filled_notional") or 0.0)
-            + float(status.get("fee") or 0.0)
-        )
         planned_total = sum(
             float(g.level_planned[item] or 0.0)
             for item in indexes
         )
+        notional = float(status.get("filled_notional") or 0.0)
+        terminal = name in ("filled", "rejected", "failed", "cancelled", "canceled", "expired")
+        if terminal and notional <= 0 and (name == "filled" or float(status.get("filled_quantity") or 0.0) > 0):
+            notional = planned_total
+        filled_spend = notional + float(status.get("fee") or 0.0)
         if filled_spend > 0 and planned_total > 0:
             for item in indexes:
                 share = float(g.level_planned[item] or 0.0) / planned_total
                 g.level_spend[item] = max(
                     float(g.level_spend[item] or 0.0),
-                    filled_spend * share,
+                    g.level_settled[item] + filled_spend * share,
                 )
         if name == "filled":
             for item in indexes:
                 g.level_statuses[item] = "filled"
-        elif name in ("rejected", "failed", "cancelled", "canceled", "expired"):
-            # A rejected batch leaves every included level eligible. No level
-            # in the batch is allowed to advance independently.
+        elif terminal:
+            # A terminal cancellation can still include real fills. The next
+            # attempt reports its own cumulative fills, not the cycle total.
             for item in indexes:
                 g.level_statuses[item] = "ready"
                 g.level_refs[item] = ""
-                g.level_spend[item] = 0.0
+                g.level_settled[item] = g.level_spend[item]
                 g.level_planned[item] = 0.0
                 g.level_attempts[item] += 1
+                if planned_total > 0 and notional >= planned_total - 1e-10:
+                    g.level_statuses[item] = "filled"
         else:
             for item in indexes:
                 g.level_statuses[item] = "pending"
@@ -1213,28 +1294,19 @@ def _fee_rate(context):
     )
 
 
-def _planned_quote(context, index):
-    budget = float(context.portfolio.starting_cash)
-    if index < len(PRICE_LEVELS) - 1:
-        return budget * float(AMOUNT_WEIGHTS[index] or 0.0)
-    spent = sum(float(value or 0.0) for value in g.level_spend)
-    fee_rate = _fee_rate(context)
-    reserved = 0.0
-    for pending_index in range(len(PRICE_LEVELS) - 1):
-        if g.level_statuses[pending_index] == "pending":
-            planned = float(g.level_planned[pending_index] or 0.0)
-            unfilled = max(0.0, planned - float(g.level_spend[pending_index] or 0.0))
-            reserved += unfilled * (1.0 + fee_rate)
-    # The final level absorbs all unallocated cycle capital. Its fee is part
-    # of the same fixed run budget rather than an amount above that budget.
-    return max(0.0, budget - spent - reserved) / (1.0 + fee_rate)
-
-
 def _submit_levels(context, indexes):
+    if not indexes or "pending" in g.level_statuses:
+        return
+    budget = float(context.portfolio.starting_cash)
+    available = max(0.0, budget - sum(g.level_spend)) / (1.0 + _fee_rate(context))
     batch = []
     quote_total = 0.0
     for index in indexes:
-        quote = _planned_quote(context, index)
+        # The final level absorbs the remaining cycle budget, including fees.
+        quote = available - quote_total
+        if index < len(PRICE_LEVELS) - 1:
+            target = budget * float(AMOUNT_WEIGHTS[index] or 0.0)
+            quote = min(quote, target - g.level_spend[index])
         if quote <= 0:
             continue
         g.level_statuses[index] = "pending"
@@ -1307,7 +1379,11 @@ def _reconcile_final_sweep():
 
 
 def _request_exit(reason):
-    order_target_value(INSTRUMENT, 0.0, position_side=POSITION_SIDE, reason=reason)
+    reference = "martingale:%s:exit:%s" % (g.cycle_no, g.exit_attempt)
+    g.exit_ref = order_target_value(
+        INSTRUMENT, 0.0, position_side=POSITION_SIDE, reason=reason, client_order_id=reference,
+    )
+    g.exit_attempt += 1
     g.exit_pending_reason = reason
 
 
@@ -1328,18 +1404,16 @@ def _risk_exit(price):
 
 def _handle_flat_transition(context):
     amount, _ = _position_state()
-    had_cycle = any(
-        value in ("pending", "filled")
-        for value in g.level_statuses
-    )
+    had_cycle = "filled" in g.level_statuses or sum(g.level_spend) > 0
     if abs(amount) > 1e-12 or not had_cycle:
         return False
-    reason = consume_last_exit_reason(INSTRUMENT) or g.exit_pending_reason
+    symbol = get_position(INSTRUMENT, position_side=POSITION_SIDE).symbol
+    reason = consume_last_exit_reason(symbol) or g.exit_pending_reason
     # Fill/order status can become visible before the separately synchronized
     # position snapshot.  Without a confirmed exit reason that short window is
     # not a completed cycle and must never start a duplicate initial order.
     if not reason:
-        return False
+        return True
     stopped = reason in ("stop_loss", "robot_hard_stop")
     current_bar = str(context.current_dt or "")
     _new_cycle()
@@ -1366,9 +1440,17 @@ def _prepare_cycle(context, price):
     _reconcile_final_sweep()
     if abs(amount) > 1e-12 and average > 0 and g.anchor_price <= 0:
         g.anchor_price = average
+    if "pending" in g.level_statuses or g.final_sweep_ref:
+        return False
     if _handle_flat_transition(context):
         return False
     if g.equity_halted:
+        return False
+    if g.exit_pending_reason:
+        if g.exit_ref and _status_name(get_order_status(g.exit_ref)) in (
+            "rejected", "failed", "cancelled", "canceled", "expired"
+        ):
+            _request_exit(g.exit_pending_reason)
         return False
     if g.cooldown_bar:
         if str(context.current_dt or "") == g.cooldown_bar:
@@ -1393,7 +1475,8 @@ def _due_levels_at_price(price):
 
 
 def on_price_tick(context, prices):
-    price = float((prices or {{}}).get(INSTRUMENT) or 0.0)
+    symbol = get_position(INSTRUMENT, position_side=POSITION_SIDE).symbol
+    price = float((prices or {}).get(symbol) or 0.0)
     if price <= 0 or not PRICE_LEVELS:
         return
     g.price_tick_seen = True
@@ -1407,6 +1490,8 @@ def on_price_tick(context, prices):
 
 
 def handle_data(context, data):
+    if g.price_tick_seen or context.params.get("execution_mode") == "live":
+        return
     bars = get_history(2, TIMEFRAME, ["high", "low", "close"], INSTRUMENT)
     if len(bars) < 1 or not PRICE_LEVELS:
         return
@@ -1415,10 +1500,6 @@ def handle_data(context, data):
     current_low = float(current["low"])
     current_high = float(current["high"])
     if not _prepare_cycle(context, price):
-        return
-    # Live deployments receive price ticks independently of bar events.  Once
-    # that hook is active, the closed-bar handler must never emit duplicates.
-    if g.price_tick_seen:
         return
     if _equity_risk_exit(context):
         return

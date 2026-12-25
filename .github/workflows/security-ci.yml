@@ -36,7 +36,7 @@ jobs:
 
       - name: Audit locked dependencies
         working-directory: ./backend_api_python
-        run: pip-audit -r requirements.lock --no-deps --disable-pip --progress-spinner off
+        run: python scripts/audit_locked_dependencies.py
 
       - name: Scan high-severity source findings
         working-directory: ./backend_api_python

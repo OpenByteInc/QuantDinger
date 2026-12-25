@@ -22,11 +22,12 @@ from typing import Any, Dict, Optional, Tuple
 from urllib.parse import urlencode
 
 from app.services.live_trading.base import BaseRestClient, LiveOrderResult, LiveTradingError
+from app.services.live_trading.public_specs import public_spec
 from app.services.live_trading.ws_order_transport import WebSocketOrderUnknown, submit_binance_order
 from app.utils.numeric_precision import floor_decimal_to_step, format_decimal
 
 logger = logging.getLogger(__name__)
-from app.services.live_trading.symbols import to_binance_futures_symbol
+from app.services.live_trading.symbols import ticker_for_symbol, to_binance_futures_symbol
 
 
 class BinanceFuturesClient(BaseRestClient):
@@ -270,7 +271,7 @@ class BinanceFuturesClient(BaseRestClient):
         except Exception:
             return 0.0
         try:
-            return float(data.get("markPrice") or 0.0)
+            return float(ticker_for_symbol(data, sym).get("markPrice") or 0.0)
         except Exception:
             return 0.0
 
@@ -301,6 +302,7 @@ class BinanceFuturesClient(BaseRestClient):
             }
             for item in rows if isinstance(item, dict)
         ]
+    @public_spec("symbol")
     def get_symbol_filters(self, *, symbol: str) -> Dict[str, Any]:
         """
         Get futures symbol filters from exchangeInfo (best-effort).
@@ -328,7 +330,9 @@ class BinanceFuturesClient(BaseRestClient):
                 picked = next((s for s in symbols if isinstance(s, dict) and str(s.get("symbol") or "") == sym), None)
             except Exception:
                 picked = None
-            first = picked if isinstance(picked, dict) else (symbols[0] if isinstance(symbols[0], dict) else {})
+            if not picked and any(isinstance(row, dict) and row.get("symbol") for row in symbols):
+                return {"_meta": {"listed": False}}
+            first = picked or {}
         filters = first.get("filters") if isinstance(first, dict) else None
         fdict: Dict[str, Any] = {}
         if isinstance(filters, list):
@@ -342,6 +346,7 @@ class BinanceFuturesClient(BaseRestClient):
             meta = {
                 "symbol": str(first.get("symbol") or "") if isinstance(first, dict) else "",
                 "contractType": str(first.get("contractType") or "") if isinstance(first, dict) else "",
+                "status": first.get("status"),
                 "quantityPrecision": int(qty_prec) if qty_prec is not None else None,
                 "pricePrecision": int(price_prec) if price_prec is not None else None,
             }
@@ -840,6 +845,7 @@ class BinanceFuturesClient(BaseRestClient):
         reduce_only: bool = False,
         position_side: Optional[str] = None,
         client_order_id: Optional[str] = None,
+        reference_price: float = 0.0,
     ) -> LiveOrderResult:
         sym = to_binance_futures_symbol(symbol)
         sd = (side or "").upper()
@@ -860,7 +866,11 @@ class BinanceFuturesClient(BaseRestClient):
             fdict = self.get_symbol_filters(symbol=symbol) or {}
             mn = (fdict.get("MIN_NOTIONAL") or {}).get("notional")
             min_notional = self._to_dec(mn or "0")
-            if min_notional > 0 and not reduce_only:
+            # A known sizing price can avoid a redundant mark-price request.
+            # Never reject from a strategy reference alone. The venue still
+            # enforces the actual minimum at submission.
+            if (min_notional > 0 and not reduce_only
+                    and q_dec * self._to_dec(reference_price or 0) < min_notional):
                 mark_price = float(self.get_mark_price(symbol=symbol) or 0.0)
                 if mark_price > 0:
                     notional = q_dec * self._to_dec(mark_price)
@@ -1031,7 +1041,8 @@ class BinanceFuturesClient(BaseRestClient):
 
         Endpoint: GET /fapi/v2/positionRisk
         """
-        raw = self._signed_request("GET", "/fapi/v2/positionRisk", params={})
+        params = {"symbol": to_binance_futures_symbol(symbol)} if (symbol or "").strip() else {}
+        raw = self._signed_request("GET", "/fapi/v2/positionRisk", params=params)
         rows: list
         if isinstance(raw, list):
             rows = raw
@@ -1056,6 +1067,10 @@ class BinanceFuturesClient(BaseRestClient):
         row = next((item for item in rows if isinstance(item, dict)), None)
         if not row:
             raise LiveTradingError(f"Binance symbol configuration unavailable: {symbol}")
+        return self.configuration_from_position(row, symbol=symbol)
+
+    @staticmethod
+    def configuration_from_position(row: Dict[str, Any], *, symbol: str) -> Dict[str, Any]:
         mode = str(row.get("marginType") or "").strip().lower()
         if mode in {"cross", "crossed"}:
             mode = "cross"

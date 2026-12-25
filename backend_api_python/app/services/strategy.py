@@ -277,6 +277,8 @@ class StrategyService:
 
         changes = self._deployment_payload(payload)
         existing_config = existing.get("trading_config") or {}
+        if existing_config.get("ai_investment"):
+            raise ValueError("strategyV2.runtimeConfigInvalid")
         existing_risk = existing_config.get("deployment_risk") or {}
         existing_notifications = existing.get("notification_config") or {}
         existing_targets = existing_notifications.get("targets") or {}
@@ -345,10 +347,12 @@ class StrategyService:
             cur = db.cursor()
             try:
                 cur.execute(
-                    f"SELECT id FROM qd_strategies_trading WHERE {where} FOR UPDATE",
+                    f"""SELECT id, user_id, source_version_id, trading_config->'ai_investment' AS investment
+                        FROM qd_strategies_trading WHERE {where} FOR UPDATE""",
                     tuple(values),
                 )
-                if not cur.fetchone():
+                strategy = cur.fetchone()
+                if not strategy:
                     db.rollback()
                     return False
 
@@ -397,9 +401,19 @@ class StrategyService:
                 if cur.fetchone():
                     raise StrategyDeleteBlocked()
 
+                if strategy.get("investment"):
+                    cur.execute("""SELECT 1 FROM qd_strategy_positions WHERE strategy_id = ?
+                                   AND position_state = 'open' AND size <> 0
+                                   UNION ALL SELECT 1 FROM pending_orders WHERE strategy_id = ?
+                                   AND status NOT IN ('filled','cancelled','canceled','rejected','failed','expired')
+                                   LIMIT 1""", (strategy_id, strategy_id))
+                    if cur.fetchone():
+                        raise StrategyDeleteBlocked()
                 self._cleanup_strategy_references(cur, int(strategy_id))
                 cur.execute(f"DELETE FROM qd_strategies_trading WHERE {where}", tuple(values))
                 changed = int(cur.rowcount or 0)
+                if changed and strategy.get("investment") and strategy.get("source_version_id"):
+                    self._remove_manager_source(cur, strategy)
                 db.commit()
             except Exception:
                 db.rollback()
@@ -407,6 +421,24 @@ class StrategyService:
             finally:
                 cur.close()
         return changed > 0
+
+    @staticmethod
+    def _remove_manager_source(cur, strategy):
+        # Only the untouched private template belonging exclusively to this deployment.
+        cur.execute("""
+            DELETE FROM qd_script_sources s USING qd_script_source_versions v
+            WHERE v.id = ? AND s.id = v.source_id AND s.user_id = ? AND v.user_id = s.user_id
+              AND s.template_key = 'ai_investment' AND v.template_key = s.template_key
+              AND s.visibility = 'private' AND s.code = v.code AND s.name = v.name
+              AND NOT EXISTS (SELECT 1 FROM qd_script_source_versions newer
+                              WHERE newer.source_id = s.id AND newer.version_no > v.version_no)
+              AND NOT EXISTS (SELECT 1 FROM qd_strategies_trading t JOIN qd_script_source_versions other
+                              ON t.source_version_id = other.id WHERE other.source_id = s.id)
+              AND NOT EXISTS (SELECT 1 FROM qd_script_sources copy WHERE copy.source_script_source_id = s.id)
+              AND NOT EXISTS (SELECT 1 FROM qd_indicator_codes i WHERE i.source_script_source_id = s.id)
+              AND NOT EXISTS (SELECT 1 FROM qd_portfolio_deployments p WHERE p.source_id = s.id)
+              AND NOT EXISTS (SELECT 1 FROM qd_backtest_runs b WHERE b.source_id = s.id)
+        """, (strategy["source_version_id"], strategy["user_id"]))
 
     @staticmethod
     def _cleanup_strategy_references(cur, strategy_id: int) -> None:

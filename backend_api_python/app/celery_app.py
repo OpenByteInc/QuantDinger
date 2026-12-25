@@ -47,6 +47,8 @@ celery_app.conf.update(
         "visibility_timeout": max(3600, int(os.getenv("CELERY_VISIBILITY_TIMEOUT", "7200"))),
     },
     imports=(
+        "app.tasks.run_sharing",
+        "app.tasks.ai_investment",
         "app.tasks.copilot_agent",
         "app.tasks.ai_token_billing",
         "app.tasks.agent_jobs",
@@ -57,6 +59,9 @@ celery_app.conf.update(
         "app.tasks.reported_pnl",
     ),
     task_routes={
+        "quantdinger.tasks.publish_runs": {"queue": "maintenance"},
+        "quantdinger.tasks.scan_investments": {"queue": "maintenance"},
+        "quantdinger.tasks.allocate_investment": {"queue": "ai"},
         "quantdinger.tasks.copilot_advance": {"queue": "ai"},
         "quantdinger.tasks.copilot_recover": {"queue": "maintenance"},
         "quantdinger.tasks.ai_token_reconcile": {"queue": "maintenance"},
@@ -73,6 +78,8 @@ celery_app.conf.update(
         "quantdinger.tasks.reconcile_reported_pnl": {"queue": "maintenance"},
     },
     beat_schedule={
+        "publish-runs": {"task": "quantdinger.tasks.publish_runs", "schedule": 30.0},
+        "scan-investments": {"task": "quantdinger.tasks.scan_investments", "schedule": 15.0},
         "copilot-recovery": {"task": "quantdinger.tasks.copilot_recover", "schedule": 30.0},
         "ai-token-reconcile": {"task": "quantdinger.tasks.ai_token_reconcile", "schedule": 60.0},
         "fundamental-sync": {"task": "quantdinger.tasks.fundamental_sync_tick", "schedule": 60.0},

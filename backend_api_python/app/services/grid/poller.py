@@ -8,7 +8,7 @@ import time
 from collections import defaultdict
 from typing import Dict, List, Optional, Tuple
 
-from app.services.grid.exchange_orders import query_grid_order_fill, wait_grid_market_fill
+from app.services.grid.exchange_orders import grid_submission_scope, query_grid_order_fill, wait_grid_market_fill
 from app.services.grid.resting_orders_repo import GridRestingOrder, GridRestingOrderRepository
 from app.services.grid.runner import get_runner
 from app.services.exchange_execution import resolve_exchange_config
@@ -91,7 +91,7 @@ class GridFillPoller:
 
     def _credential_key(self, runner) -> str:
         ec = runner.exchange_config if isinstance(runner.exchange_config, dict) else {}
-        cid = ec.get("credential_id")
+        cid = ec.get("credential_id") or ec.get("credentials_id")
         if cid is not None and str(cid).strip():
             return f"cred:{cid}"
         ex = str(ec.get("exchange_id") or "").strip().lower()
@@ -112,7 +112,8 @@ class GridFillPoller:
         candidates: List[Tuple[int, float, GridRestingOrder]] = []
         for order in open_orders:
             sid = int(order.strategy_id)
-            if not get_runner(sid):
+            runner = get_runner(sid)
+            if not runner:
                 continue
             oid = int(order.id or 0)
             if not oid:
@@ -121,7 +122,6 @@ class GridFillPoller:
             min_iv = self._min_order_interval * (0.5 if str(order.status or "") == "partial" else 1.0)
             if str(order.status or "") in {"filled", "cancelled"}:
                 min_iv = max(min_iv, 60.0)
-            runner = get_runner(sid)
             try:
                 from app.startup import get_execution_stream_supervisor
 
@@ -140,7 +140,25 @@ class GridFillPoller:
             prio = 0 if str(order.status or "") == "partial" else 1
             candidates.append((prio, last, order))
         candidates.sort(key=lambda x: (x[0], x[1]))
-        return [o for _, _, o in candidates[: self._max_orders_per_cycle]]
+        # Apply the per-account quota before the global cap, otherwise a
+        # throttled account can occupy the entire batch without making a read.
+        selected = []
+        remaining = {}
+        for _, _, order in candidates:
+            runner = get_runner(int(order.strategy_id))
+            if not runner:
+                continue
+            key = self._credential_key(runner)
+            if key not in remaining:
+                with self._lock:
+                    used = sum(now - t < 60.0 for t in self._credential_req_ts.get(key, ()))
+                remaining[key] = self._max_req_per_cred_per_min - used
+            if remaining[key] > 0:
+                selected.append(order)
+                remaining[key] -= 1
+                if len(selected) == self._max_orders_per_cycle:
+                    break
+        return selected
 
     def _poll_once(self) -> None:
         open_orders = self._repo.list_open()
@@ -185,7 +203,10 @@ class GridFillPoller:
                     continue
             oid = int(order.id or 0)
             self._last_poll_by_order[oid] = time.time()
-            self._poll_order(runner, client, order, cfg.market_type)
+            try:
+                self._poll_order(runner, client, order, cfg.market_type)
+            except Exception:
+                logger.exception("Grid polling deferred sid=%s oid=%s", sid, oid)
 
     def _poll_order(self, runner, client, order, market_type: str) -> str:
         from app.services.execution_streams.processor import ExecutionEventProcessor
@@ -193,8 +214,30 @@ class GridFillPoller:
         from app.services.live_trading.fill_accounting import lock_strategy_fills
         from app.utils.db import get_db_transaction
         from app.utils.db_postgres import run_after_commit
+        from app.services.pending_orders.unresolved import ClientOrderMissing, lookup_exchange_id, lookup_overdue
 
         order_details = {}
+        scope = (order.extra or {}).get("submission")
+        if scope and scope != grid_submission_scope(client, runner.exchange_config, market_type, order.client_order_id):
+            return "unknown"
+        if order.status == "pending" and not order.exchange_order_id and order.client_order_id:
+            if (scope and scope.get("credential") and scope.get("exchange") and scope.get("client_id")
+                    and lookup_overdue(vars(order))):
+                try:
+                    recovered_id = lookup_exchange_id(
+                        client, {**vars(order), "market_type": market_type}, runner.exchange_config,
+                    )
+                    if not self._repo.acknowledge_submission(order.id, recovered_id):
+                        return "unknown"
+                    order.exchange_order_id = recovered_id
+                except ClientOrderMissing:
+                    if self._repo.expire_missing_submission(order):
+                        logger.info("Grid lookup expired sid=%s oid=%s", order.strategy_id, order.id)
+                        return "expired"
+                    return "unknown"
+                except Exception:
+                    logger.debug("Grid client lookup inconclusive oid=%s", order.id, exc_info=True)
+                    return "unknown"
         filled, avg, status = query_grid_order_fill(
             client,
             symbol=order.symbol,
@@ -203,11 +246,16 @@ class GridFillPoller:
             client_order_id=order.client_order_id,
             exchange_config=runner.exchange_config,
             details=order_details,
+            expected_side=order.side,
         )
         if status == "unknown" or not order.id:
             return "unknown"
         if status == "filled" and (filled <= 0 or avg <= 0):
-            return status
+            return "unknown"
+        if order.status == "pending" and status == "open" and not (
+            order.exchange_order_id or order_details.get("exchange_order_id")
+        ):
+            return "unknown"
         order.exchange_order_id = str(order_details.get("exchange_order_id") or order.exchange_order_id or "")
         details = {}
         fee_qty, fee_avg = filled, avg
@@ -256,6 +304,7 @@ class GridFillPoller:
                     run_after_commit(runner.engine.sync_held_cell_exits, avg)
         except Exception:
             logger.exception("Grid REST posting failed sid=%s oid=%s; retry required", order.strategy_id, order.id)
+            return "unknown"
         return status
 
     def last_strategy_audit(self, strategy_id: int) -> Dict[str, object]:
@@ -320,7 +369,7 @@ class GridFillPoller:
             audit["attempted"] = n
             if status in {"open", "partial"}:
                 audit["active"] = int(audit["active"] or 0) + 1
-            elif status in {"filled", "cancelled", "rejected"}:
+            elif status in {"filled", "cancelled", "rejected", "expired"}:
                 audit["terminal"] = int(audit["terminal"] or 0) + 1
             else:
                 audit["unknown"] = int(audit["unknown"] or 0) + 1

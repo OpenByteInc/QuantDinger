@@ -141,7 +141,7 @@ def get_spot_base_holding(
                     continue
                 if str(b.get("asset") or "").upper() == base_u:
                     free = available(b, "free")
-                    locked = _pick_free_from_row(b, "locked")
+                    locked = available(b, "locked") if "locked" in b else 0.0
                     return _spot_holding(free + locked, free)
     except Exception as e:
         if strict:
@@ -183,12 +183,14 @@ def get_spot_base_holding(
             raw = client.get_accounts()
             balance_read = True
             account_rows = rows(raw if isinstance(raw, list) else raw.get("data") if isinstance(raw, dict) else None)
+            if require_available and any(not row.get("currency") for row in account_rows):
+                raise LiveTradingError("strategyRuntime.spotBalanceUnavailable")
             for row in account_rows:
                 if not isinstance(row, dict):
                     continue
                 if str(row.get("currency") or "").upper() == base_u:
                     avail = available(row, "available", "available_balance")
-                    locked = _pick_free_from_row(row, "locked", "freeze")
+                    locked = available(row, "locked", "freeze", "locked_amount")
                     return _spot_holding(avail + locked, avail)
     except Exception as e:
         if strict:
@@ -382,7 +384,7 @@ def prepare_spot_live_order_sizes(
 
     if sd == "buy" and not reduce_only:
         rp = float(ref_price or 0.0)
-        if rp <= 0:
+        if rp <= 0 and isinstance(client, (BitgetSpotClient, GateSpotClient)):
             rp = fetch_spot_last_price(client, symbol=symbol)
         if rp > 0 and qty > 0:
             quote_amt = qty * rp

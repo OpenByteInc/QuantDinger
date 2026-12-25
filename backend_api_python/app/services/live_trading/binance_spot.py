@@ -17,11 +17,12 @@ from typing import Any, Dict, Optional, Tuple
 from urllib.parse import urlencode
 
 from app.services.live_trading.base import BaseRestClient, LiveOrderResult, LiveTradingError
+from app.services.live_trading.public_specs import public_spec
 from app.services.live_trading.ws_order_transport import submit_binance_order
 from app.utils.numeric_precision import floor_decimal_to_step, format_decimal
 
 logger = logging.getLogger(__name__)
-from app.services.live_trading.symbols import to_binance_futures_symbol
+from app.services.live_trading.symbols import ticker_for_symbol, to_binance_futures_symbol
 
 
 class BinanceSpotClient(BaseRestClient):
@@ -305,6 +306,7 @@ class BinanceSpotClient(BaseRestClient):
             raise LiveTradingError(f"BinanceSpot error: {data}")
         return data if isinstance(data, dict) else {"raw": data}
 
+    @public_spec("symbol")
     def get_symbol_filters(self, *, symbol: str) -> Dict[str, Any]:
         """
         Get spot symbol filters from exchangeInfo (best-effort).
@@ -331,7 +333,9 @@ class BinanceSpotClient(BaseRestClient):
                 picked = next((s for s in symbols if isinstance(s, dict) and str(s.get("symbol") or "") == sym), None)
             except Exception:
                 picked = None
-            first = picked if isinstance(picked, dict) else (symbols[0] if isinstance(symbols[0], dict) else {})
+            if not picked and any(isinstance(row, dict) and row.get("symbol") for row in symbols):
+                return {"_meta": {"listed": False}}
+            first = picked or {}
         filters = first.get("filters") if isinstance(first, dict) else None
         fdict: Dict[str, Any] = {}
         if isinstance(filters, list):
@@ -354,6 +358,8 @@ class BinanceSpotClient(BaseRestClient):
                     price_prec = first.get("quoteAssetPrecision")
             meta = {
                 "symbol": str(first.get("symbol") or "") if isinstance(first, dict) else "",
+                "status": first.get("status"),
+                "isSpotTradingAllowed": first.get("isSpotTradingAllowed"),
                 "quantityPrecision": int(qty_prec) if qty_prec is not None else None,
                 "pricePrecision": int(price_prec) if price_prec is not None else None,
             }
@@ -712,7 +718,8 @@ class BinanceSpotClient(BaseRestClient):
     def get_ticker(self, *, symbol: str) -> Dict[str, Any]:
         """Public spot ticker used to convert BNB/base-asset commission to quote currency."""
         sym = to_binance_futures_symbol(symbol)
-        return self._public_request("GET", "/api/v3/ticker/price", params={"symbol": sym})
+        data = self._public_request("GET", "/api/v3/ticker/price", params={"symbol": sym})
+        return ticker_for_symbol(data, sym)
 
     def cancel_order(self, *, symbol: str, order_id: str = "", client_order_id: str = "") -> Dict[str, Any]:
         sym = to_binance_futures_symbol(symbol)

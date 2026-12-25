@@ -104,6 +104,35 @@ class _Db:
         return None
 
 
+@pytest.mark.parametrize("case", ["paper", "live", "custom", "futures", "manual", "plain", "short", "mismatch"])
+def test_only_verified_paper_managers_share_a_subscription(monkeypatch, case):
+    from app.services import exchange_execution
+    from app.services.openapi_brokers.forthright import GATEWAYS
+
+    def manager(sid):
+        return dict(id=sid, exchange_config={"credential_id": 17}, trading_config={
+            "ai_investment": dict(frequency="adaptive", market="HKStock", pool_code="hk_hsi")})
+
+    target, other = manager(10), manager(11)
+    symbol = "00005.HK" if case == "plain" else "UNIVERSE:POOL:HK_HSI"
+    if case == "manual":
+        other["trading_config"].clear()
+    if case == "mismatch":
+        target["trading_config"]["ai_investment"]["pool_code"] = "different"
+    monkeypatch.setenv("FORTHRIGHT_GATEWAY_URL", "https://invalid.example" if case == "custom"
+                       else GATEWAYS["live" if case == "live" else "sandbox"])
+    monkeypatch.setattr(exchange_execution, "resolve_exchange_config", lambda *_a, **_kw: dict(
+        exchange_id="forthright", account_type="futures" if case == "futures" else "securities"))
+    monkeypatch.setattr(strategy_live_guard, "get_db_connection", lambda: _Db(_Cursor([{"id": 11}])))
+    monkeypatch.setattr(strategy_live_guard, "get_strategy_service", lambda: type(
+        "Service", (), {"get_strategy": lambda *_a, **_kw: other})())
+    monkeypatch.setattr(strategy_live_guard, "strategy_live_lock_key",
+                        lambda *_: (7, 17, "forthright", "mixed", symbol, "long"))
+    monkeypatch.setattr(strategy_live_guard, "resolve_strategy_direction_mode",
+                        lambda *_: "both" if case == "short" else "long_only")
+    assert (strategy_live_guard.find_live_strategy_conflict(target, 7) is None) == (case == "paper")
+
+
 def test_live_lock_allows_opposite_leg_and_rejects_same_leg(monkeypatch):
     target = _strategy(10, "long")
     others = {

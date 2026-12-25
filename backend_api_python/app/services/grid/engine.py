@@ -10,6 +10,7 @@ from app.services.grid.config import GridBotConfig
 from app.services.grid.exchange_orders import (
     cancel_grid_order,
     execute_grid_market_order,
+    grid_submission_scope,
     make_grid_client_order_id,
     make_grid_initial_client_order_id,
     normalize_grid_order_quantity,
@@ -19,7 +20,9 @@ from app.services.grid.exchange_orders import (
 )
 from app.services.grid.fill_handler import record_grid_market_fill
 from app.services.grid.levels import GridCellSpec, generate_cells, generate_levels
-from app.services.grid.resting_orders_repo import GridOrderLedgerUnavailable, GridRestingOrder, GridRestingOrderRepository
+from app.services.grid.resting_orders_repo import (
+    GridOrderLedgerUnavailable, GridRestingOrder, GridRestingOrderRepository, pending_blocks_submission,
+)
 from app.services.grid.runtime_state import load_grid_resting_state, persist_grid_resting_state
 from app.services.live_trading.grid_cells import GridCellRepository, GridCellState
 from app.services.live_trading.limit_price_safety import (
@@ -63,6 +66,7 @@ class GridEngine:
         self._bootstrapped = False
         self._initial_done = False
         self._paused_entries = False
+        self._pending_closes: Dict[str, str] = {}
         self._runtime_params: Dict[str, Any] = {}
         gs = load_grid_resting_state(self.trading_config)
         try:
@@ -206,6 +210,7 @@ class GridEngine:
             "bootstrapped": bool(self._bootstrapped),
             "initial_done": bool(self._initial_done),
             "paused_entries": bool(self._paused_entries),
+            "pending_closes": dict(self._pending_closes),
             "runtime_params": dict(self._runtime_params),
             "stop_requested": bool(self._stop_requested),
             "stop_reason": str(self._stop_reason or ""),
@@ -230,6 +235,12 @@ class GridEngine:
         self._bootstrapped = bool(state.get("bootstrapped", self._bootstrapped))
         self._initial_done = bool(state.get("initial_done", self._initial_done))
         self._paused_entries = bool(state.get("paused_entries", self._paused_entries))
+        closes = state.get("pending_closes")
+        if isinstance(closes, dict):
+            self._pending_closes = {action: str(reason) for action, reason in closes.items()
+                                    if action in ("close_long", "close_short")}
+            if self._pending_closes:
+                self._paused_entries = True
         runtime_params = state.get("runtime_params")
         if isinstance(runtime_params, dict):
             self._runtime_params = dict(runtime_params)
@@ -1648,6 +1659,11 @@ class GridEngine:
         """Retain uncertain orders for polling; never discard unprocessed fills."""
         if client is None or not order.id:
             return False
+        scope = (order.extra or {}).get("submission")
+        if scope and scope != grid_submission_scope(
+            client, self.exchange_config, self.cfg.market_type, order.client_order_id,
+        ):
+            return False
         try:
             cancel_grid_order(
                 client,
@@ -1667,6 +1683,7 @@ class GridEngine:
                 exchange_order_id=order.exchange_order_id,
                 client_order_id=order.client_order_id,
                 exchange_config=self.exchange_config,
+                expected_side=order.side,
             )
             # A cancel acknowledgement is not a terminal order snapshot. The
             # poller must post any racing fill before coverage is recalculated.
@@ -1674,7 +1691,9 @@ class GridEngine:
                 return False
             if max(float(filled or 0.0), float(order.filled_quantity or 0.0)) > float(order.processed_fill_qty or 0.0) + 1e-12:
                 return False
-            return self._orders.update_status(int(order.id), status="cancelled") is True
+            return self._orders.update_status(
+                int(order.id), status="cancelled", expected_processed_qty=order.processed_fill_qty,
+            ) is True
         except Exception as exc:
             logger.warning("grid cancel unconfirmed sid=%s oid=%s: %s", self.strategy_id, order.id, exc)
             return False
@@ -2004,7 +2023,7 @@ class GridEngine:
                         self.cancel_exit_orders_on_exchange(pos_side=pos_side)
                     return False
             expected_orders = self._orders.list_open(self.strategy_id)
-            if any(order.status == "pending" for order in expected_orders):
+            if pending_blocks_submission(expected_orders, reducing=reduce_only):
                 return False
             if not reduce_only and any(
                 order.cell_index == cell.index and order.purpose == purpose
@@ -2036,8 +2055,10 @@ class GridEngine:
             paired_cell = self._cell_record(cell.index) if reduce_only else None
             paired_extra = getattr(paired_cell, "extra", {}) or {}
             paired_ids = paired_extra.get("entry_grid_order_ids", []) if isinstance(paired_extra, dict) else []
+            extra = {"entry_grid_order_ids": paired_ids} if reduce_only else {}
+            extra["submission"] = grid_submission_scope(client, self.exchange_config, self.cfg.market_type, coid)
             row = GridRestingOrder(
-                extra={"entry_grid_order_ids": paired_ids} if reduce_only else {},
+                extra=extra,
                 strategy_id=self.strategy_id,
                 symbol=self.symbol,
                 cell_index=cell.index,
@@ -2071,7 +2092,7 @@ class GridEngine:
             )
             acknowledged = True
             ex_oid = str(res.exchange_order_id or "")
-            if not ex_oid:
+            if not ex_oid or ex_oid == coid:
                 raise RuntimeError("Grid submission returned no exchange order ID; reconciliation required")
             if oid:
                 try:
@@ -2241,9 +2262,19 @@ class GridEngine:
             expected = GridCellState.LONG_HELD if purpose == "long_entry" else GridCellState.SHORT_HELD
             if persisted_state != expected or persisted_qty <= 1e-10:
                 entry_ids = []
+                saved_extra.pop("cycle_exited_qty", None)
             if order.id and int(order.id) not in entry_ids:
                 entry_ids.append(int(order.id))
             saved_extra["entry_grid_order_ids"] = entry_ids
+        elif purpose in {"long_exit", "short_exit"}:
+            # Persist the running quantity with the fill so a split exit or a
+            # worker handoff does not shrink the next cycle to its last slice.
+            cycle_qty = fq + float(saved_extra.pop("cycle_exited_qty", 0.0) or 0.0)
+            if persisted_qty - fq > 1e-10:
+                saved_extra["cycle_exited_qty"] = cycle_qty
+            elif cycle_qty > fq and not self._paused_entries:
+                entry_price = cell.lower_price if purpose == "long_exit" else cell.upper_price
+                cycle_qty = min(cycle_qty, self._qty_from_usdt(self._grid_budget_usdt(cell.index), entry_price))
 
         if purpose == "long_entry":
             prior_qty = persisted_qty if persisted_state == GridCellState.LONG_HELD else 0.0
@@ -2290,7 +2321,7 @@ class GridEngine:
             if remaining <= 1e-10 and not self._paused_entries:
                 if self._cell_allows_entry(cell.index, "long_entry", self._cell_state_by_index()):
                     run_after_commit(self._place_limit,
-                        cell, "long_entry", "buy", cell.lower_price, reduce_only=False, pos_side="long", quantity=fq
+                        cell, "long_entry", "buy", cell.lower_price, reduce_only=False, pos_side="long", quantity=cycle_qty
                     )
         elif purpose == "short_entry":
             prior_qty = persisted_qty if persisted_state == GridCellState.SHORT_HELD else 0.0
@@ -2337,8 +2368,20 @@ class GridEngine:
             if remaining <= 1e-10 and not self._paused_entries:
                 if self._cell_allows_entry(cell.index, "short_entry", self._cell_state_by_index()):
                     run_after_commit(self._place_limit,
-                        cell, "short_entry", "sell", cell.upper_price, reduce_only=False, pos_side="short", quantity=fq
+                        cell, "short_entry", "sell", cell.upper_price, reduce_only=False, pos_side="short", quantity=cycle_qty
                     )
+
+    def queue_pending_closes(self, current_price: float) -> bool:
+        """Keep only legs not accepted by the order gateway, including across handoff."""
+        self._paused_entries = True
+        self.cancel_entry_orders_on_exchange()
+        for signal, reason in list(self._pending_closes.items()):
+            try:
+                if self._enqueue_market(signal, 0, current_price, reason):
+                    del self._pending_closes[signal]
+            except Exception:
+                logger.exception("Grid close deferred sid=%s action=%s", self.strategy_id, signal)
+        return not self._pending_closes
 
     def handle_boundary(self, current_price: float) -> bool:
         upper, lower = self.cfg.effective_bounds(self._runtime_params)
@@ -2356,22 +2399,30 @@ class GridEngine:
             triggered = True
         else:
             triggered = False
-        if not triggered:
+        if not triggered and not self._pending_closes:
             return False
         side = "below lower" if out_of_low else "above upper"
         detail = (
             f"price={current_price:.4f} is {side} bound "
             f"[{lower:.4f}, {upper:.4f}], direction={self.cfg.grid_direction}"
         )
+        if self._pending_closes:
+            action = "stop_loss"
+            detail = f"pending boundary stop, price={current_price:.4f}"
         if action == "hold":
             append_strategy_log(self.strategy_id, "warning", f"Grid out of bounds (hold): {detail}")
             return True
-        self.cancel_entry_orders_on_exchange()
         self._paused_entries = True
-        append_strategy_log(self.strategy_id, "warning", f"Grid out of bounds -> {action}: {detail}")
+        if not self._pending_closes:
+            append_strategy_log(self.strategy_id, "warning", f"Grid out of bounds -> {action}: {detail}")
+        if action == "pause":
+            self.cancel_entry_orders_on_exchange()
         if action == "stop_loss":
-            self._enqueue_market("close_long", 0, current_price, "grid_boundary_stop")
-            self._enqueue_market("close_short", 0, current_price, "grid_boundary_stop")
+            if not self._pending_closes:
+                sides = ("long", "short") if self.cfg.grid_direction == "neutral" else (self.cfg.grid_direction,)
+                self._pending_closes = {"close_" + side: "grid_boundary_stop" for side in sides}
+            if not self.queue_pending_closes(current_price):
+                return True
             self._stop_requested = True
             self._stop_reason = f"grid out of bounds ({detail}); stop_loss requested"
             try:

@@ -13,6 +13,18 @@ from __future__ import annotations
 from typing import Tuple
 
 
+def ticker_for_symbol(data, native: str, field: str = "symbol") -> dict:
+    """Select a filtered ticker, including single-row endpoints without an echoed symbol."""
+    rows = data if isinstance(data, list) else [data]
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        identity = str(row.get(field) or "").strip()
+        if (identity and identity.upper() == native.upper()) or (not identity and len(rows) == 1):
+            return row
+    return {}
+
+
 def _split_base_quote(symbol: str) -> Tuple[str, str]:
     """Split a delimited pair or recognize a common quote suffix in a compact pair.
 

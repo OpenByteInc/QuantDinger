@@ -15,6 +15,7 @@ from app.services.strategy_runtime.cancellations import dispatch_requested_cance
 import os
 import threading
 import time
+from datetime import datetime, timezone
 from dataclasses import replace
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -23,6 +24,7 @@ from app.services.signal_notifier import SignalNotifier
 from app.services.instrument_rules import get_instrument_rules_provider
 from app.services.exchange_execution import load_strategy_configs, resolve_exchange_config, safe_exchange_config_for_log
 from app.services.live_trading.factory import create_client
+from app.services.live_trading.public_specs import entry_specs
 from app.services.live_trading.records import ensure_position_ledger_schema
 from app.services.live_trading.account_configuration import (
     requires_derivatives_account_configuration,
@@ -64,16 +66,20 @@ from app.services.pending_orders.live_order_support import (
     build_live_order_context,
     console_print,
     make_client_order_id,
+    trade_execution_message,
     signal_to_side_pos_reduce,
 )
 from app.services.pending_orders.live_order_phases import (
-    maker_limit_price,
+    prepare_limit_phase,
     wait_live_order_fill,
 )
 from app.services.pending_orders.alpaca_sync_persistence import (
     AlpacaOrderSyncPersistenceMixin, STOCK_BROKERS,
 )
-from app.services.pending_orders.broker_fills import ForthrightFillBatch
+from app.services.pending_orders.broker_fills import ForthrightFillBatch, broker_read_reason, verify_recovered_stock_order
+from app.services.pending_orders.unresolved import (
+    ClientOrderMissing, expire_missing_submission, settle_missing_live_read, lookup_exchange_id, read_broker_order,
+)
 from app.services.pending_orders.entry_position_guard import (
     evaluate_entry_position_guard,
     strategy_allows_simultaneous_legs as _strategy_allows_simultaneous_legs,  # noqa: F401 - compatibility export
@@ -98,7 +104,7 @@ from app.services.pending_orders.broker_support import (
 )
 from app.services.pending_orders.submission_recovery import SubmissionRecoveryMixin
 from app.services.pending_orders.broker_order_status import FINAL_BROKER_STATUSES, broker_queue_status, broker_terminal_notice
-from app.services.pending_orders.claims import claim_pending_order, PENDING_ACCOUNT_HEADS_SQL
+from app.services.pending_orders.claims import claim_pending_order, fetch_pending_orders, reconciliation_rows
 from app.utils.json_helpers import json_object
 from app.services.pending_orders.execution_contract import (
     ExecutionContractError,
@@ -109,6 +115,7 @@ from app.services.pending_orders.execution_contract import (
 from app.services.live_trading.binance import BinanceFuturesClient
 from app.services.live_trading.execution_lock import serialized_live_dispatch
 from app.utils.db import get_db_connection
+from app.utils.db_postgres import order_step_connection
 from app.services.pending_order_loops import PendingOrderLoops
 from app.utils.logger import get_logger
 from app.utils.request_priority import request_priority
@@ -124,14 +131,6 @@ AlpacaClient = None
 logger = get_logger(__name__)
 
 ALPACA_FILL_DELTA_EPSILON = 1e-8
-
-
-def _reconciliation_rows(rows, wake):
-    """Yield to a fresh query between recovery reads. No later row has been claimed yet."""
-    for index, row in enumerate(rows):
-        if index and row.get("status") in {"filled", "cancelled"} and wake is not None and wake.is_set():
-            break
-        yield row
 
 
 _serialized_live_dispatch = lambda func: serialized_live_dispatch(func, strategy_loader=lambda strategy_id: load_strategy_configs(strategy_id))
@@ -238,39 +237,9 @@ class PendingOrderWorker(
     def _sync_quick_trade_orders(self, limit: int = 50) -> None:
         """Reconcile Quick Trade fills, protection, and late exchange fees."""
         try:
-            with get_db_connection() as db:
-                cur = db.cursor()
-                cur.execute(
-                    """
-                    SELECT *
-                    FROM qd_quick_trades
-                    WHERE (
-                            status IN ('submitted', 'partially_filled')
-                            OR raw_result->'_quick_trade'->>'protection_status' IN ('pending_fill', 'dispatching')
-                            OR (
-                                raw_result->'_quick_trade'->>'protection_status' = 'attached'
-                                AND COALESCE(filled_amount, 0) > GREATEST(0, COALESCE(
-                                    (raw_result->'_quick_trade'->>'protected_filled_qty')::numeric, 0)) + %s
-                            )
-                            OR (
-                                status = 'filled'
-                                AND COALESCE(filled_amount, 0) > 0
-                                AND COALESCE(commission_quote, 0) <= 0
-                                AND COALESCE(raw_result->'_quick_trade'->>'fee_status', 'pending') = 'pending'
-                            )
-                          )
-                      AND (
-                            COALESCE(exchange_order_id, '') <> ''
-                            OR COALESCE(client_order_id, '') <> ''
-                          )
-                      AND created_at >= NOW() - INTERVAL '7 days'
-                    ORDER BY created_at ASC, id ASC
-                    LIMIT %s
-                    """,
-                    (ALPACA_FILL_DELTA_EPSILON, int(limit)),
-                )
-                rows = cur.fetchall() or []
-                cur.close()
+            from app.services.quick_trade.reconciliation import reconciliation_batch
+            rows = reconciliation_batch(getattr(self, "_quick_sync_after", 0), limit, ALPACA_FILL_DELTA_EPSILON)
+            self._quick_sync_after = rows[-1]["id"] if rows else 0
         except Exception as exc:
             logger.debug("Quick Trade reconciliation query failed: %s", exc)
             return
@@ -301,6 +270,7 @@ class PendingOrderWorker(
     @request_priority()
     def _sync_one_quick_trade_order(self, row: Dict[str, Any]) -> None:
         from app.services.quick_trade.credentials import build_exchange_config, create_exchange_client
+        from app.services.quick_trade.reconciliation import recover_quick_order
         from app.services.quick_trade.orders import (
             attach_quick_trade_protection,
             enrich_fill,
@@ -310,27 +280,24 @@ class PendingOrderWorker(
         trade_id = int(row.get("id") or 0)
         user_id = int(row.get("user_id") or 0)
         credential_id = int(row.get("credential_id") or 0)
-        if trade_id <= 0 or user_id <= 0 or credential_id <= 0:
+        if trade_id <= 0 or user_id <= 0 or credential_id <= 0 or row.get("status") == "expired":
             return
         market_type = str(row.get("market_type") or "swap").strip().lower()
-        stored_raw = row.get("raw_result") or {}
-        if isinstance(stored_raw, str):
-            try:
-                stored_raw = json.loads(stored_raw) or {}
-            except Exception:
-                stored_raw = {}
-        if not isinstance(stored_raw, dict):
-            stored_raw = {"raw": stored_raw}
-        metadata = stored_raw.get("_quick_trade")
-        if not isinstance(metadata, dict):
-            metadata = {}
+        metadata = json_object(json_object(row.get("raw_result")).get("_quick_trade"))
         margin_mode = str(metadata.get("margin_mode") or "cross").strip().lower()
         exchange_config = build_exchange_config(
             credential_id,
             user_id,
-            {"market_type": market_type, "margin_mode": margin_mode, "td_mode": margin_mode},
+            {"market_type": market_type, "margin_mode": margin_mode, "td_mode": margin_mode,
+             "api_family": metadata.get("api_family"), "instrument_id": metadata.get("instrument_id"),
+             "instrument_product_type": metadata.get("product_type")},
         )
+        if (row.get("exchange_id") and exchange_config.get("exchange_id")
+                and row["exchange_id"].lower() != exchange_config["exchange_id"].lower()):
+            raise ValueError("quick_trade_sync_identity_mismatch")
         client = create_exchange_client(exchange_config, market_type=market_type, user_id=user_id)
+        if not recover_quick_order(client, row, exchange_config, metadata):
+            return
         enrich = enrich_fill(
             client,
             order_id=str(row.get("exchange_order_id") or ""),
@@ -450,19 +417,24 @@ class PendingOrderWorker(
     from app.services.pending_orders.account_maintenance import maybe_sync_positions as _maybe_sync_positions
 
     def _sync_alpaca_sent_orders(self, limit: int = 50) -> None:
+        from app.services.alpaca_trading.prepared import ReconciliationDeferred
+
         rows = self._fetch_alpaca_sent_orders(limit=limit)
         batch = ForthrightFillBatch(rows, getattr(self, "_forthright_batch_retry", None))
         self._forthright_batch_retry = batch.retry_after
-        for row in _reconciliation_rows(rows, getattr(self, "_broker_sync_wake", None)):
+        for row in reconciliation_rows(rows, getattr(self, "_broker_sync_wake", None)):
             if self._stop_event.is_set() or (self.lease_guard and not self.lease_guard()):
                 break
             try:
                 self._sync_one_alpaca_sent_order(row, batch=batch)
+            except ReconciliationDeferred:
+                # The client logs the actual authentication rejection and its retry time.
+                continue
             except Exception as e:
                 logger.warning(
-                    "Broker fill sync failed: pending_id=%s err=%s",
-                    row.get("id"),
-                    type(e).__name__,
+                    "Broker fill sync failed: pending_id=%s exchange=%s lookup=%s err=%s",
+                    row.get("id"), row.get("exchange_id"),
+                    "broker" if row.get("exchange_order_id") else "client", broker_read_reason(e),
                 )
 
     @request_priority()
@@ -504,8 +476,14 @@ class PendingOrderWorker(
 
         from app.services.alpaca_trading.prepared import reconciliation_scope
 
-        with reconciliation_scope(exchange_id == "alpaca" and not payload.get("strategy_cancel_requested")):
-            client = create_client(exchange_config)
+        if exchange_id == "forthright" and not payload.get("strategy_cancel_requested"):
+            from app.services.openapi_brokers.forthright import reconciliation_account
+
+            with reconciliation_account(row.get("user_id"), row.get("credential_id")):
+                client = create_client(exchange_config)
+        else:
+            with reconciliation_scope(exchange_id == "alpaca" and not payload.get("strategy_cancel_requested")):
+                client = create_client(exchange_config)
 
         global AlpacaClient
         if AlpacaClient is None:
@@ -519,19 +497,23 @@ class PendingOrderWorker(
         if not isinstance(client, supported) and (AlpacaClient is None or not isinstance(client, AlpacaClient)):
             raise ValueError("broker_fill_sync_unsupported_client")
 
-        dispatch_requested_cancel(client, row, payload, exchange_config)
+        if exchange_order_id:
+            dispatch_requested_cancel(client, row, payload, exchange_config)
         read_started = time.monotonic()
         result = None
         if exchange_id == "forthright" and isinstance(client, ForthrightClient) and batch is not None:
             result = batch.lookup(client, row, payload)
         batched = result is not None
         if result is None:
-            result = (
-                client.get_order_status(exchange_order_id)
-                if exchange_order_id
-                else client.get_order_status_by_client_id(client_order_id)
-            )
+            try:
+                result = read_broker_order(client, exchange_order_id, client_order_id)
+            except ClientOrderMissing:
+                if not expire_missing_submission(row):
+                    self._release_broker_read(row, missing=True)
+                return
         read_ms = (time.monotonic() - read_started) * 1000
+        if not exchange_order_id and exchange_id == "forthright" and not client.is_futures:
+            verify_recovered_stock_order(row, result)
         if not exchange_order_id and str(result.order_id or "").strip():
             exchange_order_id = str(result.order_id)
             self._bind_reconciled_exchange_order_id(
@@ -541,7 +523,12 @@ class PendingOrderWorker(
                 client_order_id=client_order_id,
                 exchange_order_id=exchange_order_id,
                 observed_filled=float(result.filled or 0.0),
+                broker_claimed_at=row.get("updated_at"),
             )
+            if (payload.get("strategy_cancel_requested")
+                    and broker_queue_status(str(result.status or "").lower()) == "sent"):
+                dispatch_requested_cancel(client, {**row, "exchange_order_id": exchange_order_id},
+                                          payload, exchange_config)
         status = str(result.status or "").strip().lower()
         new_status = broker_queue_status(status)
         if (row.get("dispatch_note") == "broker_fill_sync:filled" and new_status != "filled"
@@ -666,7 +653,22 @@ class PendingOrderWorker(
         """Reconcile submitted crypto orders, including durable resting limits."""
         rows = self._fetch_live_sent_orders(limit=limit)
         fee_attempts: Dict[tuple[str, int, str], int] = {}
-        for row in _reconciliation_rows(rows, getattr(self, "_sync_wake", None)):
+        scheduler = getattr(self, "_dispatch_scheduler", None)
+        if scheduler is not None:
+            # FETCH_LIVE_SQL ranks new acknowledgements ahead of historical fees.
+            count = 0
+            for row in rows:
+                if (row.get("status") != "sent" or row.get("dispatch_note") != "live_order_sent"
+                        or row.get("fee_reconciliation_needed")):
+                    break
+                count += 1
+            if count:
+                scheduler.reconcile_new_orders(rows[:count], lambda batch: self._reconcile_live_batch(batch, {}))
+                rows = rows[count:]
+        self._reconcile_live_batch(rows, fee_attempts)
+
+    def _reconcile_live_batch(self, rows, fee_attempts):
+        for row in reconciliation_rows(rows, getattr(self, "_sync_wake", None)):
             if self._stop_event.is_set() or (self.lease_guard and not self.lease_guard()):
                 break
             if not allow_fee_reconciliation_attempt(row, fee_attempts, self._fee_sync_batch_per_account):
@@ -791,20 +793,23 @@ class PendingOrderWorker(
             sc.get("exchange_config") or {},
             user_id=int(sc.get("user_id") or row.get("user_id") or 1),
         )
+        if not exchange_order_id and (
+            str(exchange_config.get("exchange_id") or "").lower() != exchange_id
+            or row.get("user_id") and int(row["user_id"]) != int(sc.get("user_id") or 0)
+            or row.get("credential_id") and int(row["credential_id"]) != credential_id_from_exchange_config(exchange_config)
+        ):
+            raise ValueError("live_fill_sync_identity_mismatch")
         try:
             exchange_config = bind_instrument_product_contract(
                 exchange_config, sc.get("trading_config") if isinstance(sc.get("trading_config"), dict) else {}, symbol=symbol,
                 exchange_id=exchange_id or str(exchange_config.get("exchange_id") or ""),
                 market_type=market_type)
             client = create_client(exchange_config, market_type=market_type, user_id=int(sc.get("user_id") or 0))
-            dispatch_requested_cancel(client, row, payload, exchange_config)
             sync_raw: Dict[str, Any] = {}
             if exchange_id == "ibkr" and hasattr(client, "get_order_status"):
-                broker_result = (
-                    client.get_order_status(exchange_order_id)
-                    if exchange_order_id
-                    else client.get_order_status_by_client_id(client_order_id)
-                )
+                if exchange_order_id:
+                    dispatch_requested_cancel(client, row, payload, exchange_config)
+                broker_result = read_broker_order(client, exchange_order_id, client_order_id)
                 if not exchange_order_id and str(broker_result.order_id or "").strip():
                     exchange_order_id = str(broker_result.order_id)
                     self._bind_reconciled_exchange_order_id(
@@ -814,13 +819,25 @@ class PendingOrderWorker(
                         client_order_id=client_order_id,
                         exchange_order_id=exchange_order_id,
                         observed_filled=float(broker_result.filled or 0.0),
+                        broker_claimed_at=row.get("updated_at"),
                     )
+                    if normalize_live_order_status(broker_result.status) not in {"filled", "cancelled"}:
+                        dispatch_requested_cancel(client, {**row, "exchange_order_id": exchange_order_id}, payload, exchange_config)
                 cumulative_filled = float(broker_result.filled or 0.0)
                 cumulative_avg = float(broker_result.avg_price or 0.0)
                 exchange_status = normalize_live_order_status(broker_result.status)
                 broker_raw = getattr(broker_result, "raw", {})
                 sync_raw = broker_raw if isinstance(broker_raw, dict) else {}
             else:
+                if not exchange_order_id:
+                    exchange_order_id = lookup_exchange_id(client, row, exchange_config)
+                    self._bind_reconciled_exchange_order_id(
+                        order_id=order_id, exchange_id=exchange_id, market_type=market_type,
+                        client_order_id=client_order_id, exchange_order_id=exchange_order_id,
+                        broker_claimed_at=row.get("updated_at"),
+                    )
+                    row["exchange_order_id"] = exchange_order_id
+                dispatch_requested_cancel(client, row, payload, exchange_config)
                 cumulative_filled, cumulative_avg, exchange_status = query_grid_order_fill(
                     client,
                     symbol=symbol,
@@ -849,7 +866,13 @@ class PendingOrderWorker(
                             fee_exc,
                         )
                         sync_raw = {}
+        except ClientOrderMissing:
+            if settle_missing_live_read(row):
+                return
+            raise
         except Exception as exc:
+            if not row.get("exchange_order_id"):
+                raise
             if row.get("dispatch_note") in {"live_fill_sync:claim:filled", "live_fill_sync:claim:cancelled"}:
                 raise
             self._update_live_sent_order_snapshot(
@@ -1223,66 +1246,7 @@ class PendingOrderWorker(
         publish_order_snapshot_change(previous, status, filled)
 
     def _fetch_pending_orders(self, limit: int = 50, *, live: bool) -> List[Dict[str, Any]]:
-        try:
-            # Best-effort: requeue stale "processing" rows to avoid deadlocks after crashes.
-            try:
-                stale_sec = int(self._stale_processing_sec or 0)
-            except Exception:
-                stale_sec = 0
-            if stale_sec > 0:
-                if live:
-                    self._recover_stale_submissions(stale_sec)
-                with get_db_connection() as db:
-                    cur = db.cursor()
-                    cur.execute(
-                        """
-                        UPDATE pending_orders
-                        SET status = 'pending',
-                            updated_at = NOW(),
-                            attempts = CASE
-                                WHEN attempts >= max_attempts
-                                     AND COALESCE(payload_json, '') LIKE '%%leverage_retry%%'
-                                THEN GREATEST(0, max_attempts - 1)
-                                ELSE attempts
-                            END,
-                            dispatch_note = CASE
-                                WHEN dispatch_note IS NULL OR dispatch_note = '' THEN 'requeued_stale_processing'
-                                ELSE dispatch_note
-                            END
-                        WHERE status = 'processing'
-                          AND (LOWER(BTRIM(COALESCE(execution_mode, ''))) = 'live') = %s
-                          AND COALESCE(client_order_id, '') = ''
-                          AND (updated_at IS NULL OR updated_at < NOW() - (%s * INTERVAL '1 second'))
-                          AND (
-                              attempts < max_attempts
-                              OR COALESCE(payload_json, '') LIKE '%%leverage_retry%%'
-                          )
-                        """,
-                        (live, stale_sec),
-                    )
-                    db.commit()
-                    cur.close()
-
-            with get_db_connection() as db:
-                cur = db.cursor()
-                cur.execute(PENDING_ACCOUNT_HEADS_SQL, (live, live, int(limit)))
-                rows = cur.fetchall() or []
-                cur.close()
-            now_ts = time.time()
-            eligible: List[Dict[str, Any]] = []
-            for row in rows:
-                try:
-                    _, not_before = decode_queued_execution_payload(row.get("payload_json"))
-                except ExecutionContractError:
-                    # Reject this row only after the dispatch loop claims it.
-                    not_before = 0.0
-                if not_before > now_ts:
-                    continue
-                eligible.append(row)
-            return eligible
-        except Exception as e:
-            logger.warning(f"fetch_pending_orders failed: {e}")
-            return []
+        return fetch_pending_orders(self, limit=limit, live=live, open_db=get_db_connection)
 
     def _mark_processing(self, order_id: int) -> bool:
         return claim_pending_order(order_id)
@@ -1303,7 +1267,8 @@ class PendingOrderWorker(
 
         try:
             contract = resolve_queued_execution_contract(order_row, payload)
-            validate_persisted_strategy_mode(contract, load_strategy_configs)
+            strategy_config = load_strategy_configs(contract.strategy_id) if contract.strategy_id > 0 else None
+            validate_persisted_strategy_mode(contract, lambda _: strategy_config)
         except ExecutionContractError as exc:
             self._mark_failed(order_id=order_id, error=f"execution_contract:{exc.code}")
             return
@@ -1312,6 +1277,11 @@ class PendingOrderWorker(
             return
 
         mode = contract.mode
+        if mode == "live":
+            self._execute_live_order(order_id=order_id, order_row=order_row, payload=payload,
+                                     strategy_config=strategy_config)
+            return
+
         signal_type = contract.signal_type
         symbol = contract.symbol
         strategy_id = contract.strategy_id
@@ -1345,10 +1315,6 @@ class PendingOrderWorker(
                 append_log=append_strategy_log,
                 logger=logger,
             )
-            return
-
-        if mode == "live":
-            self._execute_live_order(order_id=order_id, order_row=order_row, payload=payload)
             return
 
         self._mark_failed(order_id=order_id, error=f"unsupported_execution_mode:{mode}")
@@ -1618,6 +1584,7 @@ class PendingOrderWorker(
             load_strategy_name=self._load_strategy_name,
             resolved_exchange_id=ctx.exchange_id,
             resolved_credential_id=int(credential_id_from_exchange_config(ctx.exchange_config) or 0),
+            schedule_notice=getattr(getattr(self, "_dispatch_scheduler", None), "schedule_notice", None),
         )
 
     @staticmethod
@@ -1625,7 +1592,9 @@ class PendingOrderWorker(
         from app.services.live_trading.order_warmup import prepare_dispatch_client
         return prepare_dispatch_client(ctx, order_id, create_client)
 
-    def _execute_live_order(self, *, order_id: int, order_row: Dict[str, Any], payload: Dict[str, Any]) -> None:
+    @entry_specs
+    def _execute_live_order(self, *, order_id: int, order_row: Dict[str, Any], payload: Dict[str, Any],
+                            strategy_config: Optional[Dict[str, Any]] = None) -> None:
         """
         Execute a pending order using direct exchange REST clients.
         """
@@ -1636,7 +1605,7 @@ class PendingOrderWorker(
                 order_id=order_id,
                 order_row=order_row,
                 payload=payload,
-                load_strategy_configs=load_strategy_configs,
+                load_strategy_configs=load_strategy_configs if strategy_config is None else lambda _: strategy_config,
                 resolve_exchange_config=resolve_exchange_config,
                 safe_exchange_config_for_log=safe_exchange_config_for_log,
             )
@@ -1670,6 +1639,15 @@ class PendingOrderWorker(
         market_category = ctx.market_category
         market_type = ctx.market_type
 
+        if exchange_id == "forthright" and order_row.get("last_error") == "forthright.readThrottled":
+            created = order_row.get("created_at")
+            if isinstance(created, datetime) and created.tzinfo is None:
+                created = created.replace(tzinfo=timezone.utc)
+            if not isinstance(created, datetime) or not 0 <= time.time() - created.timestamp() < 60:
+                self._mark_failed(order_id=order_id, error="forthright.readThrottled")
+                append_strategy_log(strategy_id, "warning", f"forthright.readThrottled {symbol}")
+                return
+
         session_error = equity_order_session_error(market_category, queued_at=order_row.get("created_at"))
         if session_error:
             self._reject_equity_session_order(order_id, strategy_id, session_error)
@@ -1681,6 +1659,12 @@ class PendingOrderWorker(
         try:
             client = self._connect_live_order_client(ctx, order_id)
         except Exception as e:
+            from app.services.openapi_brokers.forthright import _ReadRateLimited
+
+            if (exchange_id == "forthright" and isinstance(e, _ReadRateLimited)
+                    and self._defer_throttled_connection(order_id, strategy_id)):
+                append_strategy_log(strategy_id, "warning", f"forthright.readThrottled {symbol}")
+                return
             self._mark_failed(order_id=order_id, error=f"create_client_failed:{e}")
             _console_print(f"[worker] create_client_failed: strategy_id={strategy_id} pending_id={order_id} err={e}")
             _notify_live_best_effort(status="failed", error=f"create_client_failed:{e}")
@@ -1802,6 +1786,8 @@ class PendingOrderWorker(
         # order against a fresh exchange read and the strategy allocation ledger.
         preflight_started = time.monotonic()
         pre_position_qty = 0.0
+        position_configuration = {}
+        read_config = isinstance(client, BinanceFuturesClient) and not reduce_only and market_type == "swap"
         try:
             pre_position_qty = float(
                 query_exchange_position_size(
@@ -1811,6 +1797,7 @@ class PendingOrderWorker(
                     market_type=str(market_type or "swap"),
                     exchange_config=exchange_config if isinstance(exchange_config, dict) else {},
                     strict=True,
+                    **({"symbol_configuration": position_configuration} if read_config else {}),
                 )
                 or 0.0
             )
@@ -1913,6 +1900,8 @@ class PendingOrderWorker(
                     symbol=str(symbol),
                     leverage=float(leverage or 1.0),
                     margin_mode=margin_mode,
+                    **({"position_configuration": position_configuration}
+                       if position_configuration and time.monotonic() - preflight_started <= 1.0 else {}),
                 )
             except Exception as e:
                 from app.services.pending_orders.leverage_retry import (
@@ -2002,7 +1991,8 @@ class PendingOrderWorker(
                 phases["close_size_retry"]["error"] = str(e)
 
         # Validate sellable inventory after every ledger retry and size conversion.
-        if reduce_only and market_type == "spot" and side == "sell" and remaining > 0:
+        spot_sell = reduce_only and market_type == "spot" and side == "sell"
+        if spot_sell and remaining > 0:
             try:
                 from app.services.live_trading.spot_sizing import clamp_spot_close_quantity
 
@@ -2011,7 +2001,7 @@ class PendingOrderWorker(
                 )
                 remaining = amount
                 phases["spot_close_adjustment"] = spot_meta
-                if remaining <= 0:
+                if remaining <= 0 and not spot_meta.get("capped_before_normalize"):
                     raise LiveTradingError("strategyRuntime.spotBalanceInsufficient")
             except Exception as exc:
                 error = str(exc) if isinstance(exc, LiveTradingError) else "strategyRuntime.spotBalanceUnavailable"
@@ -2019,6 +2009,16 @@ class PendingOrderWorker(
                 self._mark_failed(order_id=order_id, error=error)
                 _notify_live_best_effort(status="failed", error=error, amount_hint=amount)
                 append_strategy_log(strategy_id, "error", error)
+                return
+
+        if spot_sell and market_category == "Crypto" and not use_limit_first:
+            from app.services.pending_orders.order_quantities import spot_exit_below_minimum
+
+            requested = phases.get("spot_close_adjustment", {}).get("capped_before_normalize")
+            if requested is None:
+                requested = phases.get("close_size_resolve", {}).get("resolved", remaining)
+            if spot_exit_below_minimum(client, exchange_id=exchange_id, symbol=symbol, quantity=requested):
+                self._skip_spot_residual(order_id, strategy_id, exchange_id, client)
                 return
 
         self._log_live_order_sizing(
@@ -2070,39 +2070,16 @@ class PendingOrderWorker(
             phase="mkt",
         )
         try:
-            limit_price = 0.0
-            limit_price_was_clamped = False
+            limit_price, limit_price_was_clamped = 0.0, False
             if execution_algo == "limit" or use_limit_first:
-                explicit_limit_price = float(payload.get("limit_price") or 0.0)
-                limit_price = explicit_limit_price or maker_limit_price(
-                    ref_price=ref_price,
-                    side=side,
-                    maker_offset=maker_offset,
+                limit_price, limit_price_was_clamped, limit_client_oid = prepare_limit_phase(
+                    payload, phases, ref_price=ref_price, side=side, maker_offset=maker_offset,
+                    exchange_id=exchange_id, strategy_id=strategy_id, order_id=order_id,
                 )
-                from app.services.live_trading.limit_price_safety import (
-                    normalize_marketable_limit_price,
-                )
+            from app.services.pending_order_loops import log_order_ack
 
-                submitted_limit_price = normalize_marketable_limit_price(
-                    side=side,
-                    limit_price=limit_price,
-                    reference_price=ref_price,
-                )
-                if submitted_limit_price != limit_price:
-                    limit_price_was_clamped = True
-                    phases["limit_price_safety"] = {
-                        "requested_price": limit_price,
-                        "reference_price": ref_price,
-                        "submitted_price": submitted_limit_price,
-                    }
-                    limit_price = submitted_limit_price
-                limit_client_oid = make_client_order_id(
-                    exchange_id=exchange_id,
-                    strategy_id=strategy_id,
-                    order_id=order_id,
-                    phase="lmt",
-                )
             adapter = LiveOrderPhaseAdapter(
+                on_ack=lambda sent: log_order_ack(order_row, payload, sent),
                 client=client,
                 exchange_id=exchange_id,
                 payload=payload,
@@ -2152,7 +2129,14 @@ class PendingOrderWorker(
                     ),
                 ).execute(intent)
             else:
-                execution_result = MarketOrderExecutor(adapter).execute(intent)
+                from app.services.live_trading.executors import can_defer_entry_fill
+
+                defer_fill = (
+                    not reduce_only and market_category == "Crypto"
+                    and getattr(self, "_dispatch_scheduler", None) is not None
+                    and can_defer_entry_fill(exchange_id, sig, payload)
+                )
+                execution_result = MarketOrderExecutor(adapter, defer_fill=defer_fill).execute(intent)
             phases["executor"] = execution_result.raw
             if not execution_result.success:
                 friendly_error = self._friendly_order_error(
@@ -2248,7 +2232,7 @@ class PendingOrderWorker(
         coid_for_recovery = str(
             market_client_oid if market_order_id else (limit_client_oid if limit_order_id else "")
         )
-        if filled_final <= 0 and ex_oid_for_recovery:
+        if filled_final <= 0 and ex_oid_for_recovery and not execution_result.fill_deferred:
             from app.services.live_trading.fill_recovery import try_recover_zero_fill
 
             rec_filled, rec_avg, rec_src = try_recover_zero_fill(
@@ -2344,6 +2328,8 @@ class PendingOrderWorker(
                 final_filled=final_filled,
                 client_order_id=coid_for_recovery,
             )
+            if execution_result.fill_deferred:
+                self._sync_wake.set()
             _console_print(f"[worker] order sent: strategy_id={strategy_id} pending_id={order_id} exchange={res.exchange_id} order_id={res.exchange_order_id} filled={filled} avg={avg_price}")
         except Exception as e:
             logger.warning(f"mark_sent failed: pending_id={order_id}, err={e}")
@@ -2401,28 +2387,9 @@ class PendingOrderWorker(
                         raw_fill=post_query or {},
                     )
                 logger.info(f"live record done: pending_id={order_id} strategy_id={strategy_id} symbol={symbol} signal={signal_type}")
-                _profit_str = f", profit={profit:.4f}" if profit is not None else ""
-                _fee_str = f", fee={fills.total_fee:.6f} {fills.fee_ccy}" if fills.total_fee > 0 else ""
-                _reason_parts = []
-                _reason = str(payload.get("reason") or "").strip()
-                if _reason:
-                    _reason_parts.append(f"reason={_reason}")
-                for _key, _label in (
-                    ("stop_loss_price", "sl"),
-                    ("take_profit_price", "tp"),
-                    ("trailing_stop_price", "trail"),
-                ):
-                    try:
-                        _v = float(payload.get(_key) or 0.0)
-                    except Exception:
-                        _v = 0.0
-                    if _v > 0:
-                        _reason_parts.append(f"{_label}={_v:.6f}")
-                _reason_str = f", {', '.join(_reason_parts)}" if _reason_parts else ""
-                append_strategy_log(
-                    strategy_id, "trade",
-                    f"Trade executed: {signal_type} {symbol} filled={filled:.6f} @ {avg_price:.6f}{_fee_str}{_profit_str}{_reason_str} (exchange={res.exchange_id})",
-                )
+                append_strategy_log(strategy_id, "trade", trade_execution_message(
+                    signal_type, symbol, filled, avg_price, fills, profit, payload, res.exchange_id,
+                ))
         except Exception as e:
             logger.warning(f"record_trade/update_position failed: pending_id={order_id}, err={e}")
 
@@ -2837,37 +2804,56 @@ class PendingOrderWorker(
         preserve_intent_terminal: bool = False,
     ) -> None:
         exchange_response_json = _redact_exchange_json(exchange_response_json)
-        with get_db_connection() as db:
+        with order_step_connection(get_db_connection) as db:
             cur = db.cursor()
-            cur.execute("SELECT * FROM pending_orders WHERE id = %s FOR UPDATE", (int(order_id),))
-            previous = cur.fetchone() or {}
-            # A stop can cancel a resting signal while its notification is in flight.
-            if previous.get("execution_mode") == "signal" and previous.get("status") == "cancelled":
-                cur.close()
-                return
+            # Keep the locked pre-ACK state for failure accounting. A stop can cancel
+            # a resting signal while its notification is in flight.
             cur.execute(
                 """
-                UPDATE pending_orders
-                SET status = CASE WHEN status = 'filled' OR %s THEN 'filled' ELSE 'sent' END,
-                    last_error = %s,
-                    dispatch_note = %s,
-                    sent_at = NOW(),
-                    executed_at = CASE WHEN %s THEN COALESCE(executed_at, NOW()) ELSE executed_at END,
-                    exchange_id = %s,
-                    client_order_id = COALESCE(NULLIF(%s, ''), client_order_id),
-                    exchange_order_id = %s,
-                    exchange_response_json = %s,
-                    filled = GREATEST(COALESCE(filled, 0), %s),
-                    avg_price = CASE
-                        WHEN COALESCE(filled, 0) > %s AND COALESCE(avg_price, 0) > 0 THEN avg_price
-                        ELSE %s
-                    END,
-                    updated_at = NOW()
-                WHERE id = %s
+                WITH locked AS (
+                    SELECT id, user_id, credential_id, strategy_id, strategy_run_id, order_intent_id,
+                           symbol, signal_type, market_type, execution_mode, status, filled, payload_json,
+                           client_order_id, exchange_id
+                    FROM pending_orders WHERE id = %s
+                      AND (execution_mode IS DISTINCT FROM 'signal' OR status IS DISTINCT FROM 'cancelled')
+                    FOR UPDATE
+                ), ack AS (
+                    UPDATE pending_orders
+                    SET status = CASE WHEN status = 'filled' OR %s THEN 'filled' ELSE 'sent' END,
+                        last_error = '',
+                        dispatch_note = %s,
+                        sent_at = NOW(),
+                        executed_at = CASE WHEN %s THEN COALESCE(executed_at, NOW()) ELSE executed_at END,
+                        exchange_id = %s,
+                        client_order_id = COALESCE(NULLIF(%s, ''), client_order_id),
+                        exchange_order_id = %s,
+                        exchange_response_json = %s,
+                        filled = GREATEST(COALESCE(filled, 0), %s),
+                        avg_price = CASE
+                            WHEN COALESCE(filled, 0) > %s AND COALESCE(avg_price, 0) > 0 THEN avg_price
+                            ELSE %s
+                        END,
+                        updated_at = NOW()
+                    WHERE id = (SELECT id FROM locked)
+                    RETURNING order_intent_id, exchange_order_id
+                ), intent AS (
+                    UPDATE strategy_order_intents soi
+                    SET status = CASE
+                            WHEN %s AND soi.status IN ('filled', 'cancelled', 'rejected', 'failed', 'expired')
+                                THEN soi.status
+                            WHEN %s THEN 'filled'
+                            WHEN %s > 0 THEN 'partially_filled'
+                            ELSE 'submitted'
+                        END,
+                        exchange_order_id = COALESCE(NULLIF(ack.exchange_order_id, ''), soi.exchange_order_id),
+                        updated_at = NOW()
+                    FROM ack WHERE ack.order_intent_id = soi.id
+                )
+                SELECT * FROM locked
                 """,
                 (
+                    int(order_id),
                     bool(final_filled),
-                    "",
                     str(note or ""),
                     executed_at is not None,  # Boolean flag for CASE WHEN
                     str(exchange_id or ""),
@@ -2877,37 +2863,22 @@ class PendingOrderWorker(
                     float(filled or 0.0),
                     float(filled or 0.0),
                     float(avg_price or 0.0),
-                    int(order_id),
-                ),
-            )
-            cur.execute(
-                """
-                UPDATE strategy_order_intents soi
-                SET status = CASE
-                        WHEN %s AND soi.status IN ('filled', 'cancelled', 'rejected', 'failed', 'expired') THEN soi.status
-                        WHEN %s THEN 'filled'
-                        WHEN %s > 0 THEN 'partially_filled'
-                        ELSE 'submitted'
-                    END,
-                    exchange_order_id = COALESCE(NULLIF(po.exchange_order_id, ''), soi.exchange_order_id),
-                    updated_at = NOW()
-                FROM pending_orders po
-                WHERE po.id = %s
-                  AND po.order_intent_id = soi.id
-                """,
-                (
                     bool(preserve_intent_terminal),
                     bool(final_filled),
                     float(filled or 0.0),
-                    int(order_id),
                 ),
             )
+            previous = cur.fetchone()
+            if not previous:
+                cur.close()
+                return
             if (exchange_order_id or filled > 0) and previous.get("status") != "failed":
                 record_pending_order_outcome(cur, {**previous, "filled": filled}, accepted=True)
             db.commit()
             cur.close()
         self._register_pending_order_binding(
             order_id=order_id,
+            order_row={**previous, "exchange_order_id": exchange_order_id},
             client_order_id=client_order_id,
             exchange_order_id=exchange_order_id,
             exchange_id=exchange_id,
@@ -2923,13 +2894,17 @@ class PendingOrderWorker(
         exchange_id: str = "",
         market_type: str = "",
         observed_filled: float = 0.0,
+        order_row: Optional[Dict[str, Any]] = None,
     ) -> int:
         try:
-            with get_db_connection() as db:
-                cur = db.cursor()
-                cur.execute("SELECT * FROM pending_orders WHERE id = %s", (int(order_id),))
-                row = cur.fetchone()
-                cur.close()
+            # Submission and ACK already locked this order. Recovery paths may have only its ID.
+            row = order_row
+            if row is None or row.get("id") != order_id:
+                with get_db_connection() as db:
+                    cur = db.cursor()
+                    cur.execute("SELECT * FROM pending_orders WHERE id = %s", (int(order_id),))
+                    row = cur.fetchone()
+                    cur.close()
             if not row:
                 return 0
             row = dict(row)
@@ -2989,6 +2964,31 @@ class PendingOrderWorker(
                 role=str(protection.get("role") or "protection"),
             )
 
+    def _skip_spot_residual(self, order_id, strategy_id, exchange_id, client):
+        """Retire an unsent, below-minimum exit without counting a broker failure."""
+        from app.services.strategy_runtime.exit_residuals import reconcile_spot_exit_residuals
+
+        with get_db_connection() as db:
+            cur = db.cursor()
+            cur.execute("""
+                WITH skipped AS (
+                    UPDATE pending_orders SET status = 'cancelled', dispatch_note = 'spot_below_minimum',
+                           last_error = '', processed_at = NOW(), updated_at = NOW()
+                    WHERE id = %s AND strategy_id = %s AND status = 'processing'
+                      AND COALESCE(exchange_order_id, '') = '' AND sent_at IS NULL
+                    RETURNING order_intent_id
+                )
+                UPDATE strategy_order_intents SET status = 'cancelled', updated_at = NOW()
+                WHERE id IN (SELECT order_intent_id FROM skipped)
+            """, (order_id, strategy_id))
+            cur.close()
+            db.commit()
+        try:
+            reconcile_spot_exit_residuals(strategy_id=strategy_id, exchange_id=exchange_id,
+                                          client=client, snapshot_from_cache=False)
+        except Exception:
+            logger.debug("Spot residual classification deferred for %s", strategy_id, exc_info=True)
+
     def _mark_failed(self, order_id: int, error: str) -> None:
         from app.services.live_trading.partner_attribution import redact_partner_attribution
 
@@ -3024,6 +3024,24 @@ class PendingOrderWorker(
             record_pending_order_outcome(cur, previous, accepted=False, reason=error)
             db.commit()
             cur.close()
+
+    def _defer_throttled_connection(self, order_id, strategy_id):
+        """One delay for a read-only preflight, before any submit marker exists."""
+        with get_db_connection() as db:
+            cur = db.cursor()
+            cur.execute("""
+                UPDATE pending_orders SET status='pending', last_error='forthright.readThrottled', updated_at=NOW()
+                 WHERE id=%s AND strategy_id=%s AND exchange_id='forthright' AND execution_mode='live'
+                   AND status='processing' AND attempts=1 AND attempts<max_attempts
+                   AND sent_at IS NULL AND COALESCE(exchange_order_id,'')=''
+                   AND COALESCE(dispatch_note,'')='' AND COALESCE(filled,0)=0
+                   AND created_at>NOW()-INTERVAL '45 seconds'
+                RETURNING id
+            """, (order_id, strategy_id))
+            saved = bool(cur.fetchone())
+            db.commit()
+            cur.close()
+            return saved
 
     def _mark_deferred(self, order_id: int, reason: str) -> None:
         with get_db_connection() as db:

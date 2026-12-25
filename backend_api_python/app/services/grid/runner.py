@@ -163,6 +163,11 @@ class GridRestingRunner:
 
     def startup(self, current_price: float, *, bars_df: Any = None) -> tuple[bool, str]:
         self._engine.prepare_runtime_state()
+        if self._engine._pending_closes:
+            # A handed-off risk exit must run before any initial position or ladder setup.
+            self._started = True
+            register_runner(self)
+            return True, ""
         cfg = GridBotConfig.from_trading_config(self.trading_config)
         try:
             fee_rate = float(self.trading_config.get("commission") or 0.0) / 100.0
@@ -381,7 +386,9 @@ class GridRestingRunner:
             and not self._runtime_params.get("waterfall_pause")
         )
         error = ""
-        if unverified:
+        if self._engine._pending_closes:
+            error = "grid_risk_exit_pending"
+        elif unverified:
             error = "grid_unverified_exchange_orders"
         elif expected and not entries:
             error = "grid_no_exchange_resting_orders"
@@ -406,6 +413,7 @@ class GridRestingRunner:
         bars_df: Any = None,
         is_closed_bar: bool = False,
     ) -> None:
+        before = dict(getattr(self._engine, "_pending_closes", {}))
         try:
             self._tick(current_price, high=high, low=low, bars_df=bars_df, is_closed_bar=is_closed_bar)
             self._ledger_outage_logged = False
@@ -414,6 +422,9 @@ class GridRestingRunner:
             if not getattr(self, "_ledger_outage_logged", False):
                 logger.warning("Grid ledger unavailable sid=%s; retaining exchange orders", self.strategy_id)
                 self._ledger_outage_logged = True
+        finally:
+            if getattr(self, "strategy_run_id", 0) and before != self._engine._pending_closes:
+                self.checkpoint(force=True)
 
     def _tick(
         self,
@@ -427,6 +438,13 @@ class GridRestingRunner:
         if not self._started or current_price <= 0:
             return
         if self._engine.stop_requested:
+            return
+        pending = getattr(self._engine, "_pending_closes", {})
+        if pending:
+            reasons = sorted(set(pending.values()))
+            if self._engine.queue_pending_closes(current_price):
+                self._engine._stop_requested = True
+                self._engine._stop_reason = "grid risk exit: " + ", ".join(reasons)
             return
         hi = float(high if high is not None else current_price)
         lo = float(low if low is not None else current_price)
@@ -444,36 +462,28 @@ class GridRestingRunner:
         if self._risk_exit_fn:
             try:
                 exits = self._risk_exit_fn(current_price) or []
-                if exits:
-                    self._engine.cancel_entry_orders_on_exchange()
-                    self._engine._paused_entries = True
-                    exit_reasons = []
-                    all_queued = True
-                    queued_any = False
-                    for ex in exits:
-                        st = str(ex.get("type") or "").strip().lower()
-                        if st:
-                            queued_any = True
-                            exit_reasons.append(str(ex.get("reason") or "grid_risk"))
-                            if st != "stop":
-                                all_queued = bool(self._engine._enqueue_market(
-                                    st, 0, current_price, str(ex.get("reason") or "grid_risk")
-                                )) and all_queued
-                    if queued_any and all_queued:
-                        self._engine._stop_requested = True
-                        self._engine._stop_reason = (
-                            "grid risk exit: " + ", ".join(sorted(set(exit_reasons)))
-                        )
-                        append_strategy_log(self.strategy_id, "warning", "Grid risk exit triggered")
-                    else:
-                        append_strategy_log(
-                            self.strategy_id,
-                            "error",
-                            "Grid risk exit could not be queued; entries remain paused and the close will retry",
-                        )
-                    return
             except Exception as e:
                 logger.debug("grid risk exit: %s", e)
+                exits = []
+            if exits:
+                self._engine._paused_entries = True
+                actions = {str(ex.get("type") or "").strip().lower(): str(ex.get("reason") or "grid_risk")
+                           for ex in exits}
+                self._engine._pending_closes = {key: value for key, value in actions.items()
+                                                if key in ("close_long", "close_short")}
+                if self._engine._pending_closes:
+                    if not self._engine.queue_pending_closes(current_price):
+                        append_strategy_log(self.strategy_id, "warning",
+                                            "Grid risk exit pending; entries paused until close is queued")
+                        return
+                elif "stop" in actions:
+                    self._engine.cancel_entry_orders_on_exchange()
+                else:
+                    return
+                self._engine._stop_requested = True
+                self._engine._stop_reason = "grid risk exit: " + ", ".join(sorted(set(actions.values())))
+                append_strategy_log(self.strategy_id, "warning", "Grid risk exit triggered")
+                return
 
         if self._engine.handle_boundary(current_price):
             return

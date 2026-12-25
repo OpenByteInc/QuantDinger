@@ -4,7 +4,7 @@ import os
 import secrets
 import select
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import psycopg2
 from psycopg2.extras import Json
@@ -92,6 +92,35 @@ def hiring_history(market, symbol, observed_at):
             ) AS sample
         """, (market, symbol, observed_at, observed_at))
         return [row[0] for row in cur.fetchall() if row[0]]
+
+
+def headlines(market, symbols):
+    """Read the latest recent snapshot per stock without scheduling bulk refreshes."""
+    if (market not in ("HKStock", "USStock") or not allowed("MARKETS", market)
+            or not isinstance(symbols, list) or not 1 <= len(symbols) <= 1200
+            or not all(isinstance(s, str) and canonical(market, s) == s for s in symbols)):
+        raise ValueError("invalid_universe")
+    with cursor(reader=True) as cur:
+        cur.execute("""
+            SELECT sym, e.available_at, e.payload->'news'->0, COALESCE(
+                e.payload->'sec_filings'->0, e.payload->'hkex_announcements'->0)
+            FROM unnest(%s::text[]) sym CROSS JOIN LATERAL (
+                SELECT available_at,payload FROM evidence
+                WHERE market=%s AND symbol=sym AND available_at BETWEEN NOW()-INTERVAL '48 hours' AND NOW()
+                ORDER BY available_at DESC LIMIT 1
+            ) e
+        """, (sorted(set(symbols)), market))
+        rows = cur.fetchall()
+    items = []
+    for symbol, stamp, news, filing in rows:
+        for kind, event in (("news", news), ("filing", filing)):
+            if not isinstance(event, dict) or not event.get("headline"):
+                continue
+            date = str(event.get("datetime") or event.get("filing_date") or "")[:10]
+            if not (stamp.date() - timedelta(days=7)).isoformat() <= date <= stamp.date().isoformat():
+                continue
+            items.append([symbol, date, kind, str(event["headline"])[:140]])
+    return {"coverage": len(rows), "items": sorted(items, key=lambda x: x[1], reverse=True)[:60]}
 
 
 def query(market, symbol, as_of=None, snapshot_id=None):

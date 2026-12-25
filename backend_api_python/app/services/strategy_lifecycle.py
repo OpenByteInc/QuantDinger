@@ -157,19 +157,31 @@ def record_pending_order_outcome(cur, order: dict, *, accepted: bool, reason: st
         _mark_failure_outcome(cur, order, "_failure_circuit_rejected")
         if record_scoped_order_failure(cur, order, accepted=False, reason=reason):
             return
-    if accepted:
-        cur.execute(
-            """
-            UPDATE pending_orders SET payload_json =
-                (COALESCE(NULLIF(payload_json, ''), '{}')::jsonb
-                    || '{"_exchange_failure_streak_accepted": true}'::jsonb)::text
-            WHERE id = %s
-            """,
-            (int(order["id"]),),
-        )
     if payload.get("rebalance_group_id"):
+        if accepted:
+            _mark_failure_outcome(cur, order, "_exchange_failure_streak_accepted")
         return
-    record_exchange_failure_outcome(cur, order, accepted=accepted, reason=reason)
+    if accepted:
+        # The caller already holds the pending row. Always record its first ACK,
+        # but reset the run-wide streak only for the locked, still current run.
+        cur.execute(
+            f"""
+            WITH marked AS (
+                UPDATE pending_orders SET payload_json =
+                    (COALESCE(NULLIF(payload_json, ''), '{{}}')::jsonb
+                        || '{{"_exchange_failure_streak_accepted": true}}'::jsonb)::text
+                WHERE id = %s
+            ), running AS ({_LOCK_FAILURE_RUN_SQL})
+            INSERT INTO strategy_runtime_state (strategy_run_id, strategy_id, state_key, state_json)
+            SELECT %s, running.id, 'exchange_failures', '{{"count":0,"unit":"order"}}'::jsonb
+            FROM running
+            ON CONFLICT (strategy_run_id, strategy_id, state_key) DO UPDATE SET
+                state_json = EXCLUDED.state_json, version = strategy_runtime_state.version + 1, updated_at = NOW()
+            """,
+            (int(order["id"]), sid, int(order.get("user_id") or 0), run_id, run_id),
+        )
+        return
+    record_exchange_failure_outcome(cur, order, accepted=False, reason=reason)
 
 
 def _mark_failure_outcome(cur, order, key):
@@ -180,20 +192,20 @@ def _mark_failure_outcome(cur, order, key):
     )
 
 
+_LOCK_FAILURE_RUN_SQL = """
+    SELECT s.id, s.user_id, s.desired_runtime_epoch
+    FROM qd_strategies_trading s JOIN strategy_runs r ON r.strategy_id = s.id
+    WHERE s.id = %s AND s.user_id = %s AND r.id = %s AND r.user_id = s.user_id
+      AND s.status = 'running' AND s.execution_mode = 'live'
+      AND r.runtime_status IN ('running', 'recovering')
+      AND r.runtime_epoch = s.desired_runtime_epoch
+    FOR NO KEY UPDATE OF s
+"""
+
+
 def _lock_failure_run(cur, order):
     sid, run_id = int(order["strategy_id"]), int(order["strategy_run_id"])
-    cur.execute(
-        """
-        SELECT s.id, s.user_id, s.desired_runtime_epoch
-        FROM qd_strategies_trading s JOIN strategy_runs r ON r.strategy_id = s.id
-        WHERE s.id = %s AND s.user_id = %s AND r.id = %s AND r.user_id = s.user_id
-          AND s.status = 'running' AND s.execution_mode = 'live'
-          AND r.runtime_status IN ('running', 'recovering')
-          AND r.runtime_epoch = s.desired_runtime_epoch
-        FOR NO KEY UPDATE OF s
-        """,
-        (sid, int(order.get("user_id") or 0), run_id),
-    )
+    cur.execute(_LOCK_FAILURE_RUN_SQL, (sid, int(order.get("user_id") or 0), run_id))
     return cur.fetchone()
 
 

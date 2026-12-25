@@ -586,11 +586,21 @@ def build_ownership_rows(
         )
         item["allocations"] = [
             {"strategy_id": allocation.get("strategy_id"), "strategy_name": allocation.get("strategy_name"),
-             "status": allocation.get("status"), "quantity": float(allocation.get("size") or 0.0)}
+             "status": allocation.get("status"), "quantity": float(allocation.get("size") or 0.0),
+             "position_state": allocation.get("position_state") or "open",
+             "market_type": allocation.get("market_type")}
             for allocation in allocated_rows
             if canonical_symbol(allocation.get("symbol") or "") == key[0]
             and normalize_side(allocation.get("side") or "") == key[1]
         ]
+        if len(item["allocations"]) == 1:
+            owner = item["allocations"][0]
+            # Ordinary base-currency fees and lot rounding do not need a repair prompt.
+            spot_shortfall = (owner["market_type"] == "spot" and key[0].endswith("/USDT")
+                              and snap.account_qty < snap.strategy_qty * (1 - DEFAULT_SHORTFALL_RELATIVE_TOLERANCE))
+            if (owner["status"] in {"stopped", "paused"} and owner["position_state"] != "exit_residual"
+                    and snap.strategy_qty > 0 and (snap.account_qty == 0 or spot_shortfall)):
+                item["reconcile_strategy_id"] = owner["strategy_id"]
         output.append(item)
     return output
 

@@ -1,7 +1,7 @@
 """Portfolio data scope and cash accounting for the live executor."""
 from collections import defaultdict
 
-from app.services.strategy_v2.instruments import parse_instrument
+from app.services.strategy_v2.instruments import InstrumentParseError, parse_instrument
 from app.utils.db import get_db_connection
 
 
@@ -13,14 +13,16 @@ def refresh_members(service, candidates, manifest, user_id, strategy_id, now, ex
     with get_db_connection() as db:
         cur = db.cursor()
         cur.execute("""
-            SELECT symbol FROM qd_strategy_positions
+            SELECT symbol, market_type FROM qd_strategy_positions
              WHERE strategy_id = %s AND size > 0
                AND COALESCE(position_state, 'open') <> 'exit_residual'
-            UNION SELECT symbol FROM qd_strategy_virtual_positions WHERE strategy_id = %s AND size > 0
-            UNION SELECT symbol FROM pending_orders WHERE strategy_id = %s
+            UNION SELECT symbol, NULL FROM qd_strategy_virtual_positions WHERE strategy_id = %s AND size > 0
+            UNION SELECT symbol, NULL FROM pending_orders WHERE strategy_id = %s
               AND status IN ('pending', 'processing', 'sent', 'syncing', 'reconciling')
         """, (strategy_id, strategy_id, strategy_id))
-        active = {str(row['symbol']) for row in cur.fetchall() or []}
+        rows = cur.fetchall() or []
+        active = {str(row['symbol']) for row in rows}
+        products = {str(row['symbol']): row['market_type'] for row in rows if row.get('market_type')}
         cur.close()
     merged = {item['key']: item for item in fresh}
     for item in candidates:
@@ -37,8 +39,10 @@ def refresh_members(service, candidates, manifest, user_id, strategy_id, now, ex
     if equity_pool or len(manifest.markets) == 1:
         market = next(iter(markets)) if equity_pool else manifest.markets[0]
         for symbol in active:
-            spec = (parse_instrument(symbol, default_market=market) if equity_pool
-                    else parse_instrument(f'{market}:{symbol}'))
+            if market == 'Crypto' and exchange_id and products.get(symbol) in {'spot', 'swap'}:
+                spec = parse_instrument(f"Crypto:{symbol.split(':')[0]}@{exchange_id}:{products[symbol]}")
+            else:
+                spec = parse_instrument(symbol, default_market=market)
             active_keys.add(spec.key)
             merged.setdefault(spec.key, dict(market=spec.market, symbol=spec.symbol,
                 market_type=spec.market_type, exchange_id=spec.exchange_id, key=spec.key))
@@ -51,7 +55,38 @@ def refresh_members(service, candidates, manifest, user_id, strategy_id, now, ex
     return active_keys if equity_pool else None
 
 
-def positions_by_symbol(executor, strategy_id, candidates, strategy):
+def _outside_pool(candidates, rows, credential_id):
+    """Recover strategy-owned instruments for risk only. Never expand the signal universe."""
+    markets = {item.get('market') for item in candidates}
+    if len(markets) != 1 or not markets <= {'HKStock', 'USStock', 'Crypto'}:
+        return []
+    market = next(iter(markets))
+    venues = {item.get('exchange_id') for item in candidates}
+    known = {item['key'] for item in candidates}
+    extra = []
+    for row in rows:
+        if not row.get('symbol') or float(row.get('size') or 0) <= 0:
+            continue
+        if int(row.get('credential_id') or 0) != credential_id:
+            continue
+        symbol = str(row['symbol'])
+        if market == 'Crypto':
+            product = row.get('market_type')
+            if product not in {'spot', 'swap'} or len(venues) != 1 or not candidates[0].get('exchange_id'):
+                continue
+            symbol = f"{symbol.split(':')[0]}@{candidates[0]['exchange_id']}:{product}"
+        try:
+            spec = parse_instrument(symbol, default_market=market)
+        except InstrumentParseError:
+            continue
+        if spec.market == market and spec.key not in known:
+            known.add(spec.key)
+            extra.append(dict(market=market, symbol=spec.symbol, key=spec.key,
+                              market_type=spec.market_type, exchange_id=spec.exchange_id))
+    return extra
+
+
+def positions_by_symbol(executor, strategy_id, candidates, strategy, *, outside_pool=None, credential_id=0):
     from app.services.strategy_live_guard import resolve_strategy_direction_mode
     direction_mode = resolve_strategy_direction_mode(strategy or {})
     strategy_config = strategy or {}
@@ -66,7 +101,11 @@ def positions_by_symbol(executor, strategy_id, candidates, strategy):
     grouped = defaultdict(list)
     hk_rows = defaultdict(list)
     has_hk_members = any(member.get('market') == 'HKStock' for member in candidates)
-    for row in executor._get_current_positions(strategy_id, None):
+    ledger = executor._get_current_positions(strategy_id, None)
+    if outside_pool is not None:
+        outside_pool.extend(_outside_pool(candidates, ledger, credential_id))
+        candidates = [*candidates, *outside_pool]
+    for row in ledger:
         grouped[str(row.get('symbol') or '').split(':')[0]].append(row)
         if has_hk_members and row.get('symbol'):
             spec = parse_instrument(row.get('symbol'), default_market='HKStock')
@@ -79,6 +118,9 @@ def positions_by_symbol(executor, strategy_id, candidates, strategy):
         market_type = str(member.get('market_type') or default_market_type).strip().lower()
         if market_type in {'future', 'futures', 'perp', 'perpetual'}:
             market_type = 'swap'
+        if member.get('market') == 'Crypto':
+            rows = [row for row in rows if row.get('market_type') not in {'spot', 'swap'}
+                    or row['market_type'] == market_type]
         explicit_legs = market_type == 'swap' and direction_mode in {
             'long_only', 'short_only', 'both', 'neutral',
         }
@@ -126,8 +168,9 @@ def available_strategy_cash(equity, positions, candidates, leverage, prices=None
     return max(0.0, equity - occupied)
 
 
-def pricing_members(candidates, positions, *, require_complete=False):
-    if require_complete or len(candidates) < 30:
+def pricing_members(candidates, positions, *, require_complete=False, held_only=False):
+    if require_complete or (not held_only and len(candidates) < 30):
         return candidates
     held = {key.rsplit('::', 1)[0] for key in positions}
-    return [item for item in candidates if item['key'] in held] or candidates[:1]
+    members = [item for item in candidates if item['key'] in held]
+    return members if held_only else members or candidates[:1]

@@ -29,6 +29,8 @@ def ledger(monkeypatch, request):
     admin.autocommit = True
     with admin.cursor() as cur:
         cur.execute(sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(schema)))
+        cur.execute(sql.SQL("CREATE TABLE {}.qd_external_position_adjustments "
+                            "(LIKE public.qd_external_position_adjustments INCLUDING ALL)").format(sql.Identifier(schema)))
         for table in ("pending_orders", "qd_strategy_positions", "qd_strategy_trades"):
             cur.execute(sql.SQL("CREATE TABLE {}.{} (LIKE public.{} INCLUDING DEFAULTS INCLUDING INDEXES)").format(
                 sql.Identifier(schema), sql.Identifier(table), sql.Identifier(table)))

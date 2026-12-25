@@ -117,6 +117,15 @@ class GridRestingOrder:
         )
 
 
+def pending_blocks_submission(orders: List[GridRestingOrder], *, reducing: bool) -> bool:
+    """Unknown entries reserve entry capacity, never confirmed exit inventory."""
+    return any(
+        row.status == "pending"
+        and (not reducing or row.reduce_only or row.purpose not in ("long_entry", "short_entry"))
+        for row in orders
+    )
+
+
 class GridRestingOrderRepository:
     def __init__(self) -> None:
         _ensure_table()
@@ -176,7 +185,7 @@ class GridRestingOrderRepository:
                 current = self.list_open(order.strategy_id)
                 if self._reservation_snapshot(current) != self._reservation_snapshot(expected_orders):
                     return None
-                if any(row.status == "pending" for row in current):
+                if pending_blocks_submission(current, reducing=order.reduce_only):
                     return None
                 order.status = "pending"
                 identifier = self.insert(order)
@@ -195,8 +204,9 @@ class GridRestingOrderRepository:
                 """UPDATE qd_grid_resting_orders
                    SET status = 'open', exchange_order_id = %s, updated_at = NOW()
                    WHERE id = %s AND status IN ('pending', 'open')
+                     AND COALESCE(exchange_order_id, '') IN ('', %s)
                      AND filled_quantity = 0 AND processed_fill_qty = 0""",
-                (str(exchange_order_id), int(order_id)),
+                (str(exchange_order_id), int(order_id), str(exchange_order_id)),
             )
             updated = cur.rowcount == 1
             db.commit()
@@ -253,6 +263,7 @@ class GridRestingOrderRepository:
         avg_fill_price: Optional[float] = None,
         processed_fill_qty: Optional[float] = None,
         exchange_order_id: Optional[str] = None,
+        expected_processed_qty: Optional[float] = None,
     ) -> bool:
         sets = ["status = %s", "updated_at = NOW()"]
         args: List[Any] = [str(status)]
@@ -268,12 +279,17 @@ class GridRestingOrderRepository:
         if exchange_order_id is not None:
             sets.append("exchange_order_id = %s")
             args.append(str(exchange_order_id))
+        guard = ""
         args.append(int(order_id))
+        if status == "cancelled" and filled_quantity is None:
+            guard = " AND status IN ('pending','open','partial') AND filled_quantity <= processed_fill_qty"
+            guard += " AND processed_fill_qty::double precision = %s"
+            args.append(float(expected_processed_qty or 0.0))
         try:
             with get_db_connection() as db:
                 cur = db.cursor()
                 cur.execute(
-                    f"UPDATE qd_grid_resting_orders SET {', '.join(sets)} WHERE id = %s",
+                    f"UPDATE qd_grid_resting_orders SET {', '.join(sets)} WHERE id = %s{guard}",
                     tuple(args),
                 )
                 updated = cur.rowcount == 1
@@ -283,6 +299,28 @@ class GridRestingOrderRepository:
         except Exception as e:
             logger.warning("grid resting update failed id=%s: %s", order_id, e)
             return False
+
+    def expire_missing_submission(self, order: GridRestingOrder) -> bool:
+        """Release an unacknowledged intent only after an explicit negative client-ID lookup."""
+        with get_db_connection() as db:
+            cur = db.cursor()
+            cur.execute(
+                """UPDATE qd_grid_resting_orders o SET status='expired', updated_at=NOW()
+                   WHERE id=%s AND strategy_id=%s AND symbol=%s AND client_order_id=%s
+                     AND status='pending' AND COALESCE(exchange_order_id, '')=''
+                     AND extra->'submission'=%s::jsonb
+                     AND created_at < NOW() - INTERVAL '24 hours'
+                     AND filled_quantity=0 AND processed_fill_qty=0 AND COALESCE(avg_fill_price,0)=0
+                     AND NOT EXISTS (SELECT 1 FROM qd_strategy_trades t WHERE t.grid_order_id=o.id)
+                     AND NOT EXISTS (SELECT 1 FROM qd_live_order_bindings b WHERE b.owner_type='grid'
+                                     AND b.owner_id=o.id AND COALESCE(b.exchange_order_id,'')<>'')""",
+                (order.id, order.strategy_id, order.symbol, order.client_order_id,
+                 json.dumps(order.extra.get("submission"))),
+            )
+            expired = cur.rowcount == 1
+            db.commit()
+            cur.close()
+            return expired
 
     def mark_cancelled_if_unfilled(self, order_id: int, exchange_order_id: str) -> bool:
         """Apply an exchange-confirmed cancel to an open order that never filled.

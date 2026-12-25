@@ -102,6 +102,17 @@
 
 </div>
 
+<p align="center">
+  <strong>Sign up through an exchange referral link for up to 20% back on trading fees</strong><br>
+  <a href="https://www.bsmkweb.net/register?ref=DINGER001">Binance</a> ·
+  <a href="https://www.gatesites.cc/share/VFFMBGONAA">Gate.io</a> ·
+  <a href="https://partner.bitget.expert/bg/M3MWW6">Bitget</a> ·
+  <a href="https://partner.bybit.com/b/DINGER">Bybit</a> ·
+  <a href="https://www.mitxcqvwnhj.com/join/QUANTDINGER">OKX</a> ·
+  <a href="https://www.htx.com/invite/zh-cn/1f?invite_code=dinger">HTX</a><br>
+  <sub>Each exchange sets its own rates and eligibility rules. QuantDinger may earn a referral commission.</sub>
+</p>
+
 <div align="center">
 
 [Quick start](#quick-start) · [Overview](#overview) · [Product tour](#watch-quantdinger-in-action) · [AI agents, MCP and CLI](#ai-agents-and-mcp) · [Documentation](#documentation) · [Community and support](#community-and-support) · [Architecture](#architecture)

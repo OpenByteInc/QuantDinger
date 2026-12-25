@@ -124,9 +124,15 @@ def missing_bar_failure(bundles, candidates, primary, frequency, now=None):
         if not frame_is_current(batch.get(str(member["key"])), member, tf, current)
     ]
     member, interval = missing[0] if missing else (primary, frequency)
+    detail = ""
+    if missing:
+        frame = bundles[interval].get(str(member["key"]))
+        actual = str(frame.index[-1]) if frame is not None and not frame.empty else "none"
+        expected = expected_bar(member, interval, current, frame)
+        detail = f"; expected_open_utc={expected}, last_open={actual}"
     return classify_market_data_failure(
         "Incomplete K-line history: latest closed candle is not ready; "
-        + ", ".join(f"{item['key']}@{tf}" for item, tf in missing[:10]),
+        + ", ".join(f"{item['key']}@{tf}" for item, tf in missing[:10]) + detail,
         exchange_id=str(member.get("exchange_id") or ""),
         market_type=str(member.get("market_type") or ""),
         symbol=str(member.get("symbol") or ""), timeframe=interval,

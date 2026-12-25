@@ -19,12 +19,13 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 from urllib.parse import urlencode
 
 from app.services.live_trading.base import BaseRestClient, LiveOrderResult, LiveTradingError
+from app.services.live_trading.public_specs import public_spec
 from app.services.live_trading.ws_order_transport import submit_bybit_order
 from app.utils.numeric_precision import floor_decimal_to_step, format_decimal
 from app.utils.exchange_request_budget import ExchangeRateLimitError
 
 logger = logging.getLogger(__name__)
-from app.services.live_trading.symbols import to_bybit_symbol
+from app.services.live_trading.symbols import ticker_for_symbol, to_bybit_symbol
 
 
 class BybitClient(BaseRestClient):
@@ -438,7 +439,7 @@ class BybitClient(BaseRestClient):
             raw = self._public_request("GET", "/v5/market/tickers", params={"category": cat, "symbol": sym_u})
             lst = (((raw or {}).get("result") or {}).get("list")) if isinstance(raw, dict) else None
             if isinstance(lst, list) and lst:
-                out = self._row_to_ticker_out(lst[0] if isinstance(lst[0], dict) else {})
+                out = self._row_to_ticker_out(ticker_for_symbol(lst, sym_u))
                 if out:
                     return out
         except LiveTradingError:
@@ -454,6 +455,7 @@ class BybitClient(BaseRestClient):
                 params={"category": cat, "symbol": sym_u, "limit": 25},
             )
             res = (ob.get("result") or {}) if isinstance(ob, dict) else {}
+            res = ticker_for_symbol(res, sym_u, "s")
             bids = res.get("b") or []
             asks = res.get("a") or []
             bid_p = 0.0
@@ -509,6 +511,7 @@ class BybitClient(BaseRestClient):
     def get_wallet_balance(self, *, account_type: str = "UNIFIED") -> Dict[str, Any]:
         return self._signed_request("GET", "/v5/account/wallet-balance", params={"accountType": str(account_type or "UNIFIED")})
 
+    @public_spec("symbol")
     def get_instrument_info(self, *, category: str, symbol: str) -> Dict[str, Any]:
         cat = str(category or self.category or "linear").strip().lower()
         sym = to_bybit_symbol(symbol)
@@ -682,13 +685,19 @@ class BybitClient(BaseRestClient):
         reduce_only: bool = False,
         pos_side: str = "",
         client_order_id: Optional[str] = None,
+        quote_currency: bool = False,
     ) -> LiveOrderResult:
         sym = to_bybit_symbol(symbol)
         sd = (side or "").strip().lower()
         if sd not in ("buy", "sell"):
             raise LiveTradingError(f"Invalid side: {side}")
         q_req = float(qty or 0.0)
-        q_dec, qty_precision = self._normalize_qty(symbol=symbol, qty=q_req)
+        if quote_currency:
+            if self.category != "spot" or sd != "buy" or reduce_only:
+                raise LiveTradingError("Invalid quote currency order")
+            q_dec, qty_precision = Decimal(str(q_req)), None
+        else:
+            q_dec, qty_precision = self._normalize_qty(symbol=symbol, qty=q_req)
         if float(q_dec or 0) <= 0:
             raise LiveTradingError(
                 f"Invalid qty (below step/min): requested={format_decimal(q_req)}"
@@ -702,7 +711,7 @@ class BybitClient(BaseRestClient):
             "timeInForce": "IOC",
         }
         if self.category == "spot":
-            body["marketUnit"] = "baseCoin"
+            body["marketUnit"] = "quoteCoin" if quote_currency else "baseCoin"
         if self.category == "linear":
             body["positionIdx"] = self._resolve_position_idx(pos_side, symbol=symbol)
         if reduce_only and self.category == "linear":

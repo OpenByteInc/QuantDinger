@@ -118,6 +118,22 @@ def test_ibkr_session_keeps_all_socket_calls_on_one_owner(monkeypatch):
         assert not owned._thread.is_alive()
 
 
+def test_ibkr_event_loop_failure_closes_owner_before_any_call(monkeypatch):
+    from app.services.ibkr_trading import session
+    from app.services.ibkr_trading.client import IBKRConfig
+
+    def fail_loop():
+        raise OSError("event loop unavailable")
+
+    monkeypatch.setattr(session.asyncio, "new_event_loop", fail_loop)
+    monkeypatch.setattr(session, "require_local_desktop_brokers_allowed", lambda uid: uid)
+    owner = session.OwnedSession(IBKRConfig(owner_user_id=53), lambda _: pytest.fail("unexpected connection"))
+    owner._thread.join(timeout=2)
+    assert owner._closed and not owner._thread.is_alive()
+    with pytest.raises(ConnectionError):
+        owner._call("connect")
+
+
 def test_ibkr_initialization_failure_rejects_queued_calls(monkeypatch):
     from app.services.ibkr_trading import session
     from app.services.ibkr_trading.client import IBKRConfig

@@ -28,6 +28,7 @@ _PREFIX_TAGS: list[tuple[str, str]] = [
     ("/api/account", "Account"),
     ("/api/strategy-assets", "Strategy"),
     ("/api/strategies", "Strategy"),
+    ("/api/public/runs", "Strategy"),
     ("/api/bots", "Strategy"),
     ("/api/credentials", "Credentials"),
     ("/api/dashboard", "Dashboard"),
@@ -270,6 +271,21 @@ def enrich_spec(spec_dict: dict) -> dict:
             if not op.get("summary"):
                 op["summary"] = _title(op["operationId"])
             _normalize_operation_docs(op)
+            if path == "/api/public/runs/{token}":
+                op.update({"x-visibility": "public", "security": []})
+            elif path in {"/api/strategies/{sid}/share", "/api/strategies/ai-investment", "/api/strategies/{sid}/ai-usage"}:
+                op.update({"x-visibility": "private", "security": [{"HumanJWT": []}]})
+            if path == "/api/strategies/{sid}/ai-usage":
+                op["parameters"] = [{"name": "view", "in": "query", "schema": {
+                    "type": "string", "enum": ["credits", "decisions"], "default": "credits",
+                }}, {"name": "page", "in": "query", "schema": {
+                    "type": "integer", "minimum": 1, "maximum": 9999999, "default": 1,
+                }}, {"name": "q", "in": "query", "description": "Decision text, symbol or review ID.", "schema": {
+                    "type": "string", "maxLength": 100,
+                }}, {"name": "action", "in": "query", "description": "Decision history only.", "schema": {
+                    "type": "string", "enum": ["hold", "rebalance", "exit", "failed", "discarded"],
+                }}]
+                op["responses"]["404"] = {"description": "No owned AI investment deployment."}
             if tag:
                 op["tags"] = [tag]
             if path_parameter_names:

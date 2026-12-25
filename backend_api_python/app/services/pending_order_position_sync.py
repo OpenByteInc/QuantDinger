@@ -65,6 +65,16 @@ AlpacaClient = None
 _POSITION_SYNC_FD_BACKOFF_UNTIL = 0.0
 
 
+def _position_sync_client(exchange_config, *, market_type, user_id):
+    if exchange_config.get("exchange_id") == "forthright":
+        from app.services.openapi_brokers.forthright import reconciliation_account
+
+        # Scope membership reuse to this read. Each position request is still signed.
+        with reconciliation_account(user_id, credential_id_from_exchange_config(exchange_config)):
+            return create_client(exchange_config, market_type=market_type, user_id=user_id)
+    return create_client(exchange_config, market_type=market_type, user_id=user_id)
+
+
 def _record_flat_leg_ownership_state(
     *,
     strategy_id: int,
@@ -697,7 +707,7 @@ class PendingOrderPositionSyncMixin:
 
                     # Try to create the client; skip strategies with invalid exchange config.
                     try:
-                        client = create_client(exchange_config, market_type=market_type, user_id=sync_user_id)
+                        client = _position_sync_client(exchange_config, market_type=market_type, user_id=sync_user_id)
                     except Exception as e:
                         msg = str(e)
                         if is_fatal_exchange_error(msg):
@@ -1183,7 +1193,7 @@ class PendingOrderPositionSyncMixin:
 
                 if client is None:
                     try:
-                        client = create_client(exchange_config, market_type=market_type, user_id=sync_user_id)
+                        client = _position_sync_client(exchange_config, market_type=market_type, user_id=sync_user_id)
                     except Exception as client_err:
                         logger.debug(
                             "[PositionSync] Strategy %s could not create client for flat-close reconcile: %s",

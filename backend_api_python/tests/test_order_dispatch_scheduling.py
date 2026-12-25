@@ -18,14 +18,22 @@ def test_pending_heads_prioritize_stops_preserving_symbol_order_and_mode():
         (5, 8, "C", 20), (6, 7, "D", 30), (7, 8, "E", 0),
     ])
     db.execute("INSERT INTO pending_orders VALUES (8,7,'A',0,'signal','pending',0,10,'',0)")
-    sql = PENDING_ACCOUNT_HEADS_SQL.replace("%s", "?").replace("NOW() - INTERVAL '5 seconds'", "0")
+    sql = PENDING_ACCOUNT_HEADS_SQL.replace("id <> ALL(%s::bigint[])", "id NOT IN (SELECT value FROM json_each(%s))")
+    sql = sql.replace("%s", "?")
+    for seconds in (5, 10):
+        sql = sql.replace(f"NOW() - INTERVAL '{seconds} seconds'", str(5 - seconds))
 
-    def heads(live=True):
-        return [row[0] for row in db.execute(sql, (live, live, 50))]
+    def heads(live=True, delayed="[]"):
+        return [row[0] for row in db.execute(sql, (live, live, delayed, 50))]
 
     assert heads() == [3, 5]
+    assert heads(delayed="[3]") == [6, 5]
     db.execute("UPDATE pending_orders SET last_error='positionOwnership.ordersPending', updated_at=1 WHERE id=3")
     assert heads() == [6, 5]
+    db.execute("UPDATE pending_orders SET last_error='forthright.readThrottled', updated_at=-4 WHERE id=3")
+    assert heads() == [6, 5]
+    db.execute("UPDATE pending_orders SET updated_at=-6 WHERE id=3")
+    assert heads() == [3, 5]
     db.execute("UPDATE pending_orders SET last_error='' WHERE id=3")
     assert heads(False) == [8]
     db.execute("UPDATE pending_orders SET status='sent' WHERE id=3")
@@ -132,7 +140,10 @@ def test_failed_dispatch_releases_lane_and_notifies():
         scheduler.close()
 
 
-def test_restart_waits_for_inflight_dispatch_and_closes_previous_pool():
+def test_restart_waits_for_inflight_dispatch_and_closes_previous_pool(monkeypatch):
+    from app.utils import db_postgres
+
+    monkeypatch.setattr(db_postgres, "connection_pool_capacity", lambda: 32)
     release, started = threading.Event(), threading.Event()
     def dispatch(_row):
         started.set()
@@ -155,6 +166,59 @@ def test_restart_waits_for_inflight_dispatch_and_closes_previous_pool():
         release.set()
         previous.close()
         worker._dispatch_scheduler.close()
+
+
+def test_default_worker_preserves_two_exit_slots_with_24_entries(monkeypatch):
+    from app.utils import db_postgres
+
+    monkeypatch.delenv("PENDING_ORDER_ACCOUNT_CONCURRENCY", raising=False)
+    monkeypatch.delenv("PENDING_ORDER_VENUE_CONCURRENCY", raising=False)
+    monkeypatch.setattr(db_postgres, "connection_pool_capacity", lambda: 32)
+    release = threading.Event()
+    exits = {"close_long": threading.Event(), "reduce_short": threading.Event()}
+
+    def dispatch(row):
+        if row["signal_type"] in exits:
+            exits[row["signal_type"]].set()
+        release.wait(5)
+
+    worker = SimpleNamespace(_dispatch_claimed=dispatch)
+    PendingOrderLoops._init_dispatch(worker)
+    assert PendingOrderLoops._start_dispatch(worker)
+    scheduler = worker._dispatch_scheduler
+    try:
+        assert (scheduler.capacity, scheduler.venue_capacity) == (24, 8)
+        for i, venue in enumerate(("binance", "okx", "forthright")):
+            for j in range(8):
+                account = i * 8 + j + 1
+                assert scheduler.submit(dict(user_id=account, credential_id=account, exchange_id=venue,
+                                             signal_type="open_long", symbol="TEST"))
+            assert not scheduler.submit(dict(user_id=25, credential_id=25, exchange_id=venue, signal_type="open_long"))
+        assert not scheduler.submit(dict(user_id=25, credential_id=25, exchange_id="gate", signal_type="add_long"))
+        assert scheduler.submit(dict(user_id=25, credential_id=25, exchange_id="forthright", signal_type="close_long"))
+        assert scheduler.submit(dict(user_id=26, credential_id=26, exchange_id="binance", signal_type="reduce_short"))
+        assert all(event.wait(2) for event in exits.values())
+        assert scheduler.full
+    finally:
+        release.set()
+        scheduler.close()
+
+
+def test_worker_limits_concurrency_to_database_headroom(monkeypatch):
+    from app.utils import db_postgres
+
+    for configured, pool_size, expected in [
+        ("", 16, 8), ("4", 32, 4), ("120", 16, 8), ("120", 32, 24), ("120", 112, 80),
+    ]:
+        worker = PendingOrderLoops()
+        worker._init_dispatch()
+        monkeypatch.setenv("PENDING_ORDER_ACCOUNT_CONCURRENCY", configured)
+        monkeypatch.setattr(db_postgres, "connection_pool_capacity", lambda size=pool_size: size)
+        assert worker._start_dispatch()
+        try:
+            assert worker._dispatch_scheduler.capacity == expected
+        finally:
+            worker._dispatch_scheduler.close()
 
 
 def test_same_account_race_claims_only_one_local_dispatch_lane():
@@ -189,6 +253,72 @@ def test_dispatch_requires_claim_and_valid_lease():
     PendingOrderLoops._dispatch_claimed(worker, {"id": 1})
     assert calls == ["claim", "send"]
     assert worker._sync_wake.is_set()
+
+
+def test_batch_reserves_slots_before_claim_and_skips_unowned_rows():
+    entered = threading.Event()
+    sent = []
+    batches = []
+    scheduler = AccountDispatchScheduler(lambda _: None, capacity=3, venue_capacity=1)
+
+    def claim(rows):
+        assert sent == []
+        batches.append([r["id"] for r in rows])
+        return {3}
+
+    def send(row):
+        sent.append(row["id"])
+        entered.set()
+
+    orders = [dict(id=i, credential_id=i, user_id=i, exchange_id=v, signal_type="open_long",
+                   dispatch_version="7") for i, v in enumerate(("webull", "webull", "bybit", "ibkr"), 1)]
+    try:
+        scheduler.submit_ready(orders, claim=claim, send=send, active=lambda: True)
+        assert entered.wait(2)
+    finally:
+        scheduler.close()
+    assert batches == [[1, 3, 4]]
+    assert sent == [3]
+
+
+def test_lease_loss_during_claim_releases_only_the_unsent_revision():
+    running = threading.Event()
+    running.set()
+    released = threading.Event()
+    sent = []
+    scheduler = AccountDispatchScheduler(sent.append)
+
+    def claim(rows):
+        running.clear()
+        return {1: "42"}
+
+    try:
+        scheduler.submit_ready([dict(id=1, dispatch_version="41")], claim=claim, send=sent.append,
+                               active=running.is_set, release=lambda i, rev: released.set() if (i, rev) == (1, "42") else None)
+        assert released.wait(2)
+        assert not sent
+    finally:
+        scheduler.close()
+
+
+def test_slow_broker_does_not_block_other_venues_or_reserve_exits():
+    release, started, exited = threading.Event(), threading.Event(), threading.Event()
+    scheduler = AccountDispatchScheduler(lambda row: exited.set(), capacity=2, venue_capacity=1)
+    row = dict(id=1, user_id=1, credential_id=1, exchange_id="forthright", symbol="TSLA",
+               signal_type="open_long", dispatch_version="5")
+    try:
+        scheduler.submit_ready([row], claim=lambda _: {1}, active=lambda: True,
+                               send=lambda _: (started.set(), release.wait(5)))
+        assert started.wait(2)
+        other = dict(row, id=2, user_id=2, credential_id=2)
+        assert not scheduler.submit(other)
+        assert not scheduler.submit(dict(row, symbol="NVDA", signal_type="close_long"))
+        assert scheduler.submit(dict(other, exchange_id="okx"), dispatch=lambda _: release.wait(5))
+        assert scheduler.submit(dict(row, id=3, user_id=3, credential_id=3, signal_type="close_long"))
+        assert exited.wait(2)
+    finally:
+        release.set()
+        scheduler.close()
 
 
 def test_notification_failure_cannot_fail_durable_enqueue(monkeypatch):

@@ -170,6 +170,8 @@ def _handle_live_request(session, resolver: _UniverseResolver, request: dict[str
             "reason": reason,
         }
     elif op == "evaluate_price_tick":
+        if request.get("ai_targets"):
+            session.program.state.ai_targets = request["ai_targets"]
         orders, logs = session.evaluate_price_tick(
             request.get("prices") or {},
             timestamp=request.get("timestamp"),
@@ -198,6 +200,10 @@ def _handle_live_request(session, resolver: _UniverseResolver, request: dict[str
         value = None
     elif op == "restore_protection_snapshot":
         session.restore_protection_snapshot(request.get("snapshot") or {})
+        value = None
+    elif op == "record_exit_reasons":
+        for key, reason in request["reasons"].items():
+            session.context.set_last_exit_reason(key, reason)
         value = None
     else:
         raise ValueError("strategy sandbox operation is not allowed")

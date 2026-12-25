@@ -103,7 +103,7 @@ class ExchangeRequestGuard:
         read = method in {"GET", "HEAD"}
         # HTX swap reads also use POST. Match known read operations, never arbitrary POSTs.
         if venue == "htx" and method == "POST":
-            read = bool(re.search(r"(?:account_info|position_info|order_info|order_detail|matchresults|openorders|hisorders|query|balance|positions|position_all|order_opens|order_history|order_trades)$", parts.path))
+            read = bool(re.search(r"(?:account_info|position_info|order_info|order_detail|matchresults|openorders|hisorders|query|balance|positions|order_opens|order_history|order_trades)$", parts.path))
         public = is_public_read(venue, parts.path, bool(key))
         if read and public:
             owner = "public"

@@ -183,13 +183,27 @@ The gateway commits an order to PostgreSQL before publishing an advisory
 cannot roll back an accepted command. The pending-order worker wakes immediately;
 its existing polling interval covers missed events and Kafka outages.
 
-Live dispatch uses `PENDING_ORDER_ACCOUNT_CONCURRENCY` lanes (default **8**,
-bounded to 1–32). Each credential has one active submission lane; a slow account
-does not occupy all other lanes. SQL selects an eligible head per account before
-applying the batch limit. Work is claimed in PostgreSQL before dispatch, and
-runtime fencing, ownership locks, client-order IDs and retry checks remain in
-force. Signal-only processing stays serial. Restart refuses to overlap an old
-active dispatcher with a new one.
+Live dispatch uses `PENDING_ORDER_ACCOUNT_CONCURRENCY` ordinary slots (default
+**24**, range 1–80). Above eight slots the worker reserves at least eight
+connections or one quarter of the effective PostgreSQL pool, whichever is larger.
+`PENDING_ORDER_VENUE_CONCURRENCY` caps ordinary concurrent submissions per venue
+(default **8**, range 1–32). API rate limits still apply. Check pool usage and
+venue throttling before increasing either value.
+
+The dispatch process keeps opened PostgreSQL connections available for reuse
+up to the ordinary slot count plus two exits and one queue reader. This can
+raise idle retention above the configured minimum, without opening connections
+in advance or exceeding the effective pool maximum. The account/instrument
+advisory lock spans submission and acknowledgement. Order steps reuse its
+session on the same thread, commit the client order ID before submission and
+leave no transaction open on that session while waiting for the venue.
+The acknowledgement and strategy intent update commit together.
+
+The worker rotates across venues, reserves slots and claims the selected row
+versions together. Two extra slots serve closes and reductions without waiting
+for the entry batch. Broker accounts serialize submissions. Crypto exits can
+overlap an entry on a different instrument, subject to wallet and position locks.
+Signal-only processing stays serial. A restart waits for the old dispatcher.
 
 Private execution events wake projection after durable ingestion. Full batches
 drain immediately; a 250 ms recovery poll catches persisted events whose local
@@ -252,7 +266,7 @@ requests, response replay, tenant isolation and uncertain outcomes against
 PostgreSQL without constructing a broker client.
 
 For dispatch diagnosis, set `PENDING_ORDER_ACCOUNT_CONCURRENCY=1` to serialize
-accounts, or `PENDING_ORDER_EVENTS_ENABLED=false` to retain polling-only wakeups,
+ordinary entries, or `PENDING_ORDER_EVENTS_ENABLED=false` to retain polling-only wakeups,
 then restart the owning workers. Set `WATCHLIST_SSE_CONNECTIONS_PER_WORKER=0` to
 use only immediate shared snapshots. A full rollback uses the previous API,
 worker and frontend images; do not delete or replay pending orders or fill ledgers.

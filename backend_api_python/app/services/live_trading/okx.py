@@ -28,13 +28,13 @@ from app.utils.numeric_precision import floor_decimal_to_step, format_decimal
 from app.utils.exchange_request_budget import ExchangeRateLimitError
 
 logger = logging.getLogger(__name__)
-from app.services.live_trading.symbols import to_okx_swap_inst_id, to_okx_spot_inst_id
+from app.services.live_trading.symbols import ticker_for_symbol, to_okx_swap_inst_id, to_okx_spot_inst_id
 
 
 class OkxClient(BaseRestClient):
     _DEFAULT_BROKER_CODE = "56fa80b0ce8cBCDE"
     _public_instrument_cache: Dict[
-        Tuple[str, str, str], Tuple[float, Dict[str, Any]]
+        Tuple[str, bool, str, str], Tuple[float, Dict[str, Any]]
     ] = {}
     _public_instrument_cache_lock = threading.RLock()
     _account_instrument_cache: Dict[
@@ -213,7 +213,7 @@ class OkxClient(BaseRestClient):
             return {}
 
         key = f"{it}:{iid}"
-        shared_key = (self.base_url, it, iid)
+        shared_key = (self.base_url, self.simulated_trading, it, iid)
         now = time.time()
         with self._public_instrument_cache_lock:
             shared_cached = self._public_instrument_cache.get(shared_key)
@@ -573,8 +573,7 @@ class OkxClient(BaseRestClient):
             return {}
         raw = self._public_request("GET", "/api/v5/market/ticker", params={"instId": inst_id})
         data = (raw.get("data") or []) if isinstance(raw, dict) else []
-        first: Dict[str, Any] = data[0] if isinstance(data, list) and data else {}
-        return first if isinstance(first, dict) else {}
+        return ticker_for_symbol(data, inst_id, "instId")
 
     def get_balance(self) -> Dict[str, Any]:
         """
@@ -934,6 +933,7 @@ class OkxClient(BaseRestClient):
         td_mode: str = "cross",
         reduce_only: bool = False,
         client_order_id: Optional[str] = None,
+        quote_currency: bool = False,
     ) -> LiveOrderResult:
         mt = (market_type or "swap").strip().lower()
         inst_id = to_okx_spot_inst_id(symbol) if mt == "spot" else to_okx_swap_inst_id(symbol)
@@ -941,7 +941,12 @@ class OkxClient(BaseRestClient):
         if sd not in ("buy", "sell"):
             raise LiveTradingError(f"Invalid side: {side}")
         sz_raw = float(size or 0.0)
-        sz_dec, sz_precision = self._normalize_order_size(inst_id=inst_id, market_type=mt, size=sz_raw)
+        if quote_currency:
+            if mt != "spot" or sd != "buy" or reduce_only:
+                raise LiveTradingError("Invalid quote currency order")
+            sz_dec, sz_precision = Decimal(str(sz_raw)), None
+        else:
+            sz_dec, sz_precision = self._normalize_order_size(inst_id=inst_id, market_type=mt, size=sz_raw)
         if float(sz_dec or 0) <= 0:
             raise LiveTradingError(
                 "Invalid size (below lot/min size): "
@@ -955,8 +960,7 @@ class OkxClient(BaseRestClient):
                 "side": sd,
                 "ordType": "market",
                 "sz": self._dec_str(sz_dec, strict_precision=sz_precision),
-                # Follow hummingbot approach so "sz" is in base currency.
-                "tgtCcy": "base_ccy",
+                "tgtCcy": "quote_ccy" if quote_currency else "base_ccy",
             }
         else:
             ps = self._resolve_pos_side(requested_pos_side=pos_side, market_type=mt)

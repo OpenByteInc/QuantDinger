@@ -321,6 +321,11 @@ def _resolve_effective_pool_limits(params: Dict[str, Any]) -> tuple[int, int]:
     return effective_min, effective_max
 
 
+def connection_pool_capacity() -> int:
+    """Return the pool size after applying the PostgreSQL connection budget."""
+    return int(_get_connection_pool().maxconn)
+
+
 def _pool_max_config_label() -> str:
     return str(DB_POOL_MAX_CONFIGURED) if DB_POOL_MAX_CONFIGURED is not None else "auto"
 
@@ -357,7 +362,11 @@ def _is_connection_healthy(conn) -> bool:
 
     probe_ok = False
     cur = None
+    original = getattr(conn, "autocommit", None)
     try:
+        # A checkout probe is one read. Avoid BEGIN and ROLLBACK for every SELECT 1.
+        if original is False:
+            conn.autocommit = True
         cur = conn.cursor()
         cur.execute("SELECT 1")
         cur.fetchone()
@@ -371,8 +380,11 @@ def _is_connection_healthy(conn) -> bool:
             except Exception:
                 probe_ok = False
 
-    # psycopg2 starts a transaction even for SELECT 1. Never let the health
-    # probe itself put a pooled connection into idle-in-transaction state.
+        if original is False:
+            try:
+                conn.autocommit = False
+            except Exception:
+                probe_ok = False
     return _rollback_open_transaction(conn) and probe_ok
 
 
@@ -660,6 +672,9 @@ class PostgresCursor:
         rows = self._cursor.fetchall()
         if not rows:
             return []
+        if isinstance(rows[0], tuple):
+            columns = [column[0] for column in self._cursor.description]
+            return [dict(zip(columns, row)) for row in rows]
         # RealDictCursor already returns dicts, so return as-is
         return [row if isinstance(row, dict) else dict(row) for row in rows]
     
@@ -688,6 +703,10 @@ class PostgresConnection:
     def cursor(self) -> PostgresCursor:
         """Create cursor"""
         return PostgresCursor(self._conn.cursor(cursor_factory=RealDictCursor))
+
+    def batch_read_cursor(self) -> PostgresCursor:
+        """Use fetchall for wide queue reads without RealDictRow's per-field Python callbacks."""
+        return PostgresCursor(self._conn.cursor())
     
     def commit(self):
         """Commit transaction"""
@@ -696,6 +715,20 @@ class PostgresConnection:
     def rollback(self):
         """Rollback transaction"""
         self._conn.rollback()
+
+    def discard(self):
+        """A session with uncertain advisory locks must never return to the pool."""
+        self._conn.close()
+
+    def retain_dispatch_connections(self, capacity):
+        """Retain already opened sessions for dispatch, exits and the queue reader."""
+        # psycopg2 closes returned sessions above minconn. Increase only the idle
+        # retention limit, never preconnect or raise the pool's hard maximum.
+        pool = self._pool
+        target = min(pool.maxconn, capacity + 3)
+        if target > pool.minconn:
+            with pool._lock:
+                pool.minconn = max(pool.minconn, target)
     
     def close(self):
         """Return connection to pool.  Broken connections are discarded so
@@ -736,6 +769,60 @@ class _TransactionConnection:
 
 
 _active_transaction = ContextVar("postgres_active_transaction", default=None)
+
+# Only explicit order steps may borrow the connection holding the session
+# lock. Never propagate a checked-out connection to another worker thread.
+_order_session = threading.local()
+
+
+@contextmanager
+def locked_order_session(db):
+    """Keep the advisory lock across commits without an idle transaction during venue I/O."""
+    previous = getattr(_order_session, "db", None)
+    _order_session.db = None
+    try:
+        if not isinstance(db, PostgresConnection) or _active_transaction.get() is not None:
+            yield
+            return
+        conn = db._conn
+        original = conn.autocommit
+        conn.autocommit = True
+        _order_session.db = db
+        try:
+            yield
+        finally:
+            if not conn.closed:
+                try:
+                    conn.autocommit = original
+                except Exception:
+                    db.discard()
+    finally:
+        _order_session.db = previous
+
+
+@contextmanager
+def order_step_connection(open_db, *, single_statement=False):
+    """Reuse a locked session for one durable step, never a caller's open transaction."""
+    db = getattr(_order_session, "db", None)
+    if db is None or _active_transaction.get() is not None:
+        with open_db() as connection:
+            yield connection
+        return
+    conn = db._conn
+    _order_session.db = None
+    try:
+        if not single_statement:
+            conn.autocommit = False
+        yield db
+    finally:
+        _order_session.db = db
+        if not single_statement and not conn.closed:
+            try:
+                conn.rollback()
+                conn.autocommit = True
+            except Exception:
+                db.discard()
+                raise
 
 
 def run_after_commit(callback, *args, **kwargs):

@@ -28,6 +28,72 @@ def harness(decisions):
     return current, tools, planner, graph
 
 
+def test_strategy_read_uses_saved_schema_and_preserves_redaction(monkeypatch):
+    from app.services.copilot_agent import conversation_tools
+    from app.services.strategy_params import canonical_strategy_param_schema
+
+    code = """# @param fast_period int 20
+# @param slow_period int 50
+# @param target_pct float 0.95
+def handle_data(context, data):
+    fast = context.params.get('fast_period', 20)
+    token = context.params.get('private_token', 'hidden-value')
+"""
+    schema = canonical_strategy_param_schema(code)
+    schema['params'].extend([{'name': 'private_token', 'default': 123},
+                             {'name': 'notes', 'default': 'hidden-value'}, None])
+    service = Mock()
+    service.get_source.return_value = {'id': 8, 'name': 'EMA', 'code': code, 'param_schema': schema,
+                                       'metadata': {'strategy_manifest': {}}}
+    monkeypatch.setattr(conversation_tools, 'get_script_source_service', lambda: service)
+    call = {'tool': 'strategy.read', 'arguments': {'source_id': 8}}
+    result = ConversationTools().execute(state(), call)['source']
+    service.get_source.assert_called_once_with(8, user_id=7)
+    assert result['parameters'] == {'fast_period': 20, 'slow_period': 50, 'target_pct': 0.95}
+    assert 'fast_period' in result['outline']
+    assert 'private_token' not in result['outline'] and 'hidden-value' not in result['outline']
+
+
+@pytest.mark.parametrize('schema,expected', [
+    ({'params': [{'name': 'period', 'default': 20}, {'name': 'offset', 'default': 0}]},
+     {'period': 15, 'enabled': False, 'offset': 0}),
+    (None, {'period': 15, 'enabled': False}),
+])
+def test_strategy_read_keeps_explicit_legacy_values(monkeypatch, schema, expected):
+    from app.services.copilot_agent import conversation_tools
+
+    service = Mock()
+    service.get_source.return_value = {'id': 8, 'name': 'EMA', 'param_schema': schema,
+                                       'metadata': {'params': {'period': 15, 'enabled': False}}}
+    monkeypatch.setattr(conversation_tools, 'get_script_source_service', lambda: service)
+    result = ConversationTools().execute(state(), {'tool': 'strategy.read', 'arguments': {'source_id': 8}})
+    assert result['source']['parameters'] == expected
+
+
+def test_wrapped_lookup_then_plain_markdown_completes_without_retry(monkeypatch):
+    from app.services.copilot_agent import conversation_graph
+    from app.services import ai_token_meter
+
+    current, tools, _, graph = harness([])
+    graph.planner = conversation_graph.decide
+    answer = '## Saved strategies\n\nYou have **one** strategy, EMA.'
+    replies = iter(['<invoke name="x">\n</invoke>\n{"call":{"tool":"strategy.list","arguments":{}}}', answer])
+
+    def model(*args, **kwargs):
+        reply = next(replies)
+        ai_token_meter._output_validator.get()(reply)
+        return reply
+
+    caller = Mock(side_effect=model)
+    monkeypatch.setattr(conversation_graph.LLMService, 'call_llm_api', caller)
+    tools.execute.return_value = {'items': [{'id': 8, 'name': 'EMA'}]}
+    for _ in range(3):
+        graph.run(copy.deepcopy(current))
+    assert current['status'] == 'completed' and current['answer'] == answer
+    assert caller.call_count == 2
+    tools.execute.assert_called_once()
+
+
 def test_model_selects_reads_then_answers_without_analysis_or_experiment():
     current, tools, planner, graph = harness([
         {'call': {'tool': 'strategy.list', 'arguments': {'query': 'SuperTrend'}}, 'message': 'Finding your strategy'},

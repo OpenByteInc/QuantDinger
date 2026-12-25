@@ -2282,3 +2282,40 @@ def test_grid_entry_order_links_survive_partial_fills_and_reset_after_exit(monke
     opening.id = 30
     engine.on_order_filled(opening, 1, 105)
     assert state.extra["entry_grid_order_ids"] == [30]
+    engine._paused_entries = False
+    engine._cell_allows_entry = lambda *a: True
+    engine._cell_state_by_index = lambda: {}
+    engine._place_limit = MagicMock()
+    engine._grid_budget_usdt = lambda index: 150
+    engine.cfg = SimpleNamespace(market_type="swap", leverage=1)
+    engine.on_order_filled(closing, .6, 110)
+    engine._place_limit.assert_not_called()
+    engine.on_order_filled(closing, .4, 110)
+    engine._place_limit.assert_called_once()
+    assert engine._place_limit.call_args.kwargs["quantity"] == pytest.approx(1)
+
+
+@pytest.mark.parametrize("direction", ["long", "short", "neutral"])
+def test_boundary_stop_retries_only_unqueued_exits_even_after_price_recovers(monkeypatch, direction):
+    from unittest.mock import Mock
+    from app.services.grid.engine import GridEngine
+
+    monkeypatch.setattr("app.services.grid.engine.append_strategy_log", Mock())
+    stop = Mock()
+    monkeypatch.setattr("app.services.strategy_lifecycle.auto_stop_live_strategy", stop)
+    queue = Mock(side_effect=[True, False, True] if direction == "neutral" else [False, True])
+    config = {"market_type": "swap", "bot_params": {
+        "gridDirection": direction, "lowerPrice": 90, "upperPrice": 110, "boundaryAction": "stop_loss"}}
+    engine = GridEngine(5, "BTC/USDT", config, {}, create_client_fn=Mock(), enqueue_market=queue)
+    engine.cancel_entry_orders_on_exchange = Mock()
+    assert engine.handle_boundary(111 if direction == "short" else 89)
+    assert engine._paused_entries and not engine.stop_requested
+    stop.assert_not_called()
+    resumed = GridEngine(5, "BTC/USDT", config, {}, create_client_fn=Mock(), enqueue_market=queue)
+    resumed.cancel_entry_orders_on_exchange = Mock()
+    resumed.restore_actor_snapshot(engine.actor_snapshot())
+    assert resumed.handle_boundary(100)
+    assert resumed.stop_requested
+    stop.assert_called_once()
+    expected = ["close_long", "close_short", "close_short"] if direction == "neutral" else ["close_" + direction] * 2
+    assert [call.args[0] for call in queue.call_args_list] == expected

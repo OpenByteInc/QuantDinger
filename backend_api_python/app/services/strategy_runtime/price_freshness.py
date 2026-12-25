@@ -1,5 +1,6 @@
 """Validate equity execution prices independently of cache/receipt clocks."""
 
+from datetime import datetime, timezone
 from math import isfinite
 import os
 
@@ -11,6 +12,7 @@ from app.services.market_schedule import CALENDAR_BY_MARKET, equity_order_sessio
 
 
 DEFAULT_EQUITY_QUOTE_MAX_AGE_MINUTES = 16
+EQUITY_TICK_BUFFER_SECONDS = 5
 
 
 def parse_equity_quote_max_age_minutes(value):
@@ -38,6 +40,68 @@ def execution_price_age_limit(key, fallback, execution_mode="live"):
     return fallback
 
 
+def quote_lead(quote, now, key=""):
+    """Bound the wait for a Forthright timestamp. Never use it before it matures."""
+    if not quote or quote.get("stale") or (quote.get("quote_source") or quote.get("source")) != "forthright":
+        return 0.0
+    stamp = observation_time(quote)
+    ahead = stamp - now
+    equity = str(key).startswith(("HKStock:", "USStock:"))
+    window = 2 if equity else 1
+    if equity and ahead > window:
+        # Only buffer additional measured skew on native whole-second ticks.
+        # Receipt time bounds the wait, never the timestamp used for execution.
+        received_ms = quote.get("received_at_ms")
+        if (stamp.is_integer() and isinstance(received_ms, int)
+                and (stamp - EQUITY_TICK_BUFFER_SECONDS) * 1000 <= received_ms <= now * 1000):
+            window = EQUITY_TICK_BUFFER_SECONDS
+    return ahead if 0 < ahead <= window else 0.0
+
+
+def batch_quote_delay(quotes, now):
+    """Wait once in the background scan, without blocking the position risk loop."""
+    delay = 0.0
+    for key, quote in quotes.items():
+        if not quote or quote.get("stale"):
+            continue
+        if str(key).startswith("USStock:") and quote.get("quote_source") == "yahoo:chart":
+            stamp = observation_time(quote)
+            if stamp.is_integer() and 0 < stamp - now <= EQUITY_TICK_BUFFER_SECONDS:
+                delay = max(delay, stamp - now)
+        else:
+            delay = max(delay, quote_lead(quote, now, key))
+    return delay
+
+
+def align_position_quotes(prices, quotes, previous, now, *, max_age):
+    """Keep a mature tick and a bounded buffer of early ticks without blocking the risk loop."""
+    current = {}
+    for key, price in prices.items():
+        quote = quotes.get(key) or {}
+        if ((quote.get("quote_source") or quote.get("source")) != "forthright"
+                or quote.get("stale") or quote.get("last") != price):
+            continue
+        history = previous.get(key, ())
+        if history and isinstance(history[0], (float, int)):
+            history = [tuple(history)]
+        stamp = observation_time(quote)
+        if not stamp or (stamp > now and (stamp - now > max_age or not quote_lead(quote, now, key))):
+            continue
+        # A second early tick must not evict the last mature one. Preserve source timestamps.
+        valid = {observation_time(q): (p, q) for p, q in history
+                 if q.get("session") == quote.get("session") and now - observation_time(q) <= max_age}
+        valid[stamp] = (price, quote)
+        mature = max((t for t in valid if t <= now), default=None)
+        if mature is not None and stamp > now:
+            prices[key], quotes[key] = valid[mature]
+        keep = sorted((t for t in valid if t > now), reverse=True)[:EQUITY_TICK_BUFFER_SECONDS]
+        if mature is not None:
+            keep.append(mature)
+        current[key] = [valid[t] for t in keep]
+    previous.clear()
+    previous.update(current)
+
+
 def daily_signal_wait_reason(candidates, prices, seen_at, *, clock, max_age, quotes, now, execution_mode="live", skip_unavailable=False):
     """Describe the exact missing execution quotes without weakening freshness."""
     missing = sorted(str(member["key"]) for member in candidates if (
@@ -51,7 +115,10 @@ def daily_signal_wait_reason(candidates, prices, seen_at, *, clock, max_age, quo
     for key in missing[:10]:
         quote = quotes.get(key) or {}
         observed = observation_time(quote)
-        age = f"{max(0, int(pd.Timestamp(now).timestamp() - observed))}s" if observed else "unknown"
+        delta = pd.Timestamp(now).timestamp() - observed
+        age = f"{int(delta)}s" if observed else "unknown"
+        if observed and delta < 0:
+            age = f"ahead_by_{-delta:.3f}s"
         details.append(f"{key}[source={quote.get('quote_source') or quote.get('source') or 'unknown'},age={age}]")
     action = "skipping unavailable quotes" if skip_unavailable and len(missing) < len(candidates) else "waiting for fresh quotes"
     return f"Daily signal {action}: {len(missing)}/{len(candidates)}; " + ", ".join(details)
@@ -108,8 +175,8 @@ def filter_execution_prices(prices, equity_quotes, *, now, execution_mode):
             report(quote.get("quote_source") or market, "execution_check", "stale")
             continue
         if equity_order_session_error(
-            market, now=current.to_pydatetime(),
-            queued_at=pd.Timestamp(observed, unit="s", tz="UTC"),
+            market, now=current.floor("us").to_pydatetime(),
+            queued_at=datetime.fromtimestamp(observed, tz=timezone.utc),
         ):
             continue
         accepted[key] = price

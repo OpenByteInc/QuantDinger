@@ -11,13 +11,16 @@ from concurrent.futures import ThreadPoolExecutor
 
 from app.utils.security_fingerprint import opaque_fingerprint
 from app.utils.logger import get_logger
+from app.services.live_trading.public_specs import strategy_specs
 
 logger = get_logger(__name__)
 _executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="OrderWarmup")
-_slots = threading.BoundedSemaphore(8)
+_MAX_PENDING = 8
+_slots = threading.BoundedSemaphore(_MAX_PENDING)
 _lock = threading.Lock()
 _pending = set()
 _completed = OrderedDict()
+_warmup_cursor = 0
 
 
 def prepare_dispatch_client(ctx, order_id, create_client):
@@ -31,10 +34,17 @@ def prepare_dispatch_client(ctx, order_id, create_client):
     return client
 
 
-def schedule_order_warmup(exchange_config, *, user_id, market_type, symbol) -> bool:
+def schedule_order_warmup(exchange_config, *, user_id, market_type, symbol, preload_specs=False) -> bool:
     """Coalesce preparation, never place orders or change leverage/margin."""
     exchange = str(exchange_config.get("exchange_id") or "").lower()
-    if exchange not in {"okx", "bitget", "gate", "alpaca", "ibkr"} or not symbol:
+    if not preload_specs and exchange in {"binance", "bybit", "htx"}:
+        return False
+    if exchange not in {"binance", "okx", "bybit", "bitget", "gate", "htx", "alpaca", "ibkr"} or not symbol:
+        return False
+    if exchange not in {"alpaca", "ibkr"} and (
+        str(symbol).lower().startswith("basket:") or market_type not in {"spot", "swap"}
+        or exchange_config.get("api_family") in {"stock", "reality"}
+    ):
         return False
     config = copy.deepcopy(exchange_config)
     key = opaque_fingerprint(
@@ -48,6 +58,7 @@ def schedule_order_warmup(exchange_config, *, user_id, market_type, symbol) -> b
             return False
         _pending.add(key)
 
+    @strategy_specs()
     def run():
         delay = 5.0
         try:
@@ -60,6 +71,11 @@ def schedule_order_warmup(exchange_config, *, user_id, market_type, symbol) -> b
             if exchange in {"alpaca", "ibkr"}:
                 client.prepare_order(symbol, market_type)
             else:
+                if preload_specs and (exchange in {"binance", "gate", "bybit", "htx"}
+                                      or (exchange == "bitget" and market_type == "spot")):
+                    from app.services.instrument_rules import InstrumentRulesProvider
+
+                    InstrumentRulesProvider._from_live_client(client, exchange, market_type, symbol)
                 warm_quick_trade_account(
                     client, exchange_id=exchange, market_type=market_type, symbol=symbol,
                 )
@@ -115,17 +131,22 @@ def schedule_connected_broker_warmup(client, symbol):
 
 def warm_running_strategy_accounts():
     """Prepare in the dispatcher process, before a running strategy emits orders."""
+    global _warmup_cursor
     from app.services.exchange_execution import resolve_exchange_config
     from app.utils.db import get_db_connection
 
     with get_db_connection() as db:
         cur = db.cursor()
-        cur.execute("""SELECT user_id, symbol, market_category, exchange_config
+        cur.execute("""SELECT id, user_id, symbol, market_category, exchange_config
             FROM qd_strategies_trading
-            WHERE status='running' AND execution_mode='live'
-            ORDER BY id LIMIT 256""")
+            WHERE status='running' AND execution_mode='live' AND id > %s
+            ORDER BY id LIMIT 64""", (_warmup_cursor,))
         rows = cur.fetchall() or []
     for row in rows:
+        with _lock:
+            if len(_pending) >= _MAX_PENDING:
+                return
+        _warmup_cursor = row["id"]
         try:
             config = row.get("exchange_config") or {}
             if isinstance(config, str):
@@ -135,6 +156,8 @@ def warm_running_strategy_accounts():
             if config.get("exchange_id") in {"alpaca", "ibkr"}:
                 market = row.get("market_category") or "USStock"
             schedule_order_warmup(config, user_id=int(row["user_id"]),
-                                  market_type=market, symbol=row["symbol"])
+                                  market_type=market, symbol=row["symbol"], preload_specs=True)
         except Exception:
             logger.debug("Running strategy preparation unavailable")
+    if len(rows) < 64:
+        _warmup_cursor = 0

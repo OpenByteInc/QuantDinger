@@ -1,4 +1,4 @@
-<!-- README source: sha256:6abb09ae91e13f3cd3e989e41f33b8c313936f397bd6b9b3539e5b91a48c3692 -->
+<!-- README source: sha256:01ea9f9ed634c43eb560b91544c99355da2a0483092a2d08bf1dac17109b8901 -->
 
 <div align="center">
   <a id="top"></a>
@@ -103,6 +103,17 @@
 </p>
 
 </div>
+
+<p align="center">
+  <strong>招待リンクから取引所に登録すると、取引手数料の最大20%が還元されます</strong><br>
+  <a href="https://www.bsmkweb.net/register?ref=DINGER001">Binance</a> ·
+  <a href="https://www.gatesites.cc/share/VFFMBGONAA">Gate.io</a> ·
+  <a href="https://partner.bitget.expert/bg/M3MWW6">Bitget</a> ·
+  <a href="https://partner.bybit.com/b/DINGER">Bybit</a> ·
+  <a href="https://www.mitxcqvwnhj.com/join/QUANTDINGER">OKX</a> ·
+  <a href="https://www.htx.com/invite/zh-cn/1f?invite_code=dinger">HTX</a><br>
+  <sub>還元率と適用条件は各取引所の規定に従います。QuantDinger が紹介報酬を受け取る場合があります。</sub>
+</p>
 
 <div align="center">
 

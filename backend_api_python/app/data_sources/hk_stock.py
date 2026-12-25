@@ -23,6 +23,7 @@ from app.data_sources.asia_stock_kline import (
     fetch_akshare_weekly_klines,
 )
 from app.utils.logger import get_logger
+from app.utils.request_priority import reading_positions
 
 logger = get_logger(__name__)
 
@@ -35,34 +36,37 @@ class HKStockDataSource(BaseDataSource):
     _tencent_backoff_lock = threading.Lock()
     _tencent_blocked_until = 0.0
     _quote_lock = threading.Lock()
+    _held_lock = threading.Lock()
+    _held_cache: Dict[str, tuple[float, Dict[str, Any]]] = {}
     _cache_lock = threading.Lock()
     _quote_cache: Dict[str, tuple[float, Dict[str, Any]]] = {}
 
     @classmethod
-    def _cached_quotes(cls, codes):
+    def _cached_quotes(cls, codes, cache):
         with cls._cache_lock:
             now = time.monotonic()
             return {
                 code: cached[1] for code in codes
-                if (cached := cls._quote_cache.get(code)) and cached[0] > now
+                if (cached := cache.get(code)) and cached[0] > now
             }
 
     def get_tickers(self, symbols: List[str]) -> Dict[str, Dict[str, Any]]:
         """Reuse short-lived batches without changing provider observation times."""
         codes = {symbol: normalize_hk_code(symbol) for symbol in symbols if symbol}
         requested = dict.fromkeys(codes.values())
-        quotes = self._cached_quotes(requested)
+        cache = self._held_cache if reading_positions() else self._quote_cache
+        quotes = self._cached_quotes(requested, cache)
         if len(quotes) < len(requested):
-            quotes = self._fill_quotes(requested)
+            quotes = self._fill_quotes(requested, cache)
         return {
             symbol: dict(quotes.get(code) or {"last": 0, "symbol": code})
             for symbol, code in codes.items()
         }
 
-    def _fill_quotes(self, requested):
+    def _fill_quotes(self, requested, cache):
         # Serialize misses only. A long universe scan must not block already priced symbols.
-        with self._quote_lock:
-            quotes = self._cached_quotes(requested)
+        with (self._held_lock if reading_positions() else self._quote_lock):
+            quotes = self._cached_quotes(requested, cache)
             missing = [code for code in requested if code not in quotes]
             absent = []
             for offset in range(0, len(missing), QUOTE_BATCH_SIZE):
@@ -83,15 +87,15 @@ class HKStockDataSource(BaseDataSource):
                     if ticker.get("last", 0) > 0 and ticker.get("quote_time", 0) > 0:
                         fresh[code] = (time.monotonic() + 15.0, ticker)
                 with self._cache_lock:
-                    self._quote_cache.update(fresh)
+                    cache.update(fresh)
             with self._cache_lock:
                 now = time.monotonic()
-                for code, (expires, _) in list(self._quote_cache.items()):
+                for code, (expires, _) in list(cache.items()):
                     if expires <= now:
-                        del self._quote_cache[code]
+                        del cache[code]
                 # Debounce missing rows only after a partial success, never an exception or unknown timestamp.
                 for code in absent:
-                    self._quote_cache[code] = (now + 2.0, {})
+                    cache[code] = (now + 2.0, {})
             return quotes
 
     def get_ticker(self, symbol: str) -> Dict[str, Any]:

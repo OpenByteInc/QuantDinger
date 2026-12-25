@@ -44,6 +44,37 @@ class AccountLegSnapshot:
     settlement: str = ""
 
 
+def persist_fresh_account_mirror(
+    *,
+    rows,
+    user_id: int,
+    credential_id: int,
+    exchange_id: str,
+    market_type: str,
+) -> None:
+    """Publish a validated live snapshot to the shared L1 account mirror."""
+    legs = [
+        AccountLegSnapshot(
+            symbol=str(row.get("symbol") or ""),
+            side=str(row.get("side") or ""),
+            size=float(row.get("size") or 0.0),
+            entry_price=float(row.get("entry_price") or 0.0),
+            mark_price=float(row.get("mark_price") or 0.0),
+            unrealized_pnl=row.get("unrealized_pnl"),
+            settlement=str(row.get("settlement") or ""),
+            inst_id=str(row.get("inst_id") or ""),
+        )
+        for row in (rows or [])
+    ]
+    sync_account_positions(
+        user_id=int(user_id),
+        credential_id=int(credential_id or 0),
+        exchange_id=str(exchange_id or ""),
+        market_type=str(market_type or "swap"),
+        legs=legs,
+    )
+
+
 def sync_account_positions(
     *,
     user_id: int,
@@ -382,7 +413,8 @@ def list_strategy_allocations_for_account(
         cur = db.cursor()
         cur.execute(
             """
-            SELECT p.strategy_id, s.strategy_name, s.status, p.symbol, p.side, p.size
+            SELECT p.strategy_id, s.strategy_name, s.status, p.symbol, p.side, p.size,
+                   p.market_type, p.position_state
             FROM qd_strategy_positions p
             JOIN qd_strategies_trading s ON s.id = p.strategy_id
             WHERE s.user_id = %s AND s.execution_mode = 'live'

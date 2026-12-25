@@ -93,6 +93,74 @@ Workers must claim a row before external side effects:
 
 No worker should call an exchange before it owns the row.
 
+### Strategy dispatch and reconciliation
+
+The active pending-order worker uses `PENDING_ORDER_ACCOUNT_CONCURRENCY` ordinary
+threads (default 24, range 1–80) and two additional threads for closes and reductions. Within
+one credential, entries wait for the active work to finish. Binance, OKX, Bybit,
+Bitget, Gate and HTX can dispatch an exit on a different instrument while an
+entry is waiting. Spot pairs selling the same base currency share a lane. Rows
+with an unknown credential or unsupported venue retain serial handling within
+their lane. These are local scheduling rules. The worker lease, database claim,
+instrument lock and client order ID still protect actual submissions.
+
+Ordinary orders rotate across venues before the SQL batch limit. The scheduler
+reserves an account slot before claiming the corresponding row revision. A
+single transaction skips locked or changed rows and checks each strategy's
+runtime fence and failure state. Only committed claims can reach the transport.
+Exits can use reserved threads immediately. `PENDING_ORDER_VENUE_CONCURRENCY`
+limits ordinary submissions per venue (default 8, range 1–32).
+
+Ordinary market entries with a confirmed venue order ID can release their slot
+before the fill is available. Acknowledgement alone never adds inventory.
+Reductions, protective orders, grid orders and rebalance legs keep their existing
+confirmation paths. Price reads can use up to four partitions per basket with
+eight shared helper threads per process. Saturated callers read locally.
+
+For latency analysis, group `Order acknowledgement` logs by pending ID and
+compare `queue_ms`, `prepare_ms` and `send_to_ack_ms`. Use `intent_to_ack_ms`
+for end-to-end measurements where available. Exclude missing timings marked
+`-1` and separate live executions from virtual signals. Check `Slow entry review`
+by intent ID for reviews lasting at least one second. A database `sent_at`
+timestamp may include fill polling or other processing after acknowledgement.
+
+Reconcile unacknowledged submissions by the client ID sent to the venue.
+For strategy orders, retry a negative lookup after five seconds, then every
+30 seconds after 15 minutes and every two minutes after one hour. Quick Trade
+rotates through outstanding orders so an old batch cannot starve a new fill.
+After 24 hours from dispatch, a final negative lookup retires a client-ID-only
+order with no fill evidence as `expired`. The local record and idempotency key
+remain available for audit. No order is sent or cancelled and no position is
+adjusted. A confirmed venue ID, a partial fill, a pending fee or a newer claim
+prevents this transition. Keep reconciling acknowledged orders normally.
+
+Treat a transport, authorization or account mismatch as an inconclusive read.
+For Forthright, an unresolved technical failure after one day backs off to
+15 minutes. Verify account, instrument, side, size and identifiers before
+binding a recovered Forthright equity order.
+
+Resting grids reconcile their own ledger. A pending entry blocks further
+entries while verified inventory can still receive reduce-only coverage.
+An unconfirmed exit continues to reserve coverage. Only a pending submission
+with a matching saved venue, credential, market and client ID is eligible for
+the 24-hour lookup deadline. Leave legacy rows without that evidence for
+review. Expiry releases the reservation for a future grid cycle. It does
+not cancel a resting exchange order.
+
+When a grid risk stop triggers, pause entries and checkpoint the remaining
+close actions by side. Retry only actions the order gateway did not accept,
+even after a price recovery or worker handoff. Acceptance means queued.
+The order worker still owns venue acknowledgement and fill reconciliation.
+Record partial exit quantities with the cell transaction so the next cycle
+can use the accumulated quantity within its configured budget.
+
+The optional AI decision filter runs on live strategy entries and additions.
+Close and reduce actions bypass both model evaluation and the rejection latch.
+Grid, DCA and martingale variants skip model review. If no provider is
+configured or both providers fail, the existing policy allows the order to
+continue through the normal risk checks. Manual Quick Trade does not use this
+strategy filter.
+
 ### State Machine
 
 Order-like records should have explicit states. Avoid free-form status strings.

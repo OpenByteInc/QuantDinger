@@ -6,17 +6,21 @@ from datetime import datetime, timezone
 from app.utils.credential_crypto import decrypt_credential_blob, encrypt_credential_blob
 from app.utils.db import get_db_connection
 from .base import BrokerApiError
-from .forthright import gateway_url
+from .forthright import ForthrightClient, gateway_url
+
+
+def matches_connection(cfg, client):
+    return (gateway_url(cfg).rstrip("/") == client.base_url.rstrip("/")
+            and all(cfg.get(key) == getattr(client.config, key) for key in
+                    ("app_id", "account_id", "account_type", "private_key", "trade_password")))
 
 
 def _check_client_identity(cfg, client):
-    if (gateway_url(cfg).rstrip("/") != client.base_url.rstrip("/")
-            or any(cfg.get(key) != getattr(client.config, key) for key in
-                   ("app_id", "account_id", "account_type", "private_key", "trade_password"))):
+    if not matches_connection(cfg, client):
         raise ValueError("brokerAccounts.accountUnavailable")
 
 
-def authorization_block_reason(*, user_id, credential_id, client=None):
+def authorization_block_reason(*, user_id, credential_id, client=None, observation=None):
     """Read the durable trade gate without contacting or unlocking the broker."""
     if not user_id or not credential_id:
         raise ValueError("brokerAccounts.accountUnavailable")
@@ -35,6 +39,8 @@ def authorization_block_reason(*, user_id, credential_id, client=None):
             if client is not None:
                 _check_client_identity(cfg, client)
             observed = cfg.get("trade_authorization") or {}
+            if observation is not None and observed.get("state") == "verified":
+                observation["verified_at"] = observed.get("checked_at")
             if observed.get("state") == "needs_sms":
                 return "brokerAccounts.forthright.secondAuthRequired"
             if observed.get("state") == "unknown" and observed.get("checked_at"):
@@ -50,7 +56,7 @@ def require_trade_authorization(client, *, user_id, credential_id):
         raise BrokerApiError(reason)
 
 
-def record_authorization(client, state, *, user_id, credential_id, started_at=None):
+def record_authorization(client, state, *, user_id, credential_id, started_at=None, verified_password=None):
     if state not in {"verified", "needs_sms", "unknown"}:
         raise ValueError("Invalid authorization state")
     if not user_id or not credential_id:
@@ -75,7 +81,13 @@ def record_authorization(client, state, *, user_id, credential_id, started_at=No
                 checked_at = None
             # A late response must not undo a newer authorization observation.
             if started_at and checked_at and checked_at.tzinfo and checked_at > started_at:
+                if verified_password is not None:
+                    raise ValueError("brokerAccounts.accountUnavailable")
                 return previous
+            if verified_password is not None:
+                if state not in {"verified", "needs_sms"} or not verified_password.strip():
+                    raise ValueError("brokerAccounts.invalidOrder")
+                cfg["trade_password"] = verified_password
             observed = {"state": state, "checked_at": datetime.now(timezone.utc).isoformat()}
             cfg["trade_authorization"] = observed
             cur.execute(
@@ -89,6 +101,26 @@ def record_authorization(client, state, *, user_id, credential_id, started_at=No
             return observed
         finally:
             cur.close()
+
+
+def unlock_and_save_password(client, password, *, user_id, credential_id):
+    """Use an isolated client so no concurrent request can save an unverified input."""
+    started = datetime.now(timezone.utc)
+    verifier = ForthrightClient(client.config)
+    try:
+        verifier.unlock(trade_password=password)
+    except BrokerApiError as exc:
+        code = str(exc)
+        if code == "brokerAccounts.forthright.secondAuthRequired":
+            # Forthright 10003 confirms the password. Trading still requires the SMS step.
+            record_authorization(client, "needs_sms", user_id=user_id, credential_id=credential_id,
+                                 started_at=started, verified_password=password)
+        elif code in {"brokerAccounts.forthright.passwordRejected", "brokerAccounts.forthright.unlockLimited",
+                      "brokerAccounts.forthright.unlockRequired"}:
+            record_authorization(client, "unknown", user_id=user_id, credential_id=credential_id, started_at=started)
+        raise
+    return record_authorization(client, "verified", user_id=user_id, credential_id=credential_id,
+                                started_at=started, verified_password=password)
 
 
 def bind_authorization_observer(client, *, user_id, credential_id):

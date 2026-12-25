@@ -79,6 +79,7 @@ def place_order_from_signal(
     client_order_id: Optional[str] = None,
     quote_amount: float = 0,
     spot_buy_by_quantity: bool = False,
+    reference_price: float = 0.0,
 ) -> LiveOrderResult:
     if amount is None:
         amount = 0.0
@@ -168,6 +169,7 @@ def place_order_from_signal(
     
     symbol = _normalize_symbol_for_order(symbol, market_type=mt)
 
+    quote_only = mt == "spot" and side == "buy" and not spot_buy_by_quantity and qty == 0 and quote_amt > 0
     if isinstance(client, BinanceFuturesClient):
         return client.place_market_order(
             symbol=symbol,
@@ -176,6 +178,7 @@ def place_order_from_signal(
             reduce_only=reduce_only,
             position_side=pos_side,
             client_order_id=client_order_id,
+            **({"reference_price": reference_price} if reference_price > 0 and not reduce_only else {}),
         )
     if isinstance(client, OkxClient):
         td_mode = (cfg.get("margin_mode") or cfg.get("td_mode") or "cross")
@@ -183,7 +186,8 @@ def place_order_from_signal(
             symbol=symbol,
             side=side,
             pos_side=pos_side,
-            size=qty,
+            size=quote_amt if quote_only else qty,
+            **({"quote_currency": True} if quote_only else {}),
             market_type=mt,
             td_mode=str(td_mode),
             reduce_only=reduce_only,
@@ -240,7 +244,8 @@ def place_order_from_signal(
         return client.place_market_order(
             symbol=symbol,
             side=side,
-            qty=qty,
+            qty=quote_amt if quote_only else qty,
+            **({"quote_currency": True} if quote_only else {}),
             reduce_only=reduce_only,
             pos_side=pos_side,
             client_order_id=client_order_id,
@@ -276,7 +281,8 @@ def place_order_from_signal(
         return client.place_market_order(
             symbol=symbol,
             side=side,
-            qty=qty,
+            qty=quote_amt if quote_only else qty,
+            **({"quote_currency": True} if quote_only else {}),
             reduce_only=reduce_only,
             pos_side=pos_side,
             client_order_id=client_order_id,

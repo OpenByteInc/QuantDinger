@@ -138,6 +138,52 @@ def test_usage_combines_routing_and_worker_without_counting_again():
     assert combined['total_tokens'] is None and combined['known_tokens'] == 300 and combined['pending']
 
 
+def test_planner_recovers_one_wrapped_decision():
+    from app.services.copilot_agent.conversation_graph import parse_decision
+
+    tagged = '<invoke name="x">\n</invoke>\n{"call":{"tool":"backtest.read","arguments":{"run_id":1}}}'
+    assert parse_decision(tagged)['call']['tool'] == 'backtest.read'
+    assert parse_decision('Here you go:\n```json\n{"answer":"done"}\n```\nThanks') == {'answer': 'done'}
+    assert parse_decision('<response>{"answer":"done"}</response>') == {'answer': 'done'}
+    assert parse_decision('<think>{"answer":"draft"}</think>{"answer":"done"}') == {'answer': 'done'}
+
+
+@pytest.mark.parametrize('raw', [
+    '', '<invoke name="x"></invoke>', '<a>{"answer":"cut off', '{"answer":"one"} {"answer":"two"}',
+    '<response>{"call":{"tool":"trade.start","arguments":{}}}</response>',
+    '<tag>{"answer":"done","call":{"tool":"strategy.list","arguments":{}}}</tag>',
+    'Example: {"call":{"tool":"strategy.list","arguments":{}}}',
+    '<think>{"call":{"tool":"strategy.list","arguments":{}}}</think>',
+    '<think>{"answer":"draft"}</think>', '<analysis>{"answer":"unfinished"}',
+    '{"call":null,"call":{"tool":"strategy.list","arguments":{}}}',
+    '<response>{"answer":"one","answer":"two"}</response>',
+    '{"call":{"tool":"strategy.read","arguments":{"source_id":1,"source_id":2}}}',
+    '{"answer":[],"call":{"tool":"strategy.list","arguments":{}}}',
+    '[{"answer":"truncated"}', '```json\nnot a decision\n```',
+    '<tool_call>strategy.list</tool_call>', '```json\n{"call":', '[{"answer":"one"}]', 'null',
+])
+def test_malformed_or_ambiguous_planner_output_stays_invalid_after_tool(monkeypatch, raw):
+    from app.services.copilot_agent import conversation_graph
+
+    monkeypatch.setattr(conversation_graph.LLMService, 'call_llm_api', lambda *a, **kw: raw)
+    state = {'request': {'language': 'en-US', 'goal': 'Read my strategies'},
+             'observations': [{'call': {'tool': 'strategy.list'}, 'result': {'items': []}}]}
+    with pytest.raises(ValueError, match='invalid_model_response'):
+        conversation_graph.decide(state)
+
+
+@pytest.mark.parametrize('text', [
+    '## EMA settings\n\n```text\nfast_period = 20\n```',
+    '[EMA](https://example.org) was tested on daily bars.',
+])
+def test_plain_markdown_is_only_a_final_answer_and_preserves_formatting(text):
+    from app.services.copilot_agent.conversation_graph import parse_decision
+
+    with pytest.raises(ValueError, match='invalid_model_response'):
+        parse_decision(text)
+    assert parse_decision(text, allow_text=True) == {'answer': text}
+
+
 def test_planner_accepts_markdown_newlines_without_paid_repair():
     from app.services.copilot_agent.conversation_graph import parse_decision
     assert parse_decision('{"answer":"First line\n\tSecond line"}') == {'answer': 'First line\n\tSecond line'}

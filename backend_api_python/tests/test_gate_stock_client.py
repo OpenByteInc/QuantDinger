@@ -31,6 +31,30 @@ def test_factory_selects_gate_stock_api_family():
     assert isinstance(client, GateStockClient)
 
 
+def test_gate_stock_limits_order_ids_without_losing_phase(monkeypatch):
+    client = _client()
+    requests = []
+
+    def submit(method, path, **kwargs):
+        requests.append(kwargs["json_body"])
+        return {"data": {"id": "123"}}
+
+    monkeypatch.setattr(client, "_signed_request", submit)
+    monkeypatch.setattr(client, "get_symbol_details", lambda **kwargs: {})
+    prefix = "qd_123456789012345_123456789012345"
+    for phase in ("market", "market", "limit"):
+        args = dict(symbol="AAPL/USD", side="sell", size=1, client_order_id=f"{prefix}_{phase}")
+        if phase == "market":
+            client.place_market_order(**args)
+        else:
+            client.place_limit_order(**args, price=180.0)
+    first, second, limit = [item["client_order_id"] for item in requests]
+    assert first == second and first != limit
+    assert all(0 < len(key) <= 30 for key in (first, limit))
+    assert [item["trading_session"] for item in requests] == ["regular", "regular", "all"]
+    assert all(item["side"] == 1 for item in requests)
+
+
 def test_gate_stock_market_order_uses_share_quantity(monkeypatch):
     client = _client()
     captured = {}
@@ -63,6 +87,7 @@ def test_gate_stock_market_order_uses_share_quantity(monkeypatch):
     assert captured["path"] == "/api/v4/stock/orders"
     assert captured["json_body"]["volume"] == "2.5000"
     assert captured["json_body"]["symbol"] == "AAPL"
+    assert captured["json_body"]["client_order_id"] == "client-1"
     assert captured["json_body"]["side"] == 2
 
 

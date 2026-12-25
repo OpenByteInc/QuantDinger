@@ -12,7 +12,8 @@ from typing import Any, Dict, Optional, Tuple
 from urllib.parse import urlencode
 
 from app.services.live_trading.base import BaseRestClient, LiveOrderResult, LiveTradingError
-from app.services.live_trading.symbols import to_bitget_um_symbol
+from app.services.live_trading.public_specs import public_spec
+from app.services.live_trading.symbols import ticker_for_symbol, to_bitget_um_symbol
 from app.services.live_trading.ws_order_transport import submit_bitget_order
 from app.utils.numeric_precision import floor_decimal_to_step, format_decimal
 
@@ -243,6 +244,7 @@ class BitgetSpotClient(BaseRestClient):
             logger.warning("Bitget UTA spot fee lookup failed for %s (%s): %s", symbol, sym, e)
         return None
 
+    @public_spec("symbol")
     def get_symbol_meta(self, *, symbol: str) -> Dict[str, Any]:
         """
         Fetch spot symbol metadata (best-effort).
@@ -738,8 +740,4 @@ class BitgetSpotClient(BaseRestClient):
             params={"category": "SPOT", "symbol": sym},
         )
         data = raw.get("data") if isinstance(raw, dict) else None
-        if isinstance(data, list) and data and isinstance(data[0], dict):
-            return data[0]
-        if isinstance(data, dict):
-            return data
-        return {}
+        return ticker_for_symbol(data, sym)

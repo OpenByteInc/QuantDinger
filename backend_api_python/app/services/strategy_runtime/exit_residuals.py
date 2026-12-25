@@ -8,6 +8,7 @@ from dataclasses import asdict, dataclass
 from typing import Any, Dict, Mapping, Optional
 
 from app.services.instrument_rules import InstrumentRules, get_instrument_rules_provider
+from app.services.live_trading.position_ownership import DEFAULT_SHORTFALL_RELATIVE_TOLERANCE
 from app.services.live_trading.records import normalize_strategy_symbol
 from app.services.live_trading.spot_sizing import fetch_spot_last_price, get_spot_base_holding
 from app.utils.db import get_db_connection
@@ -57,7 +58,9 @@ def evaluate_exit_residual(
 
     if local <= 0 or total <= 0:
         return ExitResidualDecision(False, total_size=total, available_size=available, price=px)
-    if abs(total - local) > tolerance:
+    # Apply the same small base-fee allowance as the ownership guard. Frozen
+    # inventory and unrelated wallet surplus still need exact checks.
+    if total - local > tolerance or local - total > max(tolerance, local * DEFAULT_SHORTFALL_RELATIVE_TOLERANCE):
         return ExitResidualDecision(False, total_size=total, available_size=available, price=px)
     if abs(total - available) > tolerance:
         return ExitResidualDecision(False, total_size=total, available_size=available, price=px)
@@ -186,7 +189,7 @@ def _has_single_owner(position: Mapping[str, Any]) -> bool:
     return owners == 1
 
 
-def _set_state(position_id: int, decision: ExitResidualDecision, evidence: Mapping[str, Any]) -> None:
+def _set_state(position: Mapping[str, Any], decision: ExitResidualDecision, evidence: Mapping[str, Any]) -> None:
     with get_db_connection() as db:
         cur = db.cursor()
         cur.execute(
@@ -198,13 +201,15 @@ def _set_state(position_id: int, decision: ExitResidualDecision, evidence: Mappi
                 residual_evidence_json = %s::jsonb,
                 residual_classified_at = NOW(),
                 updated_at = NOW()
-            WHERE id = %s AND size > 0
+            WHERE id = %s AND size = %s AND size > 0 AND updated_at IS NOT DISTINCT FROM %s
             """,
             (
                 float(decision.tradable_size or 0.0),
                 str(decision.reason or ""),
                 json.dumps(dict(evidence), separators=(",", ":"), default=str),
-                int(position_id),
+                int(position["id"]),
+                position["size"],
+                position["updated_at"],
             ),
         )
         db.commit()
@@ -314,7 +319,7 @@ def reconcile_spot_exit_residuals(
                     "status": exit_intent.get("status"),
                 },
             }
-            _set_state(position_id, decision, evidence)
+            _set_state(position, decision, evidence)
             if current_state != "exit_residual":
                 changed += 1
         elif current_state == "exit_residual":

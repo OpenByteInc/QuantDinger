@@ -13,6 +13,7 @@ import json
 from typing import Any, Dict
 
 from app.utils.db import get_db_connection
+from app.utils.db_postgres import order_step_connection
 from app.utils.logger import get_logger
 from app.utils.credential_crypto import decrypt_credential_blob
 from app.services.live_trading.capabilities import canonical_exchange_id, supported_crypto_exchange_ids
@@ -97,7 +98,7 @@ def safe_exchange_config_for_log(cfg: Dict[str, Any]) -> Dict[str, Any]:
 
 def load_strategy_configs(strategy_id: int) -> Dict[str, Any]:
     """Load strategy config fields needed for live execution."""
-    with get_db_connection() as db:
+    with order_step_connection(get_db_connection, single_statement=True) as db:
         cur = db.cursor()
         cur.execute(
             """
@@ -219,6 +220,9 @@ def resolve_exchange_config(exchange_config: Dict[str, Any], user_id: int = 1) -
         "use_testnet", "is_testnet", "isTestnet", "sandbox", "paper_trading", "paperTrading",
         "base_url", "baseUrl", "futures_base_url", "futuresBaseUrl",
     }
+
+    if merged.get("exchange_id") == "forthright":
+        credential_owned_keys.update({"trade_password", "tradePassword", "trade_authorization"})
 
     # Overlay strategy-level settings, excluding credential-owned and revenue fields.
     for k, v in strip_partner_config(exchange_config).items():

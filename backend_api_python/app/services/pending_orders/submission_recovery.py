@@ -8,6 +8,7 @@ from app.services.live_trading.contracts import OrderIntent
 
 from app.services.pending_orders.error_classification import classify_exchange_order_error
 from app.utils.db import get_db_connection
+from app.utils.db_postgres import order_step_connection
 
 
 class SubmissionRecoveryMixin:
@@ -76,7 +77,7 @@ class SubmissionRecoveryMixin:
         client_order_id: str,
     ) -> None:
         """Persist the broker identity before the external submit call."""
-        with get_db_connection() as db:
+        with order_step_connection(get_db_connection, single_statement=True) as db:
             cur = db.cursor()
             cur.execute(
                 """
@@ -93,6 +94,8 @@ class SubmissionRecoveryMixin:
                         AND state.state_key = 'exchange_failures'
                         AND (state.state_json->>'count')::integer >= 5
                   )
+                RETURNING id, user_id, credential_id, strategy_id, strategy_run_id, order_intent_id,
+                          symbol, signal_type, market_type, filled, exchange_order_id, payload_json
                 """,
                 (
                     str(exchange_id or ""),
@@ -103,10 +106,12 @@ class SubmissionRecoveryMixin:
             if int(getattr(cur, "rowcount", 1) or 0) != 1:
                 cur.close()
                 raise RuntimeError("pending_order_submission_lease_lost")
+            binding_row = cur.fetchone()
             db.commit()
             cur.close()
         self._register_pending_order_binding(
             order_id=order_id,
+            order_row=binding_row,
             client_order_id=client_order_id,
             exchange_order_id="",
             exchange_id=exchange_id,
@@ -123,18 +128,28 @@ class SubmissionRecoveryMixin:
         client_order_id: str,
         exchange_order_id: str,
         observed_filled: float = 0.0,
+        broker_claimed_at=None,
     ) -> None:
         with get_db_connection() as db:
             cur = db.cursor()
-            cur.execute(
-                """
-                UPDATE pending_orders
-                SET exchange_order_id = %s,
-                    updated_at = NOW()
-                WHERE id = %s
-                """,
-                (str(exchange_order_id or ""), int(order_id)),
-            )
+            if broker_claimed_at is not None:
+                # Keep the claim timestamp usable if posting the recovered fill fails.
+                cur.execute(
+                    """UPDATE pending_orders SET exchange_order_id = %s
+                       WHERE id = %s AND status = 'syncing' AND updated_at = %s
+                         AND exchange_id = %s AND client_order_id = %s
+                         AND COALESCE(exchange_order_id, '') = ''""",
+                    (exchange_order_id, order_id, broker_claimed_at, exchange_id, client_order_id),
+                )
+                if cur.rowcount != 1:
+                    cur.close()
+                    raise ValueError("brokerAccounts.staleOrderLookup")
+            else:
+                cur.execute(
+                    """UPDATE pending_orders SET exchange_order_id = %s, updated_at = NOW()
+                       WHERE id = %s""",
+                    (str(exchange_order_id or ""), int(order_id)),
+                )
             db.commit()
             cur.close()
         self._register_pending_order_binding(

@@ -86,6 +86,27 @@ def test_deployment_persists_manifest_direction_and_legacy_position_side(monkeyp
     assert cursor.params[-1] == 109
 
 
+@pytest.mark.parametrize("setting,enabled", [
+    (False, False), ("false", False), ("0", False), ("off", False), (None, False),
+    (True, True), (" TRUE ", True), (1, True), ("on", True),
+])
+def test_deployment_and_runtime_agree_on_entry_filter(monkeypatch, setting, enabled):
+    from app.services.strategy_v2.entry_review import requires_entry_review
+
+    cursor = _Cursor()
+    monkeypatch.setattr(deployment, "get_script_source_service", lambda: _Sources())
+    monkeypatch.setattr(deployment, "get_db_connection", lambda: _Db(cursor))
+    payload = {**_payload("both"), "aiDecisionFilter": setting}
+    StrategyV2DeploymentService().save(user_id=7, payload=payload)
+    stored = json.loads(cursor.params[-2])["ai_decision_filter"]
+    assert stored is enabled
+    for action in ("open_long", "open_short", "add_long", "add_short"):
+        assert requires_entry_review(setting, "live", action) is enabled
+        assert not requires_entry_review(stored, "signal", action)
+    for action in ("close_long", "close_short", "reduce_long", "reduce_short"):
+        assert not requires_entry_review(setting, "live", action)
+
+
 def test_deployment_persists_strategy_equity_limits(monkeypatch):
     cursor = _Cursor()
     monkeypatch.setattr(deployment, "get_script_source_service", lambda: _Sources())

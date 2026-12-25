@@ -426,6 +426,41 @@ def test_bitget_rejects_native_protection_quantity_below_exchange_minimum():
         place_native_protection_orders(client, _request(quantity=0.0001))
 
 
+@pytest.mark.parametrize("mode,position,expected", [
+    ("hedge_mode", "long", "long"), ("hedge_mode", "short", "short"),
+    ("one_way_mode", "long", "buy"), ("one_way_mode", "short", "sell"),
+])
+def test_bitget_classic_protection_uses_position_direction(mode, position, expected, monkeypatch):
+    from app.services.live_trading.bitget_compat import BitgetCompatibleMixClient
+
+    client = BitgetCompatibleMixClient(api_key="mode-test", secret_key="test",
+                                       passphrase="test", account_mode="classic")
+    route = client._classic_client
+    monkeypatch.setattr(route, "_shared_pos_mode_cache", {})
+    route._normalize_size = lambda **_: (Decimal("0.01"), 2)
+    route.get_contract = lambda **_: {"pricePlace": "1", "priceEndStep": "5"}
+    calls = []
+
+    def signed(method, path, **kwargs):
+        calls.append((method, path, kwargs))
+        if method == "GET":
+            assert path == "/api/v2/mix/account/account"
+            return {"code": "00000", "data": {"posMode": mode}}
+        assert path == "/api/v2/mix/order/place-tpsl-order"
+        return {"code": "00000", "data": {"orderId": str(len(calls))}}
+
+    route._signed_request = signed
+    request = _request(pos_side=position, trailing_stop_pct=0.02,
+                       stop_loss_price=90 if position == "long" else 110,
+                       take_profit_price=120 if position == "long" else 80)
+    place_native_protection_orders(client, request)
+    assert [method for method, _, _ in calls] == ["GET", "POST", "POST", "POST"]
+    legs = [args["json_body"] for _, _, args in calls[1:]]
+    assert [leg["planType"] for leg in legs] == ["loss_plan", "profit_plan", "moving_plan"]
+    assert all(leg["holdSide"] == expected and leg["size"] == "0.01" for leg in legs)
+    assert "executePrice" not in legs[-1]
+
+
 def test_bitget_classic_account_uses_v2_native_protection_orders():
     from app.services.live_trading.bitget_compat import BitgetCompatibleMixClient
 
@@ -436,6 +471,7 @@ def test_bitget_classic_account_uses_v2_native_protection_orders():
         account_mode="classic",
     )
     routed = client._classic_client
+    routed.get_account_pos_mode = lambda **_: "hedge_mode"
     routed._normalize_size = lambda **_kwargs: (Decimal("0.01"), 2)
     routed.get_contract = lambda **_kwargs: {"pricePlace": "1", "priceEndStep": "5"}
     calls = []
@@ -462,6 +498,7 @@ def test_bitget_classic_snaps_trigger_prices_to_price_end_step():
         account_mode="classic",
     )
     routed = client._classic_client
+    routed.get_account_pos_mode = lambda **_: "hedge_mode"
     routed._normalize_size = lambda **_kwargs: (Decimal("0.01"), 2)
     routed.get_contract = lambda **_kwargs: {"pricePlace": "1", "priceEndStep": "5"}
     calls = []
@@ -769,6 +806,7 @@ def test_cross_venue_protection_ids_survive_full_entry_identity(venue, expected_
         client = BitgetCompatibleMixClient(api_key="test", secret_key="test", passphrase="test",
                                           account_mode="classic")
         routed = client._classic_client
+        routed.get_account_pos_mode = lambda **_: "hedge_mode"
     else:
         client = classes[venue].__new__(classes[venue])
         routed = client
