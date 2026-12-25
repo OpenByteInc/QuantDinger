@@ -88,15 +88,17 @@ def equity_daily_bar_cutoff(market: str, now: Optional[datetime] = None) -> pd.T
 def _equity_week_sessions(market: str, label):
     day = pd.Timestamp(label).tz_localize(None).normalize()
     monday = day - pd.Timedelta(days=day.weekday())
-    return _calendar(market).sessions_in_range(monday, monday + pd.Timedelta(days=6))
+    # All supported stock exchanges trade Monday through Friday.
+    return _calendar(market).sessions_in_range(monday, monday + pd.Timedelta(days=4))
 
 
 def equity_weekly_bar_cutoff(market: str, now: Optional[datetime] = None) -> pd.Timestamp:
     current = _utc(now)
     session = latest_completed_session(market, current, data_delay_minutes=15)
     sessions = _equity_week_sessions(market, session)
-    if _python_utc(_calendar(market).session_close(sessions[-1])) + timedelta(minutes=15) > current:
-        sessions = _equity_week_sessions(market, session - timedelta(days=7))
+    calendar = _calendar(market)
+    if _python_utc(calendar.session_close(sessions[-1])) + timedelta(minutes=15) > current:
+        sessions = _equity_week_sessions(market, calendar.previous_session(sessions[0]))
     label = pd.Timestamp(sessions[-1]).tz_localize(None).normalize()
     if market == "HKStock":
         label = label.tz_localize("Asia/Hong_Kong").tz_convert("UTC").tz_localize(None)
@@ -354,11 +356,14 @@ def next_rebalance_run(
                 candidate += timedelta(days=1)
         return candidate.replace(tzinfo=None)
 
+    # Use the available sessions directly. A fixed lookahead can exceed the
+    # published calendar even when the very next session is known.
     calendar = _calendar(market)
-    sessions = calendar.sessions_in_range(
-        pd.Timestamp(current.date()),
-        pd.Timestamp((current + timedelta(days=360)).date()),
-    )
+    available = calendar.sessions
+    start = pd.Timestamp(current.date())
+    if start < available[0]:
+        raise MarketScheduleError("portfolio.marketCalendarUnavailable")
+    sessions = available[available.searchsorted(start):]
     delay = timedelta(minutes=max(0, int(data_delay_minutes)))
     for index, session in enumerate(sessions):
         run_at = _python_utc(calendar.session_close(session)) + delay
@@ -373,22 +378,41 @@ def _is_period_end(sessions, index: int, frequency: str) -> bool:
         return True
     current = sessions[index]
     if index + 1 >= len(sessions):
-        return False
+        # A truncated calendar alone never proves the end of a period.
+        if frequency == "weekly":
+            return current.weekday() == 4
+        return current.month != (current + pd.offsets.BDay(1)).month
     following = sessions[index + 1]
     if frequency == "weekly":
-        return current.isocalendar().week != following.isocalendar().week or current.year != following.year
+        return current.isocalendar()[:2] != following.isocalendar()[:2]
     return current.month != following.month or current.year != following.year
 
 
 def _calendar(market: str):
-    try:
-        import exchange_calendars as exchange_calendars
-    except ImportError as exc:
-        raise MarketScheduleError("portfolio.marketCalendarUnavailable") from exc
     code = CALENDAR_BY_MARKET.get(str(market or "").strip())
     if not code:
         raise MarketScheduleError("portfolio.marketCalendarUnsupported")
-    return exchange_calendars.get_calendar(code)
+    try:
+        if code == "XSHG":
+            from app.services.shanghai_calendar import shanghai_calendar
+
+            return shanghai_calendar()
+        return _rolling_calendar(code, datetime.now(timezone.utc).year)
+    except ImportError as exc:
+        raise MarketScheduleError("portfolio.marketCalendarUnavailable") from exc
+
+
+@lru_cache(maxsize=4)
+def _rolling_calendar(code: str, year: int):
+    import exchange_calendars
+
+    # The library's implicit end date is frozen when the process imports it.
+    end = pd.Timestamp(year=year + 1, month=12, day=31)
+    if code == "XHKG":
+        from exchange_calendars.exchange_calendar_xhkg import XHKGExchangeCalendar
+
+        end = min(end, XHKGExchangeCalendar.bound_max())
+    return exchange_calendars.get_calendar(code, end=end)
 
 
 def _is_continuous_market(market: str) -> bool:

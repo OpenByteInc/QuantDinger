@@ -522,6 +522,10 @@ def _apply_init_sql(logger, *, strict: bool = False):
                 conn, logger, name="run-public-blocks-20261225",
                 path=Path(__file__).resolve().parent.parent.parent / "migrations" / "20261225_run_public_blocks.sql",
             )
+            _apply_migration_component(
+                conn, logger, name="market-holidays-20261225",
+                path=Path(__file__).resolve().parent.parent.parent / "migrations" / "20261225_market_holidays.sql",
+            )
         logger.info("Database bootstrap components are current")
         _migration_progress("all components complete")
     except Exception as exc:
