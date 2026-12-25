@@ -101,7 +101,27 @@ def order_route(monkeypatch):
     return SimpleNamespace(request=request, submit=submit, configure=configure, normalize=normalize, client=client)
 
 
-@pytest.mark.parametrize("market,side", [("swap", "buy"), ("swap", "sell"), ("spot", "buy"), ("spot", "sell")])
+@pytest.mark.parametrize("venue", ["binance", "okx", "bitget", "bybit", "gate", "htx"])
+def test_native_spot_buy_does_not_require_price_or_balance(order_route, monkeypatch, venue):
+    monkeypatch.setattr(quick_trade, "_build_product_aware_config", lambda *a, **k: ({"exchange_id": venue}, {}))
+    order_route.client.fetch_balance_raw = Mock(side_effect=AssertionError("unexpected balance query"))
+    body, status = order_route.request(market_type="spot", symbol="XAUT/USDT", amount=20)
+    assert status == 200 and body["code"] == 1, body
+    order_route.client.get_ticker.assert_not_called()
+    order_route.client.fetch_balance_raw.assert_not_called()
+    order_route.normalize.assert_not_called()
+    order_route.submit.assert_called_once()
+    assert order_route.submit.call_args.kwargs["quote_amount"] == 20
+    assert order_route.submit.call_args.kwargs["amount"] == 0
+
+
+@pytest.mark.parametrize("amount", ["NaN", "inf", -1, 0])
+def test_invalid_quote_amount_does_not_submit(order_route, amount):
+    assert order_route.request(market_type="spot", amount=amount)[1] == 400
+    order_route.submit.assert_not_called()
+
+
+@pytest.mark.parametrize("market,side", [("swap", "buy"), ("swap", "sell"), ("spot", "sell")])
 def test_route_returns_400_without_submission_or_account_changes(order_route, market, side):
     body, status = order_route.request(market_type=market, side=side)
     assert status == 400
@@ -161,8 +181,47 @@ def test_stale_or_future_execution_quote_never_sizes_market_order(order_route, a
     order_route.submit.assert_not_called()
 
 
-def test_spot_base_quantity_sell_does_not_require_quote_conversion(order_route):
+def test_spot_base_quantity_sell_does_not_require_quote_conversion(order_route, monkeypatch):
+    monkeypatch.setattr(quick_trade, "entry_hint", lambda *a: pytest.fail("spot exit checked entry eligibility"))
+    order_route.client._public_request = Mock(side_effect=AssertionError("unexpected quote"))
     body, status = order_route.request(market_type="spot", side="sell", amount=0, quantity=.01)
     assert status == 200 and body["code"] == 1
     assert order_route.submit.call_args.kwargs["amount"] == .01
+    order_route.client.get_ticker.assert_not_called()
+    order_route.client._public_request.assert_not_called()
+
+
+@pytest.mark.parametrize("side", ["buy", "sell"])
+def test_demo_missing_contract_stops_before_configuration(order_route, monkeypatch, side):
+    config = {"exchange_id": "binance", "enable_demo_trading": True}
+    monkeypatch.setattr(quick_trade, "_build_product_aware_config", lambda *a, **k: (config, {}))
+    order_route.client.get_symbol_filters = Mock(return_value={"_meta": {"listed": False}})
+    body, status = order_route.request(symbol="XAUT/USDT", side=side, order_type="limit", price=3585.21)
+    assert status == 400
+    assert body["error_hint"] == body["msg"] == "quickTrade.errorHints.demoSymbolUnavailable"
+    order_route.configure.assert_not_called()
+    order_route.submit.assert_not_called()
+
+
+@pytest.mark.parametrize("stage,reason,hint", [
+    ("configure", 'Binance margin mode setup failed: HTTP 400: {"code":-1121,"msg":"Invalid symbol."}', "symbolUnavailable"),
+    ("submit", "WebSocket order rejected: {'error': {'code': -4411}, 'rateLimits': []} | debug: du", "binanceTradFiAgreement"),
+])
+def test_exchange_rejections_are_localizable_without_raw_response(order_route, stage, reason, hint):
+    getattr(order_route, stage).side_effect = RuntimeError(reason)
+    body, status = order_route.request(symbol="XAU/USDT", order_type="limit", price=3614.34)
+    assert status == 400
+    key = f"quickTrade.errorHints.{hint}"
+    assert body == {"code": 0, "msg": key, "error_hint": key}
+    assert order_route.submit.call_count == int(stage == "submit")
+
+
+def test_market_trade_uses_live_book_when_last_trade_is_unavailable(order_route):
+    order_route.client._public_request = Mock(return_value={
+        "bids": [["3614.33", "2"]], "asks": [["3614.34", "1"]], "E": int(quick_trade.time.time() * 1000),
+    })
+    body, status = order_route.request(symbol="XAU/USDT", amount=20, leverage=5)
+    assert status == 200 and body["code"] == 1
+    assert order_route.submit.call_args.kwargs["amount"] == pytest.approx(100 / 3614.34)
+    order_route.submit.assert_called_once()
     order_route.client.get_ticker.assert_not_called()

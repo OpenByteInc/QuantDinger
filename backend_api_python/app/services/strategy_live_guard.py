@@ -178,6 +178,27 @@ def strategy_live_lock_key(strategy: Dict[str, Any], user_id: int) -> Optional[T
         return None
 
 
+def _paper_manager_pool(strategy, key):
+    """A pool is a subscription. Actual sells still require locked, strategy-owned shares."""
+    if (key[2] != "forthright" or key[3] != "mixed" or key[5] != "long"
+            or not isinstance(key[1], int) or key[1] <= 0
+            or not key[4].startswith("UNIVERSE:POOL:")):
+        return False
+    ai = (strategy.get("trading_config") or {}).get("ai_investment")
+    if (not isinstance(ai, dict) or ai.get("frequency") != "adaptive"
+            or ai.get("market") not in ("HKStock", "USStock")
+            or not ai.get("pool_code") or key[4] != "UNIVERSE:POOL:" + str(ai["pool_code"]).upper()):
+        return False
+    from app.services.exchange_execution import resolve_exchange_config
+    from app.services.openapi_brokers.forthright import GATEWAYS, gateway_url
+    try:
+        cfg = resolve_exchange_config(strategy["exchange_config"], user_id=key[0])
+        return (cfg.get("exchange_id") == "forthright" and cfg.get("account_type") == "securities"
+                and gateway_url(cfg).rstrip("/") == GATEWAYS["sandbox"])
+    except Exception:
+        return False
+
+
 def find_live_strategy_conflict(
     strategy: Dict[str, Any],
     user_id: int,
@@ -227,6 +248,9 @@ def find_live_strategy_conflict(
         if not same_leg and not ibkr_dynamic_portfolio:
             continue
         other_mode = resolve_strategy_direction_mode(other)
+        if (same_leg and requested_mode == other_mode == "long_only"
+                and _paper_manager_pool(strategy, key) and _paper_manager_pool(other, other_key)):
+            continue
         if (
             ibkr_dynamic_portfolio
             or not allow_opposite_leg

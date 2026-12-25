@@ -50,7 +50,21 @@ Quick Trade and strategy workers classify the original exchange error so debug f
 
 ## Quick Trade quantity conversion
 
-Quick Trade rejects quote-amount orders with HTTP 400 when it cannot obtain a positive, finite conversion price or calculate a positive, finite base quantity. It never treats the input USDT amount as a base-asset quantity on failure. Rejection happens before derivative account configuration and order submission; no order is automatically retried. Valid limit prices and recent reference prices retain their existing conversion paths. Spot orders explicitly entered in base quantity retain their separate sizing path. Deploy the backend fix for enforcement and the desktop/mobile locale updates for the translated rejection message; no database migration is required.
+Quick Trade checks the selected exchange, environment, pair and product before a spot buy or a perpetual entry. A confirmed listing restriction is reported separately from the wallet balance. Missing metadata alone does not disable trading. The exchange may still require a separate agreement or account permission.
+
+For an amount-based spot market buy on Binance, OKX, Bybit, Bitget, Gate or HTX, Quick Trade sends the quote amount directly. It does not require a ticker, an estimated base quantity or a second balance query. The venue checks the balance and returns actual fills. A partial fill only accounts for the quantity received. Explicit base orders, sales and strategy quantities keep their own units.
+
+For a perpetual entry that requires quantity, the server converts margin times leverage using a verified execution stream or a book from the selected venue. A server-fetched production book can be reused for one second for the same product and pair. Demo orders never use this cache. A fresh ticker and, for Binance perpetuals, a mark within 1% of its index provide fallbacks. Books must have positive sizes, uncrossed prices and a spread no greater than 1%. The server never substitutes a browser price, another instrument or the USDT amount for a base quantity. Limit orders use their limit price. If sizing fails, the server returns HTTP 400 before configuring the account or submitting an order.
+
+Spot sells, position closes, protection changes and live strategy risk checks keep their own execution paths. Deploy the backend and both clients for localized messages. No database migration is required.
+
+## Strategy order latency
+
+Live dispatch uses queue wakeups with a 200 ms polling fallback. PostgreSQL claims, account serialization and the position lock remain in effect. Binance entries can use leverage and margin mode from the same symbol's fresh position read. A configuration change with an ambiguous result still requires a separate readback.
+
+A plain crypto market entry with an exchange order ID and no fill evidence can be saved as `sent` immediately. The worker wakes the reconciler, which processes new acknowledgements for up to four accounts concurrently and keeps each account in order. Only confirmed fills update positions. Protected entries, reductions, exits, maker orders and rebalance groups keep their inline confirmation path. Successful notifications use a bounded delivery queue with synchronous fallback.
+
+Deploy the API, strategy runtime and order worker together. In worker logs, match `Order acknowledgement` by `pending_id`. The fields `queue_ms`, `prepare_ms` and `send_to_ack_ms` measure queue wait, preparation and the order adapter call. V2 `intent_to_ack_ms` starts when the executor receives the intent. `submit_to_ack_ms` starts at the order gateway, before the database insert. Both exclude earlier signal calculations and later settlement. Missing timestamps appear as -1. Cross-process measurements require synchronized clocks. The dispatch completion log can include fill waits and has a different end time.
 
 ## Quick Trade position and account reconciliation
 
@@ -61,6 +75,14 @@ Balance reads and draft leverage edits do not configure the exchange account. Co
 Full closes read current exchange positions, preserve the position's margin mode and normalize contract quantities before submission. An unavailable or malformed snapshot is not evidence of a flat account. Quick Trade position reads do not serve stale success responses after a refresh failure. A submitted order is not a confirmed close; residual retries require confirmed terminal order evidence and are capped by the unfilled requested quantity. Multiple same-side position rows remain blocked when the request cannot uniquely identify the position.
 
 On OKX error `59669`, leverage configuration preserves existing conditional/protective orders by default and fails if the target leverage cannot be confirmed. `OKX_CANCEL_ALL_ALGO_ORDERS=true` explicitly enables the legacy automatic cancellation behavior, including its account-wide fallback; leave it disabled to preserve protection. Deploy the backend and trading workers together for shared adapter fixes, and deploy both desktop and mobile clients for their close/reconciliation updates. No database migration is required.
+
+## After a manual sale or conversion
+
+If a stopped live strategy still shows a position you closed at the exchange or broker, select **Fix position** for that symbol in the desktop or mobile strategy details. The app checks the account and open orders. You do not need to enter the sale price or quantity. This action never submits an order.
+
+QuantDinger records a close only when the venue's fills match the position. If the balance is zero or only confirmed crypto spot dust remains and the fills are incomplete, it records a quantity adjustment without estimating realized profit or loss. A pending order, a shared position, or an unavailable balance leaves the position unchanged.
+
+The app skips spot exits below the venue's minimum and leaves the residual in your wallet. This treatment does not apply to contracts, Hong Kong odd lots, or US fractional shares.
 
 ## Stock broker exit ownership and repeated failures
 
@@ -248,9 +270,19 @@ Orders already accepted by a broker, including native brackets, remain broker-ma
 
 Broker-equity runtime prices retain the provider's observation timestamp through quote caching. Automatic protection, portfolio risk and daily rebalancing use prices only when that timestamp is known, no later than the evaluation time, within the configured maximum age, and within the current regular-session segment. **System Settings → Live Trading → Maximum quote age (minutes)** controls `EQUITY_QUOTE_MAX_AGE_MINUTES`: an integer from 1 to 60, default 16. The default accommodates 15-minute delayed feeds; it does not make them real-time. Delayed prices can delay local stops and differ from execution prices. Equity receipt-cache expiry uses the same window, so the shorter crypto receipt timeout does not override it. Repeated requests or cache hits never renew the provider timestamp. Missing, future, out-of-session or expired prices remain blocked; missing data does not cancel broker-accepted orders or stop reconciliation. With a delayed feed, the start of a regular-session segment may still wait until quotes from that segment arrive. Save the setting and restart the trading/runtime workers to apply it consistently across processes. Crypto and signal-mode price policies are unchanged; no database migration is required.
 
+## Position protection during selection and rebalancing
+
+For live Strategy V2 runs, the runtime checks the strategy ledger on the risk timer while history, selection quotes or a sandbox callback are pending. The check covers HK and US stocks, crypto spot and individual long and short swap legs. Removing a symbol from a pool does not close it. An owned position can still exit under an existing protection rule. The resting grid keeps its own execution loop.
+
+* Each leg needs its own valid execution price. A missing quote pauses that leg and portfolio-wide equity checks. Other priced legs retain their stops. When no held leg has a usable price, the executor permits only reductions and closes.
+* Only the runtime owner submits orders. A protection trigger or a change in the ledger invalidates decisions still being computed. The runtime saves trailing levels and pending exits and reconciles orders before retrying.
+* If the signal sandbox terminates during evaluation with open positions, look for `strategyV2.protectionOnly`. Check the broker and pending orders before restarting. In this state only previously registered protection rules and configured deployment equity limits run. Stops implemented solely inside user callbacks cannot run independently.
+
+Protection runs locally and requires a running worker, fresh prices and an available trading session. No Forthright conditional order is placed. Trading halts, lot sizes, exchange limits or broker rejection may prevent a fill. Update the runtime and trading workers together. No database migration is required.
+
 ## Large equity universes and market-data diagnosis
 
-Equity quote notices distinguish idle daily probes from held-position coverage. An empty daily portfolio does not produce generic stale/recovered notices for its probe; the full-universe signal check still reports unavailable execution quotes. Missing held-position quotes warn immediately, with affected symbols, sources, ages and the configured limit. Continued or flapping outages produce at most one reminder per five minutes; recovery is logged after 60 seconds of continuously valid quotes for the monitored set. Closed sessions and flat daily portfolios clear the notice episode without claiming feed recovery. These intervals affect reporting only: execution-price filtering and risk checks still run on every cycle, and accepted broker orders continue reconciliation. Crypto and signal-only reporting retain their existing policy. Restart trading/runtime workers to apply; existing log history is retained.
+Equity quote notices distinguish idle daily probes from held-position coverage. An empty daily portfolio does not produce generic stale/recovered notices for its probe; the full-universe signal check still reports unavailable execution quotes. Missing held-position quotes warn immediately, with affected symbols, sources, ages and the configured limit. Continued or flapping outages produce at most one reminder per five minutes; recovery is logged after 60 seconds of continuously valid quotes for the monitored set. Closed sessions and flat daily portfolios clear the notice episode without claiming feed recovery. These intervals affect reporting only: execution-price filtering and risk checks still run on every cycle, and accepted broker orders continue reconciliation. Live crypto holdings use the same notice intervals with their own price freshness limit. Signal-only reporting is unchanged. Restart trading/runtime workers to apply; existing log history is retained.
 
 Forthright multi-stock deployments may proceed when only some HK constituents lack current board-lot rules. Creation records the affected symbols; the runtime still skips their orders until valid rules are available. Single-stock deployments, universes with no validated constituent, and other broker validation failures remain blocked. Pool membership is preserved, and US stocks do not require HK board-lot metadata.
 

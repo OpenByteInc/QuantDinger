@@ -32,6 +32,18 @@ def test_poller_select_orders_respects_interval():
     assert selected == []
 
 
+def test_saturated_account_cannot_hide_other_strategies(monkeypatch):
+    poller = GridFillPoller()
+    poller._max_orders_per_cycle = 2
+    poller._max_req_per_cred_per_min = 1
+    runners = {sid: MagicMock(exchange_config={"credential_id": sid}) for sid in (1, 2)}
+    monkeypatch.setattr("app.services.grid.poller.get_runner", runners.get)
+    orders = [GridRestingOrder(id=i, strategy_id=sid, status="open") for i, sid in enumerate([1, 1, 2], 1)]
+    assert [o.id for o in poller._select_orders(orders)] == [1, 3]
+    assert poller._allow_credential_request("cred:1")
+    assert [o.id for o in poller._select_orders(orders)] == [3]
+
+
 def test_poller_select_orders_prioritizes_partial():
     poller = GridFillPoller()
     poller._min_order_interval = 0.0

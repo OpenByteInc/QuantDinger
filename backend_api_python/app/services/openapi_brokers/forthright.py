@@ -14,7 +14,7 @@ import time
 import threading
 import uuid
 import requests
-from collections import defaultdict
+from collections import OrderedDict, defaultdict
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -31,6 +31,7 @@ from .symbols import equity_symbol
 from .forthright_orders import ForthrightOrders, stock_parameters
 from app.utils.broker_order_validation import order_number
 from app.utils.request_priority import Priority, current_priority, request_priority
+from app.utils.security_fingerprint import opaque_fingerprint
 
 
 _protective_dispatch = ContextVar("forthright_protective_dispatch", default=False)
@@ -52,18 +53,35 @@ class _RequestPacer:
         self._waiting = []
         self._sleeping = False
         self._next_request = 0.0
+        self._read_after = 0.0
 
-    def wait(self) -> None:
+    def throttle_reads(self, seconds):
+        with self._turn:
+            self._read_after = max(self._read_after, time.monotonic() + seconds)
+            self._turn.notify_all()
+
+    def wait(self, *, read=False) -> None:
         # Age regular reads into the queue after four slots. The sleeper only
         # paces the gateway, it does not own the next slot until it wakes up.
         with self._turn:
             critical = current_priority() == Priority.CRITICAL
             # A stop may pass recent status reads, but older fills still get a turn.
             offset = -2.1 if _protective_dispatch.get() else (0 if critical else 4.2)
+            deadline = time.monotonic() + 15
             ticket = (time.monotonic() + offset, object())
             self._waiting.append(ticket)
             try:
                 while True:
+                    if read and self._read_after > time.monotonic():
+                        if self._read_after > deadline:
+                            raise _ReadRateLimited(None)
+                        self._waiting.remove(ticket)
+                        self._turn.notify_all()
+                        try:
+                            self._turn.wait(max(0, self._read_after - time.monotonic()))
+                        finally:
+                            self._waiting.append(ticket)
+                        continue
                     if self._sleeping or min(self._waiting, key=lambda item: item[0]) is not ticket:
                         self._turn.wait()
                         continue
@@ -87,6 +105,29 @@ class _RequestPacer:
 
 _request_pacers_lock = threading.Lock()
 _request_pacers = defaultdict(_RequestPacer)
+_account_checks = OrderedDict()
+_account_checks_lock = threading.Lock()
+_reconciliation_account = ContextVar("forthright_reconciliation_account", default=None)
+
+
+@contextmanager
+def reconciliation_account(user_id, credential_id):
+    token = _reconciliation_account.set((user_id, credential_id) if user_id and credential_id else None)
+    try:
+        yield
+    finally:
+        _reconciliation_account.reset(token)
+
+_RETRYABLE_READS = frozenset({
+    "/account/list", "/stock/trade/account_status", "/stock/trade/fund_total", "/stock/trade/fund_detail",
+    "/stock/trade/position", "/stock/trade/today_order", "/stock/trade/history_order",
+})
+
+
+class _ReadRateLimited(BrokerApiError):
+    def __init__(self, response):
+        super().__init__("Forthright API error 429")
+        self.retry_after = (getattr(response, "headers", None) or {}).get("Retry-After")
 
 GATEWAYS = {
     "sandbox": "https://test-openapi-gw.techfx88.com",
@@ -194,6 +235,26 @@ class ForthrightClient(ForthrightOrders, _HttpClient):
                 "Device-Mac": self._device_mac, "Version": "1.0.0"}
 
     def _post(self, path: str, payload: dict):
+        for attempt in range(3):
+            try:
+                return self._post_once(path, payload)
+            except _ReadRateLimited as exc:
+                if path not in _RETRYABLE_READS:
+                    raise
+                delay = 1.1 * (2 ** attempt)
+                if exc.retry_after is not None:
+                    seconds = str(exc.retry_after).strip()
+                    if not re.fullmatch(r"\d{1,3}", seconds):
+                        raise
+                    delay = max(delay, int(seconds))
+                with _request_pacers_lock:
+                    pacer = _request_pacers[self.base_url, self.config.app_id]
+                pacer.throttle_reads(min(120, delay))
+                if attempt == 2 or delay > 10:
+                    raise
+                time.sleep(delay)
+
+    def _post_once(self, path: str, payload: dict):
         mutating = path.endswith(("/place_order", "/cancel_order", "/modify_order",
                                   "/place_strategy_order", "/cancel_strategy_order"))
         error_key = "brokerAccounts.forthright." + ("executionUnknown" if mutating else "serviceUnavailable")
@@ -201,7 +262,7 @@ class ForthrightClient(ForthrightOrders, _HttpClient):
         with _request_pacers_lock:
             pacer = _request_pacers[self.base_url, self.config.app_id]
         queued = time.monotonic()
-        pacer.wait()
+        pacer.wait(read=path in _RETRYABLE_READS)
         ready = time.monotonic()
         body = json.dumps(payload, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode()
         started_at = datetime.now(timezone.utc)
@@ -217,6 +278,8 @@ class ForthrightClient(ForthrightOrders, _HttpClient):
                     "Forthright request timing method=%s pace_ms=%.1f request_ms=%.1f",
                     path.rsplit("/", 1)[-1], (ready - queued) * 1000, elapsed * 1000,
                 )
+        if path in _RETRYABLE_READS and getattr(response, "status_code", 200) == 429:
+            raise _ReadRateLimited(response)
         if getattr(response, "status_code", 200) >= 500:
             raise ConnectionError(error_key)
         try:
@@ -227,6 +290,8 @@ class ForthrightClient(ForthrightOrders, _HttpClient):
             raise ConnectionError(error_key)
         if not response.ok or result.get("status") != 0:
             code = result.get("code", result.get("status", response.status_code))
+            if path in _RETRYABLE_READS and str(code) == "429":
+                raise _ReadRateLimited(response)
             details = self._error_details(result, response, decoding, payload)
             if path.endswith("/place_order"):
                 logging.getLogger(__name__).warning(
@@ -355,13 +420,35 @@ class ForthrightClient(ForthrightOrders, _HttpClient):
         raise BrokerApiError("brokerAccounts.forthright.invalidSnapshot")
 
     def connect(self):
-        data = self._post("/account/list", {})
-        key = "futures_accounts" if self.is_futures else "securities_accounts"
-        accounts = data.get(key, []) if isinstance(data, dict) else []
+        # Repeated order status reads share only a recent successful account membership check.
+        # Each status request is still signed. Trade submissions and interactive login always recheck.
+        scope = _reconciliation_account.get()
+        key = None
+        if scope and self.strategy_units and not self.is_futures and self.account_id:
+            key = opaque_fingerprint(*scope, self.base_url, self.config.app_id, self.account_id,
+                                     self.config.private_key, self.config.trade_password,
+                                     namespace="forthright-reconcile-membership")
+            with _account_checks_lock:
+                if _account_checks.get(key, 0) > time.monotonic():
+                    self.connected = True
+                    return True
+        try:
+            data = self._post("/account/list", {})
+        except _ReadRateLimited:
+            logging.getLogger(__name__).warning("Forthright membership check rate limited (429)")
+            raise
+        category = "futures_accounts" if self.is_futures else "securities_accounts"
+        accounts = data.get(category, []) if isinstance(data, dict) else []
         if not self.account_id and len(accounts) == 1:
             self.account_id = str(accounts[0])
         if self.account_id not in accounts:
             raise BrokerApiError("brokerAccounts.brokerAccountUnavailable")
+        if key:
+            with _account_checks_lock:
+                _account_checks[key] = time.monotonic() + 30
+                _account_checks.move_to_end(key)
+                while len(_account_checks) > 128:
+                    _account_checks.popitem(last=False)
         self.connected = True
         return True
 
@@ -900,7 +987,7 @@ class ForthrightClient(ForthrightOrders, _HttpClient):
         return found
 
     def get_order_status_by_client_id(self, client_order_id):
-        expected = self._client_id(client_order_id) if self.is_futures else client_order_id
+        expected = self._client_id(client_order_id) if self.is_futures else str(client_order_id)[:64]
         return self._result(self._order(self._find_order(client_order_id=expected)))
 
     def _find_order(self, *, order_id="", client_order_id="", current_only=False):

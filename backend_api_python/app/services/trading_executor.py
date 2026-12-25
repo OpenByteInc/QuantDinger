@@ -7,6 +7,7 @@ import math
 import os
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Mapping, Optional, Tuple
@@ -35,7 +36,8 @@ from app.services.market_context import (
 from app.services.market_schedule import equity_order_session_error
 from app.services.strategy_runtime.health import record_runtime_heartbeat
 from app.services.strategy_runtime.price_freshness import (
-    filter_execution_prices, daily_signal_wait_reason, execution_quote_details,
+    align_position_quotes, batch_quote_delay, filter_execution_prices,
+    daily_signal_wait_reason, execution_quote_details,
 )
 from app.services.strategy_runtime.prices import RuntimePrices, acquire_runtime_feed
 from app.services.strategy_runtime.quote_notices import EquityQuoteNotices
@@ -46,7 +48,10 @@ from app.services.strategy_runtime.identity import (
 )
 from app.services.strategy_runtime.order_intents import OrderIntentService
 from app.services.strategy_runtime.protection_recovery import ProtectionContinuity
-from app.services.strategy_runtime.scheduler import CooperativeRuntimeScheduler
+from app.services.strategy_runtime.scheduler import CooperativeRuntimeScheduler, RiskWake
+from app.services.strategy_runtime.signal_lane import (
+    DetachedRisk, RiskTick, RuntimeStopped, SignalLane, position_signature, reject_stale_decisions,
+)
 from app.services.strategy_runtime.state import RuntimeStateStore
 from app.services.strategy_runtime.cooldown import exchange_cooldown_seconds
 from app.services.pending_orders.rebalance_batches import rebalance_batch
@@ -71,6 +76,7 @@ from app.services.strategy_v2 import (
     inspect_strategy_v2,
 )
 from app.services.strategy_v2.live_execution import LiveOrderRequest, StrategyV2OrderGateway
+from app.services.strategy_v2.entry_review import requires_entry_review
 from app.services.strategy_v2.instruments import instrument_key_from_metadata, parse_instrument
 from app.services.strategy_v2.sandbox import (
     IsolatedStrategyV2LiveSession,
@@ -79,7 +85,7 @@ from app.services.strategy_v2.sandbox import (
 from app.utils.db import get_db_connection
 from app.utils.exchange_request_budget import ExchangeRateLimitError
 from app.utils.logger import get_logger
-from app.utils.request_priority import Priority, request_priority
+from app.utils.request_priority import Priority, position_quotes, request_priority
 from app.utils.numeric_precision import format_decimal
 from app.utils.strategy_runtime_logs import append_strategy_log, format_market_data_log
 
@@ -124,6 +130,174 @@ def _runtime_position_key(symbol: object, position_side: object = "") -> str:
     return f"{base}::{side}" if side in {"long", "short"} else base
 
 
+def _load_runtime_session(strategy_id, run_id, bot_type, code, primary):
+    store = RuntimeStateStore(strategy_id=strategy_id, strategy_run_id=run_id, state_key="strategy_v2_session")
+    snapshot = store.load()
+    if not snapshot:
+        legacy = RuntimeStateStore(strategy_id=strategy_id, strategy_run_id=run_id, state_key="protection")
+        snapshot = {"protection": legacy.load() or {}}
+    if bot_type in {"martingale", "layered_martingale"}:
+        from app.services.strategy_runtime.robot_v2 import restore_spot_robot_protection
+
+        restore_spot_robot_protection(snapshot, code, bot_type, primary.get("key"))
+    return store, snapshot
+
+
+class _RuntimeUniverse:
+    """Per-run membership and warmup state, shared across successive frame loads."""
+
+    def __init__(self, strategy_id, user_id, manifest, execution_mode, account_exchange, trading_config, exchange_config):
+        from functools import partial
+        from app.services.strategy_v2.market_data import load_strategy_frame
+
+        self.strategy_id = strategy_id
+        self.user_id = user_id
+        self.manifest = manifest
+        self.account_exchange = account_exchange
+        self.live = execution_mode == "live"
+        self.manager = (trading_config.get("ai_investment") or {}).get("frequency") == "adaptive"
+        frame_loader = partial(load_strategy_frame, required_warmup_bars=max(1, manifest.warmup_bars))
+        if self.manager:
+            from app.services.ai_investment_runtime import manager_frame
+
+            frame_loader = partial(manager_frame, frame_loader)
+        self.service = StrategyV2BacktestService(frame_fetcher=frame_loader)
+        self.started_at = datetime.now(timezone.utc)
+        self.candidates, self.universe_id = self.service.resolve_candidates(
+            user_id=user_id, manifest=manifest, start_date=self.started_at, end_date=self.started_at,
+        )
+        _apply_market_data_defaults(self.candidates)
+        if self.live and account_exchange:
+            for member in self.candidates:
+                if member.get("market") == "Crypto":
+                    member["exchange_id"] = account_exchange
+                    member["key"] = _member_key(member)
+            self.attach_contracts(self.candidates, trading_config, exchange_config)
+
+        self.ready: set[str] = set()
+        self.skipped_daily: set[str] = set()
+        self.required_daily: set[str] = set()
+        self.warning_state = LiveFrameWarningState()
+
+    def attach_contracts(self, members, trading_config, exchange_config=None):
+        from app.services.pending_orders.live_order_support import attach_instrument_product_contracts
+
+        attach_instrument_product_contracts(members, trading_config, exchange_id=self.account_exchange)
+        if exchange_config is not None:
+            from app.services.market.product_catalog import validate_product_account_environment
+
+            validate_product_account_environment(members, exchange_config)
+
+    def include_owned(self, trading_config):
+        if self.live and self.manifest.universe.kind != "static":
+            # Include owned legs even if they left the pool before this restart.
+            refresh_members(self.service, self.candidates, self.manifest, self.user_id, self.strategy_id,
+                            self.started_at, self.account_exchange)
+            _apply_market_data_defaults(self.candidates)
+            if self.account_exchange:
+                self.attach_contracts(self.candidates, trading_config)
+
+    def load(self, candidates, trading_config):
+        active_keys = refresh_members(
+            self.service, candidates, self.manifest, self.user_id, self.strategy_id,
+            datetime.now(timezone.utc), self.account_exchange,
+        )
+        _apply_market_data_defaults(candidates)
+        if self.live and self.account_exchange:
+            self.attach_contracts(candidates, trading_config)
+        frame_end = datetime.now(timezone.utc)
+        bundles = load_live_frequency_frames(
+            service=self.service,
+            candidates=candidates,
+            manifest=self.manifest,
+            end_date=frame_end,
+            warning_state=self.warning_state,
+            daily_lookback_days=42 if self.manager else 0,
+            warn=lambda message: append_strategy_log(
+                self.strategy_id,
+                "warning",
+                message,
+            ),
+        )
+        ready, shortfalls = live_ready_universe_symbols(
+            bundles,
+            self.manifest,
+            frame_end,
+            candidates,
+        )
+        self.required_daily.clear()
+        if self.universe_id and self.manifest.driving_frequency == "1d" and active_keys is not None:
+            self.required_daily.update(active_keys)
+            excluded = daily_pool_exclusions(
+                bundles, candidates, ready, self.required_daily, frame_end,
+            )
+            self.required_daily.update(
+                item["key"] for item in candidates if item["key"] not in ready and item["key"] not in excluded
+            )
+            if excluded != self.skipped_daily:
+                self.skipped_daily.clear()
+                self.skipped_daily.update(excluded)
+                if excluded:
+                    append_strategy_log(self.strategy_id, "info",
+                        f"Daily pool skipped {len(excluded)} unowned instrument(s) without "
+                        f"usable daily history: {', '.join(sorted(excluded)[:10])}")
+            if excluded or self.required_daily - ready:
+                ready = ready - excluded
+                bundles = {
+                    tf: {key: frame for key, frame in batch.items() if key in ready}
+                    for tf, batch in bundles.items()
+                }
+        else:
+            self.skipped_daily.clear()
+        self.ready.clear()
+        self.ready.update(ready)
+        if shortfalls:
+            details = ", ".join(
+                f"{item['symbol']}@{item['frequency']}="
+                f"{item['count']}/{item['required']}"
+                for item in shortfalls[:5]
+            )
+            logger.warning(
+                "Strategy %s excluded %s dynamic-universe instrument(s) "
+                "without sufficient warmup data (%s)",
+                self.strategy_id,
+                len({item["symbol"] for item in shortfalls}),
+                details,
+            )
+        return bundles, candidates
+
+    def resolve(self, reference: str, timestamp: pd.Timestamp) -> list[str]:
+        del reference
+        if not self.universe_id:
+            return [str(item["key"]) for item in self.candidates]
+        day = (equity_bar_session_date(timestamp, self.candidates[0]["market"])
+               if asian_daily_pool(self.manifest.driving_frequency, self.candidates) else timestamp.date())
+        members = self.service.universe_service.resolve_members(
+            self.user_id,
+            self.universe_id,
+            as_of=day,
+        )
+        _apply_market_data_defaults(members)
+        if self.account_exchange:
+            for item in members:
+                if item.get("market") == "Crypto":
+                    item["exchange_id"] = self.account_exchange
+        return [
+            key
+            for item in members
+            if (key := _member_key(item)) in self.ready
+        ]
+
+
+def _state_write_interval(trading_config):
+    try:
+        seconds = float(trading_config.get("state_write_interval_seconds")
+                        or os.getenv("STRATEGY_STATE_WRITE_INTERVAL_SEC", "5"))
+    except (TypeError, ValueError):
+        seconds = 5.0
+    return max(1.0, min(60.0, seconds))
+
+
 class TradingExecutor:
     """Schedule active Strategy V2 runtimes on a bounded evaluator pool."""
 
@@ -147,6 +321,9 @@ class TradingExecutor:
         )
         self._scheduler = CooperativeRuntimeScheduler(
             worker_count=self.evaluator_threads,
+        )
+        self._signal_pool = ThreadPoolExecutor(
+            max_workers=self.evaluator_threads, thread_name_prefix="strategy-signal",
         )
         self._event_bus = build_runtime_event_bus()
         self._bar_close_clock = MarketBarCloseClock(self._event_bus)
@@ -191,7 +368,7 @@ class TradingExecutor:
             stop_event = threading.Event()
             self._runtime_handoff_ids.discard(strategy_id)
             self._bar_event_pending[strategy_id] = threading.Event()
-            runtime = self._run_strategy_loop(strategy_id, stop_event)
+            runtime = self._run_strategy_loop(strategy_id, stop_event, cooperative=True)
             handle = self._scheduler.create(
                 strategy_id=strategy_id,
                 runtime=runtime,
@@ -516,6 +693,7 @@ class TradingExecutor:
             self.unregister_market_streams(strategy_id)
         self._bar_close_clock.close()
         self._scheduler.close(timeout=self.stop_join_timeout)
+        self._signal_pool.shutdown(wait=False, cancel_futures=True)
         self._event_bus.close()
 
     def is_running(self, strategy_id: int) -> bool:
@@ -623,6 +801,7 @@ class TradingExecutor:
                     SELECT symbol, side, size, entry_price, current_price, market_type
                     FROM qd_strategy_positions
                     WHERE strategy_id = %s AND size > 0
+                      AND NOT (market_type = 'spot' AND COALESCE(position_state, 'open') = 'exit_residual')
                     ORDER BY symbol, side
                     """,
                     (sid,),
@@ -695,7 +874,7 @@ class TradingExecutor:
                     result["close_orders_queued"] += 1
                 else:
                     result["close_errors"].append("strategyV2.closeOrderQueueFailed")
-            except Exception as exc:
+            except Exception:
                 logger.exception("Failed to queue stop-and-close for strategy %s", sid)
                 result["close_errors"].append("strategyV2.closeOrderQueueFailed")
         if result["close_errors"]:
@@ -788,7 +967,7 @@ class TradingExecutor:
                     result["close_errors"].append("strategyV2.virtualCloseSettlementFailed")
                     continue
                 result["close_orders_completed"] += 1
-            except Exception as exc:
+            except Exception:
                 logger.exception("Failed to settle virtual stop-and-close for strategy %s", sid)
                 result["close_errors"].append("strategyV2.virtualCloseSettlementFailed")
         if result["close_errors"]:
@@ -802,10 +981,175 @@ class TradingExecutor:
                 self._runtime_stop_events.pop(strategy_id, None)
                 self._runtime_handoff_ids.discard(strategy_id)
 
+    def _subscribe_runtime_bars(self, strategy_id, program, daily_policy, bot_type, frequency, candidates,
+                                account_exchange, stop_event, bar_event_pending):
+        bar_subscriptions = []
+        event_subscription_repository = None
+        event_driven_bars = bool(
+            _env_enabled("BAR_CLOSE_EVENT_SCHEDULER_ENABLED", default=True)
+            and daily_policy is None
+            and not program.manifest.schedules
+            and bot_type not in {"grid", "martingale", "layered_martingale"}
+            and not program.has_handler("on_price_tick")
+            and supports_bar_close_events(frequency, candidates)
+        )
+        stream_keys: set[BarStreamKey] = set()
+        if event_driven_bars:
+            stream_keys = {
+                BarStreamKey.from_member(
+                    member,
+                    frequency,
+                    default_venue=account_exchange,
+                )
+                for member in candidates
+            }
+
+            def wake_for_closed_bar(event) -> None:
+                if not stop_event.is_set():
+                    bar_event_pending.set()
+                    self._scheduler.wake_strategy(strategy_id, event)
+
+            if not self.external_bar_triggers:
+                bar_subscriptions = [
+                    self._bar_close_clock.subscribe(key, wake_for_closed_bar)
+                    for key in stream_keys
+                ]
+        try:
+            event_subscription_repository = self._register_event_subscriptions(
+                strategy_id,
+                stream_keys,
+            )
+        except Exception:
+            logger.exception(
+                "Strategy event subscription registration failed: strategy=%s",
+                strategy_id,
+            )
+        return event_driven_bars, bar_subscriptions, event_subscription_repository
+
+    def _release_runtime(self, strategy_id, strategy, run_id, stop_event, session, state_store, market_price_feed,
+                         bar_subscriptions, event_subscription_repository, cooldown_exit, exit_reason):
+        clear_signal_state = getattr(
+            self.order_gateway,
+            "clear_signal_state",
+            None,
+        )
+        if callable(clear_signal_state):
+            clear_signal_state(run_id)
+        if state_store is not None and (not self.runtime_guard or self.runtime_guard(strategy_id)):
+            state_store.flush()
+        if session is not None:
+            try:
+                session.close()
+            except Exception:
+                logger.exception(
+                    "Strategy sandbox cleanup failed: strategy=%s",
+                    strategy_id,
+                )
+        for subscription in bar_subscriptions:
+            subscription.close()
+        if event_subscription_repository is not None:
+            try:
+                event_subscription_repository.remove_strategy(strategy_id)
+            except Exception:
+                logger.exception(
+                    "Strategy event subscription cleanup failed: strategy=%s",
+                    strategy_id,
+                )
+        if market_price_feed is not None:
+            market_price_feed.release()
+        with self.lock:
+            preserve_run = cooldown_exit or strategy_id in self._runtime_handoff_ids
+        if self.external_bar_triggers and self.runtime_guard and not self.runtime_guard(strategy_id):
+            # A replacement may already have resumed this run under a new lease.
+            preserve_run = True
+            from app.services.strategy_command_repository import StrategyCommandRepository
+
+            try:
+                request = StrategyCommandRepository().runtime_request(strategy_id)
+                preserve_run = bool(
+                    request.get("status") == "running"
+                    and int(request.get("desired_runtime_epoch") or 1)
+                    == int((strategy or {}).get("desired_runtime_epoch") or 1)
+                )
+            except Exception:
+                logger.warning("Unable to check run handoff state: strategy=%s", strategy_id, exc_info=True)
+        if run_id > 0 and not preserve_run:
+            finish_strategy_run(run_id, reason=exit_reason)
+        with self.lock:
+            self._runtime_handoff_ids.discard(strategy_id)
+            if self._runtime_stop_events.get(strategy_id) is stop_event:
+                self.running_strategies.pop(strategy_id, None)
+                self._runtime_stop_events.pop(strategy_id, None)
+                self._runtime_fencing_tokens.pop(strategy_id, None)
+                self._bar_event_pending.pop(strategy_id, None)
+
+    @staticmethod
+    def _runtime_account(strategy, user_id):
+        credential_ref = None
+        exchange_config = _json_object(strategy.get("exchange_config"))
+        execution_mode = str(strategy.get("execution_mode") or "signal").strip().lower()
+        if execution_mode not in {"signal", "live"}:
+            raise RuntimeError("strategyV2.invalidExecutionMode")
+        if execution_mode == "live":
+            from app.services.exchange_execution import resolve_exchange_config
+
+            credential_ref = exchange_config.get("credential_id") or exchange_config.get("credentials_id")
+            exchange_config = resolve_exchange_config(exchange_config, user_id=user_id)
+            # The bound account can disappear between preflight and the scheduled run.
+            if credential_ref and not str(exchange_config.get("exchange_id") or "").strip():
+                raise RuntimeError("strategyV2.credentialRequired")
+        account_exchange = str(
+            exchange_config.get("exchange_id") or exchange_config.get("exchangeId") or ""
+        ).strip().lower()
+        return exchange_config, execution_mode, account_exchange, credential_ref
+
+    @staticmethod
+    def _ensure_order_run(strategy_id, user_id, strategy, code, source_version_id, trading_config,
+                          primary, account_exchange, exchange_config):
+        return ensure_strategy_run(
+            strategy_id=strategy_id,
+            user_id=user_id,
+            code=code,
+            parameter_snapshot=trading_config,
+            source_version_id=str(source_version_id),
+            exchange_id=str(primary.get("exchange_id") or account_exchange),
+            credential_id=int(
+                exchange_config.get("credential_id") or 0
+            ),
+            symbol=str(primary.get("symbol") or ""),
+            market_type=str(primary.get("market_type") or "spot"),
+            position_mode=str(trading_config.get("position_mode") or ""),
+            runtime_epoch=max(
+                1,
+                int(strategy.get("desired_runtime_epoch") or 1),
+            ),
+        )
+
+    def _runtime_bot_config(self, strategy, trading_config, code, program):
+        from app.services.strategy_runtime.bot_type import resolve_bot_type
+
+        bot_type = resolve_bot_type(
+            strategy,
+            trading_config,
+            source_code=code,
+        )
+        if bot_type:
+            # Keep all downstream risk helpers on the same canonical
+            # classification, including legacy executor_type deployments.
+            trading_config["bot_type"] = bot_type
+        if bot_type == "grid":
+            trading_config = self._recover_generated_grid_config(
+                trading_config,
+                program.namespace,
+            )
+        return bot_type, trading_config
+
     def _run_strategy_loop(
         self,
         strategy_id: int,
         stop_event: threading.Event | None = None,
+        *,
+        cooperative: bool = False,
     ):
         stop_event = stop_event or threading.Event()
         run_id = 0
@@ -830,179 +1174,38 @@ class TradingExecutor:
             program = inspect_strategy_v2(code)
             user_id = int(strategy.get("user_id") or 0)
             trading_config = _json_object(strategy.get("trading_config"))
-            exchange_config = _json_object(strategy.get("exchange_config"))
-            execution_mode = str(strategy.get("execution_mode") or "signal").strip().lower()
-            if execution_mode not in {"signal", "live"}:
-                raise RuntimeError("strategyV2.invalidExecutionMode")
-            if execution_mode == "live":
-                from app.services.exchange_execution import resolve_exchange_config
-
-                credential_ref = exchange_config.get("credential_id") or exchange_config.get("credentials_id")
-                exchange_config = resolve_exchange_config(exchange_config, user_id=user_id)
-                # The bound account can disappear between preflight and the scheduled run.
-                if credential_ref and not str(exchange_config.get("exchange_id") or "").strip():
-                    raise RuntimeError("strategyV2.credentialRequired")
-            account_exchange = str(
-                exchange_config.get("exchange_id") or exchange_config.get("exchangeId") or ""
-            ).strip().lower()
-
-            from functools import partial
-            from app.services.strategy_v2.market_data import load_strategy_frame
-
-            service = StrategyV2BacktestService(frame_fetcher=partial(
-                load_strategy_frame, required_warmup_bars=max(1, program.manifest.warmup_bars),
-            ))
-            now = datetime.now(timezone.utc)
-            candidates, universe_id = service.resolve_candidates(
-                user_id=user_id,
-                manifest=program.manifest,
-                start_date=now,
-                end_date=now,
-            )
-            _apply_market_data_defaults(candidates)
-            if execution_mode == "live" and account_exchange:
-                for member in candidates:
-                    if member.get("market") == "Crypto":
-                        member["exchange_id"] = account_exchange
-                        member["key"] = _member_key(member)
-                from app.services.pending_orders.live_order_support import (
-                    attach_instrument_product_contracts,
-                )
-
-                attach_instrument_product_contracts(
-                    candidates,
-                    trading_config,
-                    exchange_id=account_exchange,
-                )
-                from app.services.market.product_catalog import validate_product_account_environment
-
-                validate_product_account_environment(candidates, exchange_config)
-
-            frequency = program.manifest.driving_frequency
-            ready_universe_symbols: set[str] = set()
-            skipped_daily_symbols: set[str] = set()
-            required_daily_symbols: set[str] = set()
-            frame_warning_state = LiveFrameWarningState()
+            exchange_config, execution_mode, account_exchange, credential_ref = self._runtime_account(strategy, user_id)
 
             from app.services.market.entitlements import market_owner
 
-            @market_owner(user_id)
-            def fetch_runtime_frames() -> dict[str, dict[str, pd.DataFrame]]:
-                active_keys = refresh_members(
-                    service,
-                    candidates,
-                    program.manifest,
-                    user_id,
-                    strategy_id,
-                    datetime.now(timezone.utc),
-                    account_exchange,
-                )
-                _apply_market_data_defaults(candidates)
-                if execution_mode == "live" and account_exchange:
-                    attach_instrument_product_contracts(
-                        candidates,
-                        trading_config,
-                        exchange_id=account_exchange,
-                    )
-                frame_end = datetime.now(timezone.utc)
-                bundles = load_live_frequency_frames(
-                    service=service,
-                    candidates=candidates,
-                    manifest=program.manifest,
-                    end_date=frame_end,
-                    warning_state=frame_warning_state,
-                    warn=lambda message: append_strategy_log(
-                        strategy_id,
-                        "warning",
-                        message,
-                    ),
-                )
-                ready, shortfalls = live_ready_universe_symbols(
-                    bundles,
-                    program.manifest,
-                    frame_end,
-                    candidates,
-                )
-                required_daily_symbols.clear()
-                if universe_id and frequency == "1d" and active_keys is not None:
-                    required_daily_symbols.update(active_keys)
-                    excluded = daily_pool_exclusions(
-                        bundles, candidates, ready, required_daily_symbols, frame_end,
-                    )
-                    required_daily_symbols.update(
-                        item["key"] for item in candidates if item["key"] not in ready and item["key"] not in excluded
-                    )
-                    if excluded != skipped_daily_symbols:
-                        skipped_daily_symbols.clear()
-                        skipped_daily_symbols.update(excluded)
-                        if excluded:
-                            append_strategy_log(strategy_id, "info",
-                                f"Daily pool skipped {len(excluded)} unowned instrument(s) without "
-                                f"usable daily history: {', '.join(sorted(excluded)[:10])}")
-                    if excluded or required_daily_symbols - ready:
-                        ready = ready - excluded
-                        bundles = {
-                            tf: {key: frame for key, frame in batch.items() if key in ready}
-                            for tf, batch in bundles.items()
-                        }
-                else:
-                    skipped_daily_symbols.clear()
-                ready_universe_symbols.clear()
-                ready_universe_symbols.update(ready)
-                if shortfalls:
-                    details = ", ".join(
-                        f"{item['symbol']}@{item['frequency']}="
-                        f"{item['count']}/{item['required']}"
-                        for item in shortfalls[:5]
-                    )
-                    logger.warning(
-                        "Strategy %s excluded %s dynamic-universe instrument(s) "
-                        "without sufficient warmup data (%s)",
-                        strategy_id,
-                        len({item["symbol"] for item in shortfalls}),
-                        details,
-                    )
-                return bundles
+            universe = _RuntimeUniverse(
+                strategy_id, user_id, program.manifest, execution_mode, account_exchange, trading_config, exchange_config,
+            )
+            candidates = universe.candidates
+            frequency = program.manifest.driving_frequency
+            fetch_runtime_frames = market_owner(user_id)(universe.load)
 
-            def resolve_universe(reference: str, timestamp: pd.Timestamp) -> list[str]:
-                del reference
-                if not universe_id:
-                    return [str(item["key"]) for item in candidates]
-                day = (equity_bar_session_date(timestamp, candidates[0]["market"])
-                       if asian_daily_pool(frequency, candidates) else timestamp.date())
-                members = service.universe_service.resolve_members(
-                    user_id,
-                    universe_id,
-                    as_of=day,
-                )
-                _apply_market_data_defaults(members)
-                if account_exchange:
-                    for item in members:
-                        if item.get("market") == "Crypto":
-                            item["exchange_id"] = account_exchange
-                return [
-                    key
-                    for item in members
-                    if (key := _member_key(item)) in ready_universe_symbols
-                ]
-
-            frequency_frames = fetch_runtime_frames()
-            frames = frequency_frames[frequency]
             runtime_price_client: Dict[str, Any] = {}
             equity_quotes: dict[str, dict[str, Any]] = {}
+            previous_position_quotes = {}
 
             positions = {}
+
             @market_owner(user_id)
             def load_rest_prices() -> dict[str, float]:
-                priced = pricing_members(candidates, positions)
+                priced = pricing_members(
+                    candidates, positions, held_only=bool(positions) and execution_mode == "live",
+                )
                 if execution_mode != "live":
                     return self._live_prices(priced)
-                return self._execution_account_prices(
-                    priced,
-                    exchange_config,
-                    runtime_price_client,
-                    equity_quotes=equity_quotes,
-                )
+                if not positions:
+                    return self._execution_account_prices(
+                        priced, exchange_config, runtime_price_client, equity_quotes=equity_quotes,
+                    )
+                with position_quotes():
+                    return self._execution_account_prices(
+                        priced, exchange_config, runtime_price_client, equity_quotes=equity_quotes,
+                    )
 
             initial_capital = float(
                 strategy.get("initial_capital") or trading_config.get("initial_capital") or 0
@@ -1015,103 +1218,46 @@ class TradingExecutor:
                 "commission",
                 self._to_ratio(trading_config.get("commission") or 0.001),
             )
-            initial_universe_members = resolve_universe(
-                program.manifest.universe.reference,
-                _latest_frame_timestamp(frames) or pd.Timestamp.now(tz="UTC"),
-            )
-            schedule_timezone = self._load_schedule_timezone(user_id)
-            session = StrategyV2LiveSession(
-                code=code,
-                frames=frames,
-                frequency_frames=frequency_frames,
-                initial_capital=initial_capital,
-                params=runtime_params,
-                deployment_risk=trading_config.get("deployment_risk"),
-                universe_members=initial_universe_members,
-                schedule_timezone=schedule_timezone,
-                program=program,
-                max_memory_mb=int(
-                    os.getenv("STRATEGY_RUNTIME_SANDBOX_MEMORY_MB", "2048") or 2048
-                ),
-            )
+            universe.include_owned(trading_config)
             primary = candidates[0]
             if stop_event.is_set() or (self.runtime_guard and not self.runtime_guard(strategy_id)):
                 return
-            runtime_run = ensure_strategy_run(
-                strategy_id=strategy_id,
-                user_id=user_id,
-                code=code,
-                parameter_snapshot=trading_config,
-                source_version_id=str(source_version_id),
-                exchange_id=str(primary.get("exchange_id") or account_exchange),
-                credential_id=int(
-                    exchange_config.get("credential_id") or 0
-                ),
-                symbol=str(primary.get("symbol") or ""),
-                market_type=str(primary.get("market_type") or "spot"),
-                position_mode=str(trading_config.get("position_mode") or ""),
-                runtime_epoch=max(
-                    1,
-                    int(strategy.get("desired_runtime_epoch") or 1),
-                ),
+            runtime_run = self._ensure_order_run(
+                strategy_id, user_id, strategy, code, source_version_id, trading_config, primary,
+                account_exchange, exchange_config,
             )
             if self.external_bar_triggers and runtime_run.runtime_epoch != int(strategy.get("desired_runtime_epoch") or 1):
                 return
             run_id = int(runtime_run.strategy_run_id or 0)
+            investment = None
+            if trading_config.get("ai_investment"):
+                from app.services.ai_investment_runtime import InvestmentMailbox
+                investment = InvestmentMailbox.bind(strategy_id, run_id, trading_config["ai_investment"], code)
+                if execution_mode == "live" and account_exchange == "forthright" and credential_ref:
+                    investment.trade_account = (user_id, credential_ref)
             prices = RuntimePrices(execution_mode)
             self._heartbeat(strategy_id, run_id, primary, prices.last, 0)
-            from app.services.strategy_runtime.bot_type import resolve_bot_type
-
-            bot_type = resolve_bot_type(
-                strategy,
-                trading_config,
-                source_code=code,
-            )
-            if bot_type:
-                # Keep all downstream risk helpers on the same canonical
-                # classification, including legacy executor_type deployments.
-                trading_config["bot_type"] = bot_type
-            if bot_type == "grid":
-                trading_config = self._recover_generated_grid_config(
-                    trading_config,
-                    program.namespace,
-                )
-            if execution_mode == "live" and bot_type == "grid":
-                exit_reason = yield from self._run_grid_resting_loop(
-                    strategy_id=strategy_id,
-                    strategy_run_id=run_id,
-                    stop_event=stop_event,
-                    strategy_name=str(strategy.get("strategy_name") or f"strategy_{strategy_id}"),
-                    primary=primary,
-                    candidates=candidates,
-                    frames=frames,
-                    trading_config=trading_config,
-                    exchange_config=exchange_config,
-                    initial_capital=initial_capital,
-                    notification_config=_json_object(strategy.get("notification_config")),
-                )
-                return
+            bot_type, trading_config = self._runtime_bot_config(strategy, trading_config, code, program)
             static_universe = program.manifest.universe.kind == "static"
             market_price_feed = acquire_runtime_feed(
                 mode=execution_mode, venue=account_exchange, static=static_universe,
                 instruments=candidates, rest_fallback=load_rest_prices,
             )
-            state_store = RuntimeStateStore(
-                strategy_id=strategy_id,
-                strategy_run_id=run_id,
-                state_key="strategy_v2_session",
-            )
-            restored_state = state_store.load()
-            if restored_state:
-                session.restore_session_snapshot(restored_state)
-            else:
-                legacy_protection_store = RuntimeStateStore(
-                    strategy_id=strategy_id,
-                    strategy_run_id=run_id,
-                    state_key="protection",
-                )
-                session.restore_protection_snapshot(legacy_protection_store.load())
+            state_store, restored_state = _load_runtime_session(strategy_id, run_id, bot_type, code, primary)
             continuity = ProtectionContinuity(strategy_id, run_id, execution_mode, restored_state)
+            managed_risk = None
+            if investment and investment.manager:
+                from app.services.ai_investment_risk import ManagedRisk
+
+                managed_risk = ManagedRisk(strategy_id, investment.cfg, initial_capital, restored_state)
+
+            def checkpoint_risk(owner):
+                snapshot = owner.session_snapshot()
+                if managed_risk:
+                    managed_risk.checkpoint(snapshot, state_store, continuity, state_write_interval)
+                else:
+                    continuity.checkpoint(snapshot, state_store, state_write_interval)
+
             order_intent_service = OrderIntentService(
                 strategy_id=strategy_id,
                 strategy_run_id=run_id,
@@ -1123,59 +1269,9 @@ class TradingExecutor:
                 execution_mode=execution_mode,
                 schedules=program.manifest.schedules,
             )
-            event_driven_bars = bool(
-                _env_enabled("BAR_CLOSE_EVENT_SCHEDULER_ENABLED", default=True)
-                and daily_policy is None
-                and not program.manifest.schedules
-                and bot_type not in {"grid", "martingale", "layered_martingale"}
-                and not program.has_handler("on_price_tick")
-                and supports_bar_close_events(frequency, candidates)
-            )
-            stream_keys: set[BarStreamKey] = set()
-            if event_driven_bars:
-                stream_keys = {
-                    BarStreamKey.from_member(
-                        member,
-                        frequency,
-                        default_venue=account_exchange,
-                    )
-                    for member in candidates
-                }
-
-                def wake_for_closed_bar(event) -> None:
-                    if not stop_event.is_set():
-                        bar_event_pending.set()
-                        self._scheduler.wake_strategy(strategy_id, event)
-
-                if not self.external_bar_triggers:
-                    bar_subscriptions = [
-                        self._bar_close_clock.subscribe(key, wake_for_closed_bar)
-                        for key in stream_keys
-                    ]
-            try:
-                event_subscription_repository = self._register_event_subscriptions(
-                    strategy_id,
-                    stream_keys,
-                )
-            except Exception:
-                logger.exception(
-                    "Strategy event subscription registration failed: strategy=%s",
-                    strategy_id,
-                )
-
             signal_poll = max(1.0, min(30.0, float(trading_config.get("data_poll_seconds") or 5)))
             risk_tick = max(0.25, min(5.0, float(trading_config.get("risk_tick_seconds") or 1)))
-            try:
-                configured_state_write_interval = float(
-                    trading_config.get("state_write_interval_seconds")
-                    or os.getenv("STRATEGY_STATE_WRITE_INTERVAL_SEC", "5")
-                )
-            except (TypeError, ValueError):
-                configured_state_write_interval = 5.0
-            state_write_interval = max(
-                1.0,
-                min(60.0, configured_state_write_interval),
-            )
+            state_write_interval = _state_write_interval(trading_config)
             position_mark_interval = state_write_interval
             stream_max_age = min(30.0, float(trading_config.get("price_stale_after_seconds") or 10.0))
             price_stale_after = max(risk_tick * 3.0, stream_max_age)
@@ -1213,6 +1309,470 @@ class TradingExecutor:
             from app.services.strategy_live_guard import resolve_strategy_direction_mode
 
             direction_mode = resolve_strategy_direction_mode(strategy)
+
+            def risk_cycle(session, *, held_only=False):
+                nonlocal positions, last_execution_session_error, stale_price_logged, next_position_mark_at
+                nonlocal last_risk_failure, last_risk_warning_at
+                references = session.context.order_references()
+                if references:
+                    session.context.update_order_statuses(
+                        order_intent_service.statuses_by_client_order_ids(references)
+                    )
+                persist_cancellations(session.context, order_intent_service)
+                outside_pool = []
+                positions = self._positions_by_symbol(
+                    strategy_id,
+                    candidates,
+                    strategy=strategy,
+                    outside_pool=outside_pool if split_live else None,
+                    credential_id=int(exchange_config.get("credential_id") or 0),
+                )
+                if outside_pool and account_exchange:
+                    universe.attach_contracts(outside_pool, trading_config, exchange_config)
+                risk_members = [*candidates, *outside_pool] if outside_pool else candidates
+                quotes_started = time.monotonic()
+                snapshot = (market_price_feed.snapshot(max_age_seconds=stream_max_age)
+                            if market_price_feed and (positions or not held_only) else None)
+                if held_only and not positions:
+                    fresh_prices = {}
+                elif snapshot:
+                    fresh_prices = dict(snapshot.prices)
+                    if outside_pool:
+                        with market_owner(user_id), position_quotes():
+                            fresh_prices.update(self._execution_account_prices(
+                                outside_pool, exchange_config, runtime_price_client, equity_quotes=equity_quotes,
+                            ))
+                elif split_live and positions:
+                    with market_owner(user_id), position_quotes():
+                        fresh_prices = self._execution_account_prices(
+                            pricing_members(risk_members, positions, held_only=True),
+                            exchange_config, runtime_price_client, equity_quotes=equity_quotes,
+                        )
+                    if equity_quote_monitoring:
+                        align_position_quotes(
+                            fresh_prices, equity_quotes, previous_position_quotes, time.time(), max_age=stream_max_age,
+                        )
+                else:
+                    fresh_prices = load_rest_prices()
+                if not positions or snapshot:
+                    previous_position_quotes.clear()
+                price_clock = time.monotonic()
+                active_prices = prices.update(
+                    fresh_prices, now=price_clock, max_age=price_stale_after,
+                    observed_at=snapshot.observed_at if snapshot else None,
+                    members={item["key"] for item in risk_members},
+                )
+                risk_timestamp = pd.Timestamp.now(tz="UTC")
+                execution_session_error = ""
+                if execution_mode == "live":
+                    execution_session_error = next((
+                        error for market in sorted({str(member.get("market") or "") for member in candidates})
+                        if (error := equity_order_session_error(market, now=risk_timestamp))
+                    ), "")
+                if execution_session_error != last_execution_session_error:
+                    if execution_session_error:
+                        append_strategy_log(
+                            strategy_id, "info",
+                            f"Equity strategy execution paused ({execution_session_error}); "
+                            "protection and signals will be re-evaluated during regular trading hours. "
+                            "Accepted orders continue reconciliation.",
+                        )
+                    last_execution_session_error = execution_session_error
+                execution_session_open = not execution_session_error
+                active_prices = filter_execution_prices(
+                    active_prices, equity_quotes,
+                    now=risk_timestamp, execution_mode=execution_mode,
+                )
+                price_feed_ready = bool(active_prices) or execution_session_error == "equity_market_closed"
+                if held_only and not positions:
+                    price_feed_ready = True
+                elif equity_quote_monitoring or (execution_mode == "live" and positions):
+                    price_feed_ready, quote_notice = equity_quote_notices.update(
+                        candidates=risk_members, positions=positions, prices=active_prices,
+                        quotes=equity_quotes, daily=daily_policy is not None,
+                        market_closed=execution_session_error == "equity_market_closed",
+                        clock=price_clock, now=risk_timestamp,
+                        max_age=None if equity_quote_monitoring else price_stale_after,
+                    )
+                    if quote_notice:
+                        append_strategy_log(strategy_id, *quote_notice)
+                elif not price_feed_ready:
+                    if not stale_price_logged:
+                        append_strategy_log(
+                            strategy_id,
+                            "warning",
+                            "Live price is stale; new entries and runtime exits are paused until recovery",
+                        )
+                        stale_price_logged = True
+                elif active_prices and stale_price_logged:
+                    append_strategy_log(strategy_id, "info", "Live price feed recovered")
+                    stale_price_logged = False
+                if (
+                    execution_mode == "live"
+                    and active_prices
+                    and positions
+                    and price_clock >= next_position_mark_at
+                ):
+                    from app.services.live_trading.records import mark_live_positions
+
+                    mark_live_positions(strategy_id, active_prices)
+                    next_position_mark_at = price_clock + position_mark_interval
+                if execution_mode == "signal" and active_prices:
+                    from app.services.virtual_trading import reconcile_virtual_tick
+
+                    if reconcile_virtual_tick(strategy_id, active_prices, strategy_run_id=run_id):
+                        positions = self._positions_by_symbol(
+                            strategy_id,
+                            candidates,
+                            strategy=strategy,
+                        )
+                        references = session.context.order_references()
+                        if references:
+                            session.context.update_order_statuses(
+                                order_intent_service.statuses_by_client_order_ids(references)
+                            )
+                equity_positions: list[dict[str, Any]] = []
+                positions_prices_fresh = True
+                for position_key, position in positions.items():
+                    symbol_key, separator, suffix = str(position_key).rpartition("::")
+                    runtime_symbol = symbol_key if separator and suffix in {"long", "short"} else str(position_key)
+                    position_mark = active_prices.get(runtime_symbol)
+                    if abs(float(position.get("amount") or 0.0)) > 1e-12 and not position_mark:
+                        positions_prices_fresh = False
+                    equity_positions.append({
+                        "symbol": runtime_symbol,
+                        "side": position.get("side") or "long",
+                        "size": abs(float(position.get("amount") or 0.0)),
+                        "entry_price": position.get("avg_cost") or 0.0,
+                        "current_price": position_mark or 0.0,
+                    })
+                current_equity = self._calculate_current_equity(
+                    strategy_id,
+                    initial_capital,
+                    current_positions=equity_positions,
+                    current_prices=active_prices,
+                    strategy_run_id=run_id,
+                )
+                missing = continuity.prepare(session, positions)
+                if managed_risk and missing:
+                    missing = managed_risk.recover(session, positions, missing)
+                if missing:
+                    append_strategy_log(
+                        strategy_id, "warning",
+                        f"strategyV2.noRuntimeProtection count={len(missing)} legs={','.join(missing[:10])}",
+                    )
+                continuity.reconcile(session)
+                session.synchronize_positions(
+                    positions,
+                    observed_at=risk_timestamp,
+                    total_value=current_equity,
+                    available_cash=available_strategy_cash(current_equity, positions, risk_members, leverage, active_prices),
+                )
+                equity_intents, equity_messages, equity_stop_reason = [], [], ""
+                if execution_session_open and ((active_prices and (positions_prices_fresh or managed_risk))
+                                               or (managed_risk and managed_risk.exit)):
+                    if managed_risk:
+                        equity_intents, equity_messages, equity_stop_reason = managed_risk.evaluate(
+                            session, risk_timestamp, current_equity, equity_positions, quotes=equity_quotes)
+                        if equity_stop_reason:
+                            checkpoint_risk(session)
+                    else:
+                        equity_intents, equity_messages, equity_stop_reason = session.evaluate_equity_risk(
+                            timestamp=risk_timestamp)
+                if equity_stop_reason:
+                    persist_cancellations(session.context, order_intent_service)
+                for message in equity_messages:
+                    append_strategy_log(strategy_id, "info", message)
+                equity_submission_failed = False
+                for intent in equity_intents:
+                    lane.check()
+                    submitted = self._execute_strategy_v2_intent(
+                        reductions_only=execution_mode == "live",
+                        strategy_id=strategy_id,
+                        strategy_name=strategy_name,
+                        intent=intent,
+                        frames=frames,
+                        frequency_frames=frequency_frames,
+                        candidates=risk_members,
+                        initial_capital=initial_capital,
+                        strategy_equity=current_equity,
+                        leverage=leverage,
+                        execution_mode=execution_mode,
+                        notification_config=notification_config,
+                        trading_config=trading_config,
+                        exchange_config=exchange_config,
+                        signal_ts=self._intent_signal_timestamp(intent, risk_timestamp),
+                        strategy_run_id=run_id,
+                        current_price_override=active_prices.get(str(intent.symbol)),
+                        execution_quote=equity_quotes.get(str(intent.symbol)),
+                        direction_mode=direction_mode,
+                    )
+                    if not submitted and intent.kind in {
+                        "target_quantity",
+                        "target_value",
+                        "target_percent",
+                    } and abs(float(intent.value or 0.0)) <= 1e-12:
+                        position_key = _runtime_position_key(
+                            intent.symbol,
+                            intent.position_side,
+                        )
+                        live_position = (
+                            positions.get(position_key)
+                            or positions.get(str(intent.symbol))
+                            or {}
+                        )
+                        # A portfolio limit may be crossed after a prior
+                        # cycle has already closed.  A zero-target order is
+                        # then a successful no-op, and the robot must still
+                        # enter the risk-stopped state instead of retrying
+                        # forever.
+                        submitted = abs(float(live_position.get("amount") or 0.0)) <= 1e-12
+                    equity_submission_failed = equity_submission_failed or not submitted
+                    if intent.client_order_id:
+                        session.context.update_order_statuses({
+                            intent.client_order_id: {
+                                "client_order_id": intent.client_order_id,
+                                "status": "submitted" if submitted else "rejected",
+                            },
+                        })
+                if equity_stop_reason and equity_submission_failed:
+                    session.release_equity_risk_exit()
+                    if equity_stop_reason != last_risk_failure or price_clock - last_risk_warning_at >= 60:
+                        append_strategy_log(
+                            strategy_id,
+                            "warning",
+                            f"Equity risk exit submission failed and will retry: {equity_stop_reason}",
+                        )
+                        last_risk_warning_at = price_clock
+                    last_risk_failure = equity_stop_reason
+                elif execution_session_open and active_prices and positions_prices_fresh:
+                    last_risk_failure = ""
+                if managed_risk and equity_stop_reason and not managed_risk.complete(equity_positions):
+                    equity_submission_failed = True
+
+                protection_intents = [] if equity_stop_reason or not execution_session_open else session.evaluate_protections(
+                    active_prices,
+                    timestamp=risk_timestamp,
+                )
+                for intent in protection_intents:
+                    lane.check()
+                    submitted = self._execute_strategy_v2_intent(
+                        reductions_only=execution_mode == "live",
+                        strategy_id=strategy_id,
+                        strategy_name=strategy_name,
+                        intent=intent,
+                        frames=frames,
+                        frequency_frames=frequency_frames,
+                        candidates=risk_members,
+                        initial_capital=initial_capital,
+                        strategy_equity=current_equity,
+                        leverage=leverage,
+                        execution_mode=execution_mode,
+                        notification_config=notification_config,
+                        trading_config=trading_config,
+                        exchange_config=exchange_config,
+                        signal_ts=int(time.time()),
+                        strategy_run_id=run_id,
+                        current_price_override=active_prices.get(str(intent.symbol)),
+                        execution_quote=equity_quotes.get(str(intent.symbol)),
+                        direction_mode=direction_mode,
+                    )
+                    if not submitted:
+                        session.release_protection_exit(
+                            intent.symbol,
+                            position_side=intent.position_side,
+                        )
+                    if intent.client_order_id:
+                        session.context.update_order_statuses({
+                            intent.client_order_id: {
+                                "client_order_id": intent.client_order_id,
+                                "status": "submitted" if submitted else "rejected",
+                            },
+                        })
+
+                # Suppress normal strategy orders for a symbol until its
+                # asynchronous protection close has completed and the
+                # strategy position snapshot becomes flat.
+                protected = set(session.pending_protection_exit_symbols())
+                protected.update(_runtime_position_key(order.symbol, order.position_side) for order in protection_intents)
+
+                pending_count = len(equity_intents) + len(protection_intents)
+                held_quoted = any(row["current_price"] for row in equity_positions)
+                return RiskTick(
+                    snapshot, quotes_started, price_clock,
+                    risk_timestamp, active_prices, execution_session_error,
+                    execution_session_open, price_feed_ready, equity_positions,
+                    positions_prices_fresh, current_equity, equity_stop_reason,
+                    equity_submission_failed, protected, pending_count, held_quoted,
+                )
+
+            frames, frequency_frames = {}, {}
+            detached = None
+            risk_stop = ""
+            risk_only = False
+            held_quoted = False
+            latest_risk = None
+
+            def owns_run():
+                return not stop_event.is_set() and (not self.runtime_guard or self.runtime_guard(strategy_id))
+
+            def monitor_holdings():
+                nonlocal risk_stop, held_quoted, latest_risk
+                owner = detached if detached is not None else session
+                before = position_signature(positions)
+                tick = risk_cycle(owner, held_only=True)
+                latest_risk = tick
+                held_quoted = tick.held_quoted
+                lane.check()
+                checkpoint_risk(owner)
+                self._heartbeat(
+                    strategy_id, run_id, primary, prices.last, tick.pending_count,
+                    status="healthy" if tick.price_feed_ready and not last_risk_failure and not risk_only
+                    and not signal_data_error else "degraded",
+                    last_error="strategyV2.protectionOnly" if risk_only else
+                    last_risk_failure or ("live_price_stale" if not tick.price_feed_ready else signal_data_error),
+                )
+                if tick.equity_stop_reason and not tick.equity_submission_failed:
+                    risk_stop = tick.equity_stop_reason
+                    raise RuntimeStopped()
+                return bool(tick.pending_count or last_risk_failure or (managed_risk and tick.equity_stop_reason)
+                            or not tick.execution_session_open or before != position_signature(positions))
+
+            split_live = execution_mode == "live" and bot_type != "grid"
+            lane = SignalLane(self._signal_pool if split_live else None, risk_tick, owns_run, monitor_holdings,
+                              cooperative=cooperative, clock=time.monotonic)
+
+            def detach_risk():
+                if not split_live:
+                    return None
+                state = session.session_snapshot() if session else restored_state
+                statuses = session.context.order_status_snapshot() if session else state.get("orderStatuses")
+                return DetachedRisk(state, statuses, initial_capital=initial_capital,
+                                    deployment_risk=trading_config.get("deployment_risk"))
+
+            def signal_callback(callback, *args, **kwargs):
+                nonlocal detached, risk_only
+                detached = detach_risk()
+                started = lane.ticks
+                try:
+                    result = yield from lane.run(callback, *args, **kwargs)
+                except RuntimeStopped:
+                    raise
+                except StrategySandboxTerminatedError:
+                    # Never retry a dead sandbox or replay a possibly consumed bar.
+                    # A live ledger can still be protected without executing user code.
+                    risk_only = bool(detached and positions)
+                    raise
+                except Exception as exc:
+                    if (detached and positions and consecutive_errors >= 4
+                            and not isinstance(exc, MarketDataUnavailableError)
+                            and not exchange_cooldown_seconds(exc) and str(exc) != "strategyV2.noMarketData"):
+                        risk_only = True
+                    elif detached and started != lane.ticks and owns_run():
+                        detached.merge(session)
+                    raise
+                else:
+                    if detached and started != lane.ticks:
+                        detached.merge(session, () if lane.invalidated else result[0])
+                    if lane.invalidated:
+                        reject_stale_decisions(session, result[0])
+                        return ([], *result[1:])
+                    return result
+                finally:
+                    if not risk_only:
+                        detached = None
+
+            @market_owner(user_id)
+            def scan_quotes(members):
+                if execution_mode == "signal" and managed_risk:
+                    return self._live_prices(members), {}
+                observations = {}
+                batch = self._execution_account_prices(
+                    members, exchange_config, {}, equity_quotes=observations,
+                ) if members else {}
+                if split_live:
+                    delay = batch_quote_delay(observations, time.time())
+                    if delay:
+                        time.sleep(delay)
+                return batch, observations
+
+            def frame_job():
+                return lane.run(fetch_runtime_frames, [dict(item) for item in candidates], trading_config)
+
+            detached = detach_risk()
+            while True:
+                try:
+                    frequency_frames, updated_members = yield from frame_job()
+                    signal_data_error = ""
+                    break
+                except Exception as exc:
+                    cooldown = exchange_cooldown_seconds(exc)
+                    if not split_live or not (cooldown or isinstance(exc, MarketDataUnavailableError)
+                                              or str(exc) == "strategyV2.noMarketData"):
+                        raise
+                    lane.check()
+                    positions = self._positions_by_symbol(
+                        strategy_id, candidates, strategy=strategy, outside_pool=[],
+                        credential_id=int(exchange_config.get("credential_id") or 0),
+                    )
+                    if not positions:
+                        raise
+                    if not signal_data_error:
+                        append_strategy_log(strategy_id, "warning",
+                                            "Signal history unavailable during warmup. Monitoring held positions.")
+                    signal_data_error = "strategyV2.noMarketData"
+                    retry_at = time.monotonic() + max(signal_poll, cooldown or 0)
+                    while time.monotonic() < retry_at:
+                        lane.check()
+                        monitor_holdings()
+                        if not positions:
+                            raise
+                        yield RiskWake(risk_tick)
+            candidates[:] = updated_members
+            frames = frequency_frames[frequency]
+            if execution_mode == "live" and bot_type == "grid":
+                exit_reason = yield from self._run_grid_resting_loop(
+                    strategy_id=strategy_id,
+                    strategy_run_id=run_id,
+                    stop_event=stop_event,
+                    strategy_name=str(strategy.get("strategy_name") or f"strategy_{strategy_id}"),
+                    primary=primary,
+                    candidates=candidates,
+                    frames=frames,
+                    trading_config=trading_config,
+                    exchange_config=exchange_config,
+                    initial_capital=initial_capital,
+                    notification_config=_json_object(strategy.get("notification_config")),
+                )
+                return
+            initial_universe_members = yield from lane.run(
+                universe.resolve,
+                program.manifest.universe.reference,
+                _latest_frame_timestamp(frames) or pd.Timestamp.now(tz="UTC"),
+            )
+            schedule_timezone = self._load_schedule_timezone(user_id)
+            session = yield from lane.run(
+                StrategyV2LiveSession, dispose=lambda child: child.close(),
+                code=code,
+                frames=frames,
+                frequency_frames=frequency_frames,
+                initial_capital=initial_capital,
+                params=runtime_params,
+                deployment_risk=trading_config.get("deployment_risk"),
+                universe_members=initial_universe_members,
+                schedule_timezone=schedule_timezone,
+                program=program,
+                max_memory_mb=int(
+                    os.getenv("STRATEGY_RUNTIME_SANDBOX_MEMORY_MB", "2048") or 2048
+                ),
+            )
+            session.restore_session_snapshot(detached.session_snapshot() if detached else restored_state)
+            detached = None
+            event_driven_bars, bar_subscriptions, event_subscription_repository = self._subscribe_runtime_bars(
+                strategy_id, program, daily_policy, bot_type, frequency, candidates,
+                account_exchange, stop_event, bar_event_pending,
+            )
+
             if self.external_bar_triggers:
                 from app.services.strategy_command_repository import StrategyCommandRepository
 
@@ -1232,7 +1792,7 @@ class TradingExecutor:
             append_strategy_log(
                 strategy_id,
                 "info",
-                f"Strategy runtime ready: instruments={len(ready_universe_symbols)}, "
+                f"Strategy runtime ready: instruments={len(universe.ready)}, "
                 f"timeframe={frequency}, "
                 f"mode={execution_mode}, trigger={runtime_trigger}",
             )
@@ -1249,259 +1809,45 @@ class TradingExecutor:
                 wait_seconds = risk_tick
                 missing_target = None
                 try:
-                    references = session.context.order_references()
-                    if references:
-                        session.context.update_order_statuses(
-                            order_intent_service.statuses_by_client_order_ids(references)
+                    lane.reset()
+                    if risk_only:
+                        monitor_holdings()
+                        if not positions:
+                            raise StrategySandboxTerminatedError("strategyV2.protectionOnlyComplete")
+                        yield max(0., risk_tick - (time.monotonic() - cycle_started))
+                        continue
+                    tick = risk_cycle(session)
+                    latest_risk = tick
+                    active_prices = tick.active_prices
+                    held_quoted = tick.held_quoted
+                    pending_count = tick.pending_count
+                    # A filtered order would still advance a robot's internal
+                    # pending reference. Keep its callbacks idle until the
+                    # supervisor finishes closing the owned position.
+                    robot_closing = bool(tick.protected) and bot_type in {"dca", "martingale", "layered_martingale"}
+                    ai_targets = []
+                    if investment:
+                        if managed_risk:
+                            investment.peak = managed_risk.peak
+                        ai_targets, active_prices = yield from investment.poll_tick(
+                            tick, lane, candidates, scan_quotes, equity_quotes, execution_mode, frames, user_id,
                         )
-                    persist_cancellations(session.context, order_intent_service)
-                    positions = self._positions_by_symbol(
-                        strategy_id,
-                        candidates,
-                        strategy=strategy,
-                    )
-                    quotes_started = time.monotonic()
-                    snapshot = market_price_feed.snapshot(max_age_seconds=stream_max_age) if market_price_feed else None
-                    fresh_prices = snapshot.prices if snapshot else load_rest_prices()
-                    price_clock = time.monotonic()
-                    active_prices = prices.update(
-                        fresh_prices, now=price_clock, max_age=price_stale_after,
-                        observed_at=snapshot.observed_at if snapshot else None,
-                        members=None if static_universe else {item["key"] for item in candidates},
-                    )
-                    risk_timestamp = pd.Timestamp.now(tz="UTC")
-                    execution_session_error = ""
-                    if execution_mode == "live":
-                        execution_session_error = next((
-                            error for market in sorted({str(member.get("market") or "") for member in candidates})
-                            if (error := equity_order_session_error(market, now=risk_timestamp))
-                        ), "")
-                    if execution_session_error != last_execution_session_error:
-                        if execution_session_error:
-                            append_strategy_log(
-                                strategy_id, "info",
-                                f"Equity strategy execution paused ({execution_session_error}); "
-                                "protection and signals will be re-evaluated during regular trading hours. "
-                                "Accepted orders continue reconciliation.",
-                            )
-                        last_execution_session_error = execution_session_error
-                    execution_session_open = not execution_session_error
-                    active_prices = filter_execution_prices(
-                        active_prices, equity_quotes,
-                        now=risk_timestamp, execution_mode=execution_mode,
-                    )
-                    price_feed_ready = bool(active_prices) or execution_session_error == "equity_market_closed"
-                    if equity_quote_monitoring:
-                        price_feed_ready, quote_notice = equity_quote_notices.update(
-                            candidates=candidates, positions=positions, prices=active_prices,
-                            quotes=equity_quotes, daily=daily_policy is not None,
-                            market_closed=execution_session_error == "equity_market_closed",
-                            clock=price_clock, now=risk_timestamp,
-                        )
-                        if quote_notice:
-                            append_strategy_log(strategy_id, *quote_notice)
-                    elif not price_feed_ready:
-                        if not stale_price_logged:
-                            append_strategy_log(
-                                strategy_id,
-                                "warning",
-                                "Live price is stale; new entries and runtime exits are paused until recovery",
-                            )
-                            stale_price_logged = True
-                    elif active_prices and stale_price_logged:
-                        append_strategy_log(strategy_id, "info", "Live price feed recovered")
-                        stale_price_logged = False
-                    if (
+                    if ai_targets and lane.invalidated:
+                        for target in ai_targets:
+                            investment.rejected(target["ref"], target["symbol"], "invalidated")
+                    if not lane.invalidated and (ai_targets or (
                         execution_mode == "live"
-                        and active_prices
-                        and positions
-                        and price_clock >= next_position_mark_at
-                    ):
-                        from app.services.live_trading.records import mark_live_positions
-
-                        mark_live_positions(strategy_id, active_prices)
-                        next_position_mark_at = price_clock + position_mark_interval
-                    if execution_mode == "signal" and active_prices:
-                        from app.services.virtual_trading import reconcile_virtual_tick
-
-                        if reconcile_virtual_tick(strategy_id, active_prices, strategy_run_id=run_id):
-                            positions = self._positions_by_symbol(
-                                strategy_id,
-                                candidates,
-                                strategy=strategy,
-                            )
-                            references = session.context.order_references()
-                            if references:
-                                session.context.update_order_statuses(
-                                    order_intent_service.statuses_by_client_order_ids(references)
-                                )
-                    equity_positions: list[dict[str, Any]] = []
-                    positions_prices_fresh = True
-                    for position_key, position in positions.items():
-                        symbol_key, separator, suffix = str(position_key).rpartition("::")
-                        runtime_symbol = symbol_key if separator and suffix in {"long", "short"} else str(position_key)
-                        position_mark = active_prices.get(runtime_symbol)
-                        if abs(float(position.get("amount") or 0.0)) > 1e-12 and not position_mark:
-                            positions_prices_fresh = False
-                        equity_positions.append({
-                            "symbol": runtime_symbol,
-                            "side": position.get("side") or "long",
-                            "size": abs(float(position.get("amount") or 0.0)),
-                            "entry_price": position.get("avg_cost") or 0.0,
-                            "current_price": position_mark or 0.0,
-                        })
-                    current_equity = self._calculate_current_equity(
-                        strategy_id,
-                        initial_capital,
-                        current_positions=equity_positions,
-                        current_prices=active_prices,
-                        strategy_run_id=run_id,
-                    )
-                    missing = continuity.prepare(session, positions)
-                    if missing:
-                        append_strategy_log(
-                            strategy_id, "warning",
-                            f"strategyV2.noRuntimeProtection count={len(missing)} legs={','.join(missing[:10])}",
-                        )
-                    continuity.reconcile(session)
-                    session.synchronize_positions(
-                        positions,
-                        observed_at=risk_timestamp,
-                        total_value=current_equity,
-                        available_cash=available_strategy_cash(current_equity, positions, candidates, leverage, active_prices),
-                    )
-                    equity_intents, equity_messages, equity_stop_reason = (
-                        session.evaluate_equity_risk(timestamp=risk_timestamp)
-                        if execution_session_open and active_prices and positions_prices_fresh
-                        else ([], [], "")
-                    )
-                    if equity_stop_reason:
-                        persist_cancellations(session.context, order_intent_service)
-                    for message in equity_messages:
-                        append_strategy_log(strategy_id, "info", message)
-                    equity_submission_failed = False
-                    for intent in equity_intents:
-                        submitted = self._execute_strategy_v2_intent(
-                            strategy_id=strategy_id,
-                            strategy_name=strategy_name,
-                            intent=intent,
-                            frames=frames,
-                            frequency_frames=frequency_frames,
-                            candidates=candidates,
-                            initial_capital=initial_capital,
-                            strategy_equity=current_equity,
-                            leverage=leverage,
-                            execution_mode=execution_mode,
-                            notification_config=notification_config,
-                            trading_config=trading_config,
-                            exchange_config=exchange_config,
-                            signal_ts=self._intent_signal_timestamp(intent, risk_timestamp),
-                            strategy_run_id=run_id,
-                            current_price_override=active_prices.get(str(intent.symbol)),
-                            execution_quote=equity_quotes.get(str(intent.symbol)),
-                            direction_mode=direction_mode,
-                        )
-                        if not submitted and intent.kind in {
-                            "target_quantity",
-                            "target_value",
-                            "target_percent",
-                        } and abs(float(intent.value or 0.0)) <= 1e-12:
-                            position_key = _runtime_position_key(
-                                intent.symbol,
-                                intent.position_side,
-                            )
-                            live_position = (
-                                positions.get(position_key)
-                                or positions.get(str(intent.symbol))
-                                or {}
-                            )
-                            # A portfolio limit may be crossed after a prior
-                            # cycle has already closed.  A zero-target order is
-                            # then a successful no-op, and the robot must still
-                            # enter the risk-stopped state instead of retrying
-                            # forever.
-                            submitted = abs(float(live_position.get("amount") or 0.0)) <= 1e-12
-                        equity_submission_failed = equity_submission_failed or not submitted
-                        if intent.client_order_id:
-                            session.context.update_order_statuses({
-                                intent.client_order_id: {
-                                    "client_order_id": intent.client_order_id,
-                                    "status": "submitted" if submitted else "rejected",
-                                },
-                            })
-                    if equity_stop_reason and equity_submission_failed:
-                        session.release_equity_risk_exit()
-                        if equity_stop_reason != last_risk_failure or price_clock - last_risk_warning_at >= 60:
-                            append_strategy_log(
-                                strategy_id,
-                                "warning",
-                                f"Equity risk exit submission failed and will retry: {equity_stop_reason}",
-                            )
-                            last_risk_warning_at = price_clock
-                        last_risk_failure = equity_stop_reason
-                    elif execution_session_open and active_prices and positions_prices_fresh:
-                        last_risk_failure = ""
-
-                    protection_intents = [] if equity_stop_reason or not execution_session_open else session.evaluate_protections(
-                        active_prices,
-                        timestamp=risk_timestamp,
-                    )
-                    for intent in protection_intents:
-                        submitted = self._execute_strategy_v2_intent(
-                            strategy_id=strategy_id,
-                            strategy_name=strategy_name,
-                            intent=intent,
-                            frames=frames,
-                            frequency_frames=frequency_frames,
-                            candidates=candidates,
-                            initial_capital=initial_capital,
-                            strategy_equity=current_equity,
-                            leverage=leverage,
-                            execution_mode=execution_mode,
-                            notification_config=notification_config,
-                            trading_config=trading_config,
-                            exchange_config=exchange_config,
-                            signal_ts=int(time.time()),
-                            strategy_run_id=run_id,
-                            current_price_override=active_prices.get(str(intent.symbol)),
-                            execution_quote=equity_quotes.get(str(intent.symbol)),
-                            direction_mode=direction_mode,
-                        )
-                        if not submitted:
-                            session.release_protection_exit(
-                                intent.symbol,
-                                position_side=intent.position_side,
-                            )
-                        if intent.client_order_id:
-                            session.context.update_order_statuses({
-                                intent.client_order_id: {
-                                    "client_order_id": intent.client_order_id,
-                                    "status": "submitted" if submitted else "rejected",
-                                },
-                            })
-
-                    # Suppress normal strategy orders for a symbol until its
-                    # asynchronous protection close has completed and the
-                    # strategy position snapshot becomes flat.
-                    protected = session.pending_protection_exit_symbols()
-
-                    pending_count = len(equity_intents) + len(protection_intents)
-                    # Martingale templates explicitly declare a realtime
-                    # price trigger.  Run only their optional tick hook here;
-                    # ordinary Strategy V2 sources and DCA remain driven by
-                    # completed candles/schedules below.  The generated robot
-                    # keeps stable client ids and pending level state, so an
-                    # async order cannot be emitted again on the next tick.
-                    if (
-                        execution_mode == "live"
-                        and execution_session_open
-                        and not equity_stop_reason
+                        and tick.execution_session_open
+                        and not tick.equity_stop_reason
+                        and not robot_closing
                         and active_prices
                         and bot_type in {"martingale", "layered_martingale"}
-                    ):
-                        realtime_intents, realtime_messages = session.evaluate_price_tick(
-                            active_prices,
-                            timestamp=risk_timestamp,
+                    )):
+                        realtime_intents, realtime_messages = yield from signal_callback(
+                            lambda: session.evaluate_price_tick(
+                                active_prices, timestamp=tick.risk_timestamp,
+                                **({"ai_targets": ai_targets} if ai_targets else {}),
+                            ),
                         )
                         realtime_intents = [
                             intent
@@ -1509,13 +1855,29 @@ class TradingExecutor:
                             if _runtime_position_key(
                                 intent.symbol,
                                 intent.position_side,
-                            ) not in protected
+                            ) not in tick.protected
                         ]
+                        plans = {t["ref"]: t for t in ai_targets}
+                        if ai_targets:
+                            active_refs = {intent.client_order_id for intent in realtime_intents}
+                            for target in ai_targets:
+                                if target.get("ref") not in active_refs:
+                                    investment.rejected(target.get("ref"), target["symbol"], "noIntent")
                         pending_count += len(realtime_intents)
                         for message in realtime_messages:
                             append_strategy_log(strategy_id, "info", message)
                         for intent in realtime_intents:
+                            lane.service()
+                            if lane.invalidated:
+                                reject_stale_decisions(session, [intent])
+                                if ai_targets:
+                                    investment.rejected(intent.client_order_id, intent.symbol, "invalidated")
+                                continue
+                            plan = plans.get(intent.client_order_id)
+                            reasons = []
                             submitted = self._execute_strategy_v2_intent(
+                                **({"ai_plan": plan, "on_reject": reasons.append} if plan else {}),
+                                reductions_only=bool(positions and not held_quoted),
                                 strategy_id=strategy_id,
                                 strategy_name=strategy_name,
                                 intent=intent,
@@ -1523,18 +1885,20 @@ class TradingExecutor:
                                 frequency_frames=frequency_frames,
                                 candidates=candidates,
                                 initial_capital=initial_capital,
-                                strategy_equity=current_equity,
+                                strategy_equity=tick.current_equity,
                                 leverage=leverage,
                                 execution_mode=execution_mode,
                                 notification_config=notification_config,
                                 trading_config=trading_config,
                                 exchange_config=exchange_config,
-                                signal_ts=self._intent_signal_timestamp(intent, risk_timestamp),
+                                signal_ts=self._intent_signal_timestamp(intent, tick.risk_timestamp),
                                 strategy_run_id=run_id,
                                 current_price_override=active_prices.get(str(intent.symbol)),
                                 execution_quote=equity_quotes.get(str(intent.symbol)),
                                 direction_mode=direction_mode,
                             )
+                            if plan and not submitted:
+                                investment.rejected(plan["ref"], plan["symbol"], reasons[0] if reasons else "localCheck")
                             if intent.client_order_id:
                                 session.context.update_order_statuses({
                                     intent.client_order_id: {
@@ -1542,10 +1906,13 @@ class TradingExecutor:
                                         "status": (
                                             "submitted" if submitted else "rejected"
                                         ),
+                                        **({"rejection_reason": reasons[0]} if reasons and not submitted else {}),
                                     },
                                 })
                     signals_started = time.monotonic()
-                    if execution_session_open and not equity_stop_reason and signal_evaluation_enabled and _signal_cycle_due(
+                    signals_allowed = (not lane.invalidated and not robot_closing and tick.execution_session_open
+                                       and not tick.equity_stop_reason and signal_evaluation_enabled)
+                    if signals_allowed and _signal_cycle_due(
                         cycle_started=cycle_started,
                         next_signal_poll=next_signal_poll,
                         bar_event_triggered=bar_event_triggered,
@@ -1556,7 +1923,7 @@ class TradingExecutor:
                         signal_session = equity_daily_execution_session(*daily_policy) if daily_policy else None
                         signal_members = [
                             member for member in candidates
-                            if member["key"] in ready_universe_symbols or member["key"] in required_daily_symbols
+                            if member["key"] in universe.ready or member["key"] in universe.required_daily
                         ]
                         current_bar_token = signal_bar_targets(signal_members, frequency, frames)
                         try:
@@ -1587,11 +1954,12 @@ class TradingExecutor:
                                 or daily_policy
                                 or not runtime_frames_ready(frequency_frames, signal_members)
                             ):
-                                frequency_frames = fetch_runtime_frames()
+                                frequency_frames, updated_members = yield from frame_job()
+                                candidates[:] = updated_members
                                 frames = frequency_frames[frequency]
                                 signal_members = [
                                     member for member in candidates
-                                    if member["key"] in ready_universe_symbols or member["key"] in required_daily_symbols
+                                    if member["key"] in universe.ready or member["key"] in universe.required_daily
                                 ]
                             if not runtime_frames_ready(frequency_frames, signal_members):
                                 waiting_for_bar = True
@@ -1605,28 +1973,24 @@ class TradingExecutor:
                                 member
                                 for member in candidates
                                 if str(member.get("key") or "")
-                                in ready_universe_symbols
+                                in universe.ready
                             ]
                             if daily_policy:
-                                with market_owner(user_id):
-                                    daily_prices = self._execution_account_prices(
-                                        pricing_members(
-                                            daily_members,
-                                            positions,
-                                            require_complete=True,
-                                        ),
-                                        exchange_config,
-                                        runtime_price_client,
-                                        equity_quotes=equity_quotes,
-                                    )
+                                held_keys = {key.rsplit("::", 1)[0] for key in positions}
+                                unheld = [item for item in daily_members if item["key"] not in held_keys]
+                                daily_prices, daily_quotes = yield from lane.run(scan_quotes, unheld)
                                 daily_price_clock = time.monotonic()
-                                active_prices = prices.update(
-                                    daily_prices, now=daily_price_clock, max_age=price_stale_after,
-                                    members=None if static_universe else {item["key"] for item in candidates},
-                                )
+                                signal_prices = RuntimePrices(execution_mode)
+                                signal_prices.update(daily_prices, now=daily_price_clock, max_age=price_stale_after)
+                                now_utc = pd.Timestamp.now(tz="UTC")
+                                held_marks = prices.update({}, now=daily_price_clock, max_age=price_stale_after)
+                                for key in held_keys:
+                                    daily_quotes[key] = equity_quotes.get(key, {})
+                                    if key in held_marks:
+                                        signal_prices.last[key] = held_marks[key]
+                                        signal_prices.seen[key] = prices.seen[key]
                                 active_prices = filter_execution_prices(
-                                    active_prices, equity_quotes,
-                                    now=pd.Timestamp.now(tz="UTC"), execution_mode=execution_mode,
+                                    signal_prices.last, daily_quotes, now=now_utc, execution_mode=execution_mode,
                                 )
                             latest_frame_timestamp = _latest_frame_timestamp(frames)
                             frame_advanced = bool(
@@ -1643,9 +2007,9 @@ class TradingExecutor:
                                     str(member["key"]) in active_prices for member in daily_members
                                 )
                                 wait_reason = daily_signal_wait_reason(
-                                    daily_members, active_prices, prices.seen,
+                                    daily_members, active_prices, signal_prices.seen,
                                     clock=time.monotonic(), max_age=price_stale_after,
-                                    quotes=equity_quotes, now=pd.Timestamp.now(tz="UTC"),
+                                    quotes=daily_quotes, now=pd.Timestamp.now(tz="UTC"),
                                     execution_mode=execution_mode,
                                     skip_unavailable=True,
                                 )
@@ -1668,7 +2032,7 @@ class TradingExecutor:
                                     )
                                     and daily_quotes_available
                                 )
-                            if frame_advanced or schedule_due:
+                            if not lane.invalidated and (frame_advanced or schedule_due):
                                 begin_signal_cycle = getattr(
                                     self.order_gateway,
                                     "begin_signal_cycle",
@@ -1676,28 +2040,32 @@ class TradingExecutor:
                                 )
                                 if callable(begin_signal_cycle):
                                     begin_signal_cycle(run_id)
-                                intents, messages, timestamp = session.process(
-                                    frames,
-                                    frequency_frames=frequency_frames,
-                                    schedule_time=schedule_clock,
-                                    universe_members=resolve_universe(
-                                        program.manifest.universe.reference,
-                                        latest_frame_timestamp or pd.Timestamp.now(tz="UTC"),
-                                    ),
+                                members = yield from lane.run(
+                                    universe.resolve, program.manifest.universe.reference,
+                                    latest_frame_timestamp or pd.Timestamp.now(tz="UTC"),
                                 )
+                                intents, messages, timestamp = yield from signal_callback(
+                                    session.process, frames, frequency_frames=frequency_frames,
+                                    schedule_time=schedule_clock, universe_members=members,
+                                )
+                                if daily_policy:
+                                    active_prices = filter_execution_prices(
+                                        active_prices, daily_quotes, now=pd.Timestamp.now(tz="UTC"),
+                                        execution_mode=execution_mode,
+                                    )
                                 intents = [
                                     intent
                                     for intent in intents
                                     if _runtime_position_key(
                                         intent.symbol,
                                         intent.position_side,
-                                    ) not in protected
+                                    ) not in tick.protected
                                 ]
-                                if daily_policy or skipped_daily_symbols:
+                                if daily_policy or universe.skipped_daily:
                                     intents = _filter_daily_intents(
                                         strategy_id, session.context, intents,
                                         prices=active_prices if daily_policy else None,
-                                        ready=ready_universe_symbols if skipped_daily_symbols else None,
+                                        ready=universe.ready if universe.skipped_daily else None,
                                     )
                                 if daily_policy:
                                     append_strategy_log(strategy_id, "info",
@@ -1709,6 +2077,11 @@ class TradingExecutor:
                                 with ExitStack() as batch_contexts:
                                     batch_ids = {}
                                     for intent in intents:
+                                        if split_live:
+                                            lane.service()
+                                            if lane.invalidated:
+                                                reject_stale_decisions(session, [intent])
+                                                continue
                                         batch_timestamp = (
                                             intent.signal_time
                                             if program.manifest.schedules and intent.signal_time is not None
@@ -1737,7 +2110,7 @@ class TradingExecutor:
                                             frequency_frames=frequency_frames,
                                             candidates=candidates,
                                             initial_capital=initial_capital,
-                                            strategy_equity=current_equity,
+                                            strategy_equity=tick.current_equity,
                                             leverage=leverage,
                                             execution_mode=execution_mode,
                                             notification_config=notification_config,
@@ -1745,10 +2118,11 @@ class TradingExecutor:
                                             exchange_config=exchange_config,
                                             signal_ts=self._intent_signal_timestamp(intent, timestamp),
                                             current_price_override=active_prices.get(str(intent.symbol)) if daily_policy else None,
-                                            execution_quote=equity_quotes.get(str(intent.symbol)) if daily_policy else None,
+                                            execution_quote=daily_quotes.get(str(intent.symbol)) if daily_policy else None,
                                             strategy_run_id=run_id,
                                             direction_mode=direction_mode,
                                             rebalance_group_id=batch_ids[batch_timestamp],
+                                            reductions_only=bool(split_live and positions and not held_quoted),
                                         )
                                         if intent.client_order_id:
                                             session.context.update_order_statuses({
@@ -1774,7 +2148,9 @@ class TradingExecutor:
                     if stop_event.is_set() or (self.runtime_guard and not self.runtime_guard(strategy_id)):
                         break
                     save_started = time.monotonic()
-                    continuity.checkpoint(session.session_snapshot(), state_store, state_write_interval)
+                    if latest_risk is not tick:
+                        pending_count += latest_risk.pending_count
+                    checkpoint_risk(session)
                     saved_at = time.monotonic()
                     self._heartbeat(
                         strategy_id,
@@ -1784,17 +2160,17 @@ class TradingExecutor:
                         pending_count,
                         loop_latency_ms=int((saved_at - cycle_started) * 1000),
                         stage_latency_ms={
-                            "orders_positions": int((quotes_started - cycle_started) * 1000),
-                            "quotes": int((price_clock - quotes_started) * 1000),
-                            "risk": int((signals_started - price_clock) * 1000),
+                            "orders_positions": int((tick.quotes_started - cycle_started) * 1000),
+                            "quotes": int((tick.price_clock - tick.quotes_started) * 1000),
+                            "risk": int((signals_started - tick.price_clock) * 1000),
                             "signals": int((save_started - signals_started) * 1000),
                             "state": int((saved_at - save_started) * 1000),
                         },
-                        status="healthy" if price_feed_ready and not signal_data_error and not last_risk_failure else "degraded",
+                        status="healthy" if latest_risk.price_feed_ready and not signal_data_error and not last_risk_failure else "degraded",
                         last_error=("equity_risk_exit_pending" if last_risk_failure else signal_data_error)
-                        or ("" if price_feed_ready else execution_session_error or "live_price_stale"),
-                        price_source=snapshot.source if snapshot else "exchange_rest",
-                        price_age_ms=snapshot.age_ms if snapshot else 0,
+                        or ("" if latest_risk.price_feed_ready else latest_risk.execution_session_error or "live_price_stale"),
+                        price_source=latest_risk.snapshot.source if latest_risk.snapshot else "exchange_rest",
+                        price_age_ms=latest_risk.snapshot.age_ms if latest_risk.snapshot else 0,
                         trigger_mode=(
                             "realtime_price"
                             if bot_type in {"martingale", "layered_martingale"}
@@ -1813,7 +2189,7 @@ class TradingExecutor:
                         bot_type=bot_type,
                         positions=positions,
                         order_statuses=session.context.order_status_snapshot(),
-                        protected=protected,
+                        protected=latest_risk.protected,
                         pending_count=pending_count,
                         market_ready=bool(active_prices),
                         event_driven=event_driven_bars,
@@ -1822,8 +2198,8 @@ class TradingExecutor:
                         wait_seconds = min(wait_seconds, signal_poll)
                     if waiting_for_bar and next_signal_poll > cycle_started:
                         wait_seconds = min(wait_seconds, next_signal_poll - cycle_started)
-                    if equity_stop_reason and not equity_submission_failed:
-                        exit_reason = f"equity risk stopped: {equity_stop_reason}"
+                    if tick.equity_stop_reason and not tick.equity_submission_failed:
+                        exit_reason = f"equity risk stopped: {tick.equity_stop_reason}"
                         self._last_exit_reason[strategy_id] = exit_reason
                         append_strategy_log(strategy_id, "warning", exit_reason)
                         self._mark_stopped(strategy_id)
@@ -1833,6 +2209,8 @@ class TradingExecutor:
                         append_strategy_log(strategy_id, "info", "Market data feed recovered")
                         last_market_data_failure_key = ""
                         last_market_data_log_at = 0.0
+                except RuntimeStopped:
+                    raise
                 except Exception as exc:
                     cooldown_seconds = exchange_cooldown_seconds(exc)
                     if cooldown_seconds or isinstance(exc, MarketDataUnavailableError) or str(exc) == "strategyV2.noMarketData":
@@ -1859,7 +2237,9 @@ class TradingExecutor:
                         signal_data_error = f"marketData.{failure.code}"
                         if (
                             failure_key != last_market_data_failure_key
-                            or cycle_started - last_market_data_log_at >= 60.0
+                            or cycle_started - last_market_data_log_at >= (
+                                300.0 if failure.code == "incomplete_market_data" else 60.0
+                            )
                         ):
                             logger.warning(
                                 "Strategy %s market data unavailable (%s): %s",
@@ -1896,10 +2276,24 @@ class TradingExecutor:
                             status="degraded",
                             last_error=str(exc),
                         )
-                        if isinstance(exc, StrategySandboxTerminatedError) or consecutive_errors >= 5:
+                        if risk_only and positions and session is not None:
+                            append_strategy_log(strategy_id, "warning", "strategyV2.protectionOnly")
+                            consecutive_errors = 0
+                            try:
+                                session.close()
+                            except Exception:
+                                logger.exception("Failed to close signal sandbox: strategy=%s", strategy_id)
+                            session = None
+                        elif isinstance(exc, StrategySandboxTerminatedError) or consecutive_errors >= 5:
                             raise RuntimeError(f"strategyV2.repeatedRuntimeFailure:{exc}") from exc
                 remaining = wait_seconds - (time.monotonic() - cycle_started)
                 yield max(0.0, remaining)
+        except RuntimeStopped:
+            if risk_stop and owns_run():
+                exit_reason = f"equity risk stopped: {risk_stop}"
+                self._last_exit_reason[strategy_id] = exit_reason
+                append_strategy_log(strategy_id, "warning", exit_reason)
+                self._mark_stopped(strategy_id, expected_epoch=int(strategy.get("desired_runtime_epoch") or 1))
         except Exception as exc:
             exit_reason = str(exc)
             self._last_exit_reason[strategy_id] = exit_reason
@@ -1920,60 +2314,10 @@ class TradingExecutor:
                     expected_epoch=int(strategy.get("desired_runtime_epoch") or 1) if strategy else None,
                 )
         finally:
-            clear_signal_state = getattr(
-                self.order_gateway,
-                "clear_signal_state",
-                None,
+            self._release_runtime(
+                strategy_id, strategy, run_id, stop_event, session, state_store, market_price_feed,
+                bar_subscriptions, event_subscription_repository, cooldown_exit, exit_reason,
             )
-            if callable(clear_signal_state):
-                clear_signal_state(run_id)
-            if state_store is not None and (not self.runtime_guard or self.runtime_guard(strategy_id)):
-                state_store.flush()
-            if session is not None:
-                try:
-                    session.close()
-                except Exception:
-                    logger.exception(
-                        "Strategy sandbox cleanup failed: strategy=%s",
-                        strategy_id,
-                    )
-            for subscription in bar_subscriptions:
-                subscription.close()
-            if event_subscription_repository is not None:
-                try:
-                    event_subscription_repository.remove_strategy(strategy_id)
-                except Exception:
-                    logger.exception(
-                        "Strategy event subscription cleanup failed: strategy=%s",
-                        strategy_id,
-                    )
-            if market_price_feed is not None:
-                market_price_feed.release()
-            with self.lock:
-                preserve_run = cooldown_exit or strategy_id in self._runtime_handoff_ids
-            if self.external_bar_triggers and self.runtime_guard and not self.runtime_guard(strategy_id):
-                # A replacement may already have resumed this run under a new lease.
-                preserve_run = True
-                from app.services.strategy_command_repository import StrategyCommandRepository
-
-                try:
-                    request = StrategyCommandRepository().runtime_request(strategy_id)
-                    preserve_run = bool(
-                        request.get("status") == "running"
-                        and int(request.get("desired_runtime_epoch") or 1)
-                        == int((strategy or {}).get("desired_runtime_epoch") or 1)
-                    )
-                except Exception:
-                    logger.warning("Unable to check run handoff state: strategy=%s", strategy_id, exc_info=True)
-            if run_id > 0 and not preserve_run:
-                finish_strategy_run(run_id, reason=exit_reason)
-            with self.lock:
-                self._runtime_handoff_ids.discard(strategy_id)
-                if self._runtime_stop_events.get(strategy_id) is stop_event:
-                    self.running_strategies.pop(strategy_id, None)
-                    self._runtime_stop_events.pop(strategy_id, None)
-                    self._runtime_fencing_tokens.pop(strategy_id, None)
-                    self._bar_event_pending.pop(strategy_id, None)
 
     def _execute_strategy_v2_intent(
         self,
@@ -1997,7 +2341,11 @@ class TradingExecutor:
         direction_mode: str = "",
         strategy_equity: float | None = None,
         rebalance_group_id: str = "",
+        reductions_only: bool = False,
+        ai_plan: dict | None = None,
+        on_reject=None,
     ) -> bool:
+        intent_received_ms = time.time_ns() // 1_000_000
         intent_key = parse_instrument(intent.symbol).key
         member = next(
             (item for item in candidates if _member_key(item) == intent_key),
@@ -2039,6 +2387,18 @@ class TradingExecutor:
             leverage=leverage,
             market_type=market_type,
         )
+        planned_lot = None
+        if ai_plan and "target_shares" in ai_plan:
+            if (member.get("market") != "HKStock" or intent.kind != "target_percent"
+                    or ai_plan["symbol"] != intent_key or ai_plan["ref"] != intent.client_order_id
+                    or current_amount != ai_plan["owned_shares"]
+                    or not math.isclose(target_amount, ai_plan["target_shares"], rel_tol=1e-12, abs_tol=1e-8)):
+                if on_reject:
+                    on_reject("invalidated")
+                return False
+            # The percentage goes through the strategy sandbox. Restore exact shares before flooring lots.
+            target_amount = ai_plan["target_shares"]
+            planned_lot = ai_plan["lot_shares"]
         if execution_mode == "live":
             target_amount = self._direction_constrained_target(
                 target_amount,
@@ -2071,11 +2431,17 @@ class TradingExecutor:
         ):
             return False
         if abs(target_amount - current_amount) * price < MIN_LIVE_ORDER_NOTIONAL and not closes_position:
+            if on_reject:
+                on_reject("minNotional")
             return False
 
         if not math.isfinite(target_amount - current_amount):
             raise RuntimeError("strategyV2.invalidOrderSize")
         requests = self._order_plan(current_amount, target_amount)
+        if reductions_only:
+            requests = [(action, qty) for action, qty in requests if action.startswith(("close_", "reduce_"))]
+        if not requests and on_reject:
+            on_reject("reductionsOnly" if reductions_only else "noIntent")
         if (
             execution_mode == "live"
             and len(requests) > 1
@@ -2093,6 +2459,8 @@ class TradingExecutor:
                 resolved_market_frames[frequency] = frequency_frame
         for action, quantity in requests:
             submitted = bool(self._execute_signal(
+                **({"on_reject": on_reject, "planned_lot": planned_lot} if on_reject else {}),
+                intent_received_ms=intent_received_ms,
                 strategy_id=strategy_id,
                 strategy_name=strategy_name,
                 symbol=symbol,
@@ -2129,6 +2497,14 @@ class TradingExecutor:
         return submitted
 
     def _execute_signal(self, **values: Any) -> bool:
+        on_reject = values.pop("on_reject", None)
+
+        def rejected(reason):
+            if on_reject:
+                on_reject(reason)
+            return False
+
+        intent_received_ms = values.get("intent_received_ms") or time.time_ns() // 1_000_000
         strategy_id = int(values["strategy_id"])
         strategy = self._load_strategy(strategy_id) or {}
         requested_execution_mode = str(
@@ -2144,12 +2520,12 @@ class TradingExecutor:
             and persisted_status
             and persisted_status != "running"
         ):
-            return False
+            return rejected("inactive")
         if requested_execution_mode == "live":
             if equity_order_session_error(
                 str(values.get("market_category") or strategy.get("market_category") or "")
             ):
-                return False
+                return rejected("marketClosed")
             from app.services.strategy_live_guard import (
                 StrategyDirectionModeViolation,
                 validate_strategy_signal_direction,
@@ -2161,7 +2537,7 @@ class TradingExecutor:
                 message = f"Signal blocked by strategy direction guard: {exc}"
                 logger.warning("Strategy %s %s", strategy_id, message)
                 append_strategy_log(strategy_id, "warning", message)
-                return False
+                return rejected("direction")
             action = str(values.get("signal_type") or "").strip().lower()
             market_type = str(values.get("market_type") or "swap").strip().lower()
             if action in {"open_long", "add_long", "open_short", "add_short"}:
@@ -2189,7 +2565,7 @@ class TradingExecutor:
                         # The worker logged the state transition with full
                         # quantities.  Suppress repeated queue/log churn until
                         # a repair or successful reconciliation clears it.
-                        return False
+                        return rejected("ownership")
                 except Exception as exc:
                     logger.debug("Position drift queue check skipped for strategy %s: %s", strategy_id, exc)
         quantity = float(values.get("script_base_qty") or 0)
@@ -2205,14 +2581,16 @@ class TradingExecutor:
             )
         except ValueError as exc:
             append_strategy_log(strategy_id, "warning", f"{exc}:symbol={values.get('symbol')}")
-            return False
+            return rejected("lotUnavailable")
+        if board_lot and values.get("planned_lot") and board_lot != values["planned_lot"]:
+            return rejected("lotChanged")
         if board_lot and normalized_quantity == 0:
             append_strategy_log(strategy_id, "warning",
                 "brokerAccounts.forthright.belowBoardLot:"
                 f"symbol={values.get('symbol')}, quantity={quantity}, board_lot={board_lot}, "
                 f"target_value={quantity * reference_price:.2f} HKD, "
                 f"one_lot_value={board_lot * reference_price:.2f} HKD")
-            return False
+            return rejected("lotSize")
         quantity = normalized_quantity
         values = {**values, "script_base_qty": quantity}
         initial_capital = float(values.get("initial_capital") or 0)
@@ -2222,7 +2600,10 @@ class TradingExecutor:
         )
         leverage = float(values.get("leverage") or 1)
         trading_config = _json_object(values.get("trading_config"))
-        ai_decision_filter = bool(trading_config.get("ai_decision_filter"))
+        ai_decision_filter = requires_entry_review(
+            trading_config.get("ai_decision_filter"), values.get("execution_mode"),
+            str(values.get("signal_type") or ""),
+        )
         nominal_capacity = strategy_equity * max(1.0, leverage)
         entry_pct = ((quantity * reference_price) / nominal_capacity * 100.0) if nominal_capacity > 0 else 0.0
         from app.services.pending_orders.order_budget import strategy_order_budget_snapshot
@@ -2251,8 +2632,9 @@ class TradingExecutor:
                 f"projected_notional={budget['projected_notional']:.4f}, "
                 f"limit={budget['limit']:.4f}, reason={budget['reason']}",
             )
-            return False
+            return rejected("budget")
         request = LiveOrderRequest(
+            intent_received_ms=intent_received_ms,
             strategy_id=strategy_id,
             strategy_run_id=int(values.get("strategy_run_id") or 0),
             user_id=int(strategy.get("user_id") or 0),
@@ -2318,10 +2700,10 @@ class TradingExecutor:
         )
         inflight_check = getattr(self.order_gateway, "has_inflight", None)
         if callable(inflight_check) and inflight_check(request):
-            return False
+            return rejected("inflight")
         if self.runtime_guard and not self.runtime_guard(strategy_id):
-            return False
-        pending_id = self.order_gateway.submit(request)
+            return rejected("invalidated")
+        pending_id = self.order_gateway.submit(request, **({"on_reject": on_reject} if on_reject else {}))
         if pending_id:
             order_details = [f"pending_id={pending_id}"]
             if request.execution_mode == "live" and values.get("execution_quote"):
@@ -3302,13 +3684,11 @@ class TradingExecutor:
         )
         migrated = migrate_legacy_robot_v2_source(code, bot_type) if bot_type else code
         if migrated != code:
-            # Upgrade generated legacy allocation units at the execution
-            # boundary. The source record stays immutable; a future editor
-            # save can persist the newest generated template explicitly.
+            # Keep the saved source version immutable.
             append_strategy_log(
                 int(strategy.get("id") or 0),
                 "warning",
-                f"Legacy {bot_type} robot allocation contract upgraded for this run",
+                f"Legacy {bot_type} robot template upgraded for this run",
             )
             code = migrated
         return source_version_id, code
@@ -3353,7 +3733,7 @@ class TradingExecutor:
             cur = db.cursor()
             cur.execute(
                 """
-                SELECT id, symbol, side, size, entry_price, current_price,
+                SELECT id, symbol, side, size, entry_price, current_price, market_type,
                        highest_price, lowest_price, position_state,
                        tradable_size, residual_reason, updated_at, strategy_run_id, credential_id
                 FROM qd_strategy_positions
@@ -3373,8 +3753,13 @@ class TradingExecutor:
         candidates: list[dict[str, Any]],
         *,
         strategy: dict[str, Any] | None = None,
+        outside_pool: list[dict[str, Any]] | None = None,
+        credential_id: int = 0,
     ) -> dict[str, dict[str, Any]]:
-        return positions_by_symbol(self, strategy_id, candidates, strategy or self._load_strategy(strategy_id))
+        return positions_by_symbol(
+            self, strategy_id, candidates, strategy or self._load_strategy(strategy_id),
+            outside_pool=outside_pool, credential_id=credential_id,
+        )
 
     @staticmethod
     @request_priority(Priority.LIVE_DATA)
@@ -3434,19 +3819,14 @@ class TradingExecutor:
         from app.services.live_trading.factory import create_client
         from app.services.market_data_service import market_data
 
-        for member in candidates:
-            if str(member.get("market") or "") != "Crypto":
-                family = str(member.get("api_family") or member.get("market_type") or "spot").strip().lower()
-                if family in {"spot", "swap"}:
-                    missing.append(member)
-                continue
+        def read_price(member, clients):
             symbol = str(member.get("symbol") or "")
             market_type = str(member.get("market_type") or "swap").strip().lower()
             api_family = str(member.get("api_family") or market_type).strip().lower()
             instrument_id = str(member.get("instrument_id") or "").strip()
             client_key = f"{market_type}:{api_family}:{instrument_id}"
             try:
-                client = client_holder.get(client_key)
+                client = clients.get(client_key)
                 if client is None:
                     client_config = dict(exchange_config)
                     client_config["api_family"] = api_family
@@ -3456,13 +3836,12 @@ class TradingExecutor:
                     if isinstance(product_meta, dict) and product_meta:
                         client_config["instrument_product_meta"] = dict(product_meta)
                     client = create_client(client_config, market_type=market_type)
-                    client_holder[client_key] = client
+                    clients[client_key] = client
                 price = market_data.execution_price(
                     client, symbol, market_type, venue=exchange_id, prefer_mark=True,
                 )
                 if price > 0 and math.isfinite(price):
-                    prices[str(member.get("key") or "")] = price
-                    continue
+                    return price
             except Exception as exc:
                 logger.warning(
                     "Execution-account price fetch failed for %s/%s/%s: %s",
@@ -3472,10 +3851,30 @@ class TradingExecutor:
                     exc,
                 )
                 if isinstance(exc, ExchangeRateLimitError):
-                    continue
+                    return None
             # Do not prefetch a second ticker that would be overwritten by the
             # account price, or substitute generic quotes for special products.
             if api_family in {"spot", "swap"} and not market_data.prefix("Crypto", exchange_id, market_type):
+                return 0.0
+            return None
+
+        crypto = [m for m in candidates if m.get("market") == "Crypto"]
+        if len(crypto) > 1 and exchange_id in {"binance", "okx", "bybit", "bitget", "gate", "htx"}:
+            from app.services.live_trading.quote_batch import read_prices
+
+            results = iter(read_prices(crypto, read_price, client_holder))
+        else:
+            results = (read_price(m, client_holder) for m in crypto)
+        for member in candidates:
+            if member.get("market") != "Crypto":
+                family = str(member.get("api_family") or member.get("market_type") or "spot").strip().lower()
+                if family in {"spot", "swap"}:
+                    missing.append(member)
+                continue
+            price = next(results)
+            if price:
+                prices[str(member.get("key") or "")] = price
+            elif price == 0:
                 missing.append(member)
         if missing:
             prices.update(cls._live_prices(missing, **quote_options))

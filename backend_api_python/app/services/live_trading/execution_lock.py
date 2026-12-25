@@ -10,6 +10,7 @@ from typing import Any, Callable, Dict, Iterator
 
 from app.services.live_trading.records import normalize_strategy_symbol
 from app.utils.db import get_db_connection
+from app.utils.db_postgres import PostgresConnection, locked_order_session
 
 
 class TradeExecutionBusy(RuntimeError):
@@ -53,7 +54,10 @@ def serialized_live_dispatch(func, *, strategy_loader: Callable[[int], Dict[str,
             return func(worker, order_row, *args, **kwargs)
         strategy_id = int(order_row.get("strategy_id") or payload.get("strategy_id") or 0)
         try:
-            strategy = strategy_loader(strategy_id) or {} if strategy_id > 0 else {}
+            # Modern queue rows already carry the lock identity. Load strategy
+            # state inside the lock, except for legacy rows missing these keys.
+            needs_identity = not (order_row.get("credential_id") and order_row.get("user_id"))
+            strategy = (strategy_loader(strategy_id) or {}) if needs_identity and strategy_id > 0 else {}
         except Exception:
             strategy = {}
         exchange_config = strategy.get("exchange_config")
@@ -117,7 +121,7 @@ def trade_execution_lock(key: str, *, timeout_sec: float = 3.0) -> Iterator[None
         raise ValueError("trade execution lock key is required")
     deadline = time.monotonic() + max(0.0, float(timeout_sec or 0.0))
     acquired = False
-    with get_db_connection() as db:
+    with get_db_connection() as db, locked_order_session(db):
         cur = db.cursor()
         try:
             while True:
@@ -141,5 +145,6 @@ def trade_execution_lock(key: str, *, timeout_sec: float = 3.0) -> Iterator[None
                         (lock_key,),
                     )
                 except Exception:
-                    pass
+                    if isinstance(db, PostgresConnection):
+                        db.discard()
             cur.close()

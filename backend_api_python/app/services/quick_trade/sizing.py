@@ -6,6 +6,7 @@ import math
 
 from app.utils.logger import get_logger
 from app.services.market_data_service import market_data
+from app.services.quick_trade.entry_quotes import QuoteRejected, entry_price
 
 
 logger = get_logger(__name__)
@@ -26,7 +27,8 @@ def resolve_order_notional_usdt(amount_usdt: float, leverage: int, market_type: 
     return amount
 
 
-def convert_usdt_to_base_qty(client, symbol: str, usdt_amount: float, market_type: str, reference_price: float = 0.0) -> float:
+def convert_usdt_to_base_qty(client, symbol: str, usdt_amount: float, market_type: str, reference_price: float = 0.0,
+                             *, venue: str = "", side: str = "") -> float:
     """
     Convert USDT amount to base asset quantity for all exchanges.
 
@@ -51,7 +53,12 @@ def convert_usdt_to_base_qty(client, symbol: str, usdt_amount: float, market_typ
             raise QuickTradeSizingError()
         if not math.isfinite(reference_price) or reference_price < 0:
             raise QuickTradeSizingError()
-        current_price = reference_price or market_data.execution_price(client, symbol, market_type)
+        if reference_price:
+            current_price = reference_price
+        elif venue and side and (hasattr(client, "_public_request") or venue == "htx" and hasattr(client, "_swap_public_request")):
+            current_price = entry_price(client, symbol, market_type, venue, side)
+        else:
+            current_price = market_data.execution_price(client, symbol, market_type)
 
         if math.isfinite(current_price) and current_price > 0:
             base_qty = usdt_amount / current_price
@@ -61,7 +68,7 @@ def convert_usdt_to_base_qty(client, symbol: str, usdt_amount: float, market_typ
             return base_qty
         logger.warning("Quick Trade sizing rejected: no valid price for %s on %s", symbol, type(client).__name__)
         raise QuickTradeSizingError()
-    except QuickTradeSizingError:
+    except (QuickTradeSizingError, QuoteRejected):
         raise
     except Exception as e:
         logger.warning("Quick Trade sizing rejected for %s: %s", symbol, e)

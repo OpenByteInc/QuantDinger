@@ -7,7 +7,10 @@ Ref: https://www.htx.com/zh-cn/opend/newApiPages/?id=5521
 
 from __future__ import annotations
 
+from math import isfinite
 from typing import Any, Dict, List, Optional, Set
+
+from .base import LiveTradingError
 
 
 def v5_ok(raw: Any) -> bool:
@@ -118,7 +121,7 @@ def normalize_balance(raw: Dict[str, Any]) -> Dict[str, Any]:
 def normalize_positions(raw: Dict[str, Any]) -> Dict[str, Any]:
     """V5 positions -> legacy swap_position_info list."""
     data = v5_data(raw)
-    items: List[Any] = []
+    items: Optional[List[Any]] = None
     if isinstance(data, list):
         items = data
     elif isinstance(data, dict):
@@ -127,16 +130,23 @@ def normalize_positions(raw: Dict[str, Any]) -> Dict[str, Any]:
             if isinstance(nested, list):
                 items = nested
                 break
-        if not items and data.get("contract_code"):
+        if items is None and (data.get("contract_code") or data.get("symbol")):
             items = [data]
+    if items is None:
+        raise LiveTradingError("Missing HTX swap position list")
     rows: List[Dict[str, Any]] = []
     for p in items:
-        if not isinstance(p, dict):
-            continue
+        if not isinstance(p, dict) or not (p.get("contract_code") or p.get("symbol")):
+            raise LiveTradingError("Invalid HTX swap position")
         row = dict(p)
-        vol = p.get("volume") or p.get("qty") or p.get("position_qty") or p.get("amount") or 0
-        row.setdefault("volume", vol)
-        row.setdefault("contract_code", p.get("contract_code") or p.get("symbol") or "")
+        vol = next((p[k] for k in ("volume", "qty", "position_qty", "amount") if p.get(k) is not None), None)
+        try:
+            if isinstance(vol, bool) or not isfinite(float(vol)):
+                raise ValueError
+        except (ValueError, TypeError, OverflowError) as exc:
+            raise LiveTradingError("Invalid HTX swap position volume") from exc
+        row["volume"] = vol
+        row["contract_code"] = p.get("contract_code") or p.get("symbol")
         row.setdefault("direction", p.get("direction") or p.get("side") or "")
         rows.append(row)
     return {"status": "ok", "code": 200, "data": rows}

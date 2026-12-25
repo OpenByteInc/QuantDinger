@@ -15,9 +15,12 @@ from app.utils.logger import get_logger
 logger = get_logger(__name__)
 
 
+WALLET_DISPLAY_EPSILON = 1e-10
+
+
 def _spot_position_row(ccy: str, qty: float, *, entry_price: float = 0.0) -> Dict[str, Any]:
     ccy_u = str(ccy or "").strip().upper()
-    if not ccy_u or qty <= 1e-10:
+    if not ccy_u or qty <= WALLET_DISPLAY_EPSILON:
         return {}
     if ccy_u == "USDT":
         symbol, inst_id = "USDT", "USDT"

@@ -23,7 +23,7 @@ from app.utils.numeric_precision import floor_decimal_to_step, format_decimal
 from app.utils.exchange_request_budget import ExchangeRateLimitError
 
 logger = logging.getLogger(__name__)
-from app.services.live_trading.symbols import to_bitget_um_symbol
+from app.services.live_trading.symbols import ticker_for_symbol, to_bitget_um_symbol
 
 
 def _settlement_currency(symbol: str, product_type: str) -> str:
@@ -365,9 +365,8 @@ class BitgetMixClient(BaseRestClient):
         except Exception:
             return {}
         data = raw.get("data") if isinstance(raw, dict) else None
-        if isinstance(data, list) and data:
-            data = data[0]
-        if not isinstance(data, dict):
+        data = ticker_for_symbol(data, sym)
+        if not data:
             return {}
         try:
             last = float(
@@ -383,7 +382,7 @@ class BitgetMixClient(BaseRestClient):
             last = 0.0
         if last <= 0:
             return {}
-        return {"last": last, "price": last, "close": last}
+        return dict(data, last=last, price=last, close=last)
 
     def get_account_pos_mode(
         self,

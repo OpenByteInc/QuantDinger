@@ -407,7 +407,9 @@ def normalize_executor_payload(payload: Dict[str, Any]) -> Dict[str, Any]:
         raw["timeframe"] = "1H"
     if side == "neutral" and market_type == "spot":
         raise ValueError("NEUTRAL_GRID_REQUIRES_SWAP")
-    leverage = 1 if executor_type == "dca" else max(1, _int(raw.get("leverage"), 1))
+    if market_type == "spot" and executor_type in {"martingale", "layered_martingale"}:
+        side = "long"
+    leverage = 1 if market_type == "spot" and executor_type != "grid" else max(1, _int(raw.get("leverage"), 1))
     execution_mode = str(raw.get("execution_mode") or raw.get("executionMode") or "signal").strip().lower()
     if execution_mode not in ("signal", "live"):
         execution_mode = "signal"
@@ -983,7 +985,7 @@ def _preview_dca(cfg: Dict[str, Any]) -> ExecutorPreview:
     )
     take_profit = max(
         0.0,
-        _ratio(cfg.get("take_profit_pct") or cfg.get("takeProfitPct"), 0.006),
+        _ratio(cfg.get("take_profit_pct", cfg.get("takeProfitPct")), 0.006),
     )
     trailing = _trailing_take_profit_config(cfg, default_activation=take_profit)
     equity_risk = _equity_risk_config(cfg)
@@ -1058,7 +1060,7 @@ def _preview_layered_martingale(cfg: Dict[str, Any]) -> ExecutorPreview:
     orders_per_layer = max(1, _int(cfg.get("orders_per_layer") or cfg.get("ordersPerLayer"), 3))
     base = max(0.0, _float(cfg.get("base_order_size") or cfg.get("baseOrderSize"), 0.0))
     volume_mult = max(1.0, _float(cfg.get("volume_multiplier") or cfg.get("volumeMultiplier"), 1.8))
-    take_profit = max(0.0, _ratio(cfg.get("take_profit_pct") or cfg.get("takeProfitPct"), 0.006))
+    take_profit = max(0.0, _ratio(cfg.get("take_profit_pct", cfg.get("takeProfitPct")), 0.006))
     trailing = _trailing_take_profit_config(cfg, default_activation=take_profit)
     equity_risk = _equity_risk_config(cfg)
     hard_stop = max(0.0, _ratio(cfg.get("hard_stop_pct") or cfg.get("hardStopPct"), 0.0))
@@ -1197,7 +1199,7 @@ def _preview_layered_dca(cfg: Dict[str, Any], kind: str) -> ExecutorPreview:
     deviation = max(0.0, _ratio(cfg.get("price_deviation_pct") or cfg.get("priceDeviationPct"), 0.01))
     step_mult = max(1.0, _float(cfg.get("step_multiplier") or cfg.get("stepMultiplier"), 1.0))
     volume_mult = max(1.0, _float(cfg.get("volume_multiplier") or cfg.get("volumeMultiplier"), 1.0))
-    take_profit = max(0.0, _ratio(cfg.get("take_profit_pct") or cfg.get("takeProfitPct"), 0.005))
+    take_profit = max(0.0, _ratio(cfg.get("take_profit_pct", cfg.get("takeProfitPct")), 0.005))
     trailing = _trailing_take_profit_config(cfg, default_activation=take_profit)
     equity_risk = _equity_risk_config(cfg)
     max_entry_drift = max(0.0, _ratio(cfg.get("max_entry_drift_pct") or cfg.get("maxEntryDriftPct"), 0.03))

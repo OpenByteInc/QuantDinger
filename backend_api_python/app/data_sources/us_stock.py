@@ -14,20 +14,27 @@ from app.data_sources.base import BaseDataSource
 from app.observability.market import market_read, report, failure_reason
 from app.data_sources.quote_time import observation_time, quote_timestamp
 from app.utils.logger import get_logger
+from app.utils.request_priority import reading_positions
 from app.config import APIKeys
 
 logger = get_logger(__name__)
+
+
+class _QuoteBatch:
+    def __init__(self):
+        self.condition = threading.Condition()
+        self.cache = {}
+        self.pending = set()
+        self.inflight = False
 
 
 class USStockDataSource(BaseDataSource):
     """Fetch US equity quotes and bars."""
     
     name = "USStock/yfinance"
-    _quote_batch_lock = threading.RLock()
-    _quote_condition = threading.Condition(_quote_batch_lock)
-    _quote_cache: Dict[str, tuple[float, Dict[str, Any]]] = {}
-    _quote_pending: set[str] = set()
-    _quote_batch_inflight = False
+    _bulk_quotes = _QuoteBatch()
+    _held_quotes = _QuoteBatch()
+    _quote_cache = _bulk_quotes.cache
     _fallback_cursor = ""
     _finnhub_lock = threading.Lock()
     _finnhub_next_request_at = 0.0
@@ -141,12 +148,13 @@ class USStockDataSource(BaseDataSource):
 
     @classmethod
     def clear_quote_cache(cls) -> None:
-        with cls._quote_condition:
-            cls._quote_cache.clear()
-            cls._quote_pending.clear()
-            cls._fallback_cursor = ""
-            cls._quote_batch_inflight = False
-            cls._quote_condition.notify_all()
+        for batch in (cls._bulk_quotes, cls._held_quotes):
+            with batch.condition:
+                batch.cache.clear()
+                batch.pending.clear()
+                batch.inflight = False
+                batch.condition.notify_all()
+        cls._fallback_cursor = ""
         with cls._finnhub_lock:
             cls._finnhub_next_request_at = 0.0
             cls._finnhub_blocked_until = 0.0
@@ -162,22 +170,23 @@ class USStockDataSource(BaseDataSource):
         if not normalized:
             return {}
 
+        batch = self._held_quotes if reading_positions() else self._bulk_quotes
         is_leader = False
         deadline = time.monotonic() + 45.0
         while True:
-            with self._quote_condition:
+            with batch.condition:
                 now = time.monotonic()
                 output = {
                     symbol: dict(cached[1])
                     for symbol in normalized
-                    if (cached := self._quote_cache.get(symbol)) and cached[0] > now
+                    if (cached := batch.cache.get(symbol)) and cached[0] > now
                 }
                 missing = [symbol for symbol in normalized if symbol not in output]
                 if not missing:
                     return output
-                self._quote_pending.update(missing)
-                if not self._quote_batch_inflight:
-                    self.__class__._quote_batch_inflight = True
+                batch.pending.update(missing)
+                if not batch.inflight:
+                    batch.inflight = True
                     is_leader = True
                     break
                 remaining = deadline - now
@@ -189,7 +198,7 @@ class USStockDataSource(BaseDataSource):
                             for symbol in missing
                         },
                     }
-                self._quote_condition.wait(timeout=min(remaining, 5.0))
+                batch.condition.wait(timeout=min(remaining, 5.0))
 
         if is_leader:
             # Allow requests from sibling strategy threads to join this batch.
@@ -205,9 +214,9 @@ class USStockDataSource(BaseDataSource):
                 batch_window = 0.05
             if batch_window:
                 time.sleep(batch_window)
-            with self._quote_condition:
-                batch_symbols = sorted(self._quote_pending)
-                self._quote_pending.clear()
+            with batch.condition:
+                batch_symbols = sorted(batch.pending)
+                batch.pending.clear()
             fresh_quotes = {}
             try:
                 if len(batch_symbols) > 1:
@@ -217,7 +226,7 @@ class USStockDataSource(BaseDataSource):
                         logger.warning("US stock batch unavailable (%s)", type(exc).__name__)
                 self._fill_quote_gaps(batch_symbols, fresh_quotes)
             finally:
-                with self._quote_condition:
+                with batch.condition:
                     success_expiry = time.monotonic() + self._quote_cache_ttl()
                     failure_expiry = time.monotonic() + 2.0
                     for symbol in batch_symbols:
@@ -229,17 +238,17 @@ class USStockDataSource(BaseDataSource):
                             if float(quote.get("last") or 0.0) > 0
                             else failure_expiry
                         )
-                        self._quote_cache[symbol] = (expires_at, quote)
-                    self._quote_pending.difference_update(batch_symbols)
-                    self.__class__._quote_batch_inflight = False
-                    self._quote_condition.notify_all()
+                        batch.cache[symbol] = (expires_at, quote)
+                    batch.pending.difference_update(batch_symbols)
+                    batch.inflight = False
+                    batch.condition.notify_all()
 
-        with self._quote_condition:
+        with batch.condition:
             now = time.monotonic()
             return {
                 symbol: dict(cached[1])
                 for symbol in normalized
-                if (cached := self._quote_cache.get(symbol)) and cached[0] > now
+                if (cached := batch.cache.get(symbol)) and cached[0] > now
             }
 
     @staticmethod

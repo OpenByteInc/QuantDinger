@@ -16,6 +16,9 @@ class FakeCursor:
     def execute(self, sql, params=()):
         self.calls.append((sql, params))
 
+    def fetchone(self):
+        return {"id": self.calls[-1][1][-1], "credential_id": 23}
+
     def close(self):
         return None
 
@@ -65,6 +68,7 @@ def test_submission_identity_is_committed_before_binding(monkeypatch):
     assert "status = 'processing'" in calls[0][0]
     assert calls[0][1] == ("alpaca", "qd_2_17", 17)
     assert recovery.bindings[0]["client_order_id"] == "qd_2_17"
+    assert recovery.bindings[0]["order_row"] == {"id": 17, "credential_id": 23}
 
 
 def test_submission_is_not_sent_when_processing_lease_was_lost(monkeypatch):

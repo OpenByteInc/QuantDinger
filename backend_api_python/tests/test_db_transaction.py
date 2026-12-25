@@ -58,6 +58,22 @@ def test_health_probe_does_not_leave_transaction_open(connection):
     assert connection.transaction_status == db.psycopg2.extensions.TRANSACTION_STATUS_IDLE
 
 
+@pytest.mark.parametrize("failure", [False, True])
+def test_probe_restores_transaction_mode_even_after_failure(connection, failure):
+    connection.autocommit = False
+    probes = []
+
+    def execute(query):
+        probes.append((query, connection.autocommit))
+        if failure:
+            raise RuntimeError("disconnected")
+
+    connection.cursor = lambda: SimpleNamespace(execute=execute, fetchone=lambda: (1,), close=lambda: None)
+    assert db._is_connection_healthy(connection) is not failure
+    assert probes == [("SELECT 1", True)]
+    assert not connection.autocommit and not connection.rollbacks
+
+
 def test_nested_helper_commits_wait_for_owner(connection):
     with db.get_pg_transaction() as transaction:
         with db.get_pg_connection() as helper:

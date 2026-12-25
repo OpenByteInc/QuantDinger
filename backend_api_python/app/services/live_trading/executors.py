@@ -35,6 +35,7 @@ class OrderExecutionResult:
     error: str = ""
     raw: Dict[str, Any] = field(default_factory=dict)
     fees_by_ccy: Dict[str, float] = field(default_factory=dict)
+    fill_deferred: bool = False
 
     @classmethod
     def from_live_order(cls, result: LiveOrderResult, *, status: str = "submitted") -> "OrderExecutionResult":
@@ -62,14 +63,43 @@ class OrderExecutionResult:
         )
 
 
+def can_defer_entry_fill(exchange_id: str, signal_type: str, payload: Dict[str, Any]) -> bool:
+    """Only plain entries backed by the durable live-order reconciler qualify."""
+    return (
+        exchange_id in {"binance", "okx", "bybit", "bitget", "gate", "htx"}
+        and signal_type in {"open_long", "open_short", "add_long", "add_short"}
+        and not any(payload.get(key) for key in (
+            "protection", "stop_loss_price", "stopLossPrice", "take_profit_price", "takeProfitPrice",
+            "stop_loss_pct", "take_profit_pct", "trailing_stop_pct", "trailing_activation_pct",
+            "trailing_stop_price", "rebalance_group_id", "grid_id", "grid_level",
+        ))
+    )
+
+
+def _pending_ack(result: LiveOrderResult, intent: OrderIntent) -> bool:
+    order_id = str(result.exchange_order_id or "").strip()
+    if not order_id or order_id in {"0", str(intent.client_order_id or "")} or result.filled or result.avg_price:
+        return False
+    raw = result.raw or {}
+    if not isinstance(raw, dict):
+        return False
+    for key in ("status", "state", "orderStatus"):
+        if raw.get(key) and str(raw[key]).lower() not in {"ok", "new", "open", "live", "submitted"}:
+            return False
+    return not raw.get("fills") and not any(positive_number(raw.get(key)) for key in (
+        "executedQty", "filled", "filled_amount", "accFillSz", "cumExecQty", "baseVolume",
+    ))
+
+
 class MarketOrderExecutor:
     """Submit a normalized market order through an adapter."""
 
     execution_algo = "market"
 
-    def __init__(self, adapter: ExchangeOrderAdapter, *, max_wait_sec: float = 12.0):
+    def __init__(self, adapter: ExchangeOrderAdapter, *, max_wait_sec: float = 12.0, defer_fill: bool = False):
         self.adapter = adapter
         self.max_wait_sec = max(0.0, float(max_wait_sec or 0.0))
+        self.defer_fill = defer_fill
 
     def execute(self, intent: OrderIntent) -> OrderExecutionResult:
         try:
@@ -86,6 +116,11 @@ class MarketOrderExecutor:
                 )
             return OrderExecutionResult.rejected(exc)
         try:
+            if self.defer_fill and not intent.reduce_only and _pending_ack(result, intent):
+                return OrderExecutionResult(
+                    success=True, exchange_id=result.exchange_id, exchange_order_id=result.exchange_order_id,
+                    status="submitted", fill_deferred=True, raw={"place": dict(result.raw or {}), "fill_deferred": True},
+                )
             fill = self.adapter.wait_for_fill(
                 intent,
                 order_id=result.exchange_order_id,

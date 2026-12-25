@@ -162,21 +162,24 @@ class MarketDataService:
         except (KeyError, TypeError, ValueError, OverflowError):
             return False
 
-    def stream_price(self, market, venue, product, symbol, instrument="", *, execution=False):
+    @staticmethod
+    def read_quote(key, *, execution=True):
         from app.utils.cache import CacheManager
 
-        if market != "Crypto" or not venue or not product or self.prefix(market, venue, product):
-            return None
         cache = CacheManager()
-        key = self._stream_key(market, venue, product, symbol, instrument)
         if execution and cache.is_redis:
             from app.config.redis_urls import cache_key
             try:
-                value = json.loads(_fast_reader().get(cache_key(key)) or "null")
+                return json.loads(_fast_reader().get(cache_key(key)) or "null")
             except Exception:
                 return None
-        else:
-            value = cache.get(key)
+        return cache.get(key)
+
+    def stream_price(self, market, venue, product, symbol, instrument="", *, execution=False):
+        if market != "Crypto" or not venue or not product or self.prefix(market, venue, product):
+            return None
+        key = self._stream_key(market, venue, product, symbol, instrument)
+        value = self.read_quote(key, execution=execution)
         if not self._fresh(value):
             return None
         if execution:
@@ -186,27 +189,39 @@ class MarketDataService:
                 return None
         return value
 
-    def execution_price(self, client, symbol, product, *, venue="", prefer_mark=False):
-        """Use a verified native tick or the bound client. Never size from a display provider."""
+    def execution_stream_price(self, client, symbol, product):
         from app.services.live_trading.binance import BinanceFuturesClient
         from app.services.live_trading.binance_spot import BinanceSpotClient
         from app.services.live_trading.okx import OkxClient
-        from app.services.live_trading.symbols import (
-            to_binance_futures_symbol, to_okx_spot_inst_id, to_okx_swap_inst_id,
-        )
 
-        if not prefer_mark and is_usdt_pair(symbol):
+        if is_usdt_pair(symbol):
             endpoint = str(getattr(client, "base_url", "")).rstrip("/")
             native_venue = {
                 (BinanceFuturesClient, "https://fapi.binance.com", "swap"): "binance",
                 (BinanceSpotClient, "https://api.binance.com", "spot"): "binance",
                 (OkxClient, "https://www.okx.com", "swap"): "okx",
                 (OkxClient, "https://www.okx.com", "spot"): "okx",
+                (OkxClient, "https://openapi.okx.com", "swap"): "okx",
+                (OkxClient, "https://openapi.okx.com", "spot"): "okx",
             }.get((type(client), endpoint, product))
             if native_venue and not getattr(client, "simulated_trading", False):
                 tick = self.stream_price("Crypto", native_venue, product, symbol, execution=True)
                 if tick:
                     return float(tick["price"])
+        return 0.0
+
+    def execution_price(self, client, symbol, product, *, venue="", prefer_mark=False):
+        """Use a verified native tick or the bound client. Never size from a display provider."""
+        from app.services.live_trading.binance import BinanceFuturesClient
+        from app.services.live_trading.okx import OkxClient
+        from app.services.live_trading.symbols import (
+            to_binance_futures_symbol, to_okx_spot_inst_id, to_okx_swap_inst_id,
+        )
+
+        if not prefer_mark:
+            price = self.execution_stream_price(client, symbol, product)
+            if price:
+                return price
         started = time.monotonic()
         if prefer_mark and hasattr(client, "get_mark_price"):
             ticker = {"markPrice": client.get_mark_price(symbol=symbol)}
@@ -217,7 +232,7 @@ class MarketDataService:
                 return 0.0
         elif isinstance(client, BinanceFuturesClient):
             native = to_binance_futures_symbol(symbol)
-            status, ticker, _ = client._request("GET", "/fapi/v1/ticker/price", params={"symbol": native})
+            status, ticker, _ = client._request("GET", "/fapi/v2/ticker/price", params={"symbol": native})
             if status != 200 or not isinstance(ticker, dict) or ticker.get("symbol", native) != native:
                 return 0.0
         elif hasattr(client, "get_ticker"):
@@ -225,12 +240,16 @@ class MarketDataService:
         else:
             return 0.0
 
-        if time.monotonic() - started > 5 or not isinstance(ticker, dict) or ticker.get("stale"):
+        if not isinstance(ticker, dict) or ticker.get("stale"):
             return 0.0
         now = int(time.time() * 1000)
-        for field in ("event_at_ms", "received_at_ms", "timestamp", "ts", "time"):
-            if ticker.get(field) is not None and not -1000 <= now - timestamp_ms(ticker[field]) <= 5000:
-                return 0.0
+        stamps = [ticker[k] for k in ("event_at_ms", "timestamp", "ts", "time") if ticker.get(k) is not None]
+        if not stamps and time.monotonic() - started > 5:
+            return 0.0
+        if ticker.get("received_at_ms") is not None:
+            stamps.append(ticker["received_at_ms"])
+        if any(not -1000 <= now - timestamp_ms(stamp) <= 5000 for stamp in stamps):
+            return 0.0
         for key in ("last", "lastPr", "lastPx", "lastPrice", "close", "price", "markPrice"):
             try:
                 price = float(ticker.get(key) or 0)

@@ -97,3 +97,18 @@ def test_crypto_is_not_subject_to_a_fixed_share_threshold():
         rules=_rules(step=0.00001, minimum=0.00001, notional=5),
     )
     assert decision.classified is False
+
+
+@pytest.mark.parametrize("total,available,price,expected", [
+    (69.49, 69.49, 0.04055, True),
+    (69.49, 69.48, 0.04055, False),
+    (69.49, 69.49, 0.05, False),
+    (64, 64, 0.04055, False),
+    (70, 70, 0.04055, False),
+])
+def test_spot_base_fee_tolerance_does_not_hide_sellable_or_frozen_inventory(total, available, price, expected):
+    decision = evaluate_exit_residual(
+        local_size=69.56037, total_size=total, available_size=available, price=price,
+        rules=_rules(step=0.01, minimum=0.01, notional=3),
+    )
+    assert decision.classified is expected

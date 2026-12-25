@@ -191,8 +191,17 @@ class ProtectionContinuity:
             )
             for key, state in protection.get("states", {}).items()
         }
+        strategy_state = snapshot.get("strategyState") or {}
+        # The second purchase or level often has the same protection as
+        # the first. Persist its reference even if no risk limit changed.
+        robot_progress = tuple(strategy_state.get(key) for key in (
+            "dca_cycle_no", "dca_pending_ref", "dca_exit_ref", "dca_order_count",
+            "cycle_no", "level_refs", "level_statuses", "final_sweep_ref", "exit_ref",
+            "halted_after_stop", "equity_exit_pending",
+        ))
         critical = (self.ledger, self.unresolved, protection.get("specs"), limits, protection.get("exitPending"),
-                    protection.get("exitOrders"), protection.get("exitTargets"), protection.get("exitReasons"))
+                    protection.get("exitOrders"), protection.get("exitTargets"), protection.get("exitReasons"),
+                    robot_progress)
         # A restart must not loosen a ratcheted stop or forget a partial exit.
         immediate = critical != self.last_critical
         if store.save(snapshot, min_interval_seconds=0 if immediate else interval):

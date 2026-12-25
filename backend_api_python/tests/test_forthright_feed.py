@@ -172,6 +172,34 @@ def test_candles_keep_exchange_wall_time_and_validate_identity():
         feed._bars(packet, key, 6)
 
 
+@pytest.mark.parametrize("label,period,expected", [
+    (2612211600, 4, "2026-12-21T20:30:00+00:00"),
+    (2607061600, 4, "2026-07-06T19:30:00+00:00"),
+    (2611271300, 4, "2026-11-27T17:30:00+00:00"),
+    (2612211600, 12, "2026-12-21T18:30:00+00:00"),
+    (2612211600, 3, "2026-12-21T20:30:00+00:00"),
+    (2612211530, 4, "2026-12-21T19:30:00+00:00"),
+])
+def test_us_intraday_tail_uses_exchange_open_grid(label, period, expected):
+    stamp = feed._bar_time(label, period, True)
+    assert datetime.fromtimestamp(stamp, timezone.utc).isoformat() == expected
+
+
+def test_previous_close_is_current_during_first_us_hour():
+    import pandas as pd
+    from app.services.strategy_runtime.candle_readiness import frame_is_current
+
+    key = pb("Key", marketid=106, code="INTC", precise=2)
+    bars = feed._bars(pb("Bars", key=key, period=4, data=[
+        pb("Bar", time=t, open=101, close=102, high=104, low=99)
+        for t in (2612211530, 2612211600)]), key, 4)
+    frame = pd.DataFrame(bars, index=pd.to_datetime([r["time"] for r in bars], unit="s"))
+    member = {"market": "USStock", "symbol": "INTC"}
+    assert frame_is_current(frame, member, "1h", pd.Timestamp("2026-12-22T14:49:57Z"))
+    assert not frame_is_current(frame.iloc[:-1], member, "1h", pd.Timestamp("2026-12-22T14:49:57Z"))
+    assert not frame_is_current(frame, member, "1h", pd.Timestamp("2026-12-22T15:30:03Z"))
+
+
 def test_no_unbound_access_even_for_detail_queries():
     with access.market_owner(None):
         with pytest.raises(ValueError, match="quoteDenied"):

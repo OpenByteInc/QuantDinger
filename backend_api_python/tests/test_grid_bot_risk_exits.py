@@ -344,6 +344,34 @@ def test_grid_stops_after_realized_loss_when_exchange_is_already_flat(monkeypatc
     assert exits[0]["equity_pct"] == pytest.approx(-0.35)
 
 
+@pytest.mark.parametrize("reason", ["grid_equity_stop_loss", "grid_equity_take_profit", "grid_equity_trailing_stop"])
+def test_risk_close_retry_survives_price_recovery(monkeypatch, reason):
+    from unittest.mock import Mock
+    from app.services.grid.engine import GridEngine
+
+    monkeypatch.setattr("app.services.grid.runner.prepare_bot_market_guards", Mock())
+    monkeypatch.setattr("app.services.grid.runner.append_strategy_log", Mock())
+    runner = object.__new__(GridRestingRunner)
+    runner.strategy_id, runner._started, runner._runtime_params = 1, True, {}
+    runner.strategy_run_id = 11
+    runner.checkpoint = Mock()
+    engine = runner._engine = object.__new__(GridEngine)
+    engine._stop_requested = engine._paused_entries = False
+    engine.strategy_id = 1
+    engine.cancel_entry_orders_on_exchange = Mock()
+    engine._enqueue_market = Mock(side_effect=[False, True, True])
+    runner._risk_exit_fn = Mock(side_effect=[
+        [{"type": "close_long", "reason": reason}, {"type": "close_short", "reason": reason}], []
+    ])
+    runner.tick(90)
+    assert engine._paused_entries and not engine.stop_requested
+    runner.checkpoint.assert_called_once_with(force=True)
+    runner.tick(100)
+    assert runner.checkpoint.call_count == 2
+    assert engine.stop_requested and reason in engine.stop_reason
+    assert [item.args[0] for item in engine._enqueue_market.call_args_list] == ["close_long", "close_short", "close_long"]
+
+
 def test_grid_runner_accepts_stop_only_risk_exit_without_placing_order(monkeypatch):
     class Engine:
         stop_requested = False

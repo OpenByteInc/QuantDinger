@@ -107,6 +107,20 @@ def test_live_callbacks_execute_through_isolated_process():
         snapshot = session.session_snapshot()
         assert snapshot["strategyState"]["emitted"] is True
 
+        from app.services.strategy_runtime.signal_lane import DetachedRisk
+
+        snapshot["protection"]["specs"][symbol] = {"stop_loss_pct": .05}
+        risk = DetachedRisk(snapshot, session.context.order_status_snapshot(), initial_capital=10_000.)
+        risk.synchronize_positions({symbol: {"amount": 1.25, "side": "long", "avg_cost": 100.}})
+        [exit_order] = risk.evaluate_protections({symbol: 91.})
+        risk.merge(session)
+        after = session.session_snapshot()
+        assert after["strategyState"] == snapshot["strategyState"]
+        assert after["exitReasons"][symbol] == "stop_loss"
+        assert after["protection"]["exitPending"] == [symbol]
+        assert exit_order.client_order_id in after["orderStatuses"]
+        assert session.evaluate_protections({symbol: 90.}) == []
+
         orders, _logs, _timestamp = session.process(
             {symbol: frame},
             universe_members=[symbol],

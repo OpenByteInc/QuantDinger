@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from typing import Any, Callable, Dict, Optional
 
 from app.services.live_trading.base import LiveOrderResult
@@ -30,6 +31,7 @@ class LiveOrderPhaseAdapter:
         spot_market_buy_uses_quote: bool = False,
         before_submit: Optional[Callable[[OrderIntent], None]] = None,
         account_configured: bool = False,
+        on_ack: Optional[Callable[[float], None]] = None,
     ):
         self.client = client
         self.exchange_id = str(exchange_id or "")
@@ -41,11 +43,13 @@ class LiveOrderPhaseAdapter:
         self.spot_market_buy_uses_quote = bool(spot_market_buy_uses_quote)
         self.before_submit = before_submit
         self.account_configured = bool(account_configured)
+        self.on_ack = on_ack
 
     def place_market_order(self, intent: OrderIntent) -> LiveOrderResult:
         if self.before_submit is not None:
             self.before_submit(intent)
-        return place_live_market_order(
+        started = time.monotonic()
+        result = place_live_market_order(
             client=self.client,
             symbol=str(intent.symbol),
             side=str(intent.side),
@@ -62,11 +66,15 @@ class LiveOrderPhaseAdapter:
             spot_market_buy_uses_quote=bool(self.spot_market_buy_uses_quote),
             account_configured=self.account_configured,
         )
+        if self.on_ack:
+            self.on_ack(started)
+        return result
 
     def place_limit_order(self, intent: OrderIntent) -> LiveOrderResult:
         if self.before_submit is not None:
             self.before_submit(intent)
-        return place_live_limit_order(
+        started = time.monotonic()
+        result = place_live_limit_order(
             client=self.client,
             symbol=str(intent.symbol),
             side=str(intent.side),
@@ -82,6 +90,9 @@ class LiveOrderPhaseAdapter:
             order_mode=self.order_mode,
             account_configured=self.account_configured,
         )
+        if self.on_ack:
+            self.on_ack(started)
+        return result
 
     def cancel_order(self, intent: OrderIntent, *, order_id: str = "") -> Dict[str, Any]:
         result = cancel_live_limit_order(

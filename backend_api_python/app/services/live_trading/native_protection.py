@@ -159,6 +159,7 @@ def place_native_protection_orders(
 
     from app.services.live_trading.binance import BinanceFuturesClient
     from app.services.live_trading.bitget import BitgetMixClient
+    from app.services.live_trading.bitget_classic import BitgetClassicMixClient
     from app.services.live_trading.bybit import BybitClient
     from app.services.live_trading.gate import GateUsdtFuturesClient
     from app.services.live_trading.htx import HtxClient
@@ -168,7 +169,7 @@ def place_native_protection_orders(
         return _place_binance(client, request)
     if isinstance(client, OkxClient):
         return _place_okx(client, request)
-    if isinstance(client, BitgetMixClient):
+    if isinstance(client, (BitgetMixClient, BitgetClassicMixClient)):
         return _place_bitget(client, request)
     if isinstance(client, BybitClient):
         return _place_bybit(client, request)
@@ -478,13 +479,20 @@ def _place_bitget_classic(client: Any, request: NativeProtectionRequest) -> List
     )
     if size <= 0:
         raise LiveTradingError("bitget_native_protection_quantity_below_minimum")
+    mode = client.get_account_pos_mode(
+        symbol=request.symbol, product_type=request.product_type, margin_coin=request.margin_coin,
+    )
+    # Classic TPSL identifies the held position, not the closing order side.
+    hold_side = request.pos_side.strip().lower()
+    if mode == "one_way_mode":
+        hold_side = "buy" if hold_side == "long" else "sell"
     base = {
         "marginCoin": request.margin_coin.upper(),
         "productType": request.product_type.upper(),
         "symbol": to_bitget_um_symbol(request.symbol),
         "triggerType": "mark_price",
         "executePrice": "0",
-        "holdSide": request.pos_side,
+        "holdSide": hold_side,
         "size": client._dec_str(size, strict_precision=precision),
     }
     responses: List[Dict[str, Any]] = []

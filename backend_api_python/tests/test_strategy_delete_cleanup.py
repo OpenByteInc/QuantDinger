@@ -23,7 +23,7 @@ class _Cursor:
         normalized = " ".join(str(sql).split())
         self.statements.append((normalized, params))
         self.rowcount = 0
-        if normalized.startswith("SELECT id FROM qd_strategies_trading"):
+        if normalized.startswith("SELECT id, user_id, source_version_id"):
             self.current_row = {"id": 42} if self.strategy_exists else None
         elif "FROM qd_strategy_runtime_leases" in normalized and normalized.startswith("SELECT"):
             self.current_row = {"present": 1} if self.active_lease else None
@@ -155,7 +155,8 @@ def deletion_database(monkeypatch):
                 SET search_path TO pg_temp;
                 SET statement_timeout TO '5s';
                 CREATE TEMP TABLE qd_strategies_trading (
-                    id integer PRIMARY KEY, user_id integer, status text, desired_runtime_epoch integer);
+                    id integer PRIMARY KEY, user_id integer, status text, desired_runtime_epoch integer,
+                    source_version_id integer, trading_config jsonb);
                 CREATE TEMP TABLE qd_strategy_runtime_leases (
                     strategy_id integer PRIMARY KEY, owner_id text, fencing_token integer,
                     lease_expires_at timestamptz, heartbeat_at timestamptz, updated_at timestamptz);

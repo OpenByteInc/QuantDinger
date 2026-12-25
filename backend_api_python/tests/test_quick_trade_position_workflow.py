@@ -433,6 +433,8 @@ def test_gate_response_uses_is_reduce_only_and_string_order_id(monkeypatch):
 @pytest.mark.parametrize("ui_size", [0, .1])
 @pytest.mark.parametrize("venue", ["binance", "okx", "bitget", "bybit", "gate", "htx"])
 def test_close_uses_fresh_full_size_reduce_only_and_bounded_enrichment(monkeypatch, order_type, ui_size, venue):
+    monkeypatch.setattr(quick_trade, "entry_hint", lambda *a: pytest.fail("close checked entry eligibility"))
+    monkeypatch.setattr(quick_trade, "_convert_usdt_to_base_qty", lambda *a, **k: pytest.fail("close used entry sizing"))
     from app.services.live_trading import execution
     from app.services.pending_orders import live_order_phases
     from app.services.live_trading import fee_quote
@@ -643,6 +645,7 @@ def test_order_reconciliation_covers_every_crypto_quick_trade_exchange():
 
 
 def test_cancel_protection_cannot_cancel_another_symbol_or_side(monkeypatch):
+    monkeypatch.setattr(quick_trade, "entry_hint", lambda *a: pytest.fail("protection checked entry eligibility"))
     from app.services.quick_trade import position_activity
     client = object.__new__(GateUsdtFuturesClient)
     monkeypatch.setattr(quick_trade, "build_exchange_config", lambda cid, uid, opts: {"owner": uid})

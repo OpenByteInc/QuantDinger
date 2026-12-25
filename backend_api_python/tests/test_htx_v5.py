@@ -350,14 +350,107 @@ def test_is_single_asset_mode_unavailable():
     assert not htx_v5.is_single_asset_mode_unavailable("insufficient margin")
 
 
-def test_v5_request_retries_after_mode_switch():
+@pytest.mark.parametrize("symbol", ["", "BTC/USDT"])
+@pytest.mark.parametrize("reason", ["service unavailable", "The Single-Asset Collateral mode is temporarily unavailable."])
+def test_failed_swap_position_read_never_sends_a_trade_or_switches_collateral(symbol, reason):
+    c = HtxClient(api_key="k", secret_key="s", market_type="swap")
+    with (
+        patch.object(c, "_swap_private_request_raw", return_value={"code": 400, "message": reason}) as send,
+        patch.object(c, "_try_upgrade_to_multi_asset_mode", return_value=True) as upgrade,
+        pytest.raises(LiveTradingError),
+    ):
+        c.get_positions(symbol=symbol)
+    send.assert_called_once_with(
+        "GET", "/v5/trade/position/opens", params={"contract_code": "BTC-USDT"} if symbol else None, json_body=None,
+    )
+    upgrade.assert_not_called()
+
+
+@pytest.mark.parametrize("data", [None, {}, [{"order_id": "1"}], [{"contract_code": "BTC-USDT", "volume": "NaN"}]])
+def test_swap_unknown_positions_are_not_flat(data):
+    c = HtxClient(api_key="k", secret_key="s", market_type="swap")
+    with patch.object(c, "_swap_private_request_raw", return_value={"code": 200, "data": data}) as send:
+        with pytest.raises(LiveTradingError):
+            c.get_positions()
+        send.assert_called_once()
+    assert htx_v5.normalize_positions({"code": 200, "data": []})["data"] == []
+
+
+def test_v5_balance_never_switches_collateral():
     c = HtxClient(api_key="k", secret_key="s", market_type="swap")
     fail_raw = {"code": 400, "message": "The Single-Asset Collateral mode is temporarily unavailable."}
-    ok_raw = {"code": 200, "data": {"details": [{"currency": "USDT", "available": "1", "equity": "1"}]}}
-    with patch.object(c, "_swap_private_request_raw", side_effect=[fail_raw, ok_raw]):
-        with patch.object(c, "_try_upgrade_to_multi_asset_mode", return_value=True):
-            out = c._swap_v5_request("GET", "/v5/account/balance")
-    assert htx_v5.v5_ok(out)
+    with (
+        patch.object(c, "_swap_private_request_raw", return_value=fail_raw) as send,
+        patch.object(c, "_try_upgrade_to_multi_asset_mode", return_value=True) as upgrade,
+        pytest.raises(LiveTradingError),
+    ):
+        c.get_balance()
+    send.assert_called_once()
+    upgrade.assert_not_called()
+
+
+def test_v5_order_retries_after_opted_in_mode_switch():
+    c = HtxClient(api_key="k", secret_key="s", market_type="swap")
+    fail_raw = {"code": 400, "message": "The Single-Asset Collateral mode is temporarily unavailable."}
+    ok_raw = {"code": 200, "data": {"order_id": "123"}}
+    with patch.object(c, "_swap_private_request_raw", side_effect=[fail_raw, ok_raw]) as send:
+        with patch.object(c, "_try_upgrade_to_multi_asset_mode", return_value=True) as upgrade:
+            result = c._place_swap_order({"contract_code": "BTC-USDT", "volume": 2, "side": "buy", "type": "market"})
+    assert result.exchange_order_id == "123"
+    upgrade.assert_called_once()
+    assert send.call_count == 2 and send.call_args_list[0] == send.call_args_list[1]
+
+
+def test_v5_close_wire_types_preserve_reduce_only_and_exact_id():
+    c = HtxClient(api_key="k", secret_key="s", market_type="swap")
+    body = htx_v5.build_swap_order_body(
+        contract_code="BTC-USDT", volume=2, side="sell", price=1e-7, order_price_type="limit",
+        client_order_id=123456789123456789, reduce_only=True, position_side="long",
+    )
+    with patch.object(c, "_swap_private_request_raw", return_value={"code": 200, "data": {"order_id": "123"}}) as send:
+        c._place_swap_order(body)
+    sent = send.call_args.kwargs["json_body"]
+    assert (sent["volume"], sent["price"], sent["client_order_id"]) == ("2", "0.0000001", "123456789123456789")
+    assert (sent["side"], sent["position_side"], sent["reduce_only"]) == ("sell", "long", 1)
+    assert body["volume"] == 2
+
+
+def test_v5_order_query_failure_never_uses_unfiltered_match_history():
+    c = HtxClient(api_key="k", secret_key="s", market_type="swap")
+    with patch.object(c, "_swap_v5_request", side_effect=LiveTradingError("not found")) as send:
+        with pytest.raises(LiveTradingError):
+            c.get_order(symbol="BTC/USDT", client_order_id="123")
+        with pytest.raises(LiveTradingError, match="require order_id"):
+            c.get_order_match_results(symbol="BTC/USDT", client_order_id="123")
+        send.assert_called_once_with(
+            "GET", "/v5/trade/order", params={"contract_code": "BTC-USDT", "client_order_id": "123"},
+        )
+
+
+def test_v5_rejects_another_orders_status_or_fills():
+    c = HtxClient(api_key="k", secret_key="s", market_type="swap")
+    response = {"code": 200, "data": [{"id": "123", "order_id": "456", "trade_volume": 3}]}
+    with patch.object(c, "_swap_v5_request", return_value=response):
+        for read in (c.get_order, c.get_order_match_results):
+            with pytest.raises(LiveTradingError, match="order_id mismatch"):
+                read(symbol="BTC/USDT", order_id="123")
+
+
+def test_v5_conflicting_position_mode_rejections_do_not_loop():
+    c = HtxClient(api_key="k", secret_key="s", market_type="swap")
+    errors = [LiveTradingError("hedge mode currently"), LiveTradingError("one-way mode currently")]
+    with (
+        patch.object(c, "_fetch_v5_asset_mode", return_value=1),
+        patch.object(c, "get_swap_hedge_mode", return_value=False),
+        patch.object(c, "_place_swap_order", side_effect=errors) as send,
+        pytest.raises(LiveTradingError, match="one-way mode currently"),
+    ):
+        c._place_swap_order_with_mode_fallback(
+            symbol="BTC/USDT", contract_code="BTC-USDT",
+            body={"volume": 1, "side": "sell", "reduce_only": 1}, pos_side="long",
+        )
+    assert [call.args[0]["position_side"] for call in send.call_args_list] == ["both", "long"]
+    assert all(call.args[0]["reduce_only"] == 1 for call in send.call_args_list)
 
 
 def test_cancel_order_swap_v5():

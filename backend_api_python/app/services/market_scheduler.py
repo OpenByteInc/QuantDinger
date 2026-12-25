@@ -11,7 +11,7 @@ from prometheus_client import Counter
 
 from app.observability.market import failure_reason
 from app.utils.logger import get_logger
-from app.utils.request_priority import Priority, current_priority, request_priority
+from app.utils.request_priority import Priority, current_priority, reading_positions, request_priority
 
 logger = get_logger(__name__)
 _display_lane = ContextVar('public_display_lane', default=None)
@@ -46,7 +46,7 @@ class MarketScheduler:
         route = FeedRoute.of(market, venue, product)
         priority = current_priority()
         family = "quotes" if operation in {"ticker", "batch", "regular"} else operation
-        lane = (route, market_data.prefix(market, venue, product), family, priority)
+        lane = (route, market_data.prefix(market, venue, product), family, priority, reading_positions())
         key = (lane, operation, identity)
         deadline = time.monotonic() + timeout
         with self._condition:
@@ -79,7 +79,8 @@ class MarketScheduler:
                 from app.utils.cache import CacheManager
                 from app.utils.market_cache import concurrent_equity_batch
 
-                batch = scope_key(market_data.namespace, lane[1], market, route.venue, route.product, identity)
+                batch = scope_key(market_data.namespace, lane[1], market, route.venue, route.product,
+                                  ("positions", identity) if reading_positions() else identity)
                 value = concurrent_equity_batch(CacheManager().redis_client, batch, dispatch, deadline)
             else:
                 value = dispatch()

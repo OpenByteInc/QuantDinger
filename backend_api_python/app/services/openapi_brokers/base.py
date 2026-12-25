@@ -74,14 +74,18 @@ class BrokerApiError(RuntimeError):
 
 class _HttpClient:
     def __init__(self, base_url: str, timeout: int = 15):
+        from app.services.live_trading.http_transport import get_exchange_http_adapter
+
         self.base_url = base_url.rstrip("/")
         self.timeout = max(3, min(int(timeout or 15), 60))
         self.session = requests.Session()
+        # Share sockets only. Cookies, headers and authorization stay client-local.
+        self.session.mount("https://", get_exchange_http_adapter())
         self.connected = False
 
     def disconnect(self) -> None:
         self.connected = False
-        self.session.close()
+        self.session.cookies.clear()
 
     @staticmethod
     def _decode_response(response: requests.Response) -> Any:

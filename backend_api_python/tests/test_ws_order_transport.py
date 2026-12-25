@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import threading
+from collections import OrderedDict
 from urllib.parse import urlencode
 
 import pytest
@@ -27,6 +29,37 @@ class _CaptureConnection:
 @pytest.fixture(autouse=True)
 def _enable_ws(monkeypatch):
     monkeypatch.setenv("LIVE_TRADING_WS_ORDER_ENTRY", "true")
+
+
+def test_pool_skips_inflight_venue_and_does_not_reopen_evicted_socket(monkeypatch):
+    monkeypatch.setattr(transport, "_pool", OrderedDict())
+    monkeypatch.setattr(transport, "_max_connections", lambda: 2)
+
+    def connect(venue):
+        return transport._connection(venue=venue, url="wss://example.invalid", api_key=venue)
+
+    busy, idle = connect("okx"), connect("gate")
+    release, locked = threading.Event(), threading.Event()
+
+    def hold():
+        with busy._lock:
+            locked.set()
+            release.wait(4)
+
+    thread = threading.Thread(target=hold)
+    thread.start()
+    try:
+        assert locked.wait(2)
+        connect("bybit")
+        assert connect("okx") is busy
+        assert len(transport._pool) == 2
+        assert not idle.ensure_connected()
+        with pytest.raises(transport.WebSocketOrderUnavailable):
+            idle.request({}, matches=lambda _: True)
+    finally:
+        release.set()
+        thread.join(5)
+        transport.close_websocket_order_pool()
 
 
 def test_binance_futures_ws_order_keeps_broker_client_id(monkeypatch):

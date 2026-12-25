@@ -12,6 +12,7 @@ from zoneinfo import ZoneInfo
 
 from .forthright_wire import QuoteError, QuoteWire, pb
 from .forthright_stream import read as shared_quotes
+from app.utils.request_priority import reading_positions
 
 logger = logging.getLogger(__name__)
 
@@ -43,16 +44,21 @@ def _token(binding):
 
 
 class Session:
-    """One bounded session per entitlement. Never cache a socket across forks."""
+    """One entitlement with separate position and bulk reads. Never cache sockets across forks."""
     def __init__(self):
         self.lock = threading.Lock()
+        self.position_lock = threading.Lock()
+        self.token_lock = threading.Lock()
         self.until = self.retry = self.next_history = 0
         self.codes = {}
         self.token = self.app = None
 
     @contextmanager
     def connect(self, binding, history=False):
-        if not self.lock.acquire(timeout=3):
+        # Separate the two bounded pipelines, preserving one entitlement, token
+        # and provider cooldown. Never queue a stop behind a universe download.
+        lock = self.position_lock if reading_positions() and not history else self.lock
+        if not lock.acquire(timeout=3):
             raise TimeoutError()
         try:
             now = time.monotonic()
@@ -61,24 +67,28 @@ class Session:
             if history and now < self.next_history:
                 time.sleep(self.next_history - now)
             try:
-                if now >= self.until:
-                    self.app, self.token, self.until = _token(binding)
-                    self.codes.clear()
+                with self.token_lock:
+                    if time.monotonic() < self.retry:
+                        raise QuoteError(1001)
+                    if time.monotonic() >= self.until:
+                        self.app, self.token, self.until = _token(binding)
+                        self.codes.clear()
+                    app, token = self.app, self.token
                 with socket.create_connection(binding.endpoint, timeout=3) as sock:
                     wire = QuoteWire(sock, time.monotonic() + 5)
-                    wire.authenticate(self.app, self.token)
+                    wire.authenticate(app, token)
                     if history:
                         self.next_history = time.monotonic() + 1.1
                     yield wire
             except Exception as exc:
-                if isinstance(exc, QuoteError) and exc.code == 1001:
-                    self.retry = time.monotonic() + 12
-                else:
-                    self.retry = time.monotonic() + 5
-                    self.until = 0
+                with self.token_lock:
+                    throttled = isinstance(exc, QuoteError) and exc.code == 1001
+                    self.retry = max(self.retry, time.monotonic() + (12 if throttled else 5))
+                    if not throttled:
+                        self.until = 0
                 raise
         finally:
-            self.lock.release()
+            lock.release()
 
     def listings(self, wire, markets):
         missing = {m: (100, pb("Markets", data=[pb("Market", id=m)]))
@@ -183,10 +193,27 @@ def _ticker(packet, key, symbol, regular=False):
                 source="forthright", quote_source="forthright", session=field)
 
 
+@lru_cache(maxsize=2048)
+def _us_regular_bounds(day):
+    from app.services.market_schedule import _calendar
+
+    calendar = _calendar("USStock")
+    if not calendar.is_session(day):
+        return None
+    return int(calendar.session_open(day).timestamp()), int(calendar.session_close(day).timestamp())
+
+
 def _bar_time(value, period, us):
     if period not in _MINUTES:
         return int(datetime.strptime(str(value), "%Y%m%d").replace(tzinfo=timezone.utc if us else _ASIA).timestamp())
     end = datetime.strptime(f"{value:010}", "%y%m%d%H%M").replace(tzinfo=_NY if us else _ASIA)
+    if us and _MINUTES[period] > 30 and end.minute == 0:
+        # The closing bucket can be shorter than its resolution, including on half days.
+        bounds = _us_regular_bounds(end.date())
+        if bounds and end.timestamp() == bounds[1]:
+            start, close = bounds
+            seconds = _MINUTES[period] * 60
+            return start + (close - start - 1) // seconds * seconds
     return int((end - timedelta(minutes=_MINUTES[period])).timestamp())
 
 

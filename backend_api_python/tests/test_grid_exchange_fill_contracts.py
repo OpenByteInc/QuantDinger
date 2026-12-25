@@ -46,6 +46,31 @@ def test_gate_unconfirmed_submit_queries_original_text(client_class, market):
     assert details["exchange_order_id"] == "12345"
 
 
+@pytest.mark.parametrize("cls,market,expected", [
+    (BinanceFuturesClient, "swap", "x-BROKERg12c34"),
+    (BinanceSpotClient, "spot", "x-BROKERg12c34"),
+    (HtxClient, "swap", "1234"),
+    (HtxClient, "spot", "BROKER-g12c34"),
+])
+def test_grid_lookup_and_cancel_use_the_original_wire_id(cls, market, expected):
+    from app.services.grid.exchange_orders import cancel_grid_order
+    client = object.__new__(cls)
+    client.broker_id = "BROKER"
+    client.get_order = MagicMock(return_value={"status": "open", "orderId": "123456", "clientOrderId": expected})
+    client.cancel_order = MagicMock()
+    params = dict(symbol="BTC/USDT", market_type=market, client_order_id="g12c34")
+    details = {}
+    query_grid_order_fill(client, **params, details=details)
+    assert details["exchange_order_id"] == "123456"
+    assert client.get_order.call_args.kwargs["client_order_id"] == expected
+    cancel_grid_order(client, **params)
+    assert client.cancel_order.call_args.kwargs["client_order_id"] == expected
+    cancel_grid_order(client, **params, exchange_order_id="123456")
+    assert client.cancel_order.call_args.kwargs["order_id"] == "123456"
+    client.get_order.return_value["clientOrderId"] = "other"
+    assert query_grid_order_fill(client, **params)[2] == "unknown"
+
+
 @dataclass(frozen=True)
 class FillContractCase:
     case_id: str

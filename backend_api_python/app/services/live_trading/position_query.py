@@ -195,6 +195,7 @@ def query_exchange_position_size(
     market_type: str,
     exchange_config: Optional[Dict[str, Any]] = None,
     strict: bool = False,
+    symbol_configuration: Optional[Dict[str, Any]] = None,
 ) -> float:
     """
     Best-effort base-asset position size on the connected exchange for ``pos_side``.
@@ -324,9 +325,9 @@ def query_exchange_position_size(
         return 0.0
 
     if isinstance(client, BinanceFuturesClient):
-        norm_sym = sym.replace("/", "").replace("-", "").upper()
+        norm_sym = sym.split(":", 1)[0].replace("/", "").replace("-", "").upper()
         pos_list = _read_position_snapshot(
-            client.get_positions,
+            client.get_positions if symbol_configuration is None else lambda: client.get_positions(symbol=sym),
             client=client,
             exchange_config=cfg,
             symbol=sym,
@@ -340,6 +341,8 @@ def query_exchange_position_size(
                 continue
             if str(pos.get("symbol") or "").upper() != norm_sym:
                 continue
+            if symbol_configuration is not None and pos.get("marginType") and pos.get("leverage"):
+                symbol_configuration.update(client.configuration_from_position(pos, symbol=sym))
             qty = position_base_qty_for_side(pos, side)
             if qty > 0:
                 return qty

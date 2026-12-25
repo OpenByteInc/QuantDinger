@@ -397,10 +397,15 @@ class ExecutionEventProcessor:
                     status = CASE
                         WHEN %s = 'filled' THEN 'filled'
                         WHEN %s = 'failed' AND status NOT IN ('filled','cancelled') THEN 'failed'
-                        WHEN status = 'failed' AND %s > 0 THEN 'sent'
+                            WHEN status = 'failed' AND %s > 0 THEN 'sent'
+                            WHEN status='expired' AND dispatch_note='client_lookup_expired' AND %s > 0 THEN 'sent'
                         WHEN status IN ('failed','cancelled') THEN status
                         ELSE status
                     END,
+                        exchange_order_id = CASE
+                            WHEN status='expired' AND dispatch_note='client_lookup_expired'
+                                THEN COALESCE(NULLIF(exchange_order_id,''), NULLIF(%s,''), exchange_order_id)
+                            ELSE exchange_order_id END,
                     fee_status = %s,
                     fee_source = 'websocket',
                     executed_at = CASE WHEN %s > 0 THEN COALESCE(executed_at, NOW()) ELSE executed_at END,
@@ -414,6 +419,8 @@ class ExecutionEventProcessor:
                     queue_status,
                     queue_status,
                     target,
+                    target,
+                    str(event.get("exchange_order_id") or "") if target > 0 else "",
                     str(event.get("fee_status") or "pending"),
                     target,
                     pending_id,
@@ -711,7 +718,7 @@ class ExecutionEventProcessor:
                 status = "cancelled"
             if cumulative + 1e-12 < observed_previous:
                 return
-            if status not in {"filled", "cancelled"} and row.get("status") in {"filled", "cancelled"}:
+            if row.get("status") == "filled" or (status != "filled" and row.get("status") == "cancelled"):
                 status = row["status"]
             cur.execute(
                 """
@@ -937,10 +944,19 @@ class ExecutionEventProcessor:
                     merged[currency] = float(merged.get(currency) or 0) + amount
                 commission, currency = self._fee_storage(merged)
                 raw["_qd_fees"] = merged
+                metadata = raw.get("_quick_trade") or {}
+                late_fill = current.get("status") == "expired" and metadata.get("lookup_expired") and total > 0
+                if late_fill and any(float(value or 0) > 0 for value in (
+                    current.get("tp_price"), current.get("sl_price"), metadata.get("trailing_stop_pct"),
+                )):
+                    metadata["protection_status"] = "pending_fill"
+                status = "cancelled" if event.get("order_status") == "rejected" else event.get("order_status")
                 cur.execute(
                     """UPDATE qd_quick_trades SET filled_amount = %s, avg_fill_price = %s,
                     commission = %s, commission_ccy = %s, commission_quote = %s,
-                    raw_result = %s::jsonb, status = CASE WHEN %s IN ('filled', 'cancelled') THEN %s ELSE status END
+                    exchange_order_id = COALESCE(NULLIF(exchange_order_id,''), NULLIF(%s,''), exchange_order_id),
+                    raw_result = %s::jsonb, status = CASE WHEN %s IN ('filled', 'cancelled') THEN %s
+                        WHEN %s THEN 'partially_filled' ELSE status END
                     WHERE id = %s""",
                     (
                         total,
@@ -948,9 +964,9 @@ class ExecutionEventProcessor:
                         commission,
                         currency,
                         posted["quote"] + quote if quote is not None else current.get("commission_quote"),
+                        str(event.get("exchange_order_id") or "") if late_fill else "",
                         json.dumps(raw),
-                        "cancelled" if event.get("order_status") == "rejected" else event.get("order_status"),
-                        "cancelled" if event.get("order_status") == "rejected" else event.get("order_status"),
+                        status, status, bool(late_fill),
                         trade_id,
                     ),
                 )

@@ -76,6 +76,7 @@ def test_pending_intent_survives_new_repository_and_acknowledges(repository):
     restarted = GridRestingOrderRepository()
     assert restarted.reserve_pending(intent(2), restarted.list_open(9)) is None
     assert restarted.acknowledge_submission(identifier, "venue-123")
+    assert not restarted.acknowledge_submission(identifier, "different-order")
     row = restarted.list_open(9)[0]
     assert row.status == "open" and row.exchange_order_id == "venue-123"
 
@@ -110,6 +111,25 @@ def test_recovered_open_snapshot_releases_pending_state_and_saves_id(repository,
     row = repo.list_open(9)[0]
     assert row.status == "open" and row.exchange_order_id == "recovered-1"
     runner.engine.on_order_filled.assert_not_called()
+
+
+def test_stale_cancel_cannot_replace_racing_fill(repository):
+    repo, query = repository
+    identifier = repo.reserve_pending(intent(), [])
+    assert repo.acknowledge_submission(identifier, "venue-123")
+    query("UPDATE qd_grid_resting_orders SET status='filled', filled_quantity=quantity WHERE id=%s", (identifier,))
+    assert not repo.update_status(identifier, status="cancelled")
+    assert query("SELECT status FROM qd_grid_resting_orders WHERE id=%s", (identifier,))[0]["status"] == "filled"
+
+
+def test_cancel_snapshot_cannot_overwrite_a_new_processed_partial(repository):
+    repo, query = repository
+    identifier = repo.reserve_pending(intent(), [])
+    assert repo.acknowledge_submission(identifier, "venue-123")
+    query("""UPDATE qd_grid_resting_orders SET status='partial', filled_quantity=0.006,
+             processed_fill_qty=0.006 WHERE id=%s""", (identifier,))
+    assert not repo.update_status(identifier, status="cancelled", expected_processed_qty=0.003)
+    assert repo.update_status(identifier, status="cancelled", expected_processed_qty=0.006)
 
 
 def test_storage_failure_does_not_look_like_empty_orders(repository):

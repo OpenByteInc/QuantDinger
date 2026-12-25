@@ -23,6 +23,8 @@ def test_balance_refresh_never_configures_leverage_or_margin(monkeypatch, venue)
     }))
     warmup = Mock()
     monkeypatch.setattr(quick_trade, "schedule_order_warmup", warmup)
+    hint = Mock(return_value="quickTrade.errorHints.symbolUnavailable")
+    monkeypatch.setattr(quick_trade, "entry_hint", hint)
     config = {"exchange_id": venue}
     monkeypatch.setattr(quick_trade, "build_exchange_config", lambda *a, **k: config)
     monkeypatch.setattr(quick_trade, "_build_product_aware_config", lambda *a, **k: (config, {}))
@@ -34,6 +36,10 @@ def test_balance_refresh_never_configures_leverage_or_margin(monkeypatch, venue)
             g.user_id = 101
             response = inspect.unwrap(quick_trade.get_balance)()
             assert response.json["data"]["available"] == 100
+            assert response.json["data"]["entry_error_hint"] == hint.return_value
+            assert not response.json["data"].get("error")
+    assert hint.call_count == 3
+    hint.assert_called_with(client, config, "BTC/USDT", "swap")
     configure.assert_not_called()
     assert warmup.call_count == 3
     client.prepare_ws_order_entry.assert_not_called()

@@ -68,7 +68,7 @@ def ledger(monkeypatch):
                     sql.Identifier(schema), sql.Identifier(table), sql.Identifier(table)
                 )
             )
-    pool = ThreadedConnectionPool(1, 5, dsn, options=f"-c search_path={schema}")
+    pool = ThreadedConnectionPool(1, 5, dsn, options=f"-c search_path={schema} -c timezone=UTC")
     monkeypatch.setattr(pg, "_get_connection_pool", lambda: pool)
     monkeypatch.setattr(pg, "_acquire_conn_with_wait", lambda p: p.getconn())
 
@@ -94,6 +94,7 @@ def ledger(monkeypatch):
     monkeypatch.setattr(records, "_get_user_id_from_strategy", lambda *a: 1)
     engine = object.__new__(GridEngine)
     engine.strategy_id, engine.symbol = 1, "ETH/USDT"
+    engine._order_errors_by_purpose = {}
     engine.trading_config = {"market_type": "swap"}
     engine._levels_and_cells = lambda: ([], [])
     runner = SimpleNamespace(engine=engine, exchange_config={"exchange_id": "okx"})
@@ -127,6 +128,44 @@ def ledger(monkeypatch):
         with admin.cursor() as cur:
             cur.execute(sql.SQL("DROP SCHEMA {} CASCADE").format(sql.Identifier(schema)))
         admin.close()
+
+
+@pytest.mark.parametrize("case", ["missing", "fresh", "timeout", "wrong_account", "ack", "partial", "posted", "legacy"])
+def test_grid_lookup_expiry_requires_same_submission_and_no_fill(ledger, case, monkeypatch):
+    from app.services.grid.exchange_orders import grid_submission_scope
+    from app.services.live_trading.base import LiveTradingError
+    from app.services.grid.resting_orders_repo import GridRestingOrderRepository
+    from psycopg2.extras import Json
+
+    monkeypatch.setattr("app.services.grid.resting_orders_repo._ensure_table", lambda: None)
+    repo = GridRestingOrderRepository()
+    config = ledger.runner.exchange_config
+    config["credential_id"] = 1
+    key = "g12c34"
+    scope = grid_submission_scope(ledger.client, config, "swap", key)
+    ledger.query("""UPDATE qd_grid_resting_orders SET status='pending', exchange_order_id='',
+        client_order_id=%s, extra=%s, created_at=NOW() - (%s * interval '1 hour') WHERE id=1""",
+        (key, Json({} if case == "legacy" else {"submission": scope}), 23 if case == "fresh" else 25))
+    order = next(o for o in repo.list_open(1) if o.id == 1)
+    if case == "wrong_account":
+        config["credential_id"] = 2
+    if case == "ack":
+        assert repo.acknowledge_submission(1, "recovered")
+    if case == "partial":
+        ledger.query("UPDATE qd_grid_resting_orders SET filled_quantity=0.01 WHERE id=1")
+    if case == "posted":
+        ledger.processor._process_grid(*ledger.event())
+        ledger.query("""UPDATE qd_grid_resting_orders SET status='pending', exchange_order_id='',
+            filled_quantity=0,processed_fill_qty=0,avg_fill_price=0 WHERE id=1""")
+    ledger.client.get_order.side_effect = TimeoutError() if case == "timeout" else LiveTradingError("Order not found")
+    worker = poller.GridFillPoller()
+    worker._poll_order(ledger.runner, ledger.client, order, "swap")
+    row = ledger.query("SELECT status FROM qd_grid_resting_orders WHERE id=1")[0]
+    assert row["status"] == ("expired" if case == "missing" else "open" if case == "ack" else "pending")
+    if case == "wrong_account":
+        ledger.client.get_order.assert_not_called()
+    ledger.client.cancel_order.assert_not_called()
+    ledger.client.place_limit_order.assert_not_called()
 
 
 def test_issue_248_quantity_and_net_profit(ledger):

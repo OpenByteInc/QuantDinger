@@ -91,10 +91,19 @@ def test_existing_unprocessed_fill_prevents_replacement(harness):
 def test_confirmed_cancel_replaces_after_persisting(harness):
     engine, state = harness
     assert resize(engine) is True
-    assert state.updates == [((1,), {"status": "cancelled"})]
+    assert state.updates == [((1,), {"status": "cancelled", "expected_processed_qty": 0.0})]
     assert len(state.placements) == 1
     assert state.placements[0][1]["reduce_only"] is True
     assert state.placements[0][1]["quantity"] == 0.02
+
+
+def test_changed_account_cannot_cancel_an_order_from_the_original_credential(harness, monkeypatch):
+    engine, state = harness
+    state.orders[0].extra = {"submission": {"credential": 1}}
+    engine.exchange_config = {"exchange_id": "binance", "credential_id": 2}
+    monkeypatch.setattr("app.services.grid.engine.cancel_grid_order", lambda *a, **k: pytest.fail("wrong account"))
+    assert not engine._cancel_confirmed_order(object(), state.orders[0])
+    assert not state.updates
 
 
 def test_processed_partial_fill_can_be_replaced(harness):
@@ -117,7 +126,7 @@ def test_confirmed_dedupe_keeps_largest_order(harness, purpose, method):
     engine, state = harness
     state.orders = [make_order(1, purpose, 0.05), make_order(2, purpose)]
     getattr(engine, method)(purpose)
-    assert state.updates == [((2,), {"status": "cancelled"})]
+    assert state.updates == [((2,), {"status": "cancelled", "expected_processed_qty": 0.0})]
 
 
 @pytest.mark.parametrize("method", ["cancel_all_orders_on_exchange", "cancel_exit_orders_on_exchange"])

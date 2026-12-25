@@ -38,6 +38,8 @@ CASES = [
 def test_cancel_dispatch_preserves_venue_request_contract(case, use_exchange_id, pathway):
     cls, market, method, endpoint, fields, oid_key, coid_key = case
     client = cls.__new__(cls)
+    if cls in (BinanceSpotClient, BinanceFuturesClient):
+        client.broker_id = ''
     client.category = 'spot' if market == 'spot' else 'linear'
     client._signed_request = Mock(return_value={})
     oid = '12345' if use_exchange_id else ''
@@ -55,6 +57,7 @@ def test_cancel_dispatch_preserves_venue_request_contract(case, use_exchange_id,
 @pytest.mark.parametrize('use_exchange_id', [True, False])
 def test_htx_spot_cancel_contract(use_exchange_id):
     client = HtxClient.__new__(HtxClient)
+    client.broker_id = ''
     client.market_type = 'spot'
     client._spot_private_request = Mock(return_value={})
     cancel_grid_order(client, symbol='BTC/USDT', market_type='spot',

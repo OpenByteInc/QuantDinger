@@ -92,6 +92,25 @@ def _download():
     return _parse(b"".join(chunks))
 
 
+def research_lots(keys):
+    """Read one HKEX snapshot per screen. Execution still revalidates each order."""
+    from app.utils.db import get_db_connection
+    codes = {k.split(":")[-1].removesuffix(".HK").zfill(5): k for k in keys if k.startswith("HKStock:")}
+    if not codes:
+        return {}
+    today = _today()
+    with get_db_connection() as db:
+        cur = db.cursor()
+        cur.execute("""SELECT symbol,board_lot,rules_as_of FROM qd_market_symbols
+                       WHERE market='HKStock' AND exchange='HKEX' AND market_type='spot'
+                         AND instrument_id='' AND currency='HKD' AND is_active=1
+                         AND board_lot>0 AND symbol=ANY(%s)""", (list(codes),))
+        rows = cur.fetchall()
+        cur.close()
+    return {codes[r["symbol"]]: int(r["board_lot"]) for r in rows
+            if str(today - timedelta(days=7)) <= str(r["rules_as_of"]) <= str(today)}
+
+
 def board_lot_rule(symbol):
     from app.utils.db import get_db_connection
     code = equity_symbol(symbol, "HKStock").removesuffix(".HK")

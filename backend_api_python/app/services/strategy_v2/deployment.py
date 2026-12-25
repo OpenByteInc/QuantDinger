@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import json
+import logging
 from datetime import datetime, timezone
 from typing import Any
 
 from app.services.script_source import get_script_source_service
+from app.services.strategy_v2.entry_review import filter_enabled
 from app.services.live_trading.capabilities import (
     supported_crypto_exchange_ids,
     supports_equity_product,
@@ -132,7 +134,15 @@ class StrategyV2DeploymentService:
                 if manifest.markets == ("Futures",):
                     quote_currency = account_config.get("currency", "USD")
             except (ValueError, RuntimeError, ConnectionError) as exc:
+                if not str(exc).startswith("brokerAccounts."):
+                    stage = "instruments" if client is not None else "membership"
+                    logging.getLogger(__name__).warning(
+                        "Forthright deployment preflight failed: stage=%s error=%s",
+                        stage, type(exc).__name__,
+                    )
                 key = str(exc) if str(exc).startswith("brokerAccounts.") else "brokerAccounts.snapshotConnectionFailed"
+                if str(exc) == "Forthright API error 429":
+                    key = "brokerAccounts.forthright.serviceUnavailable"
                 raise StrategyV2ContractError(key) from exc
             finally:
                 if client is not None:
@@ -341,7 +351,7 @@ class StrategyV2DeploymentService:
             "position_side": position_side,
             "instrument_products": instrument_products,
             "quote_currency": quote_currency,
-            "ai_decision_filter": bool(payload.get("aiDecisionFilter")),
+            "ai_decision_filter": filter_enabled(payload.get("aiDecisionFilter")),
         })
         market_category = manifest.markets[0] if len(manifest.markets) == 1 else "Mixed"
         exchange_config = {"credential_id": credential_id, "exchange_id": exchange_id} if credential_id else {}

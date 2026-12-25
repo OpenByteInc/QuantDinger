@@ -176,7 +176,13 @@ class WebullClient(_HttpClient):
             params=self._account_params(lookup),
         )
         rows = _data_list(payload, "orders", "order_list")
+        if client_order_id and not rows and isinstance(payload, dict) and any(
+            payload.get(key) == [] for key in ("orders", "order_list", "data")
+        ):
+            raise BrokerApiError("brokerAccounts.orderUnavailable")
         raw = rows[0] if rows else (payload if isinstance(payload, dict) else {})
+        if client_order_id and not (raw.get("order_id") or raw.get("status") or raw.get("order_status")):
+            raise BrokerApiError("brokerAccounts.invalidResponse")
         normalized = self._normalize_order(raw)
         commission = raw.get("commission") if isinstance(raw.get("commission"), dict) else {}
         fees = raw.get("fees") or raw.get("fee_list") or commission.get("fees") or commission.get("fee_list") or []

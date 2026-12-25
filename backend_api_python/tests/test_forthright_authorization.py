@@ -18,7 +18,7 @@ def client(monkeypatch):
     key = Ed25519PrivateKey.from_private_bytes(bytes(range(32)))
     pem = key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
                             serialization.NoEncryption()).decode()
-    monkeypatch.setattr(forthright._RequestPacer, "wait", lambda self: None)
+    monkeypatch.setattr(forthright._RequestPacer, "wait", lambda self, **kwargs: None)
     return forthright.ForthrightClient(forthright.ForthrightConfig("OPA_test", "account-test", pem, "test-only"))
 
 
@@ -113,6 +113,78 @@ def test_explicit_unlock_is_transient_and_verification_never_sends_an_order(clie
     assert "password" not in json.loads(calls[1].kwargs["data"])
     assert storage["config"]["trade_authorization"]["state"] == "verified"
     assert storage["config"]["trade_password"] == client.config.trade_password == "test-only"
+
+
+def test_saved_update_survives_new_worker_and_one_explicit_unlock_challenge(client, storage, monkeypatch, app):
+    from inspect import unwrap
+    from flask import g
+    from app.routes import openapi_brokers as routes
+
+    monkeypatch.setattr(routes, "_broker_id", lambda name: name)
+    monkeypatch.setattr(routes, "_connected_client", lambda broker: (client, None))
+    verifier = forthright.ForthrightClient(client.config)
+    monkeypatch.setattr(auth, "ForthrightClient", lambda config: verifier)
+    responses(verifier, 0)
+    data = {"credential_id": 18, "tradePassword": "updated-test-only", "saveTradePassword": True}
+    with app.test_request_context("/api/forthright/unlock", method="POST", json=data):
+        g.user_id = 101
+        response = unwrap(routes.forthright_unlock)().get_json()
+        assert response["data"]["unlocked"] and "updated-test-only" not in json.dumps(response)
+        monkeypatch.setattr(routes._sessions["forthright"], "get", lambda cid: client)
+        assert routes._cached_client("forthright", 18, storage["config"]) is None
+    assert verifier.session.post.call_count == 1
+    saved = storage["config"]
+    assert saved["trade_password"] == "updated-test-only"
+    worker = forthright.ForthrightClient(replace(client.config, trade_password=saved["trade_password"]))
+    auth.bind_authorization_observer(worker, user_id=101, credential_id=18)
+    responses(worker, 10005, 0, 0)
+    worker._trade("place_order", external_serial_no="same-intent")
+    calls = worker.session.post.call_args_list
+    assert [call.args[0].split("/")[-1] for call in calls] == ["place_order", "unlock", "place_order"]
+    assert calls[0].kwargs["data"] == calls[2].kwargs["data"]
+    assert json.loads(calls[1].kwargs["data"])["password"] == "updated-test-only"
+    assert saved["trade_authorization"]["state"] == "verified"
+
+
+@pytest.mark.parametrize("flag,password,sms", [("false", "test", ""), (True, "", ""), (True, "test", "4567")])
+def test_update_requires_explicit_boolean_and_password_only(app, flag, password, sms, monkeypatch):
+    from inspect import unwrap
+    from flask import g
+    from app.routes import openapi_brokers as routes
+
+    connect = Mock()
+    monkeypatch.setattr(routes, "_connected_client", connect)
+    data = {"credential_id": 18, "tradePassword": password, "saveTradePassword": flag, "smsCode": sms}
+    with app.test_request_context("/api/forthright/unlock", method="POST", json=data):
+        g.user_id = 101
+        assert unwrap(routes.forthright_unlock)()[1] == 400
+    connect.assert_not_called()
+
+
+@pytest.mark.parametrize("code", ["passwordRejected", "unlockLimited", "serviceUnavailable", "secondAuthRequired"])
+def test_save_password_only_after_broker_verification(client, storage, monkeypatch, code):
+    verifier = Mock()
+    verifier.unlock.side_effect = BrokerApiError("brokerAccounts.forthright." + code)
+    monkeypatch.setattr(auth, "ForthrightClient", lambda config: verifier)
+    with pytest.raises(BrokerApiError, match=code):
+        auth.unlock_and_save_password(client, "candidate", user_id=101, credential_id=18)
+    if code == "secondAuthRequired":
+        assert storage["config"]["trade_password"] == "candidate"
+        assert auth.authorization_block_reason(user_id=101, credential_id=18).endswith("secondAuthRequired")
+    else:
+        assert storage["config"]["trade_password"] == "test-only"
+    verifier.unlock.assert_called_once_with(trade_password="candidate")
+
+
+def test_password_change_cannot_overwrite_new_authorization_or_another_account(client, storage, monkeypatch):
+    monkeypatch.setattr(auth, "ForthrightClient", Mock())
+    storage["config"]["trade_authorization"] = {
+        "state": "needs_sms", "checked_at": (datetime.now(timezone.utc) + timedelta(seconds=1)).isoformat(),
+    }
+    for cid in (18, 19):
+        with pytest.raises(ValueError, match="accountUnavailable"):
+            auth.unlock_and_save_password(client, "other", user_id=101, credential_id=cid)
+    assert storage["writes"] == 0
     assert "ephemeral-test" not in json.dumps(storage)
 
 

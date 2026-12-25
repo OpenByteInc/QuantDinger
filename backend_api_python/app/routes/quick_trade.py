@@ -21,9 +21,13 @@ import math
 import time
 import traceback
 import uuid
+from functools import partial
 from typing import Any, Dict, List, Optional
 
 from flask import g, jsonify, request
+from app.services.live_trading.factory import exchange_demo_mode_enabled
+from app.services.quick_trade.entry_quotes import QuoteRejected
+from app.services.quick_trade.entry_support import DEMO_UNAVAILABLE, UNAVAILABLE, entry_hint
 from app.utils.manual_order_idempotency import manual_order_idempotency
 from app.openapi.blueprint import HumanBlueprint as Blueprint
 from app.openapi.schemas.high_risk import (
@@ -316,6 +320,9 @@ def place_order(body):
         uses_base_quantity = market_type == "spot" and requested_base_quantity > 0
         if usdt_amount > 0 and requested_base_quantity > 0:
             return jsonify({"code": 0, "msg": "amount and quantity are mutually exclusive"}), 400
+        if not math.isfinite(usdt_amount) or not math.isfinite(requested_base_quantity):
+            return jsonify({"code": 0, "msg": "quickTrade.errorHints.invalidSize",
+                            "error_hint": "quickTrade.errorHints.invalidSize"}), 400
         if usdt_amount <= 0 and not uses_base_quantity:
             return jsonify({"code": 0, "msg": "amount must be > 0"}), 400
         if requested_base_quantity > 0 and not uses_base_quantity:
@@ -363,12 +370,23 @@ def place_order(body):
                 "data": {"strategy_conflict": strategy_conflict},
             }), 409
 
-        # Spot orders may use quote notional or base quantity.
-        # Swap input is margin and expands by leverage.
-        base_qty = trade_service.base_quantity(
+        crypto = exchange_config.get("api_family") not in {"stock", "reality"}
+        native_quote = (
+            crypto and market_type == "spot" and order_type == "market" and side == "buy"
+            and not uses_base_quantity and exchange_id in {"binance", "okx", "bybit", "gate", "bitget", "htx"}
+        )
+        convert = _convert_usdt_to_base_qty
+        if crypto and (market_type == "swap" or side == "buy"):
+            hint = entry_hint(client, exchange_config, symbol, market_type,
+                              cached_only=native_quote or not exchange_demo_mode_enabled(exchange_config))
+            if hint:
+                return jsonify({"code": 0, "msg": hint, "error_hint": hint}), 400
+            convert = partial(convert, venue=exchange_id, side=side)
+        # A quote order has no known base quantity until the exchange reports a fill.
+        base_qty = 0.0 if native_quote else trade_service.base_quantity(
             client=client, symbol=symbol, market_type=market_type,
             quote_amount=order_notional_usdt, base_amount=requested_base_quantity if uses_base_quantity else None,
-            limit_price=price if order_type == "limit" else None, convert=_convert_usdt_to_base_qty,
+            limit_price=price if order_type == "limit" else None, convert=convert,
         )
 
         quote_for_buy = 0.0
@@ -391,10 +409,11 @@ def place_order(body):
                     return jsonify(
                         {
                             "code": 0,
-                            "msg": "Order notional is below the exchange minimum. Increase the USDT amount.",
+                            "msg": "quickTrade.errorHints.invalidSize",
+                            "error_hint": "quickTrade.errorHints.invalidSize",
                         }
                     ), 400
-                if not isinstance(client, BitgetSpotClient):
+                if not native_quote and not isinstance(client, BitgetSpotClient):
                     base_qty = normalize_spot_base_quantity(
                         client, symbol=symbol, quantity=base_qty, for_market=True
                     )
@@ -403,23 +422,23 @@ def place_order(body):
                     client, symbol=symbol, quantity=base_qty, for_market=(order_type == "market")
                 )
             if base_qty <= 0 and quote_for_buy <= 0:
-                px = fetch_spot_last_price(client, symbol=symbol)
-                hint = f" Unable to fetch a valid {symbol} price; check the API key or symbol." if px <= 0 else ""
                 return jsonify(
                     {
                         "code": 0,
-                        "msg": f"Order quantity is below the exchange minimum. Increase the amount or check symbol rules.{hint}",
+                        "msg": "quickTrade.errorHints.invalidSize",
+                        "error_hint": "quickTrade.errorHints.invalidSize",
                     }
                     ), 400
 
             if uses_base_quantity:
                 reference_price = price if order_type == "limit" else fetch_spot_last_price(client, symbol=symbol)
                 if reference_price <= 0:
-                    return jsonify({"code": 0, "msg": f"Unable to fetch a valid {symbol} price."}), 400
+                    return jsonify({"code": 0, "msg": "quickTrade.errorHints.sizingUnavailable",
+                                    "error_hint": "quickTrade.errorHints.sizingUnavailable"}), 400
                 usdt_amount = base_qty * reference_price
                 order_notional_usdt = usdt_amount
 
-            if side == "buy":
+            if side == "buy" and not native_quote:
                 need_quote = float(quote_for_buy or 0) if quote_for_buy > 0 else float(usdt_amount or 0)
                 if need_quote > 0:
                     try:
@@ -455,16 +474,20 @@ def place_order(body):
                 margin_mode=margin_mode,
             )
 
-        executable_base_qty, quantity_snapshot = normalized_submission_quantity(
-            client,
-            exchange_id=exchange_id,
-            symbol=symbol,
-            market_type=market_type,
-            requested=base_qty,
-            exchange_config=exchange_config,
-            source="quick_trade_submission",
-            snapshotter=exchange_quantity_snapshot,
-        )
+        if native_quote:
+            executable_base_qty = 0.0
+            quantity_snapshot = {"source": "native_quote", "quote_amount": quote_for_buy}
+        else:
+            executable_base_qty, quantity_snapshot = normalized_submission_quantity(
+                client,
+                exchange_id=exchange_id,
+                symbol=symbol,
+                market_type=market_type,
+                requested=base_qty,
+                exchange_config=exchange_config,
+                source="quick_trade_submission",
+                snapshotter=exchange_quantity_snapshot,
+            )
         status_base_qty = executable_base_qty
         status_quantity_mode = (
             "exchange_status"
@@ -495,12 +518,14 @@ def place_order(body):
                 client=client,
                 signal_type=signal_type,
                 symbol=symbol,
-                amount=base_qty,  # Use converted base qty
+                amount=base_qty,
                 market_type=market_type,
                 exchange_config=exchange_config,
                 client_order_id=client_order_id,
                 quote_amount=quote_for_buy,
                 spot_buy_by_quantity=bool(side == "buy" and uses_base_quantity),
+                reference_price=(order_notional_usdt / base_qty
+                                 if market_type == "swap" and not uses_base_quantity and base_qty > 0 else 0.0),
             )
             logger.info(
                 "Quick Trade order acknowledged exchange=%s elapsed_ms=%.1f",
@@ -652,6 +677,11 @@ def place_order(body):
             },
         })
 
+    except QuoteRejected as exc:
+        hint = exc.hint
+        if hint == UNAVAILABLE and exchange_demo_mode_enabled(exchange_config):
+            hint = DEMO_UNAVAILABLE
+        return jsonify({"code": 0, "msg": hint, "error_hint": hint}), 400
     except QuickTradeSizingError:
         return jsonify({
             "code": 0,
@@ -692,6 +722,11 @@ def place_order(body):
         if err_str.startswith("strategyV2."):
             return jsonify({"code": 0, "msg": err_str}), 400
         err_meta = exchange_error_user_message(exchange_id=exchange_id, err=err_str)
+        hint = err_meta.get("hint_key")
+        if hint in {UNAVAILABLE, "quickTrade.errorHints.binanceTradFiAgreement"}:
+            if hint == UNAVAILABLE and exchange_id and exchange_demo_mode_enabled(exchange_config):
+                hint = DEMO_UNAVAILABLE
+            return jsonify({"code": 0, "msg": hint, "error_hint": hint}), 400
         resp: Dict[str, Any] = {"code": 0, "msg": err_meta.get("message") or err_str}
         if err_meta.get("hint_key"):
             resp["error_hint"] = err_meta["hint_key"]
@@ -735,6 +770,7 @@ def get_balance():
             swap_bal = empty_balance_dict()
             spot_bal = empty_balance_dict()
             okx_balance = None
+            entry_error = ""
 
             for mt in ("swap", "spot"):
                 try:
@@ -767,6 +803,8 @@ def get_balance():
                             exchange_config=cfg,
                         )
                     if mt == market_type:
+                        if product_args["symbol"] and not parsed.get("error"):
+                            entry_error = entry_hint(client, cfg, product_args["symbol"], mt)
                         schedule_order_warmup(
                             cfg,
                             user_id=user_id,
@@ -795,6 +833,7 @@ def get_balance():
 
             active = spot_bal if market_type == "spot" else swap_bal
             balance_data = {
+                "entry_error_hint": entry_error,
                 "available": float(active.get("available") or 0),
                 "total": float(active.get("total") or 0),
                 "currency": str(active.get("currency") or "USDT"),
@@ -1137,14 +1176,7 @@ def _quick_trade_net_base_qty(
     market_type: str,
     position_side: str,
 ) -> float:
-    """
-    Best-effort net base-asset qty from qd_quick_trades.
-
-    Long positions use filled buy minus sell; short positions use sell minus buy.
-
-    Used when user chooses to close only the portion accumulated via Quick Trade, not manual exchange orders.
-    Imperfect if the user also traded the same symbol elsewhere or records are incomplete.
-    """
+    """Estimate Quick Trade inventory from recorded fills only, excluding manual orders."""
     mt = (market_type or "swap").strip().lower()
     ps = (position_side or "").strip().lower()
     sym = str(symbol or "").strip()
@@ -1165,13 +1197,9 @@ def _quick_trade_net_base_qty(
         cur.close()
     buy_sum = float(row.get("b") or 0)
     sell_sum = float(row.get("s") or 0)
-    if ps == "long":
-        net = buy_sum - sell_sum
-    elif ps == "short":
-        net = sell_sum - buy_sum
-    else:
-        net = 0.0
-    return max(0.0, float(net))
+    if ps not in {"long", "short"}:
+        return 0.0
+    return max(0.0, buy_sum - sell_sum if ps == "long" else sell_sum - buy_sum)
 
 
 @quick_trade_blp.route('/close-position', methods=['POST'])
@@ -1512,6 +1540,7 @@ def close_position(body):
             "quantity_snapshot": close_quantity_snapshot,
             "exchange_status": exchange_status,
             "is_close": True,
+            "client_order_id": client_order_id,
             "close_side": position_side,
             "close_scope": close_scope,
             "entry_price": float(position.get("entry_price") or 0),
@@ -1553,6 +1582,7 @@ def close_position(body):
             sl_price=0,
             status=status,
             exchange_order_id=exchange_order_id,
+            client_order_id=client_order_id,
             filled=filled,
             avg_price=avg_fill,
             error_msg="",

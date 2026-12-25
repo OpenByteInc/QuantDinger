@@ -130,19 +130,21 @@ def test_ai_decision_history_reads_legacy_schema_without_billing_column(monkeypa
     assert rows == [row]
 
 
-def test_exit_orders_bypass_ai(monkeypatch):
+@pytest.mark.parametrize("action", ["close_long", "close_short", "reduce_long", "reduce_short"])
+def test_exit_orders_bypass_ai(monkeypatch, action):
     captured = []
     monkeypatch.setattr(module.AIDecisionFilter, "_persist", staticmethod(lambda request, result: captured.append(result)))
-    result = module.AIDecisionFilter().evaluate(_request(action="close_long"), enabled=True)
+    result = module.AIDecisionFilter().evaluate(_request(action=action), enabled=True)
     assert result.allowed is True
     assert result.decision == "skipped"
     assert result.reason == "exit_orders_are_not_filtered"
     assert captured and captured[0].decision_id == result.decision_id
 
 
-def test_special_strategy_types_bypass_ai(monkeypatch):
+@pytest.mark.parametrize("kind", ["grid", "dca", "martingale", "layered_martingale"])
+def test_special_strategy_types_bypass_ai(monkeypatch, kind):
     monkeypatch.setattr(module.AIDecisionFilter, "_persist", staticmethod(lambda request, result: None))
-    result = module.AIDecisionFilter().evaluate(_request(strategy_type="grid"), enabled=True)
+    result = module.AIDecisionFilter().evaluate(_request(strategy_type=kind), enabled=True)
     assert result.allowed is True
     assert result.reason == "strategy_type_not_supported"
 

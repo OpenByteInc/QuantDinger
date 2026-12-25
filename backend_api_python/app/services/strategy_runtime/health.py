@@ -87,6 +87,7 @@ def load_runtime_health(
     _load_latest_fills(snapshots, placeholders, ids)
     _load_position_ownership(snapshots)
 
+    _load_trade_gates(snapshots)
     now = int(time.time())
     for strategy_id, snapshot in snapshots.items():
         snapshot["_desired_runtime_epoch"] = runtime_epochs.get(strategy_id, 0)
@@ -98,6 +99,12 @@ def load_runtime_health(
         )
         reasons = []
         if snapshot["health"] != "inactive":
+            if snapshot.get("trade_block"):
+                reasons.append(snapshot["trade_block"])
+            if snapshot.get("delayed_orders"):
+                reasons.append("delayed_orders")
+            if reasons and snapshot["health"] == "healthy":
+                snapshot["health"] = "degraded"
             if int(snapshot.get("failed_orders") or 0) > 0:
                 reasons.append("recent_order_failure")
             if bool(snapshot.get("position_drift_blocked")) or int(snapshot.get("position_drift_count") or 0) > 0:
@@ -424,14 +431,39 @@ def _load_latest_events(snapshots, placeholders, ids):
         })
 
 
+def _load_trade_gates(snapshots):
+    from app.services.openapi_brokers.forthright_authorization import authorization_block_reason
+
+    checked = {}
+    for snapshot in snapshots.values():
+        ctx = snapshot.get("_ownership_context") or {}
+        if snapshot.get("_execution_mode") != "live" or ctx.get("exchange_id") != "forthright":
+            continue
+        key = ctx["user_id"], ctx["credential_id"]
+        if not all(key):
+            continue
+        if key not in checked:
+            try:
+                checked[key] = authorization_block_reason(user_id=key[0], credential_id=key[1])
+            except Exception:
+                checked[key] = "brokerAccounts.accountUnavailable"
+        if checked[key]:
+            snapshot["trade_block"] = checked[key]
+
+
 def _load_pending_orders(snapshots, placeholders, ids):
     rows = _query(
         f"""
         SELECT strategy_id, strategy_run_id,
                SUM(CASE
-                       WHEN status IN ('pending', 'processing', 'sent', 'syncing')
+                       WHEN status IN ('pending', 'processing', 'sent', 'syncing', 'unknown', 'reconciling',
+                                       'submitted', 'partial', 'partially_filled')
                        THEN 1 ELSE 0
                    END) AS pending_orders,
+               COUNT(*) FILTER (WHERE exchange_id='forthright' AND execution_mode='live'
+                    AND order_type='market' AND created_at <= NOW()-INTERVAL '5 minutes'
+                    AND status IN ('pending','processing','sent','syncing','unknown','reconciling',
+                                   'submitted','partial','partially_filled')) AS delayed_orders,
                SUM(CASE
                        WHEN status IN ('failed', 'error', 'rejected')
                         AND updated_at >= NOW() - (%s * INTERVAL '1 second')
@@ -465,6 +497,7 @@ def _load_pending_orders(snapshots, placeholders, ids):
         ):
             snapshots[strategy_id].update({
                 "pending_orders": int(row.get("pending_orders") or 0),
+                "delayed_orders": int(row.get("delayed_orders") or 0),
                 "failed_orders": int(row.get("failed_orders") or 0),
                 "historical_failed_orders": int(row.get("historical_failed_orders") or 0),
                 "last_failed_order_at": row.get("last_failed_order_at"),

@@ -32,6 +32,7 @@ def append_runtime_event(
                 INSERT INTO strategy_runtime_events
                 (strategy_run_id, strategy_id, event_type, severity, message, payload_json, created_at)
                 VALUES (%s, %s, %s, %s, %s, %s, NOW())
+                RETURNING id
                 """,
                 (
                     int(strategy_run_id or 0),

@@ -80,11 +80,16 @@ def trade_side_net_qty(
         cur.execute(
             """
             SELECT type, amount
-            FROM qd_strategy_trades
+            FROM qd_strategy_trades t
             WHERE strategy_id = %s
               AND UPPER(COALESCE(NULLIF(symbol_canonical, ''), symbol)) = UPPER(%s)
               AND type = ANY(%s)
               AND (%s <= 0 OR strategy_run_id = %s)
+              AND NOT EXISTS (
+                  SELECT 1 FROM qd_external_position_adjustments a
+                  WHERE a.strategy_id = t.strategy_id AND a.symbol = UPPER(COALESCE(NULLIF(t.symbol_canonical, ''), t.symbol))
+                    AND a.side = split_part(t.type, '_', 2) AND a.through_trade_id >= t.id
+              )
             ORDER BY id ASC
             """,
             (sid, sym, list(open_types) + list(close_types), run_id, run_id),
@@ -460,7 +465,9 @@ def record_external_flat_close(
         amount=qty,
         commission=fee,
         commission_ccy=str(commission_ccy or "USDT"),
-        commission_quote=fee if str(commission_ccy or "USDT").upper() in ("", "USDT", "USD") else None,
+        commission_quote=fee if str(commission_ccy or "USDT").upper() in (
+            ("HKD",) if sym.endswith(".HK") else ("", "USDT", "USD")
+        ) else None,
         profit=profit,
         close_reason=reason,
         matched_entry_price=entry if entry > 0 else None,

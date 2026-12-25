@@ -29,8 +29,123 @@ def config():
 
 @pytest.fixture
 def client(config, monkeypatch):
+    monkeypatch.setattr(forthright, "_request_pacers", defaultdict(forthright._RequestPacer))
     monkeypatch.setattr('app.services.market.hk_board_lots.board_lot_rule', lambda symbol: {"lot_size": 100})
     return ForthrightClient(config)
+
+
+@pytest.mark.parametrize("http,code", [(429, None), (200, 429), (200, "429")])
+def test_read_throttling_retries_account_lookup_only(client, monkeypatch, http, code):
+    attempts, waits = [], []
+    monkeypatch.setattr(forthright._RequestPacer, "wait", lambda self, **kwargs: None)
+    monkeypatch.setattr(forthright, "time", SimpleNamespace(time=time, monotonic=time, sleep=waits.append))
+
+    def post(url, **kwargs):
+        attempts.append(url)
+        if len(attempts) == 1:
+            return SimpleNamespace(ok=http == 200, status_code=http, headers={"Retry-After": "2"},
+                                   json=lambda: {"status": 1, "code": code})
+        return SimpleNamespace(ok=True, status_code=200,
+                               json=lambda: {"status": 0, "data": {"securities_accounts": ["test-account"]}})
+
+    monkeypatch.setattr(client.session, "post", post)
+    assert client.connect()
+    assert waits == [2] and len(attempts) == 2 and attempts[0] == attempts[1]
+
+
+@pytest.mark.parametrize("path,attempts", [
+    ("/account/list", 3), ("/stock/trade/position", 3), ("/stock/trade/today_order", 3),
+    ("/stock/trade/account_status", 3),
+    ("/stock/trade/place_order", 1), ("/stock/trade/cancel_order", 1), ("/stock/trade/modify_order", 1),
+    ("/account/unlock", 1), ("/account/second_auth", 1),
+])
+def test_retry_is_bounded_and_never_replays_trade_or_auth(client, monkeypatch, path, attempts):
+    calls = []
+    monkeypatch.setattr(forthright._RequestPacer, "wait", lambda self, **kwargs: None)
+    monkeypatch.setattr(forthright, "time", SimpleNamespace(time=time, monotonic=time, sleep=lambda delay: None))
+
+    def post(url, **kwargs):
+        calls.append(url)
+        return SimpleNamespace(ok=False, status_code=429, headers={}, json=lambda: {"status": 429})
+
+    monkeypatch.setattr(client.session, "post", post)
+    with pytest.raises(BrokerApiError, match="429"):
+        client._post(path, {})
+    assert len(calls) == attempts
+
+
+def test_reconciliation_membership_cache_is_scoped_and_does_not_apply_to_submissions(config, monkeypatch):
+    seen = []
+    clock = [10.0]
+    monkeypatch.setattr(forthright, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    monkeypatch.setattr(forthright, "_account_checks", forthright.OrderedDict())
+
+    def connect(cfg=config):
+        client = ForthrightClient(cfg, strategy_units=True)
+
+        def request(path, payload):
+            seen.append(path)
+            return {"securities_accounts": [cfg.account_id]}
+
+        monkeypatch.setattr(client, "_post", request)
+        assert client.connect()
+
+    with forthright.reconciliation_account(1, 8):
+        connect()
+        connect()
+        assert seen == ["/account/list"]
+        connect(replace(config, trade_password="changed"))
+        connect(replace(config, account_id="other"))
+        clock[0] += 31
+        connect()
+    with forthright.reconciliation_account(2, 8):
+        connect()
+    with forthright.reconciliation_account(1, 9):
+        connect()
+    assert len(seen) == 6
+    connect()
+    assert len(seen) == 7
+
+
+def test_membership_throttling_does_not_cache_a_success(client, monkeypatch, caplog):
+    def throttled(path, payload):
+        raise forthright._ReadRateLimited(None)
+
+    monkeypatch.setattr(client, "_post", throttled)
+    with pytest.raises(BrokerApiError, match="429"):
+        client.connect()
+    assert not client.connected
+    assert "membership check rate limited (429)" in caplog.text
+
+
+def test_position_sync_reuses_membership_only_for_scoped_reads(config, monkeypatch):
+    from app.services import pending_order_position_sync as sync
+
+    paths = []
+    monkeypatch.setattr(forthright, "_account_checks", forthright.OrderedDict())
+
+    def post(self, path, payload):
+        paths.append(path)
+        return {"securities_accounts": [config.account_id]} if path == "/account/list" else []
+
+    def create(cfg, *, market_type, user_id):
+        client = ForthrightClient(config, strategy_units=True)
+        client.connect()
+        return client
+
+    monkeypatch.setattr(ForthrightClient, "_post", post)
+    monkeypatch.setattr(sync, "create_client", create)
+    params = {"exchange_id": "forthright", "credential_id": 18}
+    for _ in range(10):
+        client = sync._position_sync_client(params, market_type="spot", user_id=7)
+        assert client.get_positions() == []
+    assert paths.count("/account/list") == 1
+    assert paths.count("/stock/trade/position") == 10
+    create(params, market_type="spot", user_id=7)
+    assert paths.count("/account/list") == 2
+    sync._position_sync_client(params, market_type="spot", user_id=8)
+    sync._position_sync_client(dict(params, credential_id=19), market_type="spot", user_id=7)
+    assert paths.count("/account/list") == 4
 
 
 def test_request_pacing_is_shared_per_app_without_blocking_other_apps(config, monkeypatch):
@@ -224,13 +339,19 @@ def test_explicit_gateway_selection_is_fixed_and_signed(config, monkeypatch, env
         ForthrightClient(replace(config, gateway_environment="https://other.example"))
 
 
-def test_strategy_cannot_override_saved_gateway(monkeypatch):
+def test_strategy_cannot_override_saved_gateway_or_revert_password(monkeypatch):
     from app.services import exchange_execution
     monkeypatch.setattr(exchange_execution, "_load_credential_config", lambda *a, **kw: {
-        "exchange_id": "forthright", "gateway_environment": "sandbox", "environment": "sandbox"})
-    merged = exchange_execution.resolve_exchange_config({"credential_id": 19, "gateway_environment": "live", "environment": "live"}, user_id=1)
+        "exchange_id": "forthright", "gateway_environment": "sandbox", "environment": "sandbox",
+        "trade_password": "replacement", "trade_authorization": {"state": "needs_sms"}})
+    merged = exchange_execution.resolve_exchange_config({
+        "credential_id": 19, "gateway_environment": "live", "environment": "live",
+        "trade_password": "old", "tradePassword": "old", "trade_authorization": {"state": "verified"},
+    }, user_id=1)
     assert merged["gateway_environment"] == "sandbox"
     assert merged["environment"] == "sandbox"
+    assert merged["trade_password"] == "replacement" and "tradePassword" not in merged
+    assert merged["trade_authorization"] == {"state": "needs_sms"}
 
 
 @pytest.mark.parametrize("environment,expected_id", [("sandbox", 19), ("live", 20)])
@@ -1170,7 +1291,7 @@ def test_special_session_regular_orders_require_day_limits(client, monkeypatch, 
 def test_regular_us_market_wire_preserves_the_ordinary_order_contract(client, monkeypatch, side, direction):
     import json
 
-    monkeypatch.setattr(forthright._RequestPacer, "wait", lambda self: None)
+    monkeypatch.setattr(forthright._RequestPacer, "wait", lambda self, **kwargs: None)
     sent = []
 
     def gateway(url, data, **kwargs):
@@ -1258,7 +1379,7 @@ def test_us_quick_trade_round_trip_preview_placement_and_fill_fee_reconciliation
 
     orders = []
     monkeypatch.setattr(routes, "_connected_client", lambda broker: (client, None))
-    monkeypatch.setattr(forthright._RequestPacer, "wait", lambda self: None)
+    monkeypatch.setattr(forthright._RequestPacer, "wait", lambda self, **kwargs: None)
 
     def gateway(url, data, headers, **kwargs):
         method = url.rsplit("/", 1)[-1]

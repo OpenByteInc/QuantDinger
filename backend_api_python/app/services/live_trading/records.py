@@ -357,8 +357,13 @@ def rebuild_positions_from_trades(strategy_id: int) -> bool:
             """
             SELECT type, symbol, amount, price, market_type, credential_id, inst_id, fill_source,
                    strategy_run_id
-            FROM qd_strategy_trades
+            FROM qd_strategy_trades t
             WHERE strategy_id = %s
+              AND NOT EXISTS (
+                  SELECT 1 FROM qd_external_position_adjustments a
+                  WHERE a.strategy_id = t.strategy_id AND a.symbol = UPPER(COALESCE(NULLIF(t.symbol_canonical, ''), t.symbol))
+                    AND a.side = split_part(t.type, '_', 2) AND a.through_trade_id >= t.id
+              )
             ORDER BY id ASC
             """,
             (sid,),

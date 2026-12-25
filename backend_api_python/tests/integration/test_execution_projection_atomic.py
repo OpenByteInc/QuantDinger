@@ -39,6 +39,7 @@ def projection(monkeypatch):
         "qd_live_order_bindings",
         "qd_live_order_binding_identifiers",
         "qd_quick_trades",
+        "qd_execution_owner_projections",
         "qd_strategy_positions",
         "qd_strategy_trades",
         "strategy_order_fills",
@@ -55,6 +56,8 @@ def projection(monkeypatch):
                     )
                 )
                 # Do not consume production serial sequences through copied defaults.
+                if table == "qd_execution_owner_projections":
+                    continue
                 cur.execute(
                     sql.SQL("CREATE SEQUENCE {}.{}").format(sql.Identifier(schema), sql.Identifier(table + "_test_id"))
                 )
@@ -120,6 +123,163 @@ def projection(monkeypatch):
         with admin.cursor() as cur:
             cur.execute(sql.SQL("DROP SCHEMA IF EXISTS {} CASCADE").format(sql.Identifier(schema)))
         admin.close()
+
+
+def test_robot_status_uses_quote_cost_and_isolates_identical_cycle_refs(projection):
+    from app.services.strategy_runtime.order_intents import OrderIntentService
+
+    _, _, _, query = projection
+    ref = "martingale:1:levels:0-1:attempt:0"
+    for idx, (sid, run) in enumerate(((1, 21), (1, 22), (2, 23)), start=1):
+        query("""INSERT INTO strategy_order_intents
+                 (id,strategy_id,strategy_run_id,idempotency_key,symbol,side,status,client_order_id)
+                 VALUES (%s,%s,%s,%s,'BTC/USDT','buy','cancelled',%s)""", (idx, sid, run, str(idx), ref))
+        query("""INSERT INTO strategy_order_fills
+                 (order_intent_id,strategy_id,strategy_run_id,quantity,notional,fee,fee_ccy,commission_quote)
+                 VALUES (%s,%s,%s,0.002,120,0.000002,'BTC',0.12)""", (idx, sid, run))
+    service = OrderIntentService(strategy_id=1, strategy_run_id=21)
+    actual = service.statuses_by_client_order_ids([ref])[ref]
+    assert actual["status"] == "cancelled"
+    assert actual["filled_notional"] == 120
+    assert actual["fee"] == pytest.approx(0.12)
+
+
+@pytest.mark.parametrize("missing_exit_id", [False, True])
+def test_forthright_ai_rebalance_and_exit_with_shared_inventory(projection, monkeypatch, missing_exit_id):
+    """Replay an unlock challenge and duplicate REST fills against real position and trade writers."""
+    import json
+    from datetime import datetime, timezone
+    from types import SimpleNamespace
+
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+    from app.services import ai_investment_runtime as runtime, ai_manager, market_schedule
+    from app.services import pending_order_worker as worker_module
+    from app.services.openapi_brokers import forthright
+    from app.services.trading_executor import OrderIntent, TradingExecutor
+
+    _, _, _, query = projection
+    key = Ed25519PrivateKey.from_private_bytes(bytes(range(32)))
+    pem = key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+                            serialization.NoEncryption()).decode()
+    client = forthright.ForthrightClient(forthright.ForthrightConfig(
+        "OPA_test", "paper", pem, "fixture-only", environment="sandbox", gateway_environment="sandbox",
+    ), strategy_units=True)
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime(2026, 11, 25, 16, tzinfo=timezone.utc).astimezone(tz or timezone.utc)
+
+    monkeypatch.setattr(market_schedule, "datetime", Clock)
+    monkeypatch.setattr(forthright._RequestPacer, "wait", lambda self, **kwargs: None)
+    config = {"exchange_id": "forthright", "credential_id": 1}
+    monkeypatch.setattr(worker_module, "load_strategy_configs", lambda _: {
+        "user_id": 1, "market_category": "USStock", "exchange_config": config})
+    monkeypatch.setattr(worker_module, "resolve_exchange_config", lambda *a, **kw: config)
+    monkeypatch.setattr(worker_module, "create_client", lambda _: client)
+    monkeypatch.setattr(worker_module, "dispatch_requested_cancel", lambda *a: None)
+    monkeypatch.setattr(worker_module, "append_strategy_log", lambda *a, **kw: None)
+    monkeypatch.setattr(fill_records, "resolve_leg_context", lambda **kw: LegContext(
+        market_type="USStock", credential_id=1, pending_order_id=kw["pending_order_id"]))
+    worker = object.__new__(PendingOrderWorker)
+    worker._mark_failed = lambda **kw: pytest.fail(str(kw))
+    sent, attempts, accepted, unlocks = [], [], [], []
+    checks = []
+    worker._mark_sent = lambda **kw: sent.append(kw)
+
+    def respond(url, **kwargs):
+        body = json.loads(kwargs["data"])
+        code, data = 0, {}
+        if url.endswith("/stock/trade/account_status"):
+            checks.append(body)
+            if len(checks) == 3:
+                return SimpleNamespace(ok=False, status_code=429, headers={})
+            data = dict(trade_account="paper", client_status="A", en_exchange_code="US",
+                        not_allow_buy=0, not_allow_sell=0)
+        elif url.endswith("/account/unlock"):
+            unlocks.append(body["password"])
+        else:
+            assert url.endswith("/place_order")
+            attempts.append(body)
+            if len(attempts) == 3:
+                code = 10005
+            else:
+                accepted.append(body)
+                data = {"order_id": f"F{len(accepted)}"}
+        return SimpleNamespace(ok=True, status_code=200, json=lambda: {"status": code, "data": data})
+
+    monkeypatch.setattr(client.session, "post", respond)
+    query("""INSERT INTO qd_strategy_positions(strategy_id,user_id,symbol,side,size,entry_price,credential_id,market_type)
+             VALUES (2,1,'AAPL','long',17,70,1,'USStock')""")
+    cfg = dict(frequency=ai_manager.ADAPTIVE, cap=100, drawdown=10, instruments=["AAPL"])
+    facts = {"AAPL": {"eligible": True, "history": True}}
+
+    def inventory(sid):
+        return query("SELECT symbol,side,size,entry_price FROM qd_strategy_positions WHERE strategy_id=%s AND size>0", (sid,))
+
+    other = inventory(2)
+    for index, (pct, price, expected, after) in enumerate([
+        (10, 100, "open_long", 5), (15, 100, "add_long", 7.5),
+        (5, 100, "reduce_long", 2.5), (0, 108, "close_long", 0),
+    ], 1):
+        state = runtime.observation(cfg, {"AAPL": price}, inventory(1), 5000)
+        state.update(trigger="review", eligible=["AAPL"])
+        plan = ai_manager.portfolio_plan(cfg, state, facts, dict(
+            targets=[dict(symbol="AAPL", pct=pct, reason="test")], review_minutes=30, outlook="test"), "test")
+        assert plan["action"] == ("exit" if not pct else "rebalance")
+        target, = runtime.orders(dict(observation=state, decision=plan, cycle_id=index), state, cfg)
+        intent = OrderIntent("AAPL", "target_percent", target["pct"] / 100)
+        current = state["sizes"].get("AAPL", 0)
+        size = TradingExecutor._target_amount(intent, current, state["equity"], price)
+        (signal, amount), = TradingExecutor._order_plan(current, size)
+        assert signal == expected
+        order_id = index + 10
+        payload = dict(signal_type=signal, symbol="AAPL", amount=amount, ref_price=price, order_type="market")
+        query("""INSERT INTO pending_orders
+                 (id,user_id,strategy_id,symbol,signal_type,market_type,execution_mode,status,amount,price,idempotency_key)
+                 VALUES (%s,1,1,'AAPL',%s,'USStock','live','sent',%s,%s,%s)""",
+              (order_id, signal, amount, price, target["ref"]))
+        worker._execute_alpaca_order_locked(
+            order_id=order_id, order_row={}, payload=payload, client=client, strategy_id=1, exchange_config=config,
+            market_category="USStock", exchange_id="forthright", client_order_id=target["ref"],
+            _notify_live_best_effort=lambda **kw: None, _console_print=lambda *a: None)
+        assert len(sent) == len(accepted) == index
+        body = accepted[-1]
+        assert body["order_qty"] == abs(after - current)
+        assert body["side"] == ("S" if after < current else "B")
+        row = dict(id=order_id, strategy_id=1, exchange_id="forthright",
+                   exchange_order_id=sent[-1]["exchange_order_id"], payload_json=json.dumps(payload))
+        wire = dict(order_id=row["exchange_order_id"], exchange_code="US", product_code="AAPL",
+                    order_status="8", order_qty=amount, last_qty=amount, last_amt=price * amount,
+                    side=body["side"], fare_amt=0.25, ccy="USD")
+        monkeypatch.setattr(client, "get_order_status", lambda _: client._result(client._order(wire)))
+        if signal == "close_long" and missing_exit_id:
+            wire["external_serial_no"] = body["external_serial_no"]
+            row.update(exchange_order_id="", symbol="AAPL", signal_type=signal,
+                       client_order_id=target["ref"], amount=amount)
+            monkeypatch.setattr(client, "_query", lambda *a, **kw: [])
+            monkeypatch.setattr(client, "_history", lambda: [wire])
+            worker._register_pending_order_binding = lambda **kw: row.update(exchange_order_id=kw["exchange_order_id"])
+        worker._claim_alpaca_sent_order = lambda _: row.copy()
+        worker._update_alpaca_sent_order_snapshot = lambda **kw: row.update(kw)
+        if signal == "reduce_long":
+            wire.update(order_status="7", last_qty=2, last_amt=2 * price, fare_amt=0.10)
+            worker._sync_one_alpaca_sent_order(row)
+            worker._sync_one_alpaca_sent_order(row)
+            assert float(inventory(1)[0]["size"]) == current - 2
+            wire.update(order_status="8", last_qty=amount, last_amt=amount * price, fare_amt=0.25)
+        worker._sync_one_alpaca_sent_order(row)
+        worker._sync_one_alpaca_sent_order(row)
+        assert row["exchange_order_id"] == wire["order_id"]
+        assert sum(float(p["size"]) for p in inventory(1)) == after
+        assert inventory(2) == other
+    assert len(checks) == 5 and checks[2] == checks[3]
+    assert unlocks == ["fixture-only"] and attempts[2] == attempts[3]
+    totals = query("""SELECT count(*) AS trades, sum(commission_quote) AS fees, sum(profit) AS profit
+                      FROM qd_strategy_trades WHERE strategy_id=1""")[0]
+    assert (totals["trades"], totals["fees"], totals["profit"]) == (5, 1, 20)
 
 
 def assert_ledger(query, amount):
@@ -209,6 +369,34 @@ def test_burst_projects_each_order_once_across_strategies(projection, monkeypatc
         assert row["n"] == 32 and float(row["qty"]) == 32
         assert float(row["fee"]) == pytest.approx(3.2)
     assert query("SELECT count(*) AS n FROM qd_strategy_positions WHERE size=1")[0]["n"] == 32
+
+
+def test_late_partial_fill_resumes_reconciliation_without_resubmitting(projection):
+    processor, event, binding, query = projection
+    query("UPDATE pending_orders SET status='expired', dispatch_note='client_lookup_expired' WHERE id=1")
+    processor._process_pending_order(event, binding)
+    processor._process_pending_order(event, binding)
+    row = query("SELECT status,filled,exchange_order_id FROM pending_orders WHERE id=1")[0]
+    assert row["status"] == "sent" and row["filled"] == 1 and row["exchange_order_id"] == "order-1"
+    assert len(query("SELECT * FROM qd_strategy_trades")) == 1
+
+
+@pytest.mark.parametrize("status", ["partial", "filled"])
+def test_late_manual_fill_rearms_pending_protection(projection, monkeypatch, status):
+    processor, event, _, query = projection
+    monkeypatch.setattr(module, "prepare_event", lambda value, *a: value)
+    query("""INSERT INTO qd_quick_trades
+        (id,user_id,credential_id,exchange_id,symbol,side,market_type,tp_price,sl_price,status,raw_result)
+        VALUES (1,1,1,'binance','BTC/USDT','buy','swap',110,90,'expired',
+            '{"_quick_trade":{"lookup_expired":true,"protection_status":"not_requested"}}')""")
+    event.update(credential_id=1, user_id=1, symbol="BTC/USDT", market_type="swap",
+                 cumulative_average_price=100, order_status=status)
+    processor._process_quick_trade(event, {"owner_id": 1})
+    processor._process_quick_trade(event, {"owner_id": 1})
+    row = query("SELECT * FROM qd_quick_trades WHERE id=1")[0]
+    assert row["status"] == ("filled" if status == "filled" else "partially_filled")
+    assert row["exchange_order_id"] == "order-1" and row["filled_amount"] == 1
+    assert row["raw_result"]["_quick_trade"]["protection_status"] == "pending_fill"
 
 
 def test_subsequent_partial_fill_keeps_quantity_and_fees_consistent(projection):

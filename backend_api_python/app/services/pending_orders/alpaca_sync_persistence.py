@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
 from app.services.live_trading.fill_accounting import PENDING_ORDER_HAS_UNPOSTED_FILL
@@ -14,14 +15,40 @@ logger = get_logger(__name__)
 STOCK_BROKERS = ("alpaca", "tiger", "webull", "forthright")
 STOCK_BROKERS_SQL = "(" + ", ".join(f"'{name}'" for name in STOCK_BROKERS) + ")"
 
+_READ_DELAYS = {"broker_fill_sync:retry": 5, "broker_fill_sync:retry_30": 30,
+                "broker_fill_sync:retry_120": 120, "broker_fill_sync:retry_900": 900}
+
+
+def broker_retry_note(row, *, missing=False):
+    """Pace old, unresolved submissions without delaying fresh orders or known broker IDs."""
+    regular = "broker_fill_sync:retry"
+    if ((not missing and row.get("exchange_id") != "forthright") or row.get("exchange_order_id")
+            or not row.get("client_order_id") or row.get("dispatch_note") != "broker_fill_sync:sent"
+            or "strategy_cancel_requested" in str(row.get("payload_json") or "")):
+        return regular
+    sent = row.get("sent_at") or row.get("processed_at") or row.get("created_at")
+    if not isinstance(sent, datetime):
+        return regular
+    age = (datetime.now(timezone.utc) - (sent if sent.tzinfo else sent.replace(tzinfo=timezone.utc))).total_seconds()
+    for threshold, delay in ((86400, 900), (3600, 120), (900, 30)):
+        if age >= threshold:
+            return f"{regular}_{delay}"
+    return regular
+
+
+_READ_DUE = " AND ".join(
+    f"(COALESCE(dispatch_note, '') <> '{note}' OR updated_at < NOW() - (%s * INTERVAL '1 second')"
+    + (" OR COALESCE(exchange_order_id, '') <> ''" if delay > 5 else "") + ")"
+    for note, delay in _READ_DELAYS.items()
+)
+
 # Keep fee-only recovery distinct from a still-working order, even on read failure.
 _BROKER_READ_STATUS = """CASE dispatch_note
     WHEN 'broker_fill_sync:filled' THEN 'filled'
     WHEN 'broker_fill_sync:cancelled' THEN 'cancelled'
     ELSE 'sent' END"""
 _BROKER_READ_ELIGIBLE = f"""
-    (COALESCE(dispatch_note, '') <> 'broker_fill_sync:retry'
-        OR updated_at < NOW() - (%s * INTERVAL '1 second'))
+    {_READ_DUE}
     AND (
         status = 'sent'
         OR (status = 'filled' AND (COALESCE(filled, 0) <= 0 OR COALESCE(avg_price, 0) <= 0))
@@ -78,7 +105,7 @@ class AlpacaOrderSyncPersistenceMixin:
                              updated_at ASC NULLS FIRST, sent_at ASC NULLS FIRST, id ASC
                     LIMIT %s
                     """,
-                    (5, int(self._fee_sync_retry_sec), int(limit)),
+                    (*_READ_DELAYS.values(), int(self._fee_sync_retry_sec), int(limit)),
                 )
                 rows = cur.fetchall() or []
                 cur.close()
@@ -104,7 +131,7 @@ class AlpacaOrderSyncPersistenceMixin:
                       AND {_BROKER_READ_ELIGIBLE}
                     RETURNING *
                     """,
-                    (int(order_id), 5, int(self._fee_sync_retry_sec)),
+                    (int(order_id), *_READ_DELAYS.values(), int(self._fee_sync_retry_sec)),
                 )
                 row = cur.fetchone()
                 db.commit()
@@ -114,7 +141,7 @@ class AlpacaOrderSyncPersistenceMixin:
             logger.warning("claim_alpaca_sent_order failed: pending_id=%s err=%s", order_id, exc)
             return None
 
-    def _release_broker_read(self, claimed: dict) -> None:
+    def _release_broker_read(self, claimed: dict, *, missing=False) -> None:
         """Retry a failed status read without resubmitting or stealing a newer claim."""
         if not claimed.get("updated_at"):
             return
@@ -123,11 +150,11 @@ class AlpacaOrderSyncPersistenceMixin:
             cur.execute(
                 f"""
                 UPDATE pending_orders SET status = {_BROKER_READ_STATUS}, updated_at = NOW(),
-                    dispatch_note = 'broker_fill_sync:retry'
+                    dispatch_note = %s
                 WHERE id = %s AND status = 'syncing' AND updated_at = %s
                   AND dispatch_note IN ('broker_fill_sync:sent', 'broker_fill_sync:filled', 'broker_fill_sync:cancelled')
                 """,
-                (claimed["id"], claimed["updated_at"]),
+                (broker_retry_note(claimed, missing=missing), claimed["id"], claimed["updated_at"]),
             )
             db.commit()
             cur.close()

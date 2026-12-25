@@ -553,7 +553,7 @@ def test_martingale_generated_source_uses_confirmed_batched_incremental_orders()
     )
     source = payload["code"]
 
-    assert "ROBOT_TEMPLATE_VERSION = 6" in source
+    assert "ROBOT_TEMPLATE_VERSION = 7" in source
     assert "ENTRY_TRIGGER_MODE = 'realtime_price'" in source
     assert "def on_price_tick(context, prices):" in source
     assert "PERSIST_RUNTIME_STATE = True" in source
@@ -829,7 +829,7 @@ def test_martingale_stop_loss_reentry_toggle_waits_for_flat_and_one_new_bar(
     session.synchronize_positions({
         instrument: {
             "side": "long",
-            "position_side": "long",
+            "position_side": "",
             "amount": 1,
             "avg_cost": 100,
             "last_price": 100,
@@ -940,12 +940,12 @@ def test_dca_catalog_and_source_use_a_time_based_fixed_allocation_plan():
     assert "Crypto:BTC/USDT@spot" in payload["code"]
     assert "allow_leverage" not in payload["code"]
     assert 'reason="dca_scheduled_order"' in payload["code"]
-    assert "DCA_TEMPLATE_VERSION = 6" in payload["code"]
+    assert "DCA_TEMPLATE_VERSION = 7" in payload["code"]
     assert "get_order_status(reference)" in payload["code"]
     assert "g.dca_pending_ref = order_value(" in payload["code"]
     assert "client_order_id=reference" in payload["code"]
     assert "g.dca_spent_value += purchase_value" not in payload["code"]
-    assert payload["code"].index('if name == "filled":') < payload["code"].index("g.dca_order_count += 1")
+    assert payload["code"].index('if name == "filled" or notional > 0') < payload["code"].index("g.dca_order_count += 1")
     assert "order_value(" in payload["code"]
     assert "PRICE_LEVELS" not in payload["code"]
     assert 'reason="robot_level"' not in payload["code"]

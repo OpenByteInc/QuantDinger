@@ -64,6 +64,23 @@ def test_opening_orders_still_require_minimum_notional(client, signal):
     client._signed_request.assert_not_called()
 
 
+def test_entry_reuses_sizing_price_above_minimum(client):
+    place_order_from_signal(client, signal_type="open_long", symbol="XAUT/USDT",
+                            amount=0.0277, market_type="swap", reference_price=3600)
+    client.get_mark_price.assert_not_called()
+    client._signed_request.assert_called_once()
+    params = client._signed_request.call_args.kwargs["params"]
+    assert params["quantity"] == "0.0277"
+    assert "quoteOrderQty" not in params
+
+
+def test_small_reference_alone_cannot_veto_entry(client):
+    place_order_from_signal(client, signal_type="open_long", symbol="BTC/USDT",
+                            amount=0.002, market_type="swap", reference_price=10)
+    client.get_mark_price.assert_called_once()
+    client._signed_request.assert_called_once()
+
+
 @pytest.mark.parametrize("side", ["BUY", "SELL"])
 def test_small_close_still_obeys_minimum_quantity(client, side):
     with pytest.raises(LiveTradingError, match="below step/minQty"):

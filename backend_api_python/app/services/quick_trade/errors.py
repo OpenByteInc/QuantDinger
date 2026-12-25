@@ -9,6 +9,23 @@ from typing import Any, Dict, List
 FRIENDLY_ERROR_PATTERNS = [
     (
         re.compile(
+            r"(?<!\d)-4411(?!\d)|Please\s+sign\s+TradFi[- ]Perps?\s+agreement",
+            re.IGNORECASE,
+        ),
+        "quickTrade.errorHints.binanceTradFiAgreement",
+    ),
+    (
+        re.compile(
+            r"(?<!\d)-1121(?!\d)|\binvalid (?:symbol|contract code)\b|"
+            r"\bsymbol (?:is )?(?:invalid|not found|not exist|does not exist|not supported)\b|"
+            r"\b(?:CONTRACT_NOT_FOUND|INVALID_CURRENCY_PAIR|INVALID_CONTRACT|INVALID_SYMBOL|invalid-symbol|invalid-contract-code)\b|"
+            r"\binstrument (?:ID )?(?:does not exist|doesn't exist|is not available)\b",
+            re.IGNORECASE,
+        ),
+        "quickTrade.errorHints.symbolUnavailable",
+    ),
+    (
+        re.compile(
             r"HTTP\s*451|\b451\b|restricted location|service unavailable from a restricted location",
             re.IGNORECASE,
         ),
@@ -42,13 +59,6 @@ FRIENDLY_ERROR_PATTERNS = [
             re.IGNORECASE,
         ),
         "quickTrade.errorHints.invalidPrice",
-    ),
-    (
-        re.compile(
-            r"(?<!\d)-4411(?!\d)|Please\s+sign\s+TradFi[- ]Perps?\s+agreement",
-            re.IGNORECASE,
-        ),
-        "quickTrade.errorHints.binanceTradFiAgreement",
     ),
     (
         re.compile(

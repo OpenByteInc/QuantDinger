@@ -29,10 +29,11 @@ class OwnedSession:
         self._thread.start()
 
     def _serve(self):
-        loop = asyncio.new_event_loop()
-        asyncio.set_event_loop(loop)
+        loop = None
         client = None
         try:
+            loop = asyncio.new_event_loop()
+            asyncio.set_event_loop(loop)
             client = self._client_class(self.config)
             while not self._closed or not self._queue.empty():
                 try:
@@ -67,7 +68,8 @@ class OwnedSession:
                 if client is not None:
                     client.disconnect()
             finally:
-                loop.close()
+                if loop is not None:
+                    loop.close()
 
     def _call(self, name, *args, **kwargs):
         require_local_desktop_brokers_allowed(self.config.owner_user_id)

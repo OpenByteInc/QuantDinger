@@ -217,15 +217,34 @@ def test_submit_persists_margin_mode_in_pending_order_payload(monkeypatch, group
 
     assert StrategyV2OrderGateway().submit(_request(
         margin_mode="isolated", exchange_id="okx", credential_id=25,
+        intent_received_ms=123456,
         rebalance_group_id=group_id,
     )) == 123
     assert cursor.params[10] == 0
     payload = json.loads(cursor.params[11])
+    assert payload["intent_received_ms"] == 123456
+    assert payload["submit_started_ms"] > payload["intent_received_ms"]
     assert payload["margin_mode"] == "isolated"
     assert payload["exchange_id"] == "okx" and payload["credential_id"] == 25
     assert cursor.params[-2:] == ("okx", 25)
     assert payload["rebalance_group_id"] == intent_values["rebalance_group_id"] == group_id
     assert len(registrations) == bool(group_id)
+
+
+@pytest.mark.parametrize("action", ["close_long", "close_short", "reduce_long", "reduce_short"])
+def test_exit_skips_entry_review_and_its_rejection_latch(action, monkeypatch):
+    gateway = StrategyV2OrderGateway(decision_filter_factory=lambda: pytest.fail("reviewed an exit"))
+    monkeypatch.setattr(gateway, "_is_ai_rejection_latched", lambda _: pytest.fail("checked entry latch"))
+    monkeypatch.setattr(gateway, "_exit_size_retry_deferred", lambda _: False)
+    monkeypatch.setattr(gateway, "_failure_circuit_open", lambda _: False)
+    service = SimpleNamespace(build_signal_idempotency_key=lambda **kw: "exit-key",
+                              create_intent=lambda **kw: SimpleNamespace(id=91, existing=False, status="intent_created"))
+    monkeypatch.setattr(live_execution, "OrderIntentService", lambda **kw: service)
+    cursor = _Cursor({"id": 124})
+    monkeypatch.setattr(live_execution, "get_db_connection", lambda: _Db(cursor))
+    assert gateway.submit(_request(action, ai_decision_filter=True)) == 124
+    assert cursor.params[10] > 0
+    assert json.loads(cursor.params[11])["ai_decision_filter"] is False
 
 
 def test_ai_rejection_is_latched_until_the_signal_disappears(monkeypatch):

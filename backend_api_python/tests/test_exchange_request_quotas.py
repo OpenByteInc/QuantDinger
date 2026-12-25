@@ -1,5 +1,6 @@
 """Rolling quotas, scope isolation, HTTP behavior and real Redis contention."""
 
+import multiprocessing
 import os
 import threading
 import time
@@ -364,7 +365,7 @@ def test_real_redis_budget_is_shared_across_processes():
     namespace = "qd-test-process-quota:" + uuid.uuid4().hex
     connection = redis.Redis.from_url(url)
     try:
-        with ProcessPoolExecutor(max_workers=4) as pool:
+        with ProcessPoolExecutor(max_workers=4, mp_context=multiprocessing.get_context("spawn")) as pool:
             counts = list(pool.map(_process_reserve, [(url, namespace)] * 4))
         assert sum(counts) == 17
     finally:

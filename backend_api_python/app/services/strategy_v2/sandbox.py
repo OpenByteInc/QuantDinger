@@ -417,11 +417,13 @@ class IsolatedStrategyV2LiveSession:
         prices: Mapping[str, float],
         *,
         timestamp: object = None,
+        ai_targets: list | None = None,
     ) -> tuple[list[OrderIntent], list[str]]:
         value = self._request(
             "evaluate_price_tick",
             prices=dict(prices or {}),
             timestamp=timestamp,
+            **({"ai_targets": ai_targets} if ai_targets else {}),
         )
         return _decode_order_intents(value.get("orders")), _decode_logs(value.get("logs"))
 
@@ -451,6 +453,9 @@ class IsolatedStrategyV2LiveSession:
 
     def restore_protection_snapshot(self, values: Mapping[str, Any] | None) -> None:
         self._request("restore_protection_snapshot", snapshot=dict(values or {}))
+
+    def record_exit_reasons(self, reasons: Mapping[str, str]) -> None:
+        self._request("record_exit_reasons", reasons=dict(reasons))
 
     def close(self) -> None:
         self._process.close()

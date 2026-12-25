@@ -19,7 +19,7 @@ from app.services.live_trading.gate import GateSpotClient, GateStockClient, Gate
 from app.services.live_trading.htx import HtxClient
 from app.services.live_trading.okx import OkxClient
 from app.services.live_trading.symbols import to_gate_currency_pair, to_okx_swap_inst_id
-from app.services.pending_orders.live_order_support import FillAccumulator
+from app.services.pending_orders.live_order_support import FillAccumulator, make_client_order_id
 
 
 def apply_fill_snapshot(fills: FillAccumulator, snapshot: Dict[str, Any]) -> None:
@@ -37,6 +37,21 @@ def maker_limit_price(*, ref_price: float, side: str, maker_offset: float) -> fl
     if normalized_side != "sell":
         raise LiveTradingError(f"unsupported_order_side:{side}")
     return limit_price * (1.0 + float(maker_offset or 0.0))
+
+
+def prepare_limit_phase(payload, phases, *, ref_price, side, maker_offset, exchange_id, strategy_id, order_id):
+    from app.services.live_trading.limit_price_safety import normalize_marketable_limit_price
+
+    price = float(payload.get("limit_price") or 0.0) or maker_limit_price(
+        ref_price=ref_price, side=side, maker_offset=maker_offset,
+    )
+    submitted = normalize_marketable_limit_price(side=side, limit_price=price, reference_price=ref_price)
+    if submitted != price:
+        phases["limit_price_safety"] = {
+            "requested_price": price, "reference_price": ref_price, "submitted_price": submitted,
+        }
+    client_id = make_client_order_id(exchange_id=exchange_id, strategy_id=strategy_id, order_id=order_id, phase="lmt")
+    return submitted, submitted != price, client_id
 
 
 @timed_submission
@@ -314,6 +329,7 @@ def place_live_market_order(
             reduce_only=reduce_only,
             position_side=pos_side,
             client_order_id=client_order_id,
+            **({"reference_price": ref_price} if ref_price > 0 and not reduce_only else {}),
         )
     if isinstance(client, BinanceSpotClient):
         return client.place_market_order(
@@ -372,11 +388,6 @@ def place_live_market_order(
             client_order_id=client_order_id,
             hold_side=pos_side or ("long" if side == "buy" else "short"),
         )
-    if isinstance(client, BitgetSpotClient):
-        mkt_size = spot_quote_amt if (side == "buy" and spot_market_buy_uses_quote and spot_quote_amt > 0) else amount
-        if side == "buy" and mkt_size <= 0 and ref_price > 0:
-            mkt_size = amount * ref_price
-        return client.place_market_order(symbol=str(symbol), side=side, size=mkt_size, client_order_id=client_order_id)
     if isinstance(client, BybitClient):
         return client.place_market_order(
             symbol=str(symbol),
@@ -388,10 +399,13 @@ def place_live_market_order(
         )
     if isinstance(client, GateStockClient):
         return client.place_market_order(symbol=str(symbol), side=side, size=amount, client_order_id=client_order_id)
-    if isinstance(client, GateSpotClient):
-        mkt_size = spot_quote_amt if (side == "buy" and spot_market_buy_uses_quote and spot_quote_amt > 0) else amount
-        if side == "buy" and mkt_size <= 0 and ref_price > 0:
-            mkt_size = amount * ref_price
+    if isinstance(client, (BitgetSpotClient, GateSpotClient)):
+        mkt_size = amount
+        if side == "buy":
+            # Both venues interpret a market buy size as quote currency.
+            mkt_size = spot_quote_amt if spot_market_buy_uses_quote else amount * ref_price
+            if not (0 < mkt_size < float("inf")):
+                raise LiveTradingError("quickTrade.errorHints.sizingUnavailable")
         return client.place_market_order(symbol=str(symbol), side=side, size=mkt_size, client_order_id=client_order_id)
     if isinstance(client, GateUsdtFuturesClient):
         if not reduce_only and not account_configured:
