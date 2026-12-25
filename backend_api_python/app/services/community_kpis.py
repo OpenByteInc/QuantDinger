@@ -66,6 +66,19 @@ def parse_backtest_result(raw: str) -> Optional[Dict[str, Any]]:
         return None
 
 
+def public_backtest_curve(cur, run_id: int, result: dict) -> list[dict]:
+    """Keep portfolio and execution details out of marketplace charts."""
+    from app.services.strategy_v2.storage import load_legacy_equity_curve
+
+    curve = result.get("equityCurve") or []
+    if not curve:
+        return load_legacy_equity_curve(cur, run_id)
+    return [
+        {"time": str(point.get("time") or ""), "value": _finite_number(point.get("value"))}
+        for point in curve if isinstance(point, dict)
+    ]
+
+
 def summarise_backtest_runs(runs: List[Dict[str, Any]]) -> Dict[str, Any]:
     """Aggregate successful backtest runs into a representative KPI block.
 

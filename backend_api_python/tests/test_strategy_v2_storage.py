@@ -1,7 +1,9 @@
 import copy
 import unittest
+from datetime import datetime, timedelta, timezone
 from unittest.mock import patch
 
+from app.services.community_kpis import public_backtest_curve
 from app.services.strategy_v2.storage import (
     StrategyBacktestRepository,
     _compact_backtest_result,
@@ -83,7 +85,7 @@ class StrategyV2StorageCompatibilityTests(unittest.TestCase):
         self.assertEqual(rows[0]["manifest"], {"strategyType": "cta"})
         self.assertNotIn("result", rows[0])
 
-    def test_backtest_details_are_persisted_in_complete_batches(self):
+    def test_backtest_only_writes_trade_details_and_reads_public_curve_from_result(self):
         cursor = _BulkCursor()
         result = {
             "closedTrades": [{
@@ -103,10 +105,46 @@ class StrategyV2StorageCompatibilityTests(unittest.TestCase):
 
         StrategyBacktestRepository._persist_details(cursor, 8, 7, 6, result)
 
-        self.assertEqual(len(cursor.calls), 2)
+        self.assertEqual(len(cursor.calls), 1)
+        self.assertIn("INSERT INTO qd_backtest_trades", cursor.calls[0][0])
         self.assertEqual(len(cursor.calls[0][1]), 1)
-        self.assertEqual(len(cursor.calls[1][1]), 2)
-        self.assertEqual(cursor.calls[1][1][-1], (8, 2, "2026-01-02T00:00:00Z", 10004.0))
+        compact = _compact_backtest_result(copy.deepcopy(result))
+        compact["equityCurve"][0]["cash"] = 150
+        self.assertEqual(public_backtest_curve(cursor, 8, compact), result["equityCurve"])
+        legacy = _ListCursor([{"point_time": "2026-01-01", "point_value": 123}])
+        self.assertEqual(public_backtest_curve(legacy, 8, {}), [{"time": "2026-01-01", "value": 123}])
+        self.assertIn("qd_backtest_equity_points", legacy.query)
+
+    def test_minute_backtest_is_hourly_with_drawdown_and_aligned_benchmark(self):
+        start = datetime(2026, 1, 1, tzinfo=timezone.utc)
+        rows = [{"time": (start + timedelta(minutes=i)).isoformat(), "value": 100.0}
+                for i in range(60 * 24)]
+        benchmark = [dict(point) for point in rows]
+        rows[13]["value"], rows[17]["value"] = 110.0, 55.0
+        result = _compact_backtest_result({
+            "equityCurve": rows, "benchmarkCurve": benchmark, "initialCapital": 100,
+            "maxDrawdown": -50, "totalExecutions": 1440,
+        })
+        curve = result["equityCurve"]
+        self.assertEqual(len(curve), 24 + 2 + 1)
+        self.assertEqual(curve[1:3], [rows[13], rows[17]])
+        self.assertEqual(curve[-1], rows[-1])
+        self.assertEqual([p["time"] for p in curve], [p["time"] for p in result["benchmarkCurve"]])
+        self.assertEqual(result["maxDrawdown"], -50)
+        self.assertEqual(result["totalExecutions"], 1440)
+        self.assertEqual(_compact_backtest_result(result), result)
+
+    def test_long_backtest_caps_both_series_with_partial_benchmark(self):
+        start = datetime(2026, 1, 1, tzinfo=timezone.utc)
+        rows = [{"time": (start + timedelta(hours=i)).isoformat(), "value": i + 1}
+                for i in range(8760)]
+        result = _compact_backtest_result({"equityCurve": rows, "benchmarkCurve": rows[100:]})
+        for name in ("equityCurve", "benchmarkCurve"):
+            self.assertEqual(len(result[name]), 512)
+            self.assertEqual(result["historyStorage"]["limits"][name], 512)
+            self.assertEqual(result[name][-1], rows[-1])
+        self.assertEqual(result["benchmarkCurve"][0], rows[100])
+        self.assertEqual(_compact_backtest_result(result), result)
 
     def test_history_payload_is_compacted_and_duplicate_arrays_are_removed(self):
         rows = [{"time": f"2026-01-01T00:{index}:00Z", "value": index} for index in range(3000)]
@@ -122,7 +160,7 @@ class StrategyV2StorageCompatibilityTests(unittest.TestCase):
 
         self.assertNotIn("rawTrades", compact)
         self.assertNotIn("trades", compact)
-        self.assertLessEqual(len(compact["equityCurve"]), 2400)
+        self.assertLessEqual(len(compact["equityCurve"]), 512)
         self.assertLessEqual(len(compact["holdingSnapshots"]), 1200)
         self.assertLessEqual(len(compact["orderLedger"]), 3000)
         self.assertLessEqual(len(compact["executions"]), 5000)
@@ -165,7 +203,7 @@ class StrategyV2StorageCompatibilityTests(unittest.TestCase):
             peak = max(peak, point["value"])
             drawdown = min(drawdown, (point["value"] / peak - 1) * 100)
         self.assertEqual(drawdown, compact["maxDrawdown"])
-        self.assertLessEqual(len(curve), 2400)
+        self.assertLessEqual(len(curve), 512)
         self.assertEqual(result, original)
         self.assertEqual(_compact_backtest_result(compact)["equityCurve"], curve)
 

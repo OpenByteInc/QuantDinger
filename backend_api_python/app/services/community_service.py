@@ -12,6 +12,7 @@ from app.services.billing_service import get_billing_service
 from app.services.community_kpis import (
     fetch_market_asset_kpis,
     parse_backtest_result,
+    public_backtest_curve,
     summarise_backtest_runs,
 )
 from app.services.indicator_translator import pick_localized
@@ -2889,7 +2890,7 @@ class CommunityService:
                         SELECT id, symbol, timeframe, start_date, end_date,
                                leverage, market_type, commission, slippage,
                                engine_version, data_kind, total_trades, created_at,
-                               manifest_json, result_json
+                               manifest_json, result_json, result_compacted
                         FROM qd_backtest_runs
                         WHERE id = %s
                     """, (kpi['best_run_id'],))
@@ -2903,10 +2904,14 @@ class CommunityService:
                 # (VARCHAR(20) yyyy-mm-dd), not ``started_at``/``ended_at``.
                 best_run_meta = None
                 best_run_manifest = {}
+                equity_curve: List[Dict[str, Any]] = []
                 if kpi['best_run_id']:
                     best_row = next((r for r in bt_rows if int(r.get('id') or 0) == kpi['best_run_id']), None)
                     if best_row:
                         rj = parse_backtest_result(best_row.get('result_json')) or {}
+                        equity_curve = public_backtest_curve(
+                            cur, kpi['best_run_id'], rj if best_row.get('result_compacted') else {}
+                        )
                         best_run_manifest = self._parse_json_dict(best_row.get('manifest_json'))
                         market_type = str(best_row.get('market_type') or '').strip().lower()
                         leverage = int(best_row.get('leverage') or 1)
@@ -2974,27 +2979,6 @@ class CommunityService:
                             source=contract_source,
                             code=str(asset_row.get('code') or '') if contract_source == 'published_code' else '',
                         )
-
-                # Equity curve for the best run. Pulled from
-                # qd_backtest_equity_points (one row per sample point) so
-                # this works even if the run's result_json doesn't embed
-                # the full curve.
-                equity_curve: List[Dict[str, Any]] = []
-                if kpi['best_run_id']:
-                    try:
-                        cur.execute("""
-                            SELECT point_index, point_time, point_value
-                            FROM qd_backtest_equity_points
-                            WHERE run_id = %s
-                            ORDER BY point_index ASC
-                        """, (kpi['best_run_id'],))
-                        for p in (cur.fetchall() or []):
-                            equity_curve.append({
-                                'time': p.get('point_time') or '',
-                                'value': float(p.get('point_value') or 0),
-                            })
-                    except Exception:
-                        logger.debug("equity_points query failed", exc_info=True)
 
                 live_strategy_count = 0
                 live_trade_count = 0

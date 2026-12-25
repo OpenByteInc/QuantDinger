@@ -1032,6 +1032,7 @@ class StrategyV2BacktestService:
         persistence_at = perf_counter()
         emit("persisting_result", 92, reportSeconds=round(persistence_at - report_at, 3))
         run_id = None
+        delivery_result = compact_backtest_result(result)
         if persist:
             if self.data_kind != "market":
                 raise StrategyV2ContractError("strategyV2.fixturePersistenceForbidden")
@@ -1051,7 +1052,7 @@ class StrategyV2BacktestService:
                 leverage=float(leverage if leverage_enabled else 1),
                 manifest=manifest.metadata(),
                 params=dict(params or {}),
-                result=result,
+                result=delivery_result,
                 code=code,
             )
         completed_at = perf_counter()
@@ -1063,7 +1064,6 @@ class StrategyV2BacktestService:
             "persistence": round(completed_at - persistence_at, 6),
             "total": round(completed_at - started_at, 6),
         })
-        delivery_result = compact_backtest_result(result)
         emit(
             "completed",
             100,
