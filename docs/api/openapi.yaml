@@ -7505,6 +7505,45 @@ paths:
       - Settings
       operationId: postApiSettingsTestConnection
       x-visibility: internal
+  /api/settings/storage:
+    get:
+      responses:
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HumanErrorEnvelope'
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HumanSuccessEnvelope'
+      summary: Show table sizes, maintenance and approximate eligible bytes.
+      tags:
+      - Settings
+      operationId: getApiSettingsStorage
+      x-visibility: internal
+    put:
+      responses:
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HumanErrorEnvelope'
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HumanSuccessEnvelope'
+      summary: Set retention for future scheduled maintenance batches.
+      tags:
+      - Settings
+      operationId: putApiSettingsStorage
+      x-visibility: internal
   /api/portfolio/positions:
     get:
       responses:

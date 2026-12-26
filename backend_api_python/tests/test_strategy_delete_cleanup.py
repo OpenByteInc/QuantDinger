@@ -156,7 +156,9 @@ def deletion_database(monkeypatch):
                 SET statement_timeout TO '5s';
                 CREATE TEMP TABLE qd_strategies_trading (
                     id integer PRIMARY KEY, user_id integer, status text, desired_runtime_epoch integer,
-                    source_version_id integer, trading_config jsonb);
+                    source_version_id integer, trading_config jsonb,
+                    execution_mode text DEFAULT 'signal', exchange_config jsonb DEFAULT '{}');
+                CREATE TEMP TABLE qd_exchange_credentials (id integer PRIMARY KEY, user_id integer);
                 CREATE TEMP TABLE qd_strategy_runtime_leases (
                     strategy_id integer PRIMARY KEY, owner_id text, fencing_token integer,
                     lease_expires_at timestamptz, heartbeat_at timestamptz, updated_at timestamptz);

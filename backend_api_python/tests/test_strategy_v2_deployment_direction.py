@@ -29,6 +29,9 @@ class _Cursor:
     def execute(self, _query, params=()):
         self.params = params
 
+    def fetchone(self):
+        return {"execution_mode": "signal", "exchange_config": {}}
+
     def close(self):
         return None
 

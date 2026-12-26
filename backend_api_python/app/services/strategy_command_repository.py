@@ -271,7 +271,8 @@ class StrategyCommandRepository:
     def runtime_request(self, strategy_id: int) -> dict:
         return self.runtime_requests([strategy_id]).get(int(strategy_id), {})
 
-    def defer_exchange_start(self, strategy_id: int, *, epoch: int, seconds: float, token: int = 0) -> None:
+    def defer_exchange_start(self, strategy_id: int, *, epoch: int, seconds: float, token: int = 0,
+                             reason: str = "marketData.rate_limited", failures: int = 0) -> None:
         """Fence a durable startup wait to the user's current running generation."""
         with get_db_connection() as db:
             cur = db.cursor()
@@ -279,7 +280,8 @@ class StrategyCommandRepository:
                 cur.execute(
                     """INSERT INTO strategy_runtime_state (strategy_run_id, strategy_id, state_key, state_json)
                        SELECT 0, s.id, 'startup_cooldown', jsonb_build_object(
-                           'epoch', s.desired_runtime_epoch, 'retry_at', EXTRACT(EPOCH FROM NOW()) + %s)
+                           'epoch', s.desired_runtime_epoch, 'reason', %s::text, 'failures', %s::int,
+                           'retry_at', EXTRACT(EPOCH FROM NOW()) + %s)
                        FROM qd_strategies_trading s
                        WHERE s.id = %s AND s.status = 'running' AND s.desired_runtime_epoch = %s
                          AND (%s = 0 OR EXISTS (SELECT 1 FROM qd_strategy_runtime_leases l
@@ -292,7 +294,7 @@ class StrategyCommandRepository:
                                (EXCLUDED.state_json->>'retry_at')::numeric)) ELSE EXCLUDED.state_json END,
                            updated_at = NOW(),
                            version = strategy_runtime_state.version + 1""",
-                    (max(1.0, float(seconds)), int(strategy_id), int(epoch), int(token), int(token)),
+                    (reason, failures, max(1.0, float(seconds)), int(strategy_id), int(epoch), int(token), int(token)),
                 )
                 db.commit()
             finally:
@@ -308,6 +310,8 @@ class StrategyCommandRepository:
                 cur.execute(
                     f"""SELECT strategy.id, strategy.status, strategy.desired_runtime_epoch,
                               {READY_RUNTIME_EXISTS_SQL} AS ready,
+                              cooldown.state_json->>'reason' AS startup_reason,
+                              cooldown.state_json->>'failures' AS startup_failures,
                               COALESCE((cooldown.state_json->>'retry_at')::numeric, 0) AS startup_retry_at,
                               GREATEST(0, COALESCE((cooldown.state_json->>'retry_at')::numeric, 0)
                                   - EXTRACT(EPOCH FROM NOW())) AS retry_after_seconds
@@ -344,6 +348,11 @@ class StrategyCommandRepository:
                      int(epoch), int(epoch), int(token)),
                 )
                 ready = cur.fetchone() is not None
+                if ready:
+                    cur.execute("""DELETE FROM strategy_runtime_state WHERE strategy_id = %s
+                                   AND strategy_run_id = 0 AND state_key = 'startup_cooldown'
+                                   AND state_json->>'epoch' = %s AND (state_json->>'retry_at')::numeric <=
+                                       EXTRACT(EPOCH FROM NOW())""", (int(strategy_id), str(epoch)))
                 db.commit()
                 return ready
             finally:

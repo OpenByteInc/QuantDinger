@@ -755,14 +755,22 @@ def with_idempotency(kind: str):
             cur = db.cursor()
             cur.execute(
                 """
-                SELECT job_id, kind, status, request, result, error, created_at
+                SELECT job_id, kind, status, request, result, error, created_at, user_id
                 FROM qd_agent_jobs
                 WHERE agent_token_id = %s AND kind = %s AND idempotency_key = %s
                 ORDER BY id DESC LIMIT 1
                 """,
                 (token_row["id"], kind, key),
             )
+            from app.services.backtest_job_storage import hydrate_job
             existing = cur.fetchone()
+            if existing:
+                try:
+                    hydrate_job(cur, existing)
+                except LookupError:
+                    existing["result"] = None
+                    existing["error"] = "backtest.resultUnavailable"
+                existing.pop("user_id", None)
             cur.close()
     except Exception as exc:
         logger.warning(f"agent_auth: idempotency lookup failed: {exc}")

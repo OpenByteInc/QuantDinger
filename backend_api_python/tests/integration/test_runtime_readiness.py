@@ -29,7 +29,7 @@ def runtime_db(monkeypatch):
     tables = (
         "qd_strategies_trading", "qd_strategy_commands", "qd_strategy_runtime_leases",
         "qd_strategy_event_subscriptions", "strategy_runs", "strategy_runtime_state",
-        "strategy_runtime_events",
+        "strategy_runtime_events", "qd_exchange_credentials",
         "pending_orders", "strategy_order_fills", "qd_strategy_virtual_trades",
         "qd_strategy_virtual_orders", "qd_execution_events", "qd_grid_actor_events",
     )

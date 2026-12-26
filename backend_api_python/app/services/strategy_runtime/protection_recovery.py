@@ -162,6 +162,11 @@ class ProtectionContinuity:
             if 0 < source < self.run_id and order.get("client_order_id"):
                 self.pending[source].append(order["client_order_id"])
 
+    def unresolved_count(self, managed_risk):
+        if managed_risk and not (managed_risk.cfg.get("stop") or managed_risk.cfg.get("take")):
+            return 0
+        return len(self.unresolved)
+
     def reconcile(self, session):
         for source, refs in self.pending.items():
             service = OrderIntentService(strategy_id=self.strategy_id, strategy_run_id=source)
@@ -205,6 +210,6 @@ class ProtectionContinuity:
         # A restart must not loosen a ratcheted stop or forget a partial exit.
         immediate = critical != self.last_critical
         if store.save(snapshot, min_interval_seconds=0 if immediate else interval):
-            self.last_critical = critical
+            self.last_critical = deepcopy(critical)
             return True
         return False

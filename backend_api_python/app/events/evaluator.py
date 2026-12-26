@@ -124,11 +124,12 @@ class StrategyEvaluationBatchHandler:
             self.owned_shards[shard] = fencing_token
             running_ids = self.subscriptions.running_strategy_ids(strategy_ids)
             inactive_count = len(strategy_ids) - len(running_ids)
+            diagnostics = {}
             if self.mode == "active" and running_ids:
                 self._strategies_by_shard[shard].update(running_ids)
                 futures = [
                     self._pool.submit(
-                        self.runtime_host.prepare
+                        getattr(self.runtime_host, "prepare_for_dispatch", self.runtime_host.prepare)
                         if event.event_type == StrategyRuntimePrepareV1.event_type
                         else self.runtime_host.evaluate,
                         strategy_id,
@@ -140,6 +141,8 @@ class StrategyEvaluationBatchHandler:
                     for strategy_id in running_ids
                 ]
                 results = [future.result() for future in futures]
+                if event.event_type == StrategyRuntimePrepareV1.event_type:
+                    diagnostics["deferred_strategy_count"] = results.count("deferred")
                 if not all(results):
                     raise RuntimeError("strategyEvaluator.runtimeEvaluationFailed")
             completed = self.inbox.complete(
@@ -152,6 +155,7 @@ class StrategyEvaluationBatchHandler:
                     "fencing_token": fencing_token,
                     "running_strategy_count": len(running_ids),
                     "inactive_strategy_count": inactive_count,
+                    **diagnostics,
                 },
             )
             if not completed:

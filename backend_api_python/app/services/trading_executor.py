@@ -1630,6 +1630,7 @@ class TradingExecutor:
                 checkpoint_risk(owner)
                 self._heartbeat(
                     strategy_id, run_id, primary, prices.last, tick.pending_count,
+                    unresolved_protection_count=continuity.unresolved_count(managed_risk),
                     status="healthy" if tick.price_feed_ready and not last_risk_failure and not risk_only
                     and not signal_data_error else "degraded",
                     last_error="strategyV2.protectionOnly" if risk_only else
@@ -2156,11 +2157,8 @@ class TradingExecutor:
                     checkpoint_risk(session)
                     saved_at = time.monotonic()
                     self._heartbeat(
-                        strategy_id,
-                        run_id,
-                        primary,
-                        prices.last,
-                        pending_count,
+                        strategy_id, run_id, primary, prices.last, pending_count,
+                        unresolved_protection_count=continuity.unresolved_count(managed_risk),
                         loop_latency_ms=int((saved_at - cycle_started) * 1000),
                         stage_latency_ms={
                             "orders_positions": int((tick.quotes_started - cycle_started) * 1000),
@@ -3901,8 +3899,10 @@ class TradingExecutor:
         price_age_ms: int = 0,
         trigger_mode: str = "",
         fill_transport: str = "",
+        unresolved_protection_count: int = 0,
     ) -> None:
         record_runtime_heartbeat(
+            unresolved_protection_count=unresolved_protection_count,
             strategy_id=strategy_id,
             strategy_run_id=run_id,
             symbol=str(primary.get("symbol") or ""),

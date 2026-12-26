@@ -440,8 +440,14 @@ def delete_credential(query):
         if not cred_id:
             return jsonify({'code': 0, 'msg': 'Missing id', 'data': None}), 400
 
+        from app.services.strategy_runtime.bindings import account_in_use, lock_account
+
         with get_db_connection() as db:
             cur = db.cursor()
+            if lock_account(cur, user_id, cred_id, removing=True) and account_in_use(cur, user_id, cred_id):
+                db.rollback()
+                cur.close()
+                return jsonify({'code': 0, 'msg': 'runTools.accountInUse', 'data': None}), 409
             cur.execute(
                 "DELETE FROM qd_exchange_credentials WHERE id = %s AND user_id = %s",
                 (cred_id, user_id)

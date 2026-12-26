@@ -2,6 +2,7 @@
 
 STRATEGY_ERROR_CODES = frozenset({
     'INLINE_STRATEGY_SECRETS_NOT_ALLOWED', 'change_is_not_pending', 'change_not_found',
+    'runTools.accountInUse', 'runTools.rebindAccount',
     'invalid_change_status', 'strategy.invalidAssetType', 'strategy_source_not_found',
     'strategy_source_asset_type_mismatch', 'strategy_source_hidden',
     'strategyV2.backtestRequiredForAdaptedStrategy', 'strategyV2.codeRequired',
