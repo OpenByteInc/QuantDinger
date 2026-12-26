@@ -227,6 +227,18 @@ class MetaAPIKeys(type):
             return [k.strip() for k in val.split(',') if k.strip()]
         return []
 
+    @property
+    def SEARCHAPI_API_KEYS(cls):
+        """SearchApi keys (comma-separated for rotation)"""
+        env_val = os.getenv('SEARCHAPI_API_KEYS', '').strip()
+        if env_val:
+            return [k.strip() for k in env_val.split(',') if k.strip()]
+        from app.utils.config_loader import load_addon_config
+        val = load_addon_config().get('searchapi', {}).get('api_keys', '')
+        if val:
+            return [k.strip() for k in val.split(',') if k.strip()]
+        return []
+
 
 class APIKeys(metaclass=MetaAPIKeys):
     """API key configuration."""
