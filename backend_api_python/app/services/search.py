@@ -74,7 +74,7 @@ class TavilySearchProvider(BaseSearchProvider):
     def _do_search_rest(self, query: str, api_key: str, max_results: int, days: int = 7) -> SearchResponse:
         """Query Tavily through its REST API as a fallback."""
         try:
-            url = self._base_url
+            url = 'https://api.tavily.com/search'
             headers = {
                 'Content-Type': 'application/json',
             }
@@ -254,7 +254,7 @@ class SerpAPISearchProvider(BaseSearchProvider):
             )
 
 
-DEFAULT_GOOGLE_SEARCH_BASE_URL = "https://api.tavily.com/search"
+DEFAULT_GOOGLE_SEARCH_BASE_URL = "https://www.googleapis.com/customsearch/v1"
 
 
 class GoogleSearchProvider(BaseSearchProvider):
@@ -279,7 +279,7 @@ class GoogleSearchProvider(BaseSearchProvider):
             )
         
         try:
-            url = "https://www.googleapis.com/customsearch/v1"
+            url = self._base_url
             params = {
                 'key': api_key,
                 'cx': self._cx,

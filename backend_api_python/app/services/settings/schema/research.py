@@ -362,7 +362,7 @@ SCHEMA = {
                 'label': 'Google Search Base URL',
                 'type': 'text',
                 'required': False,
-                'default': 'https://api.tavily.com/search',
+                'default': 'https://www.googleapis.com/customsearch/v1',
                 'description': 'Optional override for the Google Custom Search endpoint URL.'
             },
             {

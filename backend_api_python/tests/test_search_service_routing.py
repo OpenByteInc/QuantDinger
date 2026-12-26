@@ -124,7 +124,8 @@ def test_google_search_base_url_defaults_and_overrides(monkeypatch):
     from app.services.settings.schema import CONFIG_SCHEMA
 
     fields = {item['key']: item for group in CONFIG_SCHEMA.values() for item in group['items']}
-    assert fields['SEARCH_GOOGLE_BASE_URL']['default'] == search_module.DEFAULT_GOOGLE_SEARCH_BASE_URL
+    assert fields['SEARCH_GOOGLE_BASE_URL']['default'] == "https://www.googleapis.com/customsearch/v1"
+    assert search_module.DEFAULT_GOOGLE_SEARCH_BASE_URL == "https://www.googleapis.com/customsearch/v1"
 
     captured = []
 
@@ -143,9 +144,30 @@ def test_google_search_base_url_defaults_and_overrides(monkeypatch):
 
     default_provider = search_module.GoogleSearchProvider("dummy", "cx-id")
     default_provider._do_search("nvda", "dummy", 5)
-    assert captured[-1][0] == search_module.DEFAULT_GOOGLE_SEARCH_BASE_URL
+    assert captured[-1][0] == "https://www.googleapis.com/customsearch/v1"
 
     override = "http://localhost:8080/customsearch/v1"
     custom_provider = search_module.GoogleSearchProvider("dummy", "cx-id", base_url=override)
     custom_provider._do_search("nvda", "dummy", 5)
     assert captured[-1][0] == override
+
+
+def test_tavily_rest_fallback_uses_tavily_endpoint(monkeypatch):
+    captured = []
+
+    class _DummyResponse:
+        status_code = 200
+        def raise_for_status(self):
+            return None
+        def json(self):
+            return {"results": []}
+
+    def _fake_post(url, headers=None, json=None, timeout=None):
+        captured.append(url)
+        return _DummyResponse()
+
+    monkeypatch.setattr(search_module.requests, "post", _fake_post)
+
+    provider = search_module.TavilySearchProvider(["dummy-key"])
+    provider._do_search_rest("nvda", "dummy-key", 5)
+    assert captured == ["https://api.tavily.com/search"]
