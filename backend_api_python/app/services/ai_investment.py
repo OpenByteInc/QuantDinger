@@ -168,9 +168,9 @@ def save(uid, body):
     with get_pg_transaction() as db:
         source_id = get_script_source_service().create_source({
             "user_id": uid, "name": body["name"].strip(), "code": source(cfg), "asset_type": "script",
-            "template_key": "ai_investment", "status": "ready",
-        })
-        sid = deployment.save(user_id=uid, payload={
+            "status": "ready",
+        }, managed=True)
+        sid = deployment.save(user_id=uid, managed=True, payload={
             "sourceId": source_id, "name": body["name"].strip(), "initialCapital": body["capital"],
             "executionMode": body["mode"], "credentialId": body.get("credentialId") if body["mode"] == "live" else None,
             "leverageEnabled": False, "positionSide": "long", "equityStopLossPct": cfg["drawdown"] / 100,

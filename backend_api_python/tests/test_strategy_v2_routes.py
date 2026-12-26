@@ -1,8 +1,59 @@
 import inspect
 
+import pytest
 from flask import g
 
-from app.routes import backtest_center
+from app.routes import backtest_center, script_source_routes, strategy_evolution
+from app.services.script_source import get_script_source_service
+
+
+@pytest.mark.parametrize("endpoint", [
+    backtest_center.create_strategy_backtest_job,
+    backtest_center.run_factor_research,
+    strategy_evolution.run_strategy_evolution,
+])
+def test_unavailable_source_is_rejected_before_job_submission(app, monkeypatch, endpoint):
+    monkeypatch.setattr(get_script_source_service(), "get_source", lambda source_id, user_id: None)
+    monkeypatch.setattr(backtest_center.agent_jobs, "submit_job", lambda **kw: pytest.fail("unexpected job"))
+    payload = {"sourceId": 42, "code": "pass", "startDate": "2026-01-01", "endDate": "2026-02-01"}
+    with app.test_request_context("/", method="POST", json=payload):
+        g.user_id = 7
+        response, status = inspect.unwrap(endpoint)()
+    assert status == 400
+    assert response.get_json()["msg"].endswith(".sourceNotFound")
+
+
+def test_managed_run_cannot_be_used_as_a_backtest_source(monkeypatch):
+    monkeypatch.setattr(backtest_center.get_strategy_service(), "get_strategy", lambda strategy_id, user_id: {
+        "trading_config": {"ai_investment": {"market": "Crypto"}, "script_source_id": 42},
+    })
+    with pytest.raises(ValueError, match="strategyV2.sourceNotFound"):
+        backtest_center._source({"strategyId": 7, "sourceId": 12, "code": "pass"}, 7)
+
+
+def test_managed_version_cannot_be_opened_or_restored_by_id(app, monkeypatch):
+    sources = get_script_source_service()
+    monkeypatch.setattr(sources, "get_version", lambda version_id, user_id: {
+        "source_id": 42, "template_key": "ai_investment", "code": "private",
+    })
+    monkeypatch.setattr(sources, "get_source", lambda source_id, user_id: None)
+    monkeypatch.setattr(sources, "restore_version", lambda *args: pytest.fail("unexpected restore"))
+    with app.test_request_context("/", method="POST", json={"versionId": 9, "sourceId": 42, "code": "pass"}):
+        g.user_id = 7
+        for endpoint, args in (
+            (script_source_routes.get_script_source_version, (9,)),
+            (script_source_routes.restore_script_source_version, ()),
+            (script_source_routes.compile_script_source_v2, ()),
+        ):
+            response, status = inspect.unwrap(endpoint)(*args)
+            assert status == 404
+            assert response.get_json()["data"] is None
+
+
+@pytest.mark.parametrize("field", ["templateKey", "template_key"])
+def test_editor_cannot_assign_managed_template(field):
+    with pytest.raises(ValueError, match="runtimeConfigInvalid"):
+        get_script_source_service().create_source({field: "ai_investment", "managed": True})
 
 
 def test_v2_source_prefers_script_source_code(monkeypatch):
@@ -53,6 +104,8 @@ def handle_data(context, data):
 
 def test_factor_research_forwards_factor_parameters_to_execution_and_storage(app, monkeypatch):
     captured = {}
+    monkeypatch.setattr(backtest_center.get_script_source_service(), "get_source",
+                        lambda source_id, user_id: {"id": 12, "name": "Saved", "code": "original"})
 
     class BacktestService:
         @staticmethod
@@ -89,6 +142,7 @@ def test_factor_research_forwards_factor_parameters_to_execution_and_storage(app
     }
 
     prepared = backtest_center._prepare_factor_research_job(payload, 7)
+    assert prepared["code"] == payload["code"]
     result = backtest_center._run_factor_research_job(prepared)
 
     assert result["runId"] == 41

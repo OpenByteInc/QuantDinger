@@ -9,7 +9,7 @@ from __future__ import annotations
 import json
 from typing import Any, Dict, List
 
-from app.utils.db import get_db_connection
+from app.services.script_source import get_script_source_service
 from app.utils.logger import get_logger
 
 logger = get_logger(__name__)
@@ -51,24 +51,8 @@ class StrategyAssetService:
         return assets
 
     def _list_script_sources(self, user_id: int) -> List[Dict[str, Any]]:
-        with get_db_connection() as db:
-            cur = db.cursor()
-            cur.execute(
-                """
-                SELECT id, user_id, name, description, code, asset_type, template_key, param_schema,
-                       source_marketplace_indicator_id, source_script_source_id,
-                       visibility, status, metadata, created_at, updated_at
-                FROM qd_script_sources
-                WHERE user_id = ?
-                ORDER BY updated_at DESC, id DESC
-                """,
-                (int(user_id),),
-            )
-            rows = cur.fetchall() or []
-            cur.close()
-
         out: List[Dict[str, Any]] = []
-        for row in rows:
+        for row in get_script_source_service().list_sources(user_id):
             meta = _json_dict(row.get("metadata"))
             hidden = bool(meta.get("code_hidden") or meta.get("hide_code"))
             asset_type = str(row.get("asset_type") or "script").strip().lower()

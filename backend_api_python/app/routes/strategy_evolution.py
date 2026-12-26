@@ -111,6 +111,7 @@ def preflight_strategy_evolution():
 def run_strategy_evolution():
     try:
         payload = request.get_json(silent=True) or {}
+        StrategyEvolutionService.require_source(int(g.user_id), payload.get("sourceId"))
         job_payload = {**payload, "__userId": int(g.user_id)}
         receipt = agent_jobs.submit_job(
             user_id=int(g.user_id),

@@ -4,7 +4,7 @@ from flask import g, jsonify, request
 
 from app.routes.strategy_blueprint import strategy_blp
 from app.services.backtest_limits import backtest_range_policy_metadata
-from app.services.script_source import get_script_source_service
+from app.services.script_source import AI_INVESTMENT_TEMPLATE, ReservedTemplateError, get_script_source_service
 from app.services.strategy_v2 import (
     StrategyBacktestRepository,
     canonical_source_metadata,
@@ -154,6 +154,8 @@ def create_script_source():
         source_id = get_script_source_service().create_source(payload)
         item = _mask_hidden_source(get_script_source_service().get_source(source_id, user_id=g.user_id))
         return jsonify({"code": 1, "msg": "success", "data": item})
+    except ReservedTemplateError as exc:
+        return jsonify({"code": 0, "msg": str(exc), "data": None}), 400
     except Exception as exc:
         logger.error("create_script_source failed: %s", exc)
         return jsonify({"code": 0, "msg": str(exc), "data": None}), 500
@@ -172,6 +174,8 @@ def update_script_source():
             return jsonify({"code": 0, "msg": "script source not found", "data": None}), 404
         item = _mask_hidden_source(get_script_source_service().get_source(source_id, user_id=g.user_id))
         return jsonify({"code": 1, "msg": "success", "data": item})
+    except ReservedTemplateError as exc:
+        return jsonify({"code": 0, "msg": str(exc), "data": None}), 400
     except Exception as exc:
         logger.error("update_script_source failed: %s", exc)
         return jsonify({"code": 0, "msg": str(exc), "data": None}), 500
@@ -184,9 +188,11 @@ def compile_script_source_v2():
         payload = _source_payload()
         code = str(payload.get("code") or "").strip()
         source_id = int(payload.get("sourceId") or 0)
-        if not code and source_id:
+        if source_id:
             source = get_script_source_service().get_source(source_id, user_id=g.user_id)
-            code = str((source or {}).get("code") or "").strip()
+            if not source:
+                return jsonify({"code": 0, "msg": "strategyV2.sourceNotFound", "data": None}), 404
+            code = code or str(source.get("code") or "").strip()
         if not code:
             return jsonify({"code": 0, "msg": "strategyV2.codeRequired", "data": None}), 400
         compiled_manifest = inspect_strategy_v2(code).manifest
@@ -261,6 +267,8 @@ def get_script_source_version(version_id: int):
             return jsonify({"code": 0, "msg": "version not found", "data": None}), 404
         source_id = int(item.get("source_id") or 0)
         source = get_script_source_service().get_source(source_id, user_id=g.user_id) if source_id else None
+        if not source or item.get("template_key") == AI_INVESTMENT_TEMPLATE:
+            return jsonify({"code": 0, "msg": "strategyV2.sourceNotFound", "data": None}), 404
         return jsonify({"code": 1, "msg": "success", "data": _mask_hidden_version(item, hidden=_is_hidden_source(source))})
     except Exception as exc:
         logger.error("get_script_source_version failed: %s", exc)
@@ -280,6 +288,8 @@ def restore_script_source_version():
             return jsonify({"code": 0, "msg": "version not found", "data": None}), 404
         source_id = int(version.get("source_id") or 0)
         source = get_script_source_service().get_source(source_id, user_id=g.user_id) if source_id else None
+        if not source or version.get("template_key") == AI_INVESTMENT_TEMPLATE:
+            return jsonify({"code": 0, "msg": "strategyV2.sourceNotFound", "data": None}), 404
         if _is_hidden_source(source):
             return jsonify({
                 "code": 0,

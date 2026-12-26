@@ -96,12 +96,14 @@ def _source(payload: dict[str, Any], user_id: int) -> tuple[str, int | None, int
             raise ValueError("strategyV2.strategyNotFound")
         strategy_name = strategy_name or str(strategy.get("strategy_name") or "")
         config = strategy.get("trading_config") or {}
+        if config.get("ai_investment"):
+            raise ValueError("strategyV2.sourceNotFound")
         source_id = source_id or _positive_int(config.get("script_source_id"))
-    if source_id and not code:
+    if source_id:
         source = get_script_source_service().get_source(source_id, user_id=user_id)
         if not source:
             raise ValueError("strategyV2.sourceNotFound")
-        code = str(source.get("code") or "").strip()
+        code = code or str(source.get("code") or "").strip()
         strategy_name = strategy_name or str(source.get("name") or "")
     if not code:
         raise ValueError("strategyV2.codeRequired")
