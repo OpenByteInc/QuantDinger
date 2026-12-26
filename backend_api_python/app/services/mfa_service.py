@@ -14,7 +14,7 @@ import json
 import os
 import secrets
 import time
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Optional, Tuple
 
 from app.config.settings import Config
@@ -227,7 +227,7 @@ class MfaService:
     def create_login_challenge(self, user_id: int, reason: str, ip_address: str, user_agent: str) -> Dict[str, Any]:
         raw = secrets.token_urlsafe(32)
         challenge_hash = _hash_secret(raw)
-        expires_at = datetime.utcnow() + timedelta(minutes=self.challenge_ttl_minutes)
+        expires_at = datetime.now(timezone.utc).replace(tzinfo=None) + timedelta(minutes=self.challenge_ttl_minutes)
         with get_db_connection() as db:
             cur = db.cursor()
             cur.execute(

@@ -146,7 +146,7 @@ class StrategyService:
                 return str(current.get("status") or "") == status
             cur.execute(
                 f"""
-                SELECT id, user_id, status, desired_runtime_epoch
+                SELECT id, user_id, status, desired_runtime_epoch, execution_mode, exchange_config
                 FROM qd_strategies_trading
                 WHERE {where}
                 FOR UPDATE
@@ -157,6 +157,15 @@ class StrategyService:
             if not strategy:
                 cur.close()
                 return False
+            if strategy.get("execution_mode") == "live":
+                from app.services.strategy_runtime.bindings import lock_account
+
+                config = strategy.get("exchange_config") or {}
+                credential = config.get("credential_id") or config.get("credentials_id")
+                if (credential and not lock_account(cur, strategy["user_id"], credential)) or (
+                    not credential and not config.get("exchange_id")
+                ):
+                    raise ValueError("strategyV2.credentialRequired")
             current_status = str(strategy.get("status") or "")
             if current_status != "running":
                 owner_id = int(strategy["user_id"])

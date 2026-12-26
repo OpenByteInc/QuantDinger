@@ -30,6 +30,13 @@ def refresh_market_holidays() -> dict:
     return refresh_sse_holidays()
 
 
+@celery_app.task(name="quantdinger.tasks.storage_maintenance")
+def storage_maintenance() -> dict:
+    from app.services.storage_maintenance import maintain_storage
+
+    return maintain_storage()
+
+
 @celery_app.task(name="quantdinger.tasks.cleanup_runtime_metadata")
 def cleanup_runtime_metadata() -> dict:
     from app.services.strategy_command_repository import StrategyCommandRepository

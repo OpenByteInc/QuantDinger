@@ -295,3 +295,40 @@ def test_reconcile_stops_inactive_runtime_only_once(monkeypatch):
     repository.request["status"] = "stopped"
     host.reconcile(set())
     assert executor.stops == [(1324, {"persist_status": False})]
+
+
+@pytest.mark.parametrize("reason,minimum", [
+    ("strategyV2.credentialRequired", 900), ("strategyV2.instrumentVenueRequired", 900),
+    ("HTTP 429 retry after 132s", 132), ("strategyRuntime.startFailed", 20),
+])
+def test_prepare_backoff_is_fenced_and_does_not_ack_a_bar(monkeypatch, reason, minimum):
+    repository = FakeRepository()
+    repository.request.update(ready=False, desired_runtime_epoch=7, startup_failures=2)
+    calls = []
+
+    def defer(sid, **kwargs):
+        calls.append((sid, kwargs))
+        repository.request.update(retry_after_seconds=kwargs["seconds"])
+
+    repository.defer_exchange_start = defer
+    executor = RejectingExecutor()
+    executor._last_start_failure = reason
+    monkeypatch.setattr(host_module, "LeaseHeartbeat", FakeHeartbeat)
+    monkeypatch.setattr(host_module, "append_strategy_log", lambda *args: None)
+    host = DistributedRuntimeHost(owner_id="active", executor=executor, repository=repository)
+    assert host.prepare_for_dispatch(928, None, timeout=5) == "deferred"
+    assert host.prepare_for_dispatch(928, None, timeout=5) == "deferred"
+    assert not host.evaluate(928, object())
+    assert len(calls) == 1 and calls[0][0] == 928
+    args = calls[0][1]
+    assert args["seconds"] >= minimum and args["epoch"] == 7 and args["token"] == 9
+    assert repository.released == [(928, "active")]
+
+
+def test_active_risk_runtime_ignores_a_stale_startup_delay(monkeypatch):
+    host, repo, executor = _running_host(monkeypatch)
+    assert host.prepare(1324)
+    repo.request["retry_after_seconds"] = 120
+    assert host.prepare(1324)
+    assert executor.starts == [1324]
+    assert not executor.stops

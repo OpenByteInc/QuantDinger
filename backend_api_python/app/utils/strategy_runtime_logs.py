@@ -43,6 +43,27 @@ def append_strategy_log(strategy_id: int, level: str, message: str) -> None:
         msg = msg[:8000]
         with get_db_connection() as db:
             cur = db.cursor()
+            if lv in {"info", "warning"}:
+                cur.execute(
+                    """
+                    WITH latest AS (
+                        SELECT id FROM qd_strategy_logs WHERE strategy_id = %s ORDER BY id DESC LIMIT 1
+                    ), repeated AS (
+                        UPDATE qd_strategy_logs SET repeat_count = repeat_count + 1, last_seen_at = NOW()
+                        WHERE id = (SELECT id FROM latest) AND level = %s AND message = %s
+                          AND timestamp > NOW() - INTERVAL '1 minute'
+                        RETURNING id
+                    )
+                    INSERT INTO qd_strategy_logs (strategy_id, level, message, timestamp)
+                    SELECT %s, %s, %s, NOW()
+                    WHERE EXISTS (SELECT 1 FROM qd_strategies_trading WHERE id = %s)
+                      AND NOT EXISTS (SELECT 1 FROM repeated)
+                    """,
+                    (sid, lv, msg, sid, lv, msg, sid),
+                )
+                db.commit()
+                cur.close()
+                return
             cur.execute(
                 """
                 INSERT INTO qd_strategy_logs (strategy_id, level, message, timestamp)

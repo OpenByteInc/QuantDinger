@@ -24,6 +24,7 @@ def strategy_shard(strategy_id: int, shard_count: int | None = None) -> int:
 class StrategyEventSubscriptionRepository:
     def unready_strategy_ids(self) -> list[int]:
         from app.services.strategy_command_repository import READY_RUNTIME_EXISTS_SQL
+        from app.services.strategy_runtime.bindings import MISSING_ACCOUNT
 
         with get_db_connection() as db:
             cur = db.cursor()
@@ -34,6 +35,13 @@ class StrategyEventSubscriptionRepository:
                          AND EXISTS (SELECT 1 FROM qd_strategy_event_subscriptions AS subscription
                                      WHERE subscription.strategy_id = strategy.id)
                          AND NOT {READY_RUNTIME_EXISTS_SQL}
+                         AND NOT {MISSING_ACCOUNT}
+                         AND NOT EXISTS (
+                             SELECT 1 FROM strategy_runtime_state wait
+                             WHERE wait.strategy_id = strategy.id AND wait.strategy_run_id = 0
+                               AND wait.state_key = 'startup_cooldown'
+                               AND wait.state_json->>'epoch' = strategy.desired_runtime_epoch::text
+                               AND (wait.state_json->>'retry_at')::numeric > EXTRACT(EPOCH FROM NOW()))
                          AND NOT EXISTS (
                              SELECT 1 FROM qd_strategy_commands AS command
                              WHERE command.strategy_id = strategy.id AND command.command_type = 'stop'
@@ -125,11 +133,13 @@ class StrategyEventSubscriptionRepository:
                 cur.close()
 
     def strategy_ids_for_event(self, event_type: str, partition_key: str) -> list[int]:
+        from app.services.strategy_runtime.bindings import MISSING_ACCOUNT
+
         with get_db_connection() as db:
             cur = db.cursor()
             try:
                 cur.execute(
-                    """
+                    f"""
                     SELECT subscription.strategy_id
                     FROM qd_strategy_event_subscriptions AS subscription
                     JOIN qd_strategies_trading AS strategy
@@ -137,6 +147,9 @@ class StrategyEventSubscriptionRepository:
                     WHERE subscription.event_type = %s
                       AND subscription.partition_key = %s
                       AND strategy.status = 'running'
+                      AND (NOT {MISSING_ACCOUNT} OR EXISTS (
+                          SELECT 1 FROM qd_strategy_runtime_leases l WHERE l.strategy_id = strategy.id
+                            AND l.lease_expires_at >= NOW()))
                     ORDER BY subscription.strategy_shard, subscription.strategy_id
                     """,
                     (str(event_type), str(partition_key)),

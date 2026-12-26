@@ -335,7 +335,8 @@ class TradingWorker:
         retry_at = float(request.get("startup_retry_at") or 0)
         if float(request.get("retry_after_seconds") or 0) > 0:
             return {
-                "strategy_id": strategy_id, "status": "starting", "reason": "marketData.rate_limited",
+                "strategy_id": strategy_id, "status": "starting",
+                "reason": request.get("startup_reason") or "marketData.rate_limited",
                 "runtime_epoch": int(strategy.get("desired_runtime_epoch") or 1),
                 "retry_after_seconds": float(request["retry_after_seconds"]), "startup_retry_at": retry_at,
             }

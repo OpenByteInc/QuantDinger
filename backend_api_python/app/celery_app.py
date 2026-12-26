@@ -76,6 +76,7 @@ celery_app.conf.update(
         "quantdinger.tasks.refresh_market_holidays": {"queue": "maintenance"},
         "quantdinger.tasks.fundamental_sync_tick": {"queue": "maintenance"},
         "quantdinger.tasks.worker_heartbeat": {"queue": "maintenance"},
+        "quantdinger.tasks.storage_maintenance": {"queue": "maintenance"},
         "quantdinger.tasks.cleanup_runtime_metadata": {"queue": "maintenance"},
         "quantdinger.tasks.reconcile_reported_pnl": {"queue": "maintenance"},
     },
@@ -108,6 +109,10 @@ celery_app.conf.update(
         "celery-worker-heartbeat": {
             "task": "quantdinger.tasks.worker_heartbeat",
             "schedule": 10.0,
+        },
+        "storage-maintenance": {
+            "task": "quantdinger.tasks.storage_maintenance",
+            "schedule": 3600.0,
         },
         "runtime-metadata-cleanup": {
             "task": "quantdinger.tasks.cleanup_runtime_metadata",

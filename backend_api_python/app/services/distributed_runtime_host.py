@@ -64,6 +64,16 @@ class DistributedRuntimeHost:
             timeout=max(live_sandbox_timeout_seconds() + 30.0, float(timeout)),
         )
 
+    def prepare_for_dispatch(self, strategy_id, event, *, timeout):
+        if self.prepare(strategy_id, event, timeout=timeout):
+            return "ready"
+        request = self.repository.runtime_request(strategy_id)
+        if request.get("status") != "running":
+            return "inactive"
+        if float(request.get("retry_after_seconds") or 0) > 0:
+            return "deferred"
+        return False
+
     def prepare(self, strategy_id: int, _event=None, *, timeout: float = 60.0) -> bool:
         """Create the requested generation without submitting a bar callback."""
         strategy_id = int(strategy_id)
@@ -72,9 +82,12 @@ class DistributedRuntimeHost:
             with self._lock:
                 self._start_failures.pop(strategy_id, None)
             return False
-        if float(request.get("retry_after_seconds") or 0) > 0:
-            return False
         epoch = int(request.get("desired_runtime_epoch") or 1)
+        if float(request.get("retry_after_seconds") or 0) > 0 and not (
+            request.get("ready") and self.executor.is_running(strategy_id)
+            and self._owned_epochs.get(strategy_id) == epoch and self._runtime_valid(strategy_id)
+        ):
+            return False
         startup_timeout = live_sandbox_timeout_seconds() + 30.0
         if self.executor.is_running(strategy_id) and (
             self._owned_epochs.get(strategy_id) != epoch or not self._runtime_valid(strategy_id)
@@ -105,8 +118,10 @@ class DistributedRuntimeHost:
                         getattr(self.executor, "_last_start_failure", "")
                         or "strategyRuntime.startFailed"
                     )
-                    self._record_start_failure(strategy_id, epoch, detail)
-                    self._release_runtime(strategy_id)
+                    try:
+                        self._record_start_failure(strategy_id, epoch, detail, request, token)
+                    finally:
+                        self._release_runtime(strategy_id)
                     return False
                 started = True
         if started:
@@ -115,13 +130,12 @@ class DistributedRuntimeHost:
                 timeout=startup_timeout,
             )
             if not ready:
-                self._record_start_failure(
-                    strategy_id,
-                    epoch,
-                    str(hint or "strategyRuntime.startFailed"),
-                )
-                if self.executor.stop_strategy(strategy_id, persist_status=False, cancel_orders=False):
-                    self._release_runtime(strategy_id)
+                try:
+                    self._record_start_failure(strategy_id, epoch, str(hint or "strategyRuntime.startFailed"),
+                                               request, token)
+                finally:
+                    if self.executor.stop_strategy(strategy_id, persist_status=False, cancel_orders=False):
+                        self._release_runtime(strategy_id)
                 return False
         with self._lock:
             self._start_failures.pop(strategy_id, None)
@@ -134,7 +148,16 @@ class DistributedRuntimeHost:
             and request.get("ready")
         )
 
-    def _record_start_failure(self, strategy_id: int, epoch: int, detail: str) -> None:
+    def _record_start_failure(self, strategy_id: int, epoch: int, detail: str, request, token) -> None:
+        defer = getattr(self.repository, "defer_exchange_start", None)
+        if defer and token:
+            failures = min(8, int(request.get("startup_failures") or 0) + 1)
+            throttle = exchange_cooldown_seconds(detail)
+            reason = "marketData.rate_limited" if throttle else "strategyRuntime.startFailed"
+            seconds = max(throttle, min(300, 5 * 2 ** (failures - 1)))
+            if detail in {"strategyV2.credentialRequired", "strategyV2.instrumentVenueRequired"}:
+                reason, seconds = detail, 900
+            defer(strategy_id, epoch=epoch, seconds=seconds, token=token, reason=reason, failures=failures)
         strategy_id = int(strategy_id)
         with self._lock:
             now = time.monotonic()

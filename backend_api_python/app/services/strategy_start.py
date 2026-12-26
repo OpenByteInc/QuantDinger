@@ -29,6 +29,10 @@ def dispatch_strategy_start(strategy_id, user_id, *, service, executor_factory, 
     except StrategyLimitExceeded as exc:
         return StartResult(409, "strategyV2.strategyLimitExceeded",
                            details={"limit": exc.limit, "running": exc.running})
+    except ValueError as exc:
+        if str(exc) == "strategyV2.credentialRequired":
+            return StartResult(409, "runTools.rebindAccount")
+        raise
 
     if executor.start_strategy(strategy_id):
         running, detail = executor.wait_strategy_running(strategy_id, timeout=timeout)

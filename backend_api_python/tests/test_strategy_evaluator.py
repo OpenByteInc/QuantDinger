@@ -221,3 +221,21 @@ def test_prepare_uses_same_partition_without_evaluating_a_candle():
         assert handler.release_partition_keys({"strategy-shard:1"}) == 2
     finally:
         handler.close()
+
+
+def test_deferred_start_does_not_replay_successful_siblings():
+    host, inbox = FakeRuntimeHost(), FakeInbox()
+    event = StrategyRuntimePrepareV1.create(strategy_shard=1, strategy_ids=[1, 129])
+    host.prepare = lambda *a, **kw: False
+    host.prepare_for_dispatch = lambda sid, *_a, **_kw: "deferred" if sid == 129 else "ready"
+    handler = StrategyEvaluationBatchHandler(
+        owner_id="worker", consumer_group="test", inbox=inbox,
+        shard_leases=FakeShardLeases(), subscriptions=FakeSubscriptions([1, 129]),
+        mode="active", runtime_host=host,
+    )
+    try:
+        assert handler.handle(event)
+        assert inbox.completions[0]["result"]["deferred_strategy_count"] == 1
+        assert not inbox.failures and not host.evaluations
+    finally:
+        handler.close()

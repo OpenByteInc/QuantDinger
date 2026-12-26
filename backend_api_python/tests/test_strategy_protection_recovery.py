@@ -240,3 +240,26 @@ def test_backtest_reversal_does_not_copy_a_long_stop_to_a_short():
     broker.execute([OrderIntent(SYMBOL, "target_quantity", -1, "reverse")], portal, timestamp)
     assert broker.portfolio.positions[SYMBOL].amount == -1
     assert SYMBOL not in broker._protections
+
+
+def test_in_place_change_to_exit_state_forces_immediate_checkpoint():
+    live, tracker, _ = recover(checkpoint())
+    snapshot = live.session_snapshot()
+    store = Mock()
+    tracker.checkpoint(snapshot, store, 60)
+    snapshot["protection"]["specs"][KEY]["take_profit_pct"] = 0.08
+    tracker.checkpoint(snapshot, store, 60)
+    assert store.save.call_args.kwargs["min_interval_seconds"] == 0
+    tracker.checkpoint(snapshot, store, 60)
+    assert store.save.call_args.kwargs["min_interval_seconds"] == 60
+
+
+def test_portfolio_only_limits_do_not_raise_missing_individual_stop_warning():
+    from types import SimpleNamespace
+
+    continuity = recovery.ProtectionContinuity(1, 2, "live", {})
+    continuity.unresolved = {"X": "live:99"}
+    assert continuity.unresolved_count(None) == 1
+    assert continuity.unresolved_count(SimpleNamespace(cfg={"stop": 0, "take": 0})) == 0
+    assert continuity.unresolved_count(SimpleNamespace(cfg={"stop": 2, "take": 0})) == 1
+    assert continuity.unresolved_count(SimpleNamespace(cfg={"stop": 0, "take": 3})) == 1

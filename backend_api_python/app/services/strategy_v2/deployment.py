@@ -373,6 +373,17 @@ class StrategyV2DeploymentService:
                 source_version_id,
             )
             if strategy_id:
+                from app.services.strategy_runtime.bindings import account_in_use
+
+                cur.execute("SELECT exchange_config, execution_mode FROM qd_strategies_trading "
+                            "WHERE id = %s AND user_id = %s FOR UPDATE", (int(strategy_id), int(user_id)))
+                previous = cur.fetchone() or {}
+                config = previous.get("exchange_config") or {}
+                old_id = int(config.get("credential_id") or config.get("credentials_id") or 0)
+                if (previous.get("execution_mode") == "live" and
+                        (execution_mode != "live" or old_id != credential_id) and
+                        account_in_use(cur, user_id, old_id, strategy_id=int(strategy_id))):
+                    raise StrategyV2ContractError("runTools.accountInUse")
                 cur.execute(
                     """
                     UPDATE qd_strategies_trading

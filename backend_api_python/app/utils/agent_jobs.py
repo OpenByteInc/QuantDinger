@@ -480,7 +480,7 @@ def _finish_job(job_id: str, status: str, *, result: Any = None,
     """Commit the terminal state and any refund in one transaction."""
     with get_db_connection() as db:
         cur = db.cursor()
-        cur.execute("SELECT user_id, status, request FROM qd_agent_jobs WHERE job_id = %s FOR UPDATE", (job_id,))
+        cur.execute("SELECT user_id, status, request, kind FROM qd_agent_jobs WHERE job_id = %s FOR UPDATE", (job_id,))
         row = cur.fetchone()
         if not row or (user_id is not None and int(row["user_id"]) != int(user_id)) or row["status"] not in {"queued", "running"}:
             db.commit()
@@ -498,6 +498,9 @@ def _finish_job(job_id: str, status: str, *, result: Any = None,
                     charge = get_billing_service().refund_in_transaction(cur, int(row["user_id"]), charge)
                 payload["__billing"] = charge
             result = {**(result if isinstance(result, dict) else {}), "billing": charge}
+        if status == "succeeded" and row.get("kind") == "backtest":
+            from app.services.backtest_job_storage import reference_result
+            result = reference_result(cur, row["user_id"], result)
         cur.execute("""UPDATE qd_agent_jobs SET status = %s, result = %s::jsonb,
             error = %s, request = %s::jsonb, progress = %s::jsonb,
             finished_at = NOW() WHERE job_id = %s""",
@@ -521,7 +524,8 @@ def get_job(job_id: str, *, user_id: int) -> Optional[dict]:
             """,
             (job_id, int(user_id)),
         )
-        row = cur.fetchone()
+        from app.services.backtest_job_storage import hydrate_job
+        row = hydrate_job(cur, cur.fetchone())
         cur.close()
     if row and "__billing" in _request_dict(row):
         row["billing"] = _request_dict(row)["__billing"]
@@ -542,7 +546,8 @@ def get_job_for_worker(job_id: str) -> Optional[dict]:
                 """,
                 (job_id,),
             )
-            return cur.fetchone()
+            from app.services.backtest_job_storage import hydrate_job
+            return hydrate_job(cur, cur.fetchone())
         finally:
             cur.close()
 

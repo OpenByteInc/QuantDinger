@@ -82,6 +82,7 @@ def register_human_blueprints(api: Api) -> None:
     from app.routes.credentials import credentials_blp
     from app.routes.dashboard import dashboard_blp
     from app.routes.settings import settings_blp
+    from app.routes import storage_settings  # noqa: F401
     from app.routes.portfolio import portfolio_blp
     from app.services.asset_overview.routes import assets_blp
     from app.routes.ibkr import ibkr_blp

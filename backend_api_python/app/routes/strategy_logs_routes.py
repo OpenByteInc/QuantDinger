@@ -48,7 +48,7 @@ def get_strategy_logs():
             cur = db.cursor()
             cur.execute(
                 """
-                SELECT id, strategy_id, level, message, timestamp
+                SELECT id, strategy_id, level, message, timestamp, repeat_count, last_seen_at
                 FROM qd_strategy_logs
                 WHERE strategy_id = ? AND id > ?
                 ORDER BY id DESC
@@ -85,6 +85,7 @@ def get_strategy_logs():
                 from app.utils.timeutil import to_utc_iso
                 iso = to_utc_iso(ts)
                 rr['timestamp'] = iso if iso is not None else str(ts)
+                rr['last_seen_at'] = to_utc_iso(rr.get('last_seen_at')) if rr.get('last_seen_at') else None
             out.append(rr)
         # Already ORDER BY id DESC; newest first for the UI log panel.
         return jsonify({'code': 1, 'msg': 'success', 'data': out,
