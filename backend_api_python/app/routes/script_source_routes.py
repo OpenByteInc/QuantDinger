@@ -13,6 +13,7 @@ from app.services.strategy_v2 import (
 )
 from app.utils.auth import login_required
 from app.utils.logger import get_logger
+from app.utils.public_errors import public_strategy_error
 
 logger = get_logger(__name__)
 
@@ -154,11 +155,12 @@ def create_script_source():
         source_id = get_script_source_service().create_source(payload)
         item = _mask_hidden_source(get_script_source_service().get_source(source_id, user_id=g.user_id))
         return jsonify({"code": 1, "msg": "success", "data": item})
-    except ReservedTemplateError as exc:
-        return jsonify({"code": 0, "msg": str(exc), "data": None}), 400
+    except ReservedTemplateError:
+        return jsonify({"code": 0, "msg": "strategyV2.runtimeConfigInvalid", "data": None}), 400
     except Exception as exc:
         logger.error("create_script_source failed: %s", exc)
-        return jsonify({"code": 0, "msg": str(exc), "data": None}), 500
+        message = public_strategy_error(exc, fallback="internal_server_error")
+        return jsonify({"code": 0, "msg": message, "data": None}), 500
 
 
 @strategy_blp.route("/strategies/script-sources/update", methods=["PUT", "POST"])
@@ -174,11 +176,12 @@ def update_script_source():
             return jsonify({"code": 0, "msg": "script source not found", "data": None}), 404
         item = _mask_hidden_source(get_script_source_service().get_source(source_id, user_id=g.user_id))
         return jsonify({"code": 1, "msg": "success", "data": item})
-    except ReservedTemplateError as exc:
-        return jsonify({"code": 0, "msg": str(exc), "data": None}), 400
+    except ReservedTemplateError:
+        return jsonify({"code": 0, "msg": "strategyV2.runtimeConfigInvalid", "data": None}), 400
     except Exception as exc:
         logger.error("update_script_source failed: %s", exc)
-        return jsonify({"code": 0, "msg": str(exc), "data": None}), 500
+        message = public_strategy_error(exc, fallback="internal_server_error")
+        return jsonify({"code": 0, "msg": message, "data": None}), 500
 
 
 @strategy_blp.route("/strategies/script-sources/compile", methods=["POST"])

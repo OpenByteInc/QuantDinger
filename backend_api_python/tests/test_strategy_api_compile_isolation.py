@@ -8,6 +8,7 @@ from flask import Flask
 import pytest
 
 from app.routes import script_source_routes as routes
+from app.services.script_source import ReservedTemplateError
 from app.services.strategy_v2 import contract
 from app.utils import auth
 
@@ -47,6 +48,30 @@ def api(monkeypatch):
     contract._discover_strategy_isolated_cached.cache_clear()
 
 
+@pytest.mark.parametrize(("method", "url", "operation"), [
+    ("POST", "/create", "create_source"),
+    ("PUT", "/update?id=8", "update_source"),
+])
+@pytest.mark.parametrize(("error", "status", "message"), [
+    (ReservedTemplateError("private template details"), 400, "strategyV2.runtimeConfigInvalid"),
+    (RuntimeError("private database details"), 500, "internal_server_error"),
+    (ValueError("strategy.invalidAssetType"), 500, "strategy.invalidAssetType"),
+])
+def test_source_save_only_returns_public_errors(
+    api, monkeypatch, method, url, operation, error, status, message,
+):
+    client, sources = api
+    monkeypatch.setattr(routes, "_attach_v2_manifest", lambda payload: payload)
+    save = getattr(sources, operation)
+    save.side_effect = error
+
+    response = client.open(url, method=method, json={"code": SOURCE})
+
+    save.assert_called_once()
+    assert response.status_code == status
+    assert response.get_json() == {"code": 0, "msg": message, "data": None}
+
+
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="kernel sandbox requires Linux")
 @pytest.mark.parametrize("worker_flag", [None, "1"])
 def test_compile_and_save_only_inspect_in_api(api, monkeypatch, worker_flag):
@@ -84,7 +109,11 @@ def test_discovery_failure_never_falls_back_to_api_or_saves(api, failure):
     client, sources = api
     child = Mock()
     child.communicate.side_effect = [subprocess.TimeoutExpired("worker", 1), (b"", b"")]
-    with patch("subprocess.Popen", return_value=child) as spawn:
+    # The mock process has no native Windows handle.
+    with (
+        patch("subprocess.Popen", return_value=child) as spawn,
+        patch("app.utils.safe_exec._assign_windows_process_memory_job", return_value=None),
+    ):
         if failure == "start":
             spawn.side_effect = OSError("worker unavailable")
         response = client.post("/compile", json={"code": SOURCE})
