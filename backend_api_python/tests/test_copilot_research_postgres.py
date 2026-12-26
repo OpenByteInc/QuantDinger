@@ -96,8 +96,10 @@ def test_conversation_worker_resumes_and_returns_result_to_same_message(database
         cur = db.cursor()
         ensure_tables(cur)
         sid = create_session(cur, 1, 'worker conversation', {})
-        cur.execute('CREATE TABLE qd_script_sources (id INTEGER, user_id INTEGER, name TEXT, asset_type TEXT, status TEXT)')
-        cur.execute("INSERT INTO qd_script_sources VALUES (1,1,'Trend','script','draft'),(2,2,'Secret','script','draft')")
+        cur.execute('CREATE TABLE qd_script_sources (id INTEGER, user_id INTEGER, name TEXT, asset_type TEXT, status TEXT, template_key TEXT)')
+        cur.execute("""INSERT INTO qd_script_sources VALUES
+                    (1,1,'Trend','script','draft',NULL),(2,2,'Secret','script','draft',NULL),
+                    (3,1,'Managed','script','ready','ai_investment')""")
         db.commit()
     monkeypatch.setattr(conversation_tools, 'get_db_connection', database)
     monkeypatch.setattr(service, 'model_context', lambda *args: nullcontext())

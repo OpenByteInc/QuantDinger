@@ -222,6 +222,8 @@ def restore_strategy_source_version(source_id: int, version_id: int):
     if not version or int(version.get("source_id") or 0) != int(source_id):
         return error(404, "Strategy source version not found", http=404)
     source = get_script_source_service().get_source(source_id, user_id=current_user_id())
+    if not source:
+        return error(404, "Strategy source not found", http=404)
     if _is_hidden_source(source):
         return error(403, "Hidden marketplace source cannot be restored", http=403)
     restored = get_script_source_service().restore_version(version_id, current_user_id())

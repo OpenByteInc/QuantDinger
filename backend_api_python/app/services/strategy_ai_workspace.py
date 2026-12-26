@@ -11,6 +11,7 @@ import re
 from typing import Any
 
 from app.services.ai_copilot_context import merge_session_summary
+from app.services.script_source import AI_INVESTMENT_TEMPLATE
 from app.services.indicator_ai_workspace import (
     RECENT_MESSAGE_LIMIT,
     WORKSPACE_MESSAGE_LIMIT,
@@ -59,9 +60,9 @@ def _owned_source(cur, user_id: int, source_id: int, asset_type: str | None = No
         """
         SELECT id, user_id, name, description, code, asset_type, metadata
         FROM qd_script_sources
-        WHERE id = ? AND user_id = ?
+        WHERE id = ? AND user_id = ? AND template_key IS DISTINCT FROM ?
         """,
-        (int(source_id), int(user_id)),
+        (int(source_id), int(user_id), AI_INVESTMENT_TEMPLATE),
     )
     source = _row(cur.fetchone())
     if not source:

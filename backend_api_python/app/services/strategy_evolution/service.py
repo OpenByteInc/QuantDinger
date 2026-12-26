@@ -26,14 +26,19 @@ class StrategyEvolutionService:
     def __init__(self, *, backtest_service: StrategyV2BacktestService | None = None) -> None:
         self.backtest_service = backtest_service or StrategyV2BacktestService()
 
-    @billable_task("strategy_evolution")
-    def run(self, *, user_id: int, payload: dict[str, Any], on_progress=None) -> dict[str, Any]:
-        source_id = _positive_int(payload.get("sourceId"))
+    @staticmethod
+    def require_source(user_id: int, value: Any) -> tuple[int, dict[str, Any]]:
+        source_id = _positive_int(value)
         if not source_id:
             raise ValueError("strategyEvolution.sourceRequired")
         source = get_script_source_service().get_source(source_id, user_id=user_id)
         if not source:
             raise ValueError("strategyEvolution.sourceNotFound")
+        return source_id, source
+
+    @billable_task("strategy_evolution")
+    def run(self, *, user_id: int, payload: dict[str, Any], on_progress=None) -> dict[str, Any]:
+        source_id, source = self.require_source(user_id, payload.get("sourceId"))
         code = str(source.get("code") or "").strip()
         source_hash = hashlib.sha256(str(source.get("code") or "").encode()).hexdigest()
         if payload.get("sourceHash") and payload["sourceHash"] != source_hash:
@@ -109,12 +114,7 @@ class StrategyEvolutionService:
         return result
 
     def preflight(self, *, user_id: int, payload: dict[str, Any]) -> dict[str, Any]:
-        source_id = _positive_int(payload.get("sourceId"))
-        if not source_id:
-            raise ValueError("strategyEvolution.sourceRequired")
-        source = get_script_source_service().get_source(source_id, user_id=user_id)
-        if not source:
-            raise ValueError("strategyEvolution.sourceNotFound")
+        source_id, source = self.require_source(user_id, payload.get("sourceId"))
         code = str(source.get("code") or "").strip()
         if not code:
             raise ValueError("strategyEvolution.sourceCodeRequired")
@@ -234,9 +234,7 @@ class StrategyEvolutionService:
 
     @staticmethod
     def parameter_space(*, user_id: int, source_id: int) -> dict[str, Any]:
-        source = get_script_source_service().get_source(source_id, user_id=user_id)
-        if not source:
-            raise ValueError("strategyEvolution.sourceNotFound")
+        _, source = StrategyEvolutionService.require_source(user_id, source_id)
         return build_parameter_space(source)
 
     @staticmethod

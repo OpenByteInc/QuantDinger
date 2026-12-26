@@ -7,7 +7,7 @@ import logging
 from datetime import datetime, timezone
 from typing import Any
 
-from app.services.script_source import get_script_source_service
+from app.services.script_source import AI_INVESTMENT_TEMPLATE, get_script_source_service
 from app.services.strategy_v2.entry_review import filter_enabled
 from app.services.live_trading.capabilities import (
     supported_crypto_exchange_ids,
@@ -27,18 +27,26 @@ from .contract import PLATFORM_MAX_LEVERAGE, StrategyV2ContractError, inspect_st
 
 
 class StrategyV2DeploymentService:
-    def save(self, *, user_id: int, payload: dict[str, Any], strategy_id: int | None = None) -> int:
+    def save(self, *, user_id: int, payload: dict[str, Any], strategy_id: int | None = None,
+             managed: bool = False) -> int:
         requested_execution_mode = str(payload.get("executionMode") or "signal").strip().lower()
         if requested_execution_mode == "live" and not is_live_trading_enabled():
             raise StrategyV2ContractError("strategyV2.liveTradingDisabled")
         source_id = int(payload.get("sourceId") or 0)
         source_service = get_script_source_service()
-        source = source_service.get_source(source_id, user_id=user_id) if source_id else None
+        if not source_id:
+            raise StrategyV2ContractError("strategyV2.sourceNotFound")
+        if managed:
+            source = source_service.get_source(source_id, user_id=user_id, managed=True)
+        else:
+            source = source_service.get_source(source_id, user_id=user_id)
         if not source:
             raise StrategyV2ContractError("strategyV2.sourceNotFound")
         source_version = source_service.get_latest_version(source_id, user_id=user_id)
         if not source_version:
             raise StrategyV2ContractError("strategyV2.sourceVersionRequired")
+        if (source_version.get("template_key") == AI_INVESTMENT_TEMPLATE) != managed:
+            raise StrategyV2ContractError("strategyV2.sourceNotFound")
         source_version_id = int(source_version.get("id") or 0)
         source = {
             **source,

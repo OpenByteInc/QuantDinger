@@ -4,7 +4,7 @@ import logging
 
 from app.services.backtest_review import BacktestReviewService, evidence
 from app.services import backtest_research
-from app.services.script_source import get_script_source_service
+from app.services.script_source import AI_INVESTMENT_TEMPLATE, get_script_source_service
 from app.services.strategy_review_evidence import source_context
 from app.utils import agent_jobs
 from app.utils.db import get_db_connection
@@ -109,6 +109,9 @@ class ConversationTools:
             where, params = ['user_id=?'], [uid]
             if name == 'backtest.list':
                 where.append("status='success'")
+            else:
+                where.append('template_key IS DISTINCT FROM ?')
+                params.append(AI_INVESTMENT_TEMPLATE)
             if args.get('query'):
                 where.append(f'POSITION(lower(?) IN lower({label})) > 0')
                 params.append(args['query'])

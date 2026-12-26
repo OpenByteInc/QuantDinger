@@ -18,6 +18,19 @@ from app.utils.logger import get_logger
 
 logger = get_logger(__name__)
 
+AI_INVESTMENT_TEMPLATE = "ai_investment"
+
+
+class ReservedTemplateError(ValueError):
+    """A managed template cannot be assigned by an ordinary editor."""
+
+
+def _user_template_key(payload: dict, default: str = "") -> str:
+    key = str(payload.get("template_key") or payload.get("templateKey") or default)
+    if key == AI_INVESTMENT_TEMPLATE:
+        raise ReservedTemplateError("strategyV2.runtimeConfigInvalid")
+    return key
+
 
 def _json_dict(value: Any) -> Dict[str, Any]:
     if isinstance(value, dict):
@@ -206,16 +219,16 @@ class ScriptSourceService:
                        source_marketplace_indicator_id, source_script_source_id,
                        visibility, status, metadata, created_at, updated_at
                 FROM qd_script_sources
-                WHERE user_id = ?
+                WHERE user_id = ? AND template_key IS DISTINCT FROM ?
                 ORDER BY updated_at DESC, id DESC
                 """,
-                (int(user_id),),
+                (int(user_id), AI_INVESTMENT_TEMPLATE),
             )
             rows = cur.fetchall()
             cur.close()
         return [self._row(row) for row in rows if row]
 
-    def get_source(self, source_id: int, user_id: Optional[int] = None) -> Optional[Dict[str, Any]]:
+    def get_source(self, source_id: int, user_id: Optional[int] = None, *, managed: bool = False) -> Optional[Dict[str, Any]]:
         with get_db_connection() as db:
             cur = db.cursor()
             if user_id is None:
@@ -242,14 +255,16 @@ class ScriptSourceService:
                 )
             row = cur.fetchone()
             cur.close()
+        if row and (row.get("template_key") == AI_INVESTMENT_TEMPLATE) != managed:
+            return None
         return self._row(row)
 
-    def create_source(self, payload: Dict[str, Any]) -> int:
+    def create_source(self, payload: Dict[str, Any], *, managed: bool = False) -> int:
         user_id = int(payload.get("user_id") or 1)
         name = str(payload.get("name") or payload.get("strategy_name") or "Untitled Script").strip() or "Untitled Script"
         code = str(payload.get("code") or "")
         description = str(payload.get("description") or "")
-        template_key = str(payload.get("template_key") or payload.get("templateKey") or "")
+        template_key = AI_INVESTMENT_TEMPLATE if managed else _user_template_key(payload)
         param_schema = canonical_strategy_param_schema(
             code,
             payload.get("param_schema") or payload.get("paramSchema") or {},
@@ -307,7 +322,7 @@ class ScriptSourceService:
         name = str(payload.get("name") or payload.get("strategy_name") or existing.get("name") or "Untitled Script").strip()
         code = str(payload.get("code") if payload.get("code") is not None else existing.get("code") or "")
         description = str(payload.get("description") if payload.get("description") is not None else existing.get("description") or "")
-        template_key = str(payload.get("template_key") or payload.get("templateKey") or existing.get("template_key") or "")
+        template_key = _user_template_key(payload, existing.get("template_key") or "")
         param_schema = canonical_strategy_param_schema(
             code,
             payload.get("param_schema")
@@ -361,7 +376,10 @@ class ScriptSourceService:
     def list_versions(self, source_id: int, user_id: int) -> tuple[bool, List[Dict[str, Any]]]:
         with get_db_connection() as db:
             cur = db.cursor()
-            cur.execute("SELECT id FROM qd_script_sources WHERE id = ? AND user_id = ?", (int(source_id), int(user_id)))
+            cur.execute(
+                "SELECT id FROM qd_script_sources WHERE id = ? AND user_id = ? AND template_key IS DISTINCT FROM ?",
+                (int(source_id), int(user_id), AI_INVESTMENT_TEMPLATE),
+            )
             if not cur.fetchone():
                 cur.close()
                 return False, []
@@ -370,10 +388,11 @@ class ScriptSourceService:
                 SELECT id, source_id, user_id, version_no, name, description, template_key, created_at
                 FROM qd_script_source_versions
                 WHERE source_id = ? AND user_id = ?
+                  AND template_key IS DISTINCT FROM ?
                 ORDER BY version_no DESC
                 LIMIT 100
                 """,
-                (int(source_id), int(user_id)),
+                (int(source_id), int(user_id), AI_INVESTMENT_TEMPLATE),
             )
             rows = cur.fetchall() or []
             db.commit()
@@ -381,6 +400,7 @@ class ScriptSourceService:
         return True, [self._version_row(row) for row in rows if row]
 
     def get_version(self, version_id: int, user_id: int) -> Optional[Dict[str, Any]]:
+        """Load a pinned version for execution, including managed investments."""
         with get_db_connection() as db:
             cur = db.cursor()
             cur.execute(
@@ -425,8 +445,9 @@ class ScriptSourceService:
                 FROM qd_script_source_versions v
                 JOIN qd_script_sources s ON s.id = v.source_id
                 WHERE v.id = ? AND v.user_id = ? AND s.user_id = ?
+                  AND s.template_key IS DISTINCT FROM ? AND v.template_key IS DISTINCT FROM ?
                 """,
-                (int(version_id), int(user_id), int(user_id)),
+                (int(version_id), int(user_id), int(user_id), AI_INVESTMENT_TEMPLATE, AI_INVESTMENT_TEMPLATE),
             )
             row = self._version_row(cur.fetchone())
             if not row:
@@ -482,7 +503,10 @@ class ScriptSourceService:
     def delete_source(self, source_id: int, user_id: int) -> bool:
         with get_db_connection() as db:
             cur = db.cursor()
-            cur.execute("DELETE FROM qd_script_sources WHERE id = ? AND user_id = ?", (int(source_id), int(user_id)))
+            cur.execute(
+                "DELETE FROM qd_script_sources WHERE id = ? AND user_id = ? AND template_key IS DISTINCT FROM ?",
+                (int(source_id), int(user_id), AI_INVESTMENT_TEMPLATE),
+            )
             ok = cur.rowcount > 0
             db.commit()
             cur.close()

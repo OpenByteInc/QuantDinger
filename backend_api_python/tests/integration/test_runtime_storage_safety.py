@@ -64,6 +64,50 @@ def ledger(monkeypatch):
         admin.close()
 
 
+@pytest.mark.parametrize("market,symbol", [("USStock", "AAPL"), ("Crypto", "BTC/USDT")])
+def test_managed_sources_are_private_to_their_run(ledger, monkeypatch, market, symbol):
+    from app.routes.backtest_center import _source
+    from app.services.ai_investment import save
+    from app.services.script_source import get_script_source_service
+    from app.services.strategy_assets import get_strategy_asset_service
+    from app.services.strategy_v2.deployment import StrategyV2ContractError, get_strategy_v2_deployment_service
+    from app.services.trading_executor import TradingExecutor
+
+    for table in ("qd_script_sources", "qd_script_source_versions"):
+        ledger(f"CREATE TABLE {table} (LIKE public.{table} INCLUDING DEFAULTS INCLUDING INDEXES)")
+    monkeypatch.setattr("app.services.copilot_agent.model_context.resolve", lambda model: {"channel": {"id": "test"}})
+    created = save(7, {
+        "name": "Identical", "model": "test", "market": market, "symbols": [symbol],
+        "capital": 10000, "mode": "signal", "frequency": "adaptive", "stop": 4, "take": 8,
+    })
+    run = ledger("SELECT * FROM qd_strategies_trading WHERE id=%s", (created["id"],))[0]
+    config = run["trading_config"]
+    assert config["ai_investment"]["market"] == market
+    source_id, version_id = config["script_source_id"], config["script_source_version_id"]
+    sources = get_script_source_service()
+    managed = sources.get_source(source_id, user_id=7, managed=True)
+    assert managed["template_key"] == "ai_investment"
+    assert sources.get_source(source_id, user_id=8, managed=True) is None
+    assert sources.get_source(source_id, user_id=7) is None
+    assert sources.list_versions(source_id, 7) == (False, [])
+    assert not sources.update_source(source_id, 7, {"name": "Changed"})
+    assert not sources.restore_version(version_id, 7)
+    assert not sources.delete_source(source_id, 7)
+
+    ordinary = sources.create_source({"user_id": 7, "name": "Identical", "code": managed["code"]})
+    assert [s["id"] for s in sources.list_sources(7)] == [ordinary]
+    assert [s["source_id"] for s in get_strategy_asset_service().list_assets(7)] == [ordinary]
+    assert sources.get_source(ordinary, user_id=7, managed=True) is None
+    with pytest.raises(ValueError, match="runtimeConfigInvalid"):
+        sources.update_source(ordinary, 7, {"templateKey": "ai_investment"})
+    with pytest.raises(StrategyV2ContractError, match="sourceNotFound"):
+        get_strategy_v2_deployment_service().save(user_id=7, payload={"sourceId": source_id, "managed": True})
+    with pytest.raises(ValueError, match="sourceNotFound"):
+        _source({"sourceId": source_id, "code": "pass"}, 7)
+    assert _source({"sourceId": ordinary}, 7)[1] == ordinary
+    assert TradingExecutor._load_source(run) == (version_id, managed["code"].strip())
+
+
 def busy():
     with pg.get_pg_connection() as db:
         cur = db.cursor()
