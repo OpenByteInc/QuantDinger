@@ -1,11 +1,77 @@
 from __future__ import annotations
 
+import base64
+import re
 import uuid
 from dataclasses import dataclass, field
 from typing import Any, List
 
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric.rsa import RSAPrivateKey
+
 from .base import BrokerApiError, BrokerOrderResult, _number, _canonical_order_status
 from app.utils.broker_order_validation import order_number
+
+_PRIVATE_KEY_ERROR = "brokerAccounts.tiger.invalidPrivateKey"
+_PEM_BLOCK_RE = re.compile(
+    r"-----BEGIN (?P<label>(?:RSA )?PRIVATE KEY)-----(?P<body>.*?)-----END (?P=label)-----",
+    re.IGNORECASE | re.DOTALL,
+)
+
+
+def _load_rsa_private_key(der: bytes, body: str) -> RSAPrivateKey:
+    loaders = (
+        lambda: serialization.load_der_private_key(der, password=None),
+        lambda: serialization.load_pem_private_key(
+            f"-----BEGIN PRIVATE KEY-----\n{body}\n-----END PRIVATE KEY-----".encode(),
+            password=None,
+        ),
+        lambda: serialization.load_pem_private_key(
+            f"-----BEGIN RSA PRIVATE KEY-----\n{body}\n-----END RSA PRIVATE KEY-----".encode(),
+            password=None,
+        ),
+    )
+    last_error: Exception | None = None
+    for loader in loaders:
+        try:
+            key = loader()
+        except (ValueError, TypeError) as exc:
+            last_error = exc
+            continue
+        if isinstance(key, RSAPrivateKey):
+            return key
+        raise ValueError(_PRIVATE_KEY_ERROR)
+    raise ValueError(_PRIVATE_KEY_ERROR) from last_error
+
+
+def normalize_tiger_private_key(value: str) -> str:
+    """Return a PKCS#8 DER body that tigeropen 3.7.2 can sign with.
+
+    The official SDK base64-decodes the configured key as-is, so PEM headers
+    must be stripped. Accept PKCS#1 / PKCS#8 PEM blocks and raw key bodies.
+    """
+    text = str(value or "").strip().replace("\\n", "\n")
+    if not text:
+        raise ValueError(_PRIVATE_KEY_ERROR)
+
+    match = _PEM_BLOCK_RE.search(text)
+    body = match.group("body") if match else text
+    body = re.sub(r"\s+", "", body)
+    if not body:
+        raise ValueError(_PRIVATE_KEY_ERROR)
+
+    try:
+        der = base64.b64decode(body, validate=False)
+        key = _load_rsa_private_key(der, body)
+    except (ValueError, TypeError) as exc:
+        raise ValueError(_PRIVATE_KEY_ERROR) from exc
+
+    pkcs8_der = key.private_bytes(
+        encoding=serialization.Encoding.DER,
+        format=serialization.PrivateFormat.PKCS8,
+        encryption_algorithm=serialization.NoEncryption(),
+    )
+    return base64.b64encode(pkcs8_der).decode("ascii")
 
 
 @dataclass(frozen=True)
@@ -64,7 +130,8 @@ class TigerClient:
         )
         client_config.tiger_id = self.config.tiger_id.strip()
         client_config.account = self.account_id
-        client_config.private_key = self.config.private_key.strip()
+        client_config.private_key = normalize_tiger_private_key(self.config.private_key)
+
         client_config.is_paper = self.environment == "paper"
         if self.config.license.strip():
             client_config.license = self.config.license.strip()

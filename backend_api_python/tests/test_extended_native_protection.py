@@ -93,7 +93,8 @@ def test_tiger_attached_order_uses_sdk_signature_and_percent_units(monkeypatch, 
         return SimpleNamespace(account=account, contract=contract, action=action, quantity=quantity,
                                limit_price=limit_price, order_type="LMT", order_legs=order_legs, status="NEW")
     sdk["limit_order_with_legs"] = bracket
-    client = TigerClient(TigerConfig(tiger_id="t", account_id="a", private_key="pem"))
+    from tests.test_openapi_brokers import TIGER_TEST_PRIVATE_KEY
+    client = TigerClient(TigerConfig(tiger_id="t", account_id="a", private_key=TIGER_TEST_PRIVATE_KEY))
     monkeypatch.setattr(client, "_sdk", lambda: sdk)
     result = client.place_limit_order(symbol="AAPL", side="buy", quantity=2, price=100,
                                      tp_price=take, sl_price=stop, trailing_stop_pct=trail)
@@ -218,7 +219,8 @@ def test_tiger_empty_child_identity_or_status_never_confirms_protection(monkeypa
     sdk = fake_tiger_sdk(trade)
     sdk["order_leg"] = lambda *args, **kwargs: object()
     sdk["limit_order_with_legs"] = lambda *args, **kwargs: SimpleNamespace(status="NEW")
-    client = TigerClient(TigerConfig(tiger_id="t", account_id="a", private_key="pem"))
+    from tests.test_openapi_brokers import TIGER_TEST_PRIVATE_KEY
+    client = TigerClient(TigerConfig(tiger_id="t", account_id="a", private_key=TIGER_TEST_PRIVATE_KEY))
     monkeypatch.setattr(client, "_sdk", lambda: sdk)
     result = client.place_limit_order(symbol="AAPL", side="buy", quantity=2, price=100, sl_price=90)
     assert result.success and result.raw["protection_status"] == expected
