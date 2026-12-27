@@ -25,17 +25,18 @@ def _body(pem: str) -> str:
     return "".join(lines)
 
 
+def _pem_armor(label: str, body: str) -> str:
+    fence = "-" * 5
+    return f"{fence}BEGIN {label}{fence}\n{body}\n{fence}END {label}{fence}"
+
+
 def _sdk_load_private_key(private_key: str):
     """Reproduce tigeropen 3.7.2 load_private_key()."""
     der_data = base64.b64decode(private_key)
     try:
         return serialization.load_der_private_key(der_data, password=None)
     except (ValueError, TypeError):
-        pem = (
-            "-----BEGIN RSA PRIVATE KEY-----\n"
-            + private_key
-            + "\n-----END RSA PRIVATE KEY-----"
-        )
+        pem = _pem_armor("RSA PRIVATE KEY", private_key)
         return serialization.load_pem_private_key(pem.encode(), password=None)
 
 
@@ -62,7 +63,7 @@ def test_normalize_tiger_private_key_accepts_pem_and_raw_bodies(rsa_key, builder
     assert normalize_tiger_private_key(normalized) == normalized
 
 
-@pytest.mark.parametrize("value", ["", "pem", "not-a-key", "-----BEGIN PUBLIC KEY-----\nAAAA\n-----END PUBLIC KEY-----"])
+@pytest.mark.parametrize("value", ["", "pem", "not-a-key", _pem_armor("PUBLIC KEY", "AAAA")])
 def test_normalize_tiger_private_key_rejects_invalid_material(value):
     with pytest.raises(ValueError, match="brokerAccounts.tiger.invalidPrivateKey"):
         normalize_tiger_private_key(value)
