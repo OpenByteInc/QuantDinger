@@ -741,7 +741,7 @@ class SearchService:
             return configured
         return min(max(1, int(requested)), configured)
     
-    def search(self, query: str, num_results: int = None, date_restrict: str = None, days: int = 7) -> List[Dict[str, Any]]:
+    def search(self, query: str, num_results: int = None, date_restrict: str = None, days: int = None) -> List[Dict[str, Any]]:
         """Return up to num_results items for callers of the legacy search API.
 
         The days argument takes precedence over a Google-style date_restrict
@@ -749,13 +749,11 @@ class SearchService:
         """
         limit = self._effective_result_limit(num_results)
         
-        if date_restrict and not days:
-            if date_restrict.startswith('d'):
-                days = int(date_restrict[1:])
-            elif date_restrict.startswith('w'):
-                days = int(date_restrict[1:]) * 7
-            elif date_restrict.startswith('m'):
-                days = int(date_restrict[1:]) * 30
+        if not days:
+            days = 7
+            match = re.fullmatch(r"([dwm])(\d+)", str(date_restrict or "").strip().lower())
+            if match:
+                days = int(match.group(2)) * {"d": 1, "w": 7, "m": 30}[match.group(1)]
         
         response = self.search_with_fallback(query, limit, days)
         return response.to_list()
