@@ -621,6 +621,8 @@ Select **Connect and fetch models**. If the list is empty, install a model on th
 
 Use the HTTP addresses in the table only on a trusted local network. The backend accepts Docker aliases over HTTP only when it runs in a container. If a TLS proxy listens on port 11434, select `https://host.docker.internal:11434/v1` or `https://ollama:11434/v1`. Its certificate must match the selected name and be trusted by the backend. A failed TLS connection never falls back to HTTP.
 
+For other private gateways, set the exact base URL on the backend with `CUSTOM_API_URL` or the provider’s `<PROVIDER>_BASE_URL`. Use HTTPS for non-loopback gateways. Model discovery for an unlisted address requires HTTPS and public DNS results, and connects directly to a validated IP without following redirects.
+
 Docker maps the host name to the host gateway. If the backend cannot connect, check the Ollama listening address (`OLLAMA_HOST`) and firewall. Restrict access to trusted backend networks. Keep the unauthenticated port 11434 off the public internet. Use a custom HTTPS endpoint for a remote server.
 
 ### Exchange or LLM network requests need a proxy

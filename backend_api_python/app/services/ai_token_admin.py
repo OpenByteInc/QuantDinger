@@ -3,7 +3,8 @@ import requests
 
 from app.utils.db import get_db_connection
 from app.services.ai_token_catalog import load_catalog, channel_key, keyless_local_channel, validate_channel_connection
-from app.services.local_models import LOOPBACK_BASES, in_container, is_ollama_base, local_get, ollama_base_urls
+from app.services.local_models import LOOPBACK_BASES, in_container, is_ollama_base, ollama_base_urls
+from app.services.model_discovery import model_catalog_response
 from app.services.ai_reasoning import discover_reasoning
 from app.services.ai_model_limits import compatible_output_limit
 from app.services.ai_token_pricing import MeteringError, RATE_KEYS, MILLION, decimal_value, recommend_rates
@@ -144,10 +145,7 @@ def discover_models(channel_id, pricing=None, draft=None):
     headers = ({'x-goog-api-key': key} if channel['provider'] == 'google' else {'Authorization': f'Bearer {key}'}) if key else {}
     # Never follow a redirect with credentials or accept an unbounded catalogue.
     try:
-        url = channel['base_url'].rstrip('/') + '/models'
-        options = dict(headers=headers, timeout=(5, 20), stream=True)
-        with (local_get(url, **options) if local else requests.get(url, allow_redirects=False, **options)) as response:
-            status = response.status_code
+        with model_catalog_response(channel, headers) as (status, chunks):
             if status in (401, 403):
                 raise MeteringError('model_discovery_key_required' if not key else
                                     'model_discovery_unauthorized' if status == 401 else 'model_discovery_forbidden')
@@ -162,7 +160,7 @@ def discover_models(channel_id, pricing=None, draft=None):
             if status != 200:
                 raise MeteringError('model_discovery_failed')
             body = bytearray()
-            for chunk in response.iter_content(65536):
+            for chunk in chunks:
                 body.extend(chunk)
                 if len(body) > 4_000_000:
                     raise MeteringError('model_catalog_too_large')

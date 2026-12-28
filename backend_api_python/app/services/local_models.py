@@ -47,5 +47,8 @@ def local_session(base_url, headers):
 
 
 def local_get(url, **kwargs):
-    with local_session(url.removesuffix("/models"), kwargs.get("headers") or {}) as session:
-        return session.get(url, allow_redirects=False, **kwargs)
+    base = next((item for item in ollama_base_urls() if item + "/models" == url), None)
+    if not base:
+        raise requests.ConnectionError("Unknown local model catalog endpoint")
+    with local_session(base, kwargs.get("headers") or {}) as session:
+        return session.get(base + "/models", allow_redirects=False, **kwargs)

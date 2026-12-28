@@ -78,6 +78,11 @@ def test_native_backend_rejects_saved_docker_http_before_io(monkeypatch):
         llm.LLMService()._llm_post(HOST + '/chat/completions', headers={}, json_payload={}, timeout=1)
 
 
+def test_local_discovery_accepts_only_the_fixed_catalog_path():
+    with pytest.raises(requests.ConnectionError, match='Unknown local model catalog endpoint'):
+        local_models.local_get(HOST + '/other')
+
+
 def test_docker_http_refuses_credentials_at_transport():
     headers = {'Authorization': 'Bearer fixture'}
     with pytest.raises(requests.ConnectionError, match='credentials'):

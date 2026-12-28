@@ -603,6 +603,8 @@ docker exec <openresty-container> /usr/local/openresty/nginx/sbin/nginx -s reloa
 
 表中的 HTTP 地址仅适用于受信任的本地网络。只有容器内的后端可以通过 HTTP 访问 Docker 别名。若已在 11434 端口配置 TLS 反向代理，可选用 `https://host.docker.internal:11434/v1` 或 `https://ollama:11434/v1`。证书需匹配所选主机名并受后端信任。TLS 连接失败时不会自动降级到 HTTP。
 
+其他内网模型网关需在后端设置 `CUSTOM_API_URL` 或对应的 `<PROVIDER>_BASE_URL`，地址须与界面填写的基础地址一致。非回环网关应使用 HTTPS。获取未预设地址的模型列表时，后端只接受解析结果全部为公网 IP 的 HTTPS 地址，并直连已校验的 IP，禁止重定向。
+
 Docker 已将宿主机名映射至主机网关。如仍无法连接，请检查 Ollama 的监听地址（`OLLAMA_HOST`）和防火墙，仅允许受信任的后端网络访问。请勿将无需认证的 11434 端口暴露到公网。远程服务器请使用自定义 HTTPS 地址。
 
 ### 交易所或 LLM 出网需要代理
