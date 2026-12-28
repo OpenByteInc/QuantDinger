@@ -9,6 +9,8 @@ from app.utils.manual_order_idempotency import manual_order_idempotency
 
 from app.openapi.blueprint import HumanBlueprint as Blueprint
 from app.services.openapi_brokers import TigerClient, TigerConfig, WebullClient, WebullConfig, ForthrightClient, ForthrightConfig
+from app.services.openapi_brokers.tiger import normalize_tiger_private_key
+
 from app.services.openapi_brokers.forthright import gateway_url, gateway_environment
 from app.services.openapi_brokers.forthright_authorization import (
     bind_authorization_observer, matches_connection, record_authorization, unlock_and_save_password,
@@ -160,8 +162,8 @@ def _request_config(broker: str, data: dict) -> dict:
         private_key = str(data.get("privateKey") or data.get("private_key") or "").strip()
         if not tiger_id or not account_id or not private_key:
             raise ValueError("brokerAccounts.credentialsRequired")
-        if "BEGIN" not in private_key or "PRIVATE KEY" not in private_key or "END" not in private_key:
-            raise ValueError("brokerAccounts.tiger.invalidPrivateKey")
+        private_key = normalize_tiger_private_key(private_key)
+
         environment = str(data.get("environment") or "live").strip().lower()
         if environment not in ("live", "paper"):
             raise ValueError("brokerAccounts.tiger.invalidEnvironment")
