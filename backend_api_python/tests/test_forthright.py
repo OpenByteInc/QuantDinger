@@ -587,6 +587,43 @@ def test_logging_redacts_entire_private_key_and_password(config):
     assert result == {"private_key": "[redacted]", "trade_password": "[redacted]"}
 
 
+@pytest.mark.parametrize("descending", [True, False])
+def test_stock_history_advances_by_order_id_regardless_of_page_order(client, monkeypatch, descending):
+    rows = [dict(order_id=f"20261126US{i:08d}", product_code="AAPL", exchange_code="US",
+                 curr_date=20261126, curr_time=100000, side="B", order_qty=1) for i in range(128)]
+    requests = []
+
+    def query(method, **params):
+        if method == "today_order":
+            return [dict(rows[-1], order_status="8", last_qty=1, last_amt=123)]
+        assert method == "history_order"
+        requests.append(params)
+        page = [r for r in rows if r["order_id"] > params.get("order_id", "")][:params["page_size"]]
+        return page[::-1] if descending else page
+
+    monkeypatch.setattr(client, "_query", query)
+    recent = client.get_orders(limit=100)
+    assert [r["id"] for r in recent] == [r["order_id"] for r in rows[::-1][:100]]
+    assert recent[0]["status"] == "filled"
+    assert len(requests) == 2
+    assert "order_id" not in requests[0]
+    assert requests[1] == dict(requests[0], order_id=rows[99]["order_id"])
+
+
+def test_stock_history_rejects_a_stalled_cursor(client, monkeypatch):
+    page = [{"order_id": f"US{i:08d}"} for i in range(100)]
+    calls = []
+
+    def query(method, **params):
+        calls.append(params)
+        return page if len(calls) == 1 else page[::-1]
+
+    monkeypatch.setattr(client, "_query", query)
+    with pytest.raises(BrokerApiError, match="invalidSnapshot"):
+        client._history()
+    assert len(calls) == 2
+
+
 def test_malformed_order_snapshot_is_not_empty(client, monkeypatch):
     monkeypatch.setattr(client, "_query", lambda *a, **k: {})
     with pytest.raises(BrokerApiError, match="invalidSnapshot"):
