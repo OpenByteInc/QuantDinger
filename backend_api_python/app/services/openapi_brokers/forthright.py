@@ -845,17 +845,19 @@ class ForthrightClient(ForthrightOrders, _HttpClient):
         if self.is_futures:
             return self._pages("history_order", limit=100, **self._dates())
         rows, cursor = [], ""
+        dates = self._dates()
         for _ in range(100):
-            data = self._query("history_order", page_size=100, **self._dates(),
+            data = self._query("history_order", page_size=100, **dates,
                                **({"order_id": cursor} if cursor else {}))
             batch = self._rows([] if data is None else data)
+            # The cursor is an exclusive lower bound, even when the gateway reverses each page.
+            ids = [str(row.get("order_id") or "") for row in batch]
+            if any(order_id <= cursor for order_id in ids):
+                break
             rows.extend(batch)
             if len(batch) < 100:
                 return rows
-            next_cursor = str(batch[-1].get("order_id") or "")
-            if not next_cursor or next_cursor == cursor:
-                break
-            cursor = next_cursor
+            cursor = max(ids)
         raise BrokerApiError("brokerAccounts.forthright.invalidSnapshot")
 
     def _order_snapshots(self, *, include_history=True):
