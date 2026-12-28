@@ -65,7 +65,8 @@ def test_executor_templates_expose_only_supported_robot_types():
         assert defaults["dynamic_anchor"] is True
         assert "initial_capital" not in defaults
         assert "leverage" not in defaults
-        assert defaults["equity_take_profit_pct"] == pytest.approx(0.10)
+        layered = item["executor_type"] == "layered_martingale"
+        assert defaults["equity_take_profit_pct"] == pytest.approx(0.20 if layered else 0.10)
         assert defaults["equity_stop_loss_pct"] == pytest.approx(0.06)
         assert defaults["equity_trailing_enabled"] is True
         assert 0 < defaults["equity_trailing_callback_pct"] < defaults["equity_trailing_activation_pct"]
@@ -73,7 +74,7 @@ def test_executor_templates_expose_only_supported_robot_types():
             assert defaults["trailing_take_profit_enabled"] is True
             assert 0 < defaults["trailing_callback_pct"] < defaults["trailing_activation_pct"]
         if item["executor_type"] in {"martingale", "layered_martingale"}:
-            assert defaults["restart_after_stop"] is False
+            assert defaults["restart_after_stop"] is layered
             assert defaults["final_level_uses_remaining_budget"] is True
 
 
@@ -641,6 +642,47 @@ def test_martingale_live_price_tick_triggers_levels_without_waiting_for_a_new_ba
     assert bar_orders == []
 
 
+@pytest.mark.parametrize("first, planned", [(10, 302), (20, 604)])
+@pytest.mark.parametrize("market, leverage", [("spot", 1), ("swap", 5), ("swap", 10)])
+def test_layered_fixed_amount_starts_each_group_and_caps_final_sweep(first, planned, market, leverage):
+    cfg = _robot_payload(
+        "layered_martingale", market_type=market, leverage=1,
+        first_order_amount=first, layer_count=5, orders_per_layer=3,
+        volume_multiplier=1.8, trailing_activation_pct=0.5, hard_stop_pct=0,
+    )
+    cfg.pop("base_order_size")
+    payload = build_executor_strategy_payload(cfg, user_id=7)
+    preview = payload["trading_config"]["executor_preview"]
+    assert payload["initial_capital"] == preview["config"]["planned_capital"] == planned
+    assert [row["amount_quote"] for row in preview["levels"]] == pytest.approx(
+        [first, first * 1.8, first * 3.24] * 5
+    )
+    assert migrate_legacy_robot_v2_source(payload["code"], "layered_martingale") == payload["code"]
+    frame = pd.DataFrame({
+        "open": [100, 100, 90, 90, 90],
+        "high": [100, 100, 90, 90, 90],
+        "low": [100, 60, 60, 89, 89],
+        "close": [100, 100, 90, 90, 90],
+        "volume": [100000] * 5,
+    }, index=pd.date_range("2026-01-01", periods=5, freq="1h"))
+    result = StrategyV2BacktestRunner(
+        code=payload["code"], frames={f"Crypto:BTC/USDT@{market}": frame},
+        initial_capital=1000, commission=0.005, slippage=0,
+        leverage_enabled=leverage > 1, leverage=leverage,
+    ).run()
+    entries = [e for e in result["executions"] if e.get("reason") in ("robot_level", "robot_final_sweep")]
+    assert float(entries[0]["notional"]) == pytest.approx(first * leverage)
+    assert sum(float(e["notional"]) / leverage + float(e["commission"]) for e in entries) == pytest.approx(planned)
+
+
+def test_layered_amount_rejects_zero_and_insufficient_capital():
+    cfg = _robot_payload("layered_martingale", first_order_amount=0)
+    with pytest.raises(ValueError, match="missing_base_order_size"):
+        build_executor_strategy_payload(cfg, user_id=7)
+    with pytest.raises(ValueError, match="INITIAL_CAPITAL_OUT_OF_RANGE"):
+        build_executor_strategy_payload(dict(cfg, first_order_amount=10, initial_capital=20), user_id=7)
+
+
 def test_martingale_crosses_multiple_levels_as_one_batch_and_spends_full_budget_with_fees():
     payload = build_executor_strategy_payload(
         _robot_payload(
@@ -1085,6 +1127,29 @@ def test_dca_rising_market_never_turns_a_scheduled_purchase_into_a_sale():
     assert {item["status"] for item in dca_orders} == {"filled"}
     assert result["attribution"]["orderStatus"]["rejected"] == 0
     assert result["audit"]["passed"] is True
+
+
+def test_layered_martingale_template_defaults_reach_preview_and_generated_strategy():
+    kind = "layered_martingale"
+    defaults = next(item["defaults"] for item in executor_templates()["items"] if item["executor_type"] == kind)
+    payload = build_executor_strategy_payload({"executor_type": kind, **defaults}, user_id=7)
+    preview = payload["trading_config"]["executor_preview"]
+    config = preview["config"]
+    assert (config["layer_count"], config["orders_per_layer"]) == (5, 3)
+    assert config["first_order_amount"] == 100
+    assert config["volume_multiplier"] == 2
+    assert config["intra_spacings"] == [0.02, 0.03]
+    assert config["inter_spacings"] == [0.03, 0.04, 0.05, 0.06]
+    assert [row["amount_quote"] for row in preview["levels"]] == [100, 200, 400] * 5
+    assert payload["initial_capital"] == config["planned_capital"] == 3500
+    lines = payload["code"].splitlines()
+    for name, value in {
+        "DYNAMIC_ANCHOR": True, "HARD_STOP": 0.0, "RESTART_AFTER_STOP": True,
+        "TRAILING_TAKE_PROFIT_ENABLED": True, "TRAILING_ACTIVATION": 0.02, "TRAILING_CALLBACK": 0.006,
+        "EQUITY_TAKE_PROFIT": 0.20, "EQUITY_STOP_LOSS": 0.06, "EQUITY_TRAILING_ENABLED": True,
+        "EQUITY_TRAILING_ACTIVATION": 0.10, "EQUITY_TRAILING_CALLBACK": 0.03,
+    }.items():
+        assert f"{name} = {value!r}" in lines
 
 
 def test_default_catalog_robot_can_anchor_levels_to_first_market_price():
