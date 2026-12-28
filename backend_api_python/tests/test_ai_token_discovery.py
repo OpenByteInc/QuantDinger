@@ -4,12 +4,13 @@ import pytest
 import requests
 
 from app.services.ai_token_admin import model_metadata
-from app.services import ai_token_admin, ai_token_catalog
+from app.services import ai_token_admin, ai_token_catalog, model_discovery
 from app.services.ai_token_pricing import MeteringError
 
 
 def discovery_fixture(monkeypatch, provider='deepseek', key='', status=200, payload=None, body=None, base='https://provider.test/v1/'):
     channel = {'id': 'test', 'provider': provider, 'base_url': base}
+    monkeypatch.setenv(provider.upper() + '_BASE_URL', base)
     monkeypatch.setattr(ai_token_admin, 'load_catalog', lambda: {**assumptions(), 'channels': [channel]})
     monkeypatch.setattr(ai_token_admin, 'channel_key', lambda _: key)
     calls = []
@@ -31,22 +32,26 @@ def discovery_fixture(monkeypatch, provider='deepseek', key='', status=200, payl
         return Response()
 
     monkeypatch.setattr(ai_token_admin.requests, 'get', get)
+    monkeypatch.setattr(requests.Session, 'get', lambda session, url, **kwargs: get(url, **kwargs))
     return calls
 
 
 @pytest.mark.parametrize('provider', sorted(ai_token_catalog.PROVIDERS))
 def test_all_provider_discovery_headers_and_normalization(monkeypatch, provider):
     payload = {'models': [{'name': 'models/gemini-test', 'inputTokenLimit': 1000, 'outputTokenLimit': 100}]} if provider == 'google' else {'data': [{'id': 'test-model', 'context_window': 1000, 'max_output_tokens': 100}]}
-    calls = discovery_fixture(monkeypatch, provider, 'test-key', payload=payload)
+    base = 'http://127.0.0.1:11434/v1' if provider == 'ollama' else 'https://provider.test/v1'
+    key = '' if provider == 'ollama' else 'test-key'
+    calls = discovery_fixture(monkeypatch, provider, key, payload=payload, base=base)
     result = ai_token_admin.discover_models('test')
     assert len(result['items']) == 1
     assert result['items'][0]['max_input'] == 1000
     assert result['items'][0]['max_output'] == 100
-    assert calls[0][0] == 'https://provider.test/v1/models'
-    assert calls[0][1]['headers'] == ({'x-goog-api-key': 'test-key'} if provider == 'google' else {'Authorization': 'Bearer test-key'})
+    assert calls[0][0] == base + '/models'
+    headers = {'x-goog-api-key': 'test-key'} if provider == 'google' else {'Authorization': 'Bearer test-key'}
+    assert calls[0][1]['headers'] == (headers if key else {})
     assert calls[0][1]['allow_redirects'] is False
     assert calls[0][1]['stream'] is True
-    assert all(value is None for value in result['items'][0]['rates'].values())
+    assert all(value == ('0' if provider == 'ollama' else None) for value in result['items'][0]['rates'].values())
 
 
 def test_public_catalog_discovery_does_not_send_empty_bearer(monkeypatch):
@@ -78,6 +83,7 @@ def test_discovery_skips_invalid_and_duplicate_model_ids(monkeypatch):
 ])
 def test_draft_discovery_uses_only_credentials_for_its_target(monkeypatch, base, key, expected):
     calls = discovery_fixture(monkeypatch, key='saved-key')
+    monkeypatch.setenv('DEEPSEEK_BASE_URL', base)
     result = ai_token_admin.discover_models('test', draft={'provider': 'deepseek', 'base_url': base, 'api_key': key})
     assert result['draft'] is True and result['items']
     assert calls[0][0] == base + '/models'
@@ -87,11 +93,76 @@ def test_draft_discovery_uses_only_credentials_for_its_target(monkeypatch, base,
 
 def test_discovery_can_preview_new_provider_connection(monkeypatch):
     calls = discovery_fixture(monkeypatch)
+    monkeypatch.setenv('GOOGLE_BASE_URL', 'https://provider.test/google')
     result = ai_token_admin.discover_models('new', draft={
         'provider': 'google', 'base_url': 'https://provider.test/google', 'api_key': 'test-key',
     })
     assert result['draft'] and result['items']
     assert calls[0][1]['headers'] == {'x-goog-api-key': 'test-key'}
+
+
+@pytest.mark.parametrize('addresses', [
+    [], ['127.0.0.1'], ['::1'], ['10.0.0.5'], ['169.254.169.254'], ['224.0.0.1'],
+    ['93.184.216.34', 'fd00::5'],
+])
+def test_discovery_rejects_non_public_resolutions(monkeypatch, addresses):
+    calls = discovery_fixture(monkeypatch)
+    monkeypatch.setattr(model_discovery.socket, 'getaddrinfo',
+                        lambda *a, **kw: [(None, None, None, None, (ip, 443)) for ip in addresses])
+    monkeypatch.setattr(model_discovery.urllib3, 'HTTPSConnectionPool', lambda *a, **kw: pytest.fail('unexpected IO'))
+    with pytest.raises(MeteringError, match='model_discovery_url_required'):
+        ai_token_admin.discover_models('test', draft={'provider': 'custom', 'base_url': 'https://gateway.test/v1'})
+    assert calls == []
+
+
+def test_internal_gateway_requires_exact_operator_configuration(monkeypatch):
+    base = 'https://gateway.internal:9443/v1'
+    calls = discovery_fixture(monkeypatch)
+    monkeypatch.setenv('CUSTOM_API_URL', base + '/')
+    monkeypatch.setattr(model_discovery.socket, 'getaddrinfo',
+                        lambda *a, **kw: [(None, None, None, None, ('10.0.0.5', 9443))])
+    assert ai_token_admin.discover_models('test', draft={'provider': 'custom', 'base_url': base})['items']
+    with pytest.raises(MeteringError, match='model_discovery_url_required'):
+        ai_token_admin.discover_models('test', draft={'provider': 'custom', 'base_url': base + '/other'})
+    assert [url for url, _ in calls] == [base + '/models']
+
+
+@pytest.mark.parametrize('path', [
+    '//other.test', '/v1/../other', '/%2e%2e', '/%2Fother', '/%5Cother', '/%252fother', '/v1%0a',
+])
+def test_public_catalog_rejects_ambiguous_paths_before_dns(monkeypatch, path):
+    monkeypatch.setattr(model_discovery.socket, 'getaddrinfo', lambda *a, **kw: pytest.fail('unexpected DNS'))
+    with pytest.raises(MeteringError, match='model_discovery_url_required'):
+        model_discovery._public_target('https://gateway.test' + path)
+
+
+@pytest.mark.parametrize('base_path,expected_path', [
+    ('', '/models'), ('/v1', '/v1/models'), ('/api/team%20one/v1.5', '/api/team%20one/v1.5/models'),
+])
+def test_discovery_pins_public_ip_and_verifies_original_host(monkeypatch, base_path, expected_path):
+    from io import BytesIO
+    from unittest.mock import MagicMock
+
+    calls = discovery_fixture(monkeypatch, key='saved-key')
+    monkeypatch.setattr(model_discovery.socket, 'getaddrinfo',
+                        lambda *a, **kw: [(None, None, None, None, ('93.184.216.34', 8443))])
+    pool = MagicMock()
+    connection = pool.return_value.__enter__.return_value
+    connection.request.return_value = model_discovery.urllib3.HTTPResponse(
+        body=BytesIO(b'{"data": [{"id": "model"}]}'), status=200, preload_content=False,
+    )
+    monkeypatch.setattr(model_discovery.urllib3, 'HTTPSConnectionPool', pool)
+    result = ai_token_admin.discover_models('test', draft={
+        'provider': 'deepseek', 'base_url': 'https://gateway.test:8443' + base_path,
+    })
+    assert result['items'][0]['id'] == 'model' and calls == []
+    assert pool.call_args.args == ('93.184.216.34',)
+    options = pool.call_args.kwargs
+    assert options['port'] == 8443 and options['cert_reqs'] == 'CERT_REQUIRED'
+    assert options['server_hostname'] == options['assert_hostname'] == 'gateway.test'
+    connection.request.assert_called_once_with(
+        'GET', expected_path, headers={'Host': 'gateway.test:8443'}, redirect=False, retries=False, preload_content=False,
+    )
 
 
 def test_draft_discovery_validates_connection_before_contacting_provider(monkeypatch):

@@ -607,6 +607,24 @@ docker exec <openresty-container> /usr/local/openresty/nginx/sbin/nginx -s reloa
 
 If the stream still fails, search the proxy error log for `upstream timed out`, `upstream prematurely closed connection`, `499`, `502`, and `504`. Also inspect the backend container's `RestartCount` and `OOMKilled` state.
 
+### Connect to local Ollama
+
+Sign in as an administrator. Open **Settings → AI models & billing → Ollama (local)** on desktop or **My profile → Ollama (local)** on mobile. Use the address reachable from the backend. Both apps use the same server configuration.
+
+| Ollama location | API base URL |
+| --- | --- |
+| Host of the Docker backend | `http://host.docker.internal:11434/v1` |
+| Service named `ollama` on the same Docker network | `http://ollama:11434/v1` |
+| Same host as a native backend | `http://127.0.0.1:11434/v1` |
+
+Select **Connect and fetch models**. If the list is empty, install a model on the Ollama host with `ollama pull <model>` and refresh. Review rates and token limits before enabling a model. New local models default to zero credits, with editable starting budgets of 3,072 input and 1,024 output tokens when limits are missing. Saving as default changes routing for all users.
+
+Use the HTTP addresses in the table only on a trusted local network. The backend accepts Docker aliases over HTTP only when it runs in a container. If a TLS proxy listens on port 11434, select `https://host.docker.internal:11434/v1` or `https://ollama:11434/v1`. Its certificate must match the selected name and be trusted by the backend. A failed TLS connection never falls back to HTTP.
+
+For other private gateways, set the exact base URL on the backend with `CUSTOM_API_URL` or the provider’s `<PROVIDER>_BASE_URL`. Use HTTPS for non-loopback gateways. Model discovery for an unlisted address requires HTTPS and public DNS results, and connects directly to a validated IP without following redirects.
+
+Docker maps the host name to the host gateway. If the backend cannot connect, check the Ollama listening address (`OLLAMA_HOST`) and firewall. Restrict access to trusted backend networks. Keep the unauthenticated port 11434 off the public internet. Use a custom HTTPS endpoint for a remote server.
+
 ### Exchange or LLM network requests need a proxy
 
 For backend runtime outbound requests, set `PROXY_URL` in `.env`.

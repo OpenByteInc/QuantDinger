@@ -2,7 +2,9 @@
 import requests
 
 from app.utils.db import get_db_connection
-from app.services.ai_token_catalog import load_catalog, channel_key, validate_channel_connection
+from app.services.ai_token_catalog import load_catalog, channel_key, keyless_local_channel, validate_channel_connection
+from app.services.local_models import LOOPBACK_BASES, in_container, is_ollama_base, ollama_base_urls
+from app.services.model_discovery import model_catalog_response
 from app.services.ai_reasoning import discover_reasoning
 from app.services.ai_model_limits import compatible_output_limit
 from app.services.ai_token_pricing import MeteringError, RATE_KEYS, MILLION, decimal_value, recommend_rates
@@ -118,12 +120,16 @@ def discover_models(channel_id, pricing=None, draft=None):
         provider = draft.get('provider')
         try:
             base_url = validate_channel_connection(draft)
-        except (MeteringError, ValueError):
+        except (MeteringError, ValueError) as exc:
+            if provider in ('custom', 'ollama') and str(exc) in {
+                'https_required', 'invalid_ollama_url', 'local_api_key_not_allowed'
+            }:
+                raise
             raise MeteringError('model_discovery_url_required') from None
         key = draft.get('api_key', '').strip()
         if not key and channel and provider == channel['provider'] and base_url == channel['base_url'].rstrip('/'):
             key = channel_key(channel)
-        elif not key and not channel:
+        elif not key and not channel and not keyless_local_channel(draft):
             preset = next((entry for entry in import_configured_channels()
                            if provider == entry['provider'] and base_url == entry['base_url'].rstrip('/')), None)
             if preset:
@@ -135,12 +141,11 @@ def discover_models(channel_id, pricing=None, draft=None):
         key = channel_key(channel) if channel['base_url'] else ''
     if not channel['base_url']:
         raise MeteringError('native_model_discovery_unavailable' if channel['provider'] == 'litellm' else 'model_discovery_url_required')
+    local = channel['provider'] in ('custom', 'ollama') and is_ollama_base(channel['base_url'])
     headers = ({'x-goog-api-key': key} if channel['provider'] == 'google' else {'Authorization': f'Bearer {key}'}) if key else {}
     # Never follow a redirect with credentials or accept an unbounded catalogue.
     try:
-        with requests.get(channel['base_url'].rstrip('/') + '/models', headers=headers, timeout=(5, 20),
-                          allow_redirects=False, stream=True) as response:
-            status = response.status_code
+        with model_catalog_response(channel, headers) as (status, chunks):
             if status in (401, 403):
                 raise MeteringError('model_discovery_key_required' if not key else
                                     'model_discovery_unauthorized' if status == 401 else 'model_discovery_forbidden')
@@ -155,7 +160,7 @@ def discover_models(channel_id, pricing=None, draft=None):
             if status != 200:
                 raise MeteringError('model_discovery_failed')
             body = bytearray()
-            for chunk in response.iter_content(65536):
+            for chunk in chunks:
                 body.extend(chunk)
                 if len(body) > 4_000_000:
                     raise MeteringError('model_catalog_too_large')
@@ -164,6 +169,10 @@ def discover_models(channel_id, pricing=None, draft=None):
     except requests.Timeout:
         raise MeteringError('model_discovery_timeout') from None
     except requests.RequestException:
+        if local:
+            if in_container() and channel['base_url'].rstrip('/') in LOOPBACK_BASES:
+                raise MeteringError('model_discovery_docker_localhost') from None
+            raise MeteringError('model_discovery_local_unreachable') from None
         raise MeteringError('model_discovery_network') from None
     except (ValueError, UnicodeError):
         raise MeteringError('invalid_model_catalog') from None
@@ -190,7 +199,13 @@ def discover_models(channel_id, pricing=None, draft=None):
             continue
         if model_id not in seen:
             seen.add(model_id)
-            found.append({'id': model_id, **model_metadata(row, channel['provider'], assumptions)})
+            metadata = model_metadata(row, channel['provider'], assumptions)
+            if local and channel['provider'] == 'ollama':
+                # Editable local budgets, not advertised hardware limits or upstream costs.
+                metadata.update(rates=dict.fromkeys(RATE_KEYS, '0'),
+                                max_input=metadata['max_input'] or 3072,
+                                max_output=metadata['max_output'] or 1024, missing_fields=[])
+            found.append({'id': model_id, **metadata})
     if rows and not saw_model_id:
         raise MeteringError('invalid_model_catalog')
     result = {'items': found, 'truncated': len(rows) > 500 or bool(payload.get('nextPageToken'))}
@@ -242,12 +257,20 @@ def import_configured_channels():
     from app.services.llm import LLMService, LLMProvider
     channels = []
     for provider in LLMProvider:
+        if provider == LLMProvider.OLLAMA:
+            bases = ollama_base_urls()
+            channels.append({'id': 'ollama', 'provider': 'ollama', 'base_url': bases[0],
+                             'base_urls': list(bases), 'key_env': '', 'enabled': False,
+                             'default_model': '', 'models': []})
+            continue
         service = LLMService(provider=provider.value)
         base, model = service.get_base_url(), service.get_default_model()
         if (not base and provider != LLMProvider.LITELLM) or not model:
             continue
-        channels.append({'id': provider.value, 'provider': provider.value, 'base_url': base,
-                         'key_env': provider.value.upper() + '_API_KEY', 'enabled': False,
+        connection = {'provider': provider.value, 'base_url': base}
+        key_env = '' if keyless_local_channel(connection) else provider.value.upper() + '_API_KEY'
+        channels.append({'id': provider.value, **connection,
+                         'key_env': key_env, 'enabled': False,
                          'default_model': model, 'models': [{'id': model, 'enabled': False,
                          'usage_verified': False, 'max_input': None, 'max_output': None,
                          'rates': {key: None for key in RATE_KEYS}}]})

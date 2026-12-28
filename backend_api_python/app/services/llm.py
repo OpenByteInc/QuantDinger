@@ -19,6 +19,7 @@ from app.utils.redaction import redact_secrets
 from app.services.llm_response_format import rejects_response_format
 from app.services.ai_token_meter import metered, capture_usage, is_agent_wrap_up_call, output_limit
 from app.services.ai_token_catalog import selected_channel, channel_key
+from app.services.local_models import is_ollama_base, local_get, local_session, ollama_base_url
 from app.services.ai_model_selection import requested_model
 from app.services.ai_reasoning import request_reasoning_payload
 from app.services.ai_token_pricing import MeteringError
@@ -124,6 +125,7 @@ class LLMProvider(Enum):
     GROK = "grok"
     ATLASCLOUD = "atlascloud"
     CUSTOM = "custom"
+    OLLAMA = "ollama"
     MINIMAX = "minimax"
     LITELLM = "litellm"
 
@@ -159,6 +161,11 @@ PROVIDER_CONFIGS = {
         "base_url": "https://api.atlascloud.ai/v1",
         "default_model": "openai/gpt-5.4",
         "fallback_model": "openai/gpt-5.4",
+    },
+    LLMProvider.OLLAMA: {
+        "base_url": ollama_base_url(),
+        "default_model": "",
+        "fallback_model": "",
     },
     LLMProvider.CUSTOM: {
         "base_url": "",  # User configured via CUSTOM_API_URL
@@ -336,6 +343,8 @@ class LLMService:
         p = provider or self.provider
         if (self.get_api_key(p) or "").strip():
             return True
+        if p == LLMProvider.OLLAMA:
+            return is_ollama_base(self.get_base_url(p)) and bool(self.get_default_model(p))
         if p == LLMProvider.CUSTOM:
             return bool((self.get_base_url(p) or "").strip())
         return p == LLMProvider.LITELLM
@@ -378,9 +387,11 @@ class LLMService:
             headers["x-goog-api-key"] = key
         else:
             url = f"{base}/models"
-            headers["Authorization"] = f"Bearer {key}"
+            if key:
+                headers["Authorization"] = f"Bearer {key}"
         try:
-            resp = requests.get(url, headers=headers, timeout=15)
+            get = local_get if is_ollama_base(base) else requests.get
+            resp = get(url, headers=headers, timeout=15)
         except Exception as exc:
             return False, f"{p.value}: {redact_secrets(exc)}"
         if resp.status_code == 200:
@@ -441,9 +452,11 @@ class LLMService:
         but LLM providers should not be routed through it unless explicitly requested.
         This avoids failures such as host.docker.internal:7890 refusing LLM traffic.
         """
-        session = requests.Session()
-        proxy_url = self._llm_proxy_url()
-        use_system_proxy = self._llm_use_system_proxy()
+        base_url = url.removesuffix('/chat/completions')
+        local = is_ollama_base(base_url)
+        session = local_session(base_url, headers) if local else requests.Session()
+        proxy_url = '' if local else self._llm_proxy_url()
+        use_system_proxy = not local and self._llm_use_system_proxy()
         session.trust_env = use_system_proxy and not proxy_url
 
         kwargs = {
@@ -452,16 +465,21 @@ class LLMService:
             "timeout": timeout,
             "stream": stream,
         }
+        if local:
+            kwargs["allow_redirects"] = False
         if proxy_url:
             kwargs["proxies"] = {"http": proxy_url, "https": proxy_url}
 
         try:
-            if not stream and not proxy_url:
+            if not stream and not proxy_url and not local:
                 session.close()
                 post_kwargs = dict(kwargs)
                 post_kwargs.pop("stream", None)
                 return requests.post(url, **post_kwargs)
             response = session.post(url, **kwargs)
+            if local and 300 <= response.status_code < 400:
+                response.close()
+                raise requests.exceptions.ConnectionError("Local model redirect refused")
         except requests.exceptions.RequestException as exc:
             session.close()
             hint = ""
@@ -1229,7 +1247,7 @@ class LLMService:
         model = model.strip()
         
         # LiteLLM and OpenRouter use provider/model format natively.
-        if provider in (LLMProvider.OPENROUTER, LLMProvider.LITELLM):
+        if provider in (LLMProvider.OPENROUTER, LLMProvider.LITELLM, LLMProvider.OLLAMA):
             return model
 
         # AtlasCloud is OpenAI-compatible and may expose routed model ids such
@@ -1367,6 +1385,8 @@ class LLMService:
                     logger.debug(f"Auto-detected provider '{provider.value}' from model '{model}'")
         
         p = provider or self.provider
+        if p == LLMProvider.OLLAMA:
+            try_alternative_providers = use_fallback = False
         api_key = (self.get_api_key(p) or "").strip()
         base_url = (self.get_base_url(p) or "").strip()
         if not self.is_configured(p):
@@ -1444,7 +1464,7 @@ class LLMService:
                 else:
                     # OpenAI-compatible providers
                     compatible_options = {"use_json_mode": use_json_mode}
-                    if use_json_mode and p in {LLMProvider.CUSTOM, LLMProvider.OPENAI, LLMProvider.OPENROUTER, LLMProvider.GROK}:
+                    if use_json_mode and p in {LLMProvider.OLLAMA, LLMProvider.CUSTOM, LLMProvider.OPENAI, LLMProvider.OPENROUTER, LLMProvider.GROK}:
                         compatible_options["allow_response_format_retry"] = True
                     if use_json_mode and p == LLMProvider.ATLASCLOUD and channel and channel.get('base_url') == base_url:
                         if any(item['id'] == current_model and item.get('json_mode') is True for item in channel.get('models', [])):
@@ -1716,7 +1736,7 @@ class LLMService:
             providers.append({
                 "id": p.value,
                 "name": p.value.title(),
-                "configured": bool(api_key),
+                "configured": service.is_configured(p) if p == LLMProvider.OLLAMA else bool(api_key),
                 "default_model": PROVIDER_CONFIGS[p]["default_model"],
             })
         

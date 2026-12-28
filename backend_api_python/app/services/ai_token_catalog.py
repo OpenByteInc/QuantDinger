@@ -6,12 +6,13 @@ import re
 from urllib.parse import urlsplit
 
 from app.utils.db import get_db_connection
+from app.services.local_models import DOCKER_HTTP_BASES, ollama_base_urls
 from app.services.ai_token_pricing import MeteringError, RATE_KEYS, CACHE_KEYS, decimal_value
 
 DEFAULT_CONFIG = {'selected_channel': '', 'channels': [],
                   'run_budget': '50', 'max_attempts': 8,
                   'credits_per_usd': '0', 'markup': '1', 'payment_fee_percent': '0'}
-PROVIDERS = {'openrouter', 'openai', 'google', 'deepseek', 'grok', 'atlascloud', 'custom', 'minimax', 'litellm'}
+PROVIDERS = {'openrouter', 'openai', 'google', 'deepseek', 'grok', 'atlascloud', 'custom', 'ollama', 'minimax', 'litellm'}
 
 
 def load_catalog():
@@ -35,6 +36,12 @@ def public_catalog(config):
     return result
 
 
+def keyless_local_channel(channel):
+    return channel.get('provider') == 'ollama' or (
+        channel.get('provider') == 'custom' and (channel.get('base_url') or '').rstrip('/') in DOCKER_HTTP_BASES
+    )
+
+
 def validate_channel_connection(channel):
     provider = channel.get('provider')
     if provider not in PROVIDERS:
@@ -43,11 +50,18 @@ def validate_channel_connection(channel):
     if not isinstance(base_url, str):
         raise MeteringError('invalid_channel_url')
     native_litellm = provider == 'litellm' and not base_url
+    if not native_litellm and (base_url != base_url.strip() or any(ord(c) < 32 for c in base_url)):
+        raise MeteringError('invalid_channel_url')
     url = urlsplit(base_url)
     if not native_litellm and (url.scheme not in {'https', 'http'} or not url.hostname or url.username or url.password or url.query or url.fragment):
         raise MeteringError('invalid_channel_url')
+    if provider == 'ollama' and base_url.rstrip('/') not in ollama_base_urls():
+        raise MeteringError('invalid_ollama_url')
     if url.scheme == 'http' and url.hostname not in {'localhost', '127.0.0.1', '::1'}:
-        raise MeteringError('https_required')
+        if provider not in {'ollama', 'custom'} or base_url.rstrip('/') not in ollama_base_urls():
+            raise MeteringError('https_required')
+    if keyless_local_channel(channel) and (channel.get('api_key') or channel.get('key_env')):
+        raise MeteringError('local_api_key_not_allowed')
     return base_url.rstrip('/')
 
 
@@ -149,7 +163,7 @@ def save_catalog(payload):
             key = channel.pop('api_key', '')
             if key:
                 channel['encrypted_key'] = encrypt_credential_blob(str(key))
-            elif channel['id'] in previous:
+            elif channel['id'] in previous and not keyless_local_channel(channel):
                 channel['encrypted_key'] = previous[channel['id']].get('encrypted_key', '')
         cur.execute('UPDATE qd_ai_meter_config SET config = ?::jsonb, revision = revision + 1, updated_at = NOW() WHERE id = 1 RETURNING revision',
                     (json.dumps(data),))
@@ -159,7 +173,8 @@ def save_catalog(payload):
 
 
 def channel_key(channel):
-    import os
+    if keyless_local_channel(channel):
+        return ''
     from app.utils.credential_crypto import decrypt_credential_blob
     if channel.get('encrypted_key'):
         return decrypt_credential_blob(channel['encrypted_key'])

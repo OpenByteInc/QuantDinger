@@ -434,7 +434,7 @@ class StrategyService:
     @staticmethod
     def _remove_manager_source(cur, strategy):
         # Only the untouched private template belonging exclusively to this deployment.
-        cur.execute("""
+        query = """
             DELETE FROM qd_script_sources s USING qd_script_source_versions v
             WHERE v.id = ? AND s.id = v.source_id AND s.user_id = ? AND v.user_id = s.user_id
               AND s.template_key = 'ai_investment' AND v.template_key = s.template_key
@@ -445,9 +445,13 @@ class StrategyService:
                               ON t.source_version_id = other.id WHERE other.source_id = s.id)
               AND NOT EXISTS (SELECT 1 FROM qd_script_sources copy WHERE copy.source_script_source_id = s.id)
               AND NOT EXISTS (SELECT 1 FROM qd_indicator_codes i WHERE i.source_script_source_id = s.id)
-              AND NOT EXISTS (SELECT 1 FROM qd_portfolio_deployments p WHERE p.source_id = s.id)
               AND NOT EXISTS (SELECT 1 FROM qd_backtest_runs b WHERE b.source_id = s.id)
-        """, (strategy["source_version_id"], strategy["user_id"]))
+        """
+        # Only older installations may still have this table. PostgreSQL resolves names at parse time.
+        cur.execute("SELECT 1 WHERE to_regclass('qd_portfolio_deployments') IS NOT NULL")
+        if cur.fetchone():
+            query += " AND NOT EXISTS (SELECT 1 FROM qd_portfolio_deployments p WHERE p.source_id = s.id)"
+        cur.execute(query, (strategy["source_version_id"], strategy["user_id"]))
 
     @staticmethod
     def _cleanup_strategy_references(cur, strategy_id: int) -> None:

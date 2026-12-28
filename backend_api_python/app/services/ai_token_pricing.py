@@ -8,6 +8,8 @@ RATE_KEYS = ('input', 'output', 'cache_read', 'cache_write')
 CACHE_KEYS = ('cache_read', 'cache_write')
 
 MODEL_DISCOVERY_ERROR_CODES = frozenset({
+    'invalid_ollama_url', 'local_api_key_not_allowed', 'https_required',
+    'model_discovery_docker_localhost', 'model_discovery_local_unreachable',
     'channel_not_found', 'invalid_pricing_assumption', 'native_model_discovery_unavailable',
     'model_discovery_url_required', 'model_discovery_key_required', 'model_discovery_unauthorized',
     'model_discovery_forbidden', 'model_discovery_not_supported', 'model_discovery_rate_limited',

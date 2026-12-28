@@ -195,7 +195,7 @@ def test_ai_receives_structured_evidence_and_not_legacy_samples(monkeypatch):
     class FakeLLM:
         provider = SimpleNamespace(value="test")
         def get_default_model(self, provider): return "test"
-        def get_api_key(self, provider): return True
+        def is_configured(self, provider): return True
         def safe_call_llm(self, **kwargs):
             captured.update(kwargs)
             return {"summary": "Review", "issues": [{"code": "cost_check", "interpretation": "x", "proposed_change": "x", "validation_plan": "x", "tradeoff": "x"}]}
