@@ -126,6 +126,15 @@ def test_delete_strategy_returns_false_without_touching_orphans_for_wrong_owner(
     assert connection.rolled_back is True
 
 
+def test_manager_source_cleanup_does_not_require_legacy_deployments():
+    cursor = _Cursor()
+    StrategyService._remove_manager_source(cursor, {"source_version_id": 11, "user_id": 7})
+    sql, params = cursor.statements[-1]
+    assert sql.startswith("DELETE FROM qd_script_sources")
+    assert "qd_portfolio_deployments" not in sql
+    assert params == (11, 7)
+
+
 def test_schema_installs_strategy_delete_trigger_without_history_repair():
     migrations = Path(__file__).resolve().parents[1] / "migrations"
     sql = (migrations / "init.sql").read_text(encoding="utf-8")
@@ -200,6 +209,70 @@ def deletion_database(monkeypatch):
         yield conn
     finally:
         conn.close()
+
+
+@pytest.fixture
+def investment_database(deletion_database):
+    with deletion_database.cursor() as cur:
+        cur.execute("""
+            DELETE FROM qd_strategy_runtime_leases WHERE strategy_id = 42;
+            ALTER TABLE pending_orders ADD COLUMN status text;
+            ALTER TABLE qd_indicator_codes ADD COLUMN source_script_source_id integer;
+            ALTER TABLE qd_backtest_runs ADD COLUMN source_id integer;
+            CREATE TEMP TABLE qd_strategy_positions (strategy_id integer, position_state text, size numeric);
+            CREATE TEMP TABLE qd_script_sources (
+                id integer PRIMARY KEY, user_id integer, template_key text, visibility text,
+                name text, code text, source_script_source_id integer);
+            CREATE TEMP TABLE qd_script_source_versions (
+                id integer PRIMARY KEY, source_id integer REFERENCES qd_script_sources(id) ON DELETE CASCADE,
+                user_id integer, version_no integer, template_key text, name text, code text);
+            INSERT INTO qd_script_sources VALUES (10, 7, 'ai_investment', 'private', 'AI', 'code', NULL);
+            INSERT INTO qd_script_source_versions VALUES (11, 10, 7, 1, 'ai_investment', 'AI', 'code');
+            UPDATE qd_strategies_trading
+            SET source_version_id = 11, trading_config = '{"ai_investment":{"enabled":true}}'
+            WHERE id = 42;
+        """)
+    deletion_database.commit()
+    return deletion_database
+
+
+@pytest.mark.parametrize("reference,keep_source", [
+    ("", False),
+    ("INSERT INTO qd_strategies_trading (id, user_id, source_version_id) VALUES (43, 7, 11)", True),
+    ("INSERT INTO qd_backtest_runs (strategy_id, source_id) VALUES (42, 10)", True),
+    ("UPDATE qd_script_sources SET code = 'edited' WHERE id = 10", True),
+    ("CREATE TEMP TABLE qd_portfolio_deployments (source_id integer)", False),
+    ("""CREATE TEMP TABLE qd_portfolio_deployments (source_id integer);
+        INSERT INTO qd_portfolio_deployments VALUES (10)""", True),
+])
+def test_postgres_delete_investment_only_removes_unused_source(investment_database, reference, keep_source):
+    with investment_database.cursor() as cur:
+        if reference:
+            cur.execute(reference)
+    investment_database.commit()
+    assert StrategyService().delete_strategy(42, user_id=7)
+    with investment_database.cursor() as cur:
+        cur.execute("SELECT 1 FROM qd_strategies_trading WHERE id = 42")
+        assert cur.fetchone() is None
+        cur.execute("SELECT 1 FROM qd_script_sources WHERE id = 10")
+        assert bool(cur.fetchone()) is keep_source
+        cur.execute("SELECT 1 FROM qd_script_source_versions WHERE id = 11")
+        assert bool(cur.fetchone()) is keep_source
+
+
+@pytest.mark.parametrize("blocker", [
+    "INSERT INTO qd_strategy_positions VALUES (42, 'open', 1)",
+    "INSERT INTO pending_orders (strategy_id, status) VALUES (42, 'pending')",
+])
+def test_postgres_delete_investment_preserves_unsettled_strategy(investment_database, blocker):
+    with investment_database.cursor() as cur:
+        cur.execute(blocker)
+    investment_database.commit()
+    with pytest.raises(StrategyDeleteBlocked):
+        StrategyService().delete_strategy(42, user_id=7)
+    with investment_database.cursor() as cur:
+        cur.execute("SELECT 1 FROM qd_strategies_trading WHERE id = 42 AND source_version_id = 11")
+        assert cur.fetchone() is not None
 
 
 def _database_worker():
