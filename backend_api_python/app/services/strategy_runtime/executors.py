@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
 from typing import Any, Dict, List
 
@@ -533,26 +534,26 @@ def executor_templates() -> Dict[str, Any]:
                     "entry_price": 1,
                     "layer_count": 5,
                     "orders_per_layer": 3,
-                    "base_order_size": 1,
-                    "volume_multiplier": 1.8,
-                    "intra_spacing_1_pct": 0.005,
-                    "intra_spacing_2_pct": 0.008,
-                    "inter_spacing_1_pct": 0.012,
-                    "inter_spacing_2_pct": 0.015,
-                    "inter_spacing_3_pct": 0.018,
-                    "inter_spacing_4_pct": 0.022,
+                    "first_order_amount": 100,
+                    "volume_multiplier": 2.0,
+                    "intra_spacing_1_pct": 0.02,
+                    "intra_spacing_2_pct": 0.03,
+                    "inter_spacing_1_pct": 0.03,
+                    "inter_spacing_2_pct": 0.04,
+                    "inter_spacing_3_pct": 0.05,
+                    "inter_spacing_4_pct": 0.06,
                     "take_profit_pct": 0.006,
                     "trailing_take_profit_enabled": True,
-                    "trailing_activation_pct": 0.006,
-                    "trailing_callback_pct": 0.002,
-                    "hard_stop_pct": 0.12,
-                    "equity_take_profit_pct": 0.10,
+                    "trailing_activation_pct": 0.02,
+                    "trailing_callback_pct": 0.006,
+                    "hard_stop_pct": 0.0,
+                    "equity_take_profit_pct": 0.20,
                     "equity_stop_loss_pct": 0.06,
                     "equity_trailing_enabled": True,
-                    "equity_trailing_activation_pct": 0.05,
+                    "equity_trailing_activation_pct": 0.10,
                     "equity_trailing_callback_pct": 0.03,
                     "max_entry_drift_pct": 0.03,
-                    "restart_after_stop": False,
+                    "restart_after_stop": True,
                     "final_level_uses_remaining_budget": True,
                 },
             },
@@ -603,6 +604,11 @@ def build_executor_strategy_payload(payload: Dict[str, Any], *, user_id: int) ->
         else cfg.get("investment_amount")
     )
     initial_capital = _float(raw_initial_capital, 1000.0)
+    if kind == "layered_martingale" and "first_order_amount" in preview["config"]:
+        planned = preview["config"]["planned_capital"]
+        if raw_initial_capital is not None and _float(raw_initial_capital) < planned:
+            raise ValueError("INITIAL_CAPITAL_OUT_OF_RANGE")
+        initial_capital = planned
     if not MIN_INITIAL_CAPITAL <= initial_capital <= MAX_INITIAL_CAPITAL:
         raise ValueError("INITIAL_CAPITAL_OUT_OF_RANGE")
     trade_direction = "long" if cfg["market_type"] == "spot" else cfg["side"]
@@ -1058,7 +1064,13 @@ def _preview_layered_martingale(cfg: Dict[str, Any]) -> ExecutorPreview:
     entry = _float(cfg.get("entry_price") or cfg.get("entryPrice"), 0.0)
     layer_count = max(1, _int(cfg.get("layer_count") or cfg.get("layerCount"), 5))
     orders_per_layer = max(1, _int(cfg.get("orders_per_layer") or cfg.get("ordersPerLayer"), 3))
-    base = max(0.0, _float(cfg.get("base_order_size") or cfg.get("baseOrderSize"), 0.0))
+    # Existing saved configurations still use relative weights.
+    fixed = "first_order_amount" in cfg or "firstOrderAmount" in cfg
+    raw_base = (cfg.get("first_order_amount", cfg.get("firstOrderAmount")) if fixed
+                else cfg.get("base_order_size") or cfg.get("baseOrderSize"))
+    base = max(0.0, _float(raw_base))
+    if fixed and (not math.isfinite(base) or base < 0.01):
+        base = 0.0
     volume_mult = max(1.0, _float(cfg.get("volume_multiplier") or cfg.get("volumeMultiplier"), 1.8))
     take_profit = max(0.0, _ratio(cfg.get("take_profit_pct", cfg.get("takeProfitPct")), 0.006))
     trailing = _trailing_take_profit_config(cfg, default_activation=take_profit)
@@ -1157,7 +1169,8 @@ def _preview_layered_martingale(cfg: Dict[str, Any]) -> ExecutorPreview:
         "entry_price": entry,
         "layer_count": layer_count,
         "orders_per_layer": orders_per_layer,
-        "base_order_size": base,
+        **({"first_order_amount": base, "planned_capital": round(cumulative_quote, 8)}
+           if fixed else {"base_order_size": base}),
         "volume_multiplier": volume_mult,
         "intra_spacings": intra_spacings,
         "inter_spacings": inter_spacings,

@@ -356,3 +356,46 @@ def test_robot_checkpoint_is_immediate_only_on_progress(kind):
     assert store.save.call_args.kwargs["min_interval_seconds"] == 0
     continuity.checkpoint(session.session_snapshot(), store, 10)
     assert store.save.call_args.kwargs["min_interval_seconds"] == 10
+
+
+@pytest.mark.parametrize("leverage", [1, 5, 10, 20, 50])
+@pytest.mark.parametrize("side", ["long", "short"])
+@pytest.mark.parametrize("fee_rate", [0, 0.001])
+def test_layered_margin_budget_across_15_separate_fills(leverage, side, fee_rate):
+    session = _session(
+        "layered_martingale", market="swap", side=side, first_order_amount=10,
+        layer_count=5, orders_per_layer=3, volume_multiplier=1.8,
+        hard_stop_pct=0, take_profit_pct=0, dynamic_anchor=False,
+    )
+    session.context.params.update(_execution_leverage=leverage, commission=fee_rate)
+    direction = 1 if side == "long" else -1
+    spent = 0
+    for i, price in enumerate(session.program.namespace["PRICE_LEVELS"]):
+        order, = _tick(session, price - direction * 0.00001, SWAP)
+        planned = [10, 18, 32.4][i % 3] if i < 14 else (302 - spent) / (1 + leverage * fee_rate)
+        assert order.value == pytest.approx(planned * direction)
+        notional = abs(order.value) * leverage
+        fee = notional * fee_rate
+        spent += notional / leverage + fee
+        _report(session, order, "filled", notional, fee)
+        _position(session, leg=side)
+    assert not _tick(session, price, SWAP)
+    assert spent == pytest.approx(302)
+    assert sum(session.program.state.level_spend) == pytest.approx(302)
+
+
+def test_layered_margin_partial_fill_and_retry_keep_fees_unscaled():
+    session = _session(
+        "layered_martingale", market="swap", first_order_amount=10, hard_stop_pct=0,
+    )
+    session.context.params.update(_execution_leverage=10, commission=0.001)
+    first, = _tick(session, 100, SWAP)
+    _report(session, first, "partial", 40, 0.04)
+    _position(session, leg="long")
+    assert not _tick(session, 100, SWAP)
+    _report(session, first, "cancelled", 40, 0.04)
+    retry, = _tick(session, 100, SWAP)
+    assert retry.value == pytest.approx(10 - 4 - 0.04)
+    _report(session, retry, "filled")
+    assert not _tick(session, 100, SWAP)
+    assert session.program.state.level_spend[0] == pytest.approx(10)
