@@ -34,3 +34,6 @@ cc9fe13c30e55472d60018c9f4b1765e4f13a788:mcp_server/README_CN.md:generic-api-key
 39af5934784f6b7f488ed881603007b1770b1e2e:README.md:generic-api-key:525
 # Synthetic AI investment cycle ID in a mocked decision test.
 c993af923b0c6a2680d83f73ea911dbc20356438:backend_api_python/tests/test_ai_manager.py:generic-api-key:212
+# PEM armor templates in the Tiger key-normalization commit; not real private keys.
+1b5c6650d475fb452f5bea8e781ba16458611daa:backend_api_python/app/services/openapi_brokers/tiger.py:private-key:26
+1b5c6650d475fb452f5bea8e781ba16458611daa:backend_api_python/tests/test_tiger_private_key.py:private-key:35

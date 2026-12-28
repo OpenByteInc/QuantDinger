@@ -4,9 +4,19 @@ import hmac
 from types import SimpleNamespace
 from urllib.parse import quote
 
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import rsa
+
 from app.services.openapi_brokers import TigerClient, TigerConfig, WebullClient, WebullConfig
 from app.services.live_trading.execution import place_order_from_signal
 from app.routes.openapi_brokers import _public_error
+
+TIGER_TEST_PRIVATE_KEY = rsa.generate_private_key(public_exponent=65537, key_size=2048).private_bytes(
+    encoding=serialization.Encoding.PEM,
+    format=serialization.PrivateFormat.PKCS8,
+    encryption_algorithm=serialization.NoEncryption(),
+).decode()
+
 
 
 class FakeTigerTradeClient:
@@ -70,7 +80,7 @@ def fake_tiger_sdk(trade_client):
 
 def test_tiger_connects_directly_and_normalizes_positions(monkeypatch):
     trade_client = FakeTigerTradeClient()
-    client = TigerClient(TigerConfig(tiger_id="tiger-1", account_id="paper-1", private_key="pem", environment="paper"))
+    client = TigerClient(TigerConfig(tiger_id="tiger-1", account_id="paper-1", private_key=TIGER_TEST_PRIVATE_KEY, environment="paper"))
     monkeypatch.setattr(client, "_sdk", lambda: fake_tiger_sdk(trade_client))
     assert client.connect() is True
     assert client.account_id == "paper-1"
@@ -84,7 +94,7 @@ def test_tiger_order_uses_official_sdk_order_and_user_mark(monkeypatch):
     from app.services.market import hk_board_lots
     monkeypatch.setattr(hk_board_lots, "board_lot_rule", lambda symbol: {"lot_size": 100})
     trade_client = FakeTigerTradeClient()
-    client = TigerClient(TigerConfig(tiger_id="tiger-1", account_id="account-1", private_key="pem"))
+    client = TigerClient(TigerConfig(tiger_id="tiger-1", account_id="account-1", private_key=TIGER_TEST_PRIVATE_KEY))
     monkeypatch.setattr(client, "_sdk", lambda: fake_tiger_sdk(trade_client))
     result = client.place_limit_order(
         symbol="3690.HK", side="buy", quantity=200, price=70.5,
@@ -100,7 +110,7 @@ def test_tiger_order_uses_official_sdk_order_and_user_mark(monkeypatch):
 
 
 def test_tiger_order_normalization_preserves_reported_realized_pnl():
-    client = TigerClient(TigerConfig(tiger_id="tiger-1", account_id="account-1", private_key="pem"))
+    client = TigerClient(TigerConfig(tiger_id="tiger-1", account_id="account-1", private_key=TIGER_TEST_PRIVATE_KEY))
     order = SimpleNamespace(
         contract=SimpleNamespace(symbol="AAPL", currency="USD", market="US", exchange="NASDAQ"),
         id=401001,
@@ -130,7 +140,7 @@ def test_tiger_order_normalization_preserves_reported_realized_pnl():
 
 def test_tiger_strategy_execution_keeps_stock_symbol(monkeypatch):
     trade_client = FakeTigerTradeClient()
-    client = TigerClient(TigerConfig(tiger_id="tiger-1", account_id="account-1", private_key="pem"))
+    client = TigerClient(TigerConfig(tiger_id="tiger-1", account_id="account-1", private_key=TIGER_TEST_PRIVATE_KEY))
     monkeypatch.setattr(client, "_sdk", lambda: fake_tiger_sdk(trade_client))
     result = place_order_from_signal(
         client,

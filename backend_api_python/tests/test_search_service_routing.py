@@ -93,6 +93,26 @@ def test_global_result_limit_caps_every_fallback_attempt():
     assert calls == [("First", 3), ("Second", 3)]
 
 
+def test_legacy_search_honours_date_restrict_when_days_is_not_given():
+    calls = []
+
+    def run(query, max_results, days):
+        calls.append(days)
+        return SearchResponse(query, [], "Stub", success=False)
+
+    service = object.__new__(search_module.SearchService)
+    service.max_results = 10
+    service._providers = [SimpleNamespace(name="Stub", is_available=True, search=run)]
+
+    service.search("query", num_results=5, date_restrict="d1")
+    service.search("query", num_results=5, date_restrict="w2")
+    service.search("query", num_results=5)
+    service.search("query", num_results=5, date_restrict="d1", days=30)
+    service.search("query", num_results=5, date_restrict="invalid")
+
+    assert calls == [1, 14, 7, 30, 7]
+
+
 def test_gdelt_result_limit_is_effective(monkeypatch):
     _set_search_env(monkeypatch, GDELT_MAX_RESULTS="2")
     captured = {}
