@@ -1,9 +1,13 @@
 import base64
+import inspect
 
 import pytest
+from cryptography.exceptions import UnsupportedAlgorithm
 from cryptography.hazmat.primitives import serialization
-from cryptography.hazmat.primitives.asymmetric import rsa
+from cryptography.hazmat.primitives.asymmetric import ec, rsa
+from flask import Flask
 
+from app.routes import openapi_brokers
 from app.routes.openapi_brokers import _request_config
 from app.services.openapi_brokers.tiger import TigerClient, TigerConfig, normalize_tiger_private_key
 
@@ -53,13 +57,16 @@ def rsa_key():
         lambda key: _body(_pem(key, serialization.PrivateFormat.PKCS8)),
         lambda key: _body(_pem(key, serialization.PrivateFormat.TraditionalOpenSSL)),
         lambda key: _pem(key, serialization.PrivateFormat.PKCS8).replace("\n", "\\n"),
+        lambda key: _pem(key, serialization.PrivateFormat.PKCS8).replace("\n", "\\r\\n"),
+        lambda key: _pem(key, serialization.PrivateFormat.TraditionalOpenSSL).replace("\n", "\r\n"),
+        lambda key: "\n".join(_pem(key, serialization.PrivateFormat.PKCS8).splitlines()[1:-1]),
     ],
 )
 def test_normalize_tiger_private_key_accepts_pem_and_raw_bodies(rsa_key, builder):
     normalized = normalize_tiger_private_key(builder(rsa_key))
     loaded = _sdk_load_private_key(normalized)
     assert loaded.private_numbers() == rsa_key.private_numbers()
-    assert "BEGIN" not in normalized
+    assert normalized == _body(_pem(rsa_key, serialization.PrivateFormat.PKCS8))
     assert normalize_tiger_private_key(normalized) == normalized
 
 
@@ -67,6 +74,51 @@ def test_normalize_tiger_private_key_accepts_pem_and_raw_bodies(rsa_key, builder
 def test_normalize_tiger_private_key_rejects_invalid_material(value):
     with pytest.raises(ValueError, match="brokerAccounts.tiger.invalidPrivateKey"):
         normalize_tiger_private_key(value)
+
+
+@pytest.mark.parametrize("case", [
+    "two_blocks", "prefix", "suffix", "bad_end", "raw_junk", "pem_junk",
+    "duplicate_der", "public", "encrypted", "non_rsa", "unsupported",
+])
+def test_tiger_connect_rejects_ambiguous_or_invalid_keys_before_broker_access(case, rsa_key, monkeypatch):
+    pem = _pem(rsa_key, serialization.PrivateFormat.PKCS8)
+    raw = _body(pem)
+    junk = raw[:16] + "!" + raw[16:]
+    if case == "unsupported":
+        def unsupported(*args, **kwargs):
+            raise UnsupportedAlgorithm("internal details")
+
+        monkeypatch.setattr(serialization, "load_der_private_key", unsupported)
+        value = raw
+    elif case == "encrypted":
+        value = rsa_key.private_bytes(
+            serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+            serialization.BestAvailableEncryption(b"test-only"),
+        ).decode()
+    elif case == "non_rsa":
+        value = _pem(ec.generate_private_key(ec.SECP256R1()), serialization.PrivateFormat.PKCS8)
+    else:
+        value = {
+            "two_blocks": pem + pem,
+            "prefix": "extra\n" + pem,
+            "suffix": pem + "extra",
+            "bad_end": pem.replace("END PRIVATE KEY", "END RSA PRIVATE KEY"),
+            "raw_junk": junk,
+            "pem_junk": _pem_armor("PRIVATE KEY", junk),
+            "duplicate_der": base64.b64encode(base64.b64decode(raw) * 2).decode(),
+            "public": rsa_key.public_key().public_bytes(
+                serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo
+            ).decode(),
+        }[case]
+
+    monkeypatch.setattr(openapi_brokers, "is_trading_venue_enabled", lambda _: True)
+    monkeypatch.setattr(openapi_brokers, "_client", lambda *args: pytest.fail("Unexpected SDK access"))
+    monkeypatch.setattr(openapi_brokers, "_save", lambda *args: pytest.fail("Unexpected credential write"))
+    payload = {"tigerId": "test", "accountId": "test", "privateKey": value, "environment": "paper"}
+    with Flask(__name__).test_request_context("/api/tiger/connect", method="POST", json=payload):
+        response, status = inspect.unwrap(openapi_brokers.connect)("tiger")
+    assert status == 400
+    assert response.get_json() == {"success": False, "error": "brokerAccounts.tiger.invalidPrivateKey"}
 
 
 def test_request_config_accepts_raw_pkcs8_body(rsa_key):

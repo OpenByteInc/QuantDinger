@@ -6,6 +6,7 @@ import uuid
 from dataclasses import dataclass, field
 from typing import Any, List
 
+from cryptography.exceptions import UnsupportedAlgorithm
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.rsa import RSAPrivateKey
 
@@ -17,39 +18,10 @@ _PRIVATE_KEY_ERROR = "brokerAccounts.tiger.invalidPrivateKey"
 _PEM_FENCE = "-" * 5
 _PEM_BLOCK_RE = re.compile(
     rf"{_PEM_FENCE}BEGIN (?P<label>(?:RSA )?PRIVATE KEY){_PEM_FENCE}"
-    rf"(?P<body>.*?)"
+    rf"(?P<body>[^-]+)"
     rf"{_PEM_FENCE}END (?P=label){_PEM_FENCE}",
-    re.IGNORECASE | re.DOTALL,
+    re.IGNORECASE | re.ASCII,
 )
-
-
-def _pem_block(label: str, body: str) -> str:
-    return f"{_PEM_FENCE}BEGIN {label}{_PEM_FENCE}\n{body}\n{_PEM_FENCE}END {label}{_PEM_FENCE}"
-
-
-def _load_rsa_private_key(der: bytes, body: str) -> RSAPrivateKey:
-    loaders = (
-        lambda: serialization.load_der_private_key(der, password=None),
-        lambda: serialization.load_pem_private_key(
-            _pem_block("PRIVATE KEY", body).encode(),
-            password=None,
-        ),
-        lambda: serialization.load_pem_private_key(
-            _pem_block("RSA PRIVATE KEY", body).encode(),
-            password=None,
-        ),
-    )
-    last_error: Exception | None = None
-    for loader in loaders:
-        try:
-            key = loader()
-        except (ValueError, TypeError) as exc:
-            last_error = exc
-            continue
-        if isinstance(key, RSAPrivateKey):
-            return key
-        raise ValueError(_PRIVATE_KEY_ERROR)
-    raise ValueError(_PRIVATE_KEY_ERROR) from last_error
 
 
 def normalize_tiger_private_key(value: str) -> str:
@@ -58,27 +30,27 @@ def normalize_tiger_private_key(value: str) -> str:
     The official SDK base64-decodes the configured key as-is, so PEM headers
     must be stripped. Accept PKCS#1 / PKCS#8 PEM blocks and raw key bodies.
     """
-    text = str(value or "").strip().replace("\\n", "\n")
-    if not text:
-        raise ValueError(_PRIVATE_KEY_ERROR)
-
-    match = _PEM_BLOCK_RE.search(text)
+    text = str(value or "").replace("\\r\\n", "\n").replace("\\n", "\n").strip()
+    match = _PEM_BLOCK_RE.fullmatch(text)
     body = match.group("body") if match else text
-    body = re.sub(r"\s+", "", body)
+    body = re.sub(r"[ \t\r\n]+", "", body)
     if not body:
         raise ValueError(_PRIVATE_KEY_ERROR)
 
     try:
-        der = base64.b64decode(body, validate=False)
-        key = _load_rsa_private_key(der, body)
-    except (ValueError, TypeError) as exc:
-        raise ValueError(_PRIVATE_KEY_ERROR) from exc
-
-    pkcs8_der = key.private_bytes(
-        encoding=serialization.Encoding.DER,
-        format=serialization.PrivateFormat.PKCS8,
-        encryption_algorithm=serialization.NoEncryption(),
-    )
+        der = base64.b64decode(body, validate=True)
+        if base64.b64encode(der).decode("ascii") != body:
+            raise ValueError(_PRIVATE_KEY_ERROR)
+        key = serialization.load_der_private_key(der, password=None)
+        if not isinstance(key, RSAPrivateKey):
+            raise ValueError(_PRIVATE_KEY_ERROR)
+        pkcs8_der = key.private_bytes(
+            encoding=serialization.Encoding.DER,
+            format=serialization.PrivateFormat.PKCS8,
+            encryption_algorithm=serialization.NoEncryption(),
+        )
+    except (ValueError, TypeError, UnsupportedAlgorithm):
+        raise ValueError(_PRIVATE_KEY_ERROR) from None
     return base64.b64encode(pkcs8_der).decode("ascii")
 
 
