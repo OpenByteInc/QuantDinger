@@ -3,7 +3,7 @@ import ipaddress
 import os
 import socket
 from contextlib import contextmanager
-from urllib.parse import urlsplit
+from urllib.parse import quote, unquote, urlsplit
 
 import certifi
 import requests
@@ -23,11 +23,26 @@ def _configured_bases(provider):
         yield os.getenv("CUSTOM_API_URL", "").strip().rstrip("/")
 
 
+def _catalog_path(path):
+    # Only send origin-form paths to the pinned host. Reject ambiguous separators and traversal.
+    if not path:
+        return "/models"
+    segments = []
+    for raw in path.removeprefix("/").split("/"):
+        segment = unquote(raw)
+        if (segment in {"", ".", ".."} or not segment.isprintable()
+                or any(char in segment for char in "/\\%?#:")):
+            raise MeteringError("model_discovery_url_required")
+        segments.append(quote(segment, safe=""))
+    return "/" + "/".join(segments) + "/models"
+
+
 def _public_target(base):
     parsed = urlsplit(base)
     if (parsed.scheme != "https" or not parsed.hostname or parsed.username is not None
-            or parsed.query or parsed.fragment or "\\" in base or parsed.path.startswith("//")):
+            or parsed.query or parsed.fragment or "\\" in base):
         raise MeteringError("model_discovery_url_required")
+    path = _catalog_path(parsed.path)
     host = parsed.hostname.encode("idna").decode("ascii")
     port = parsed.port if parsed.port is not None else 443
     if not port or "%" in host or any(ord(c) <= 32 for c in host):
@@ -37,7 +52,7 @@ def _public_target(base):
     )]
     if not addresses or any(not ip.is_global or ip.is_multicast for ip in addresses):
         raise MeteringError("model_discovery_url_required")
-    return host, port, str(addresses[0]), parsed.path + "/models"
+    return host, port, str(addresses[0]), path
 
 
 @contextmanager

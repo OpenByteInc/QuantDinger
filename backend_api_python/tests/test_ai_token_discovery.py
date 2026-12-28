@@ -127,7 +127,19 @@ def test_internal_gateway_requires_exact_operator_configuration(monkeypatch):
     assert [url for url, _ in calls] == [base + '/models']
 
 
-def test_discovery_pins_public_ip_and_verifies_original_host(monkeypatch):
+@pytest.mark.parametrize('path', [
+    '//other.test', '/v1/../other', '/%2e%2e', '/%2Fother', '/%5Cother', '/%252fother', '/v1%0a',
+])
+def test_public_catalog_rejects_ambiguous_paths_before_dns(monkeypatch, path):
+    monkeypatch.setattr(model_discovery.socket, 'getaddrinfo', lambda *a, **kw: pytest.fail('unexpected DNS'))
+    with pytest.raises(MeteringError, match='model_discovery_url_required'):
+        model_discovery._public_target('https://gateway.test' + path)
+
+
+@pytest.mark.parametrize('base_path,expected_path', [
+    ('', '/models'), ('/v1', '/v1/models'), ('/api/team%20one/v1.5', '/api/team%20one/v1.5/models'),
+])
+def test_discovery_pins_public_ip_and_verifies_original_host(monkeypatch, base_path, expected_path):
     from io import BytesIO
     from unittest.mock import MagicMock
 
@@ -141,7 +153,7 @@ def test_discovery_pins_public_ip_and_verifies_original_host(monkeypatch):
     )
     monkeypatch.setattr(model_discovery.urllib3, 'HTTPSConnectionPool', pool)
     result = ai_token_admin.discover_models('test', draft={
-        'provider': 'deepseek', 'base_url': 'https://gateway.test:8443/v1',
+        'provider': 'deepseek', 'base_url': 'https://gateway.test:8443' + base_path,
     })
     assert result['items'][0]['id'] == 'model' and calls == []
     assert pool.call_args.args == ('93.184.216.34',)
@@ -149,7 +161,7 @@ def test_discovery_pins_public_ip_and_verifies_original_host(monkeypatch):
     assert options['port'] == 8443 and options['cert_reqs'] == 'CERT_REQUIRED'
     assert options['server_hostname'] == options['assert_hostname'] == 'gateway.test'
     connection.request.assert_called_once_with(
-        'GET', '/v1/models', headers={'Host': 'gateway.test:8443'}, redirect=False, retries=False, preload_content=False,
+        'GET', expected_path, headers={'Host': 'gateway.test:8443'}, redirect=False, retries=False, preload_content=False,
     )
 
 
