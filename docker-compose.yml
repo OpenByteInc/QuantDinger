@@ -36,6 +36,8 @@ x-backend-build: &backend-build
 
 x-backend-runtime: &backend-runtime
   init: true
+  extra_hosts:
+    - "host.docker.internal:host-gateway"
   security_opt:
     - no-new-privileges:true
   pids_limit: ${BACKEND_PIDS_LIMIT:-512}

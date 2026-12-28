@@ -72,19 +72,19 @@ def generate_indicator_code_candidate(
     llm = LLMService()
     current_provider = llm.provider
     current_model = llm.get_code_generation_model()
-    current_api_key = llm.get_api_key()
+    configured = llm.is_configured()
     base_url = llm.get_base_url()
     logger.info(
         "AI Code Generation - Provider: %s, Model: %s, Base URL: %s, "
-        "API Key configured: %s",
+        "Provider configured: %s",
         current_provider.value,
         current_model,
         base_url,
-        bool(current_api_key),
+        configured,
     )
 
-    if not current_api_key:
-        logger.warning("No LLM API key configured, using template code")
+    if not configured:
+        logger.warning("No LLM provider configured, using template code")
         return template_factory(), {"executor": "template", "operation": "generate_candidate"}
 
     context_text = _context_block(context)

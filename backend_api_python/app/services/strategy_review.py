@@ -694,7 +694,7 @@ class StrategyReviewService:
             provider = llm.provider
             model = llm.get_default_model(provider)
             out.update(provider=provider.value, model=model)
-            if not llm.get_api_key(provider):
+            if not llm.is_configured(provider):
                 out["error_code"] = "unavailable"
                 return out
             payload = {

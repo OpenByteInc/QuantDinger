@@ -566,6 +566,25 @@ def test_unauthorized_user_cannot_read_another_wallet_statement(pg, monkeypatch)
     assert len(rows) == 1 and rows[0]['user_id'] == 1
 
 
+def test_switch_to_local_model_does_not_reuse_provider_secret(pg, monkeypatch):
+    monkeypatch.setenv('CREDENTIAL_ENCRYPTION_KEY', 'isolated-test-encryption-key')
+    data = catalog.load_catalog()
+    data['channels'] = [{'id': 'test', 'provider': 'custom', 'base_url': 'https://example.test/v1',
+                         'api_key': 'fixture', 'models': []}]
+    saved = catalog.save_catalog(data)
+    assert saved['channels'][0]['has_key']
+    model = {'id': 'team/fixture:4b', 'enabled': True, 'usage_verified': True,
+             'rates': {'input': '0', 'output': '0'}, 'max_input': 3072, 'max_output': 1024}
+    saved['channels'][0].update(provider='ollama', base_url='http://host.docker.internal:11434/v1',
+                                enabled=True, default_model=model['id'], models=[model])
+    saved['selected_channel'] = 'test'
+    published = catalog.save_catalog(saved)
+    assert not published['channels'][0]['has_key']
+    selected = catalog.selected_channel()
+    assert selected['default_model'] == model['id']
+    assert 'encrypted_key' not in selected and catalog.channel_key(selected) == ''
+
+
 def test_secret_encrypt_roundtrip_and_redaction(pg, monkeypatch):
     monkeypatch.setenv('CREDENTIAL_ENCRYPTION_KEY', 'isolated-test-encryption-key')
     data = catalog.load_catalog()
