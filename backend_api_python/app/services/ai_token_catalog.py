@@ -6,7 +6,7 @@ import re
 from urllib.parse import urlsplit
 
 from app.utils.db import get_db_connection
-from app.services.local_models import is_ollama_base
+from app.services.local_models import DOCKER_HTTP_BASES, ollama_base_urls
 from app.services.ai_token_pricing import MeteringError, RATE_KEYS, CACHE_KEYS, decimal_value
 
 DEFAULT_CONFIG = {'selected_channel': '', 'channels': [],
@@ -38,8 +38,7 @@ def public_catalog(config):
 
 def keyless_local_channel(channel):
     return channel.get('provider') == 'ollama' or (
-        channel.get('provider') == 'custom' and is_ollama_base(channel.get('base_url') or '')
-        and urlsplit(channel['base_url']).hostname not in {'localhost', '127.0.0.1', '::1'}
+        channel.get('provider') == 'custom' and (channel.get('base_url') or '').rstrip('/') in DOCKER_HTTP_BASES
     )
 
 
@@ -56,10 +55,10 @@ def validate_channel_connection(channel):
     url = urlsplit(base_url)
     if not native_litellm and (url.scheme not in {'https', 'http'} or not url.hostname or url.username or url.password or url.query or url.fragment):
         raise MeteringError('invalid_channel_url')
-    if provider == 'ollama' and not is_ollama_base(base_url):
+    if provider == 'ollama' and base_url.rstrip('/') not in ollama_base_urls():
         raise MeteringError('invalid_ollama_url')
     if url.scheme == 'http' and url.hostname not in {'localhost', '127.0.0.1', '::1'}:
-        if provider not in {'ollama', 'custom'} or not is_ollama_base(base_url):
+        if provider not in {'ollama', 'custom'} or base_url.rstrip('/') not in ollama_base_urls():
             raise MeteringError('https_required')
     if keyless_local_channel(channel) and (channel.get('api_key') or channel.get('key_env')):
         raise MeteringError('local_api_key_not_allowed')

@@ -7,11 +7,13 @@ from app.services import ai_token_admin as admin, ai_token_catalog as catalog, a
 from app.services.ai_token_pricing import MeteringError
 
 HOST = 'http://host.docker.internal:11434/v1'
+TLS_HOST = 'https://host.docker.internal:11434/v1'
 MODEL = 'team/qwen3.5:4b'
 
 
 @pytest.fixture(autouse=True)
 def offline(monkeypatch):
+    monkeypatch.setattr(local_models, 'in_container', lambda: True)
     monkeypatch.setattr(admin, 'load_catalog', lambda: catalog.DEFAULT_CONFIG)
     monkeypatch.setattr(catalog, 'load_catalog', lambda: catalog.DEFAULT_CONFIG)
     monkeypatch.setattr(ai_token_meter, 'runtime_catalog', lambda: None)
@@ -59,6 +61,46 @@ def test_preset_from_backend_environment(monkeypatch, docker):
     entry = next(c for c in admin.import_configured_channels() if c['provider'] == 'ollama')
     assert entry['base_url'] == (HOST if docker else 'http://127.0.0.1:11434/v1')
     assert not entry['models'] and not entry['key_env']
+    assert (HOST in entry['base_urls']) is docker
+    assert TLS_HOST in entry['base_urls']
+    for base in entry['base_urls']:
+        assert catalog.validate_channel_connection(draft(base)) == base
+
+
+def test_native_backend_rejects_saved_docker_http_before_io(monkeypatch):
+    monkeypatch.setattr(local_models, 'in_container', lambda: False)
+    for provider in ('ollama', 'custom'):
+        with pytest.raises(MeteringError):
+            catalog.validate_channel_connection(draft(HOST, provider))
+    with pytest.raises(requests.ConnectionError):
+        local_models.local_get(HOST + '/models')
+    with pytest.raises(requests.ConnectionError):
+        llm.LLMService()._llm_post(HOST + '/chat/completions', headers={}, json_payload={}, timeout=1)
+
+
+def test_docker_http_refuses_credentials_at_transport():
+    headers = {'Authorization': 'Bearer fixture'}
+    with pytest.raises(requests.ConnectionError, match='credentials'):
+        local_models.local_get(HOST + '/models', headers=headers)
+    with pytest.raises(requests.ConnectionError, match='credentials'):
+        llm.LLMService()._llm_post(HOST + '/chat/completions', headers=headers, json_payload={}, timeout=1)
+
+
+def test_tls_verification_failure_never_downgrades(monkeypatch):
+    calls = []
+
+    def fail(session, request, **kwargs):
+        calls.append(request.url)
+        assert kwargs['verify'] is True and kwargs['allow_redirects'] is False
+        assert not session.trust_env and not kwargs['proxies']
+        raise requests.exceptions.SSLError('untrusted certificate')
+
+    monkeypatch.setattr(requests.Session, 'send', fail)
+    with pytest.raises(MeteringError, match='model_discovery_local_unreachable'):
+        admin.discover_models('test', draft=draft(TLS_HOST))
+    with pytest.raises(requests.ConnectionError):
+        llm.LLMService()._llm_post(TLS_HOST + '/chat/completions', headers={}, json_payload={}, timeout=1)
+    assert calls == [TLS_HOST + '/models', TLS_HOST + '/chat/completions']
 
 
 def response(data, status=200):
@@ -113,8 +155,9 @@ def test_local_errors(monkeypatch, url, code):
     assert e.value.public_code == code
 
 
-def test_ollama_inference_preserves_model_no_auth_or_proxy(monkeypatch):
-    channel = draft(id='test', enabled=True, default_model=MODEL, models=[{'id': MODEL, 'max_output': 1024}])
+@pytest.mark.parametrize('base', [HOST, TLS_HOST, 'http://127.0.0.1:11434/v1'])
+def test_ollama_inference_preserves_model_no_auth_or_proxy(monkeypatch, base):
+    channel = draft(base, id='test', enabled=True, default_model=MODEL, models=[{'id': MODEL, 'max_output': 1024}])
     monkeypatch.setattr(catalog, 'load_catalog', lambda: {'selected_channel': 'test', 'channels': [channel]})
     monkeypatch.setenv('LLM_PROXY_URL', 'http://proxy.invalid')
     monkeypatch.setenv('LLM_USE_SYSTEM_PROXY', 'true')
@@ -123,7 +166,7 @@ def test_ollama_inference_preserves_model_no_auth_or_proxy(monkeypatch):
     monkeypatch.setattr(service, '_record_model_use', lambda *a: None)
 
     def post(session, url, **kwargs):
-        assert url == HOST + '/chat/completions' and kwargs['json']['model'] == MODEL
+        assert url == base + '/chat/completions' and kwargs['json']['model'] == MODEL
         assert not kwargs['allow_redirects'] and 'Authorization' not in kwargs['headers']
         assert not session.trust_env and not kwargs.get('proxies')
         if kwargs['stream']:

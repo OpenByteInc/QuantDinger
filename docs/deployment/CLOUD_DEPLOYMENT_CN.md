@@ -601,6 +601,8 @@ docker exec <openresty-container> /usr/local/openresty/nginx/sbin/nginx -s reloa
 
 点击 **连接并获取模型**。若列表为空，在 Ollama 所在机器上执行 `ollama pull <模型名>`，再刷新列表。新本地模型默认不扣积分。服务未提供上限时，可编辑的初始预算为输入 3,072、输出 1,024 Token。启用前请核对费率和上限，设为默认模型会影响所有用户。
 
+表中的 HTTP 地址仅适用于受信任的本地网络。只有容器内的后端可以通过 HTTP 访问 Docker 别名。若已在 11434 端口配置 TLS 反向代理，可选用 `https://host.docker.internal:11434/v1` 或 `https://ollama:11434/v1`。证书需匹配所选主机名并受后端信任。TLS 连接失败时不会自动降级到 HTTP。
+
 Docker 已将宿主机名映射至主机网关。如仍无法连接，请检查 Ollama 的监听地址（`OLLAMA_HOST`）和防火墙，仅允许受信任的后端网络访问。请勿将无需认证的 11434 端口暴露到公网。远程服务器请使用自定义 HTTPS 地址。
 
 ### 交易所或 LLM 出网需要代理

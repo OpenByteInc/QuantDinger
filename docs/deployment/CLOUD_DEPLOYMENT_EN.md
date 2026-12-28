@@ -619,6 +619,8 @@ Sign in as an administrator. Open **Settings → AI models & billing → Ollama 
 
 Select **Connect and fetch models**. If the list is empty, install a model on the Ollama host with `ollama pull <model>` and refresh. Review rates and token limits before enabling a model. New local models default to zero credits, with editable starting budgets of 3,072 input and 1,024 output tokens when limits are missing. Saving as default changes routing for all users.
 
+Use the HTTP addresses in the table only on a trusted local network. The backend accepts Docker aliases over HTTP only when it runs in a container. If a TLS proxy listens on port 11434, select `https://host.docker.internal:11434/v1` or `https://ollama:11434/v1`. Its certificate must match the selected name and be trusted by the backend. A failed TLS connection never falls back to HTTP.
+
 Docker maps the host name to the host gateway. If the backend cannot connect, check the Ollama listening address (`OLLAMA_HOST`) and firewall. Restrict access to trusted backend networks. Keep the unauthenticated port 11434 off the public internet. Use a custom HTTPS endpoint for a remote server.
 
 ### Exchange or LLM network requests need a proxy

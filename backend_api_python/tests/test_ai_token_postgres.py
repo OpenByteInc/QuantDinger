@@ -567,6 +567,7 @@ def test_unauthorized_user_cannot_read_another_wallet_statement(pg, monkeypatch)
 
 
 def test_switch_to_local_model_does_not_reuse_provider_secret(pg, monkeypatch):
+    monkeypatch.setattr('app.services.local_models.in_container', lambda: True)
     monkeypatch.setenv('CREDENTIAL_ENCRYPTION_KEY', 'isolated-test-encryption-key')
     data = catalog.load_catalog()
     data['channels'] = [{'id': 'test', 'provider': 'custom', 'base_url': 'https://example.test/v1',

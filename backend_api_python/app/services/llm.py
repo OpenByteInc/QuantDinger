@@ -19,7 +19,7 @@ from app.utils.redaction import redact_secrets
 from app.services.llm_response_format import rejects_response_format
 from app.services.ai_token_meter import metered, capture_usage, is_agent_wrap_up_call, output_limit
 from app.services.ai_token_catalog import selected_channel, channel_key
-from app.services.local_models import is_ollama_base, local_get, ollama_base_url
+from app.services.local_models import is_ollama_base, local_get, local_session, ollama_base_url
 from app.services.ai_model_selection import requested_model
 from app.services.ai_reasoning import request_reasoning_payload
 from app.services.ai_token_pricing import MeteringError
@@ -452,8 +452,9 @@ class LLMService:
         but LLM providers should not be routed through it unless explicitly requested.
         This avoids failures such as host.docker.internal:7890 refusing LLM traffic.
         """
-        session = requests.Session()
-        local = is_ollama_base(url.removesuffix('/chat/completions'))
+        base_url = url.removesuffix('/chat/completions')
+        local = is_ollama_base(base_url)
+        session = local_session(base_url, headers) if local else requests.Session()
         proxy_url = '' if local else self._llm_proxy_url()
         use_system_proxy = not local and self._llm_use_system_proxy()
         session.trust_env = use_system_proxy and not proxy_url

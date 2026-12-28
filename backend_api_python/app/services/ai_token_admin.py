@@ -3,7 +3,7 @@ import requests
 
 from app.utils.db import get_db_connection
 from app.services.ai_token_catalog import load_catalog, channel_key, keyless_local_channel, validate_channel_connection
-from app.services.local_models import LOCAL_BASES, LOOPBACK_HOSTS, in_container, is_ollama_base, local_get, ollama_base_url
+from app.services.local_models import LOOPBACK_BASES, in_container, is_ollama_base, local_get, ollama_base_urls
 from app.services.ai_reasoning import discover_reasoning
 from app.services.ai_model_limits import compatible_output_limit
 from app.services.ai_token_pricing import MeteringError, RATE_KEYS, MILLION, decimal_value, recommend_rates
@@ -172,7 +172,7 @@ def discover_models(channel_id, pricing=None, draft=None):
         raise MeteringError('model_discovery_timeout') from None
     except requests.RequestException:
         if local:
-            if in_container() and any(url.lower().startswith(f'http://{host}:') for host in LOOPBACK_HOSTS):
+            if in_container() and channel['base_url'].rstrip('/') in LOOPBACK_BASES:
                 raise MeteringError('model_discovery_docker_localhost') from None
             raise MeteringError('model_discovery_local_unreachable') from None
         raise MeteringError('model_discovery_network') from None
@@ -260,8 +260,9 @@ def import_configured_channels():
     channels = []
     for provider in LLMProvider:
         if provider == LLMProvider.OLLAMA:
-            channels.append({'id': 'ollama', 'provider': 'ollama', 'base_url': ollama_base_url(),
-                             'base_urls': sorted(LOCAL_BASES), 'key_env': '', 'enabled': False,
+            bases = ollama_base_urls()
+            channels.append({'id': 'ollama', 'provider': 'ollama', 'base_url': bases[0],
+                             'base_urls': list(bases), 'key_env': '', 'enabled': False,
                              'default_model': '', 'models': []})
             continue
         service = LLMService(provider=provider.value)
