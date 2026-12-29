@@ -6,10 +6,10 @@ from contextlib import contextmanager
 from urllib.parse import quote, unquote, urlsplit
 
 import certifi
-import requests
 import urllib3
 
 from app.services.ai_token_pricing import MeteringError
+from app.services.llm_transport import remote_llm_session
 from app.services.local_models import is_ollama_base, local_get
 
 
@@ -83,13 +83,15 @@ def model_catalog_response(channel, headers):
     provider = channel["provider"]
     options = dict(headers=headers, timeout=(5, 20), stream=True)
     if provider == "ollama" or (provider == "custom" and is_ollama_base(base)):
-        response = local_get(base + "/models", **options)
-    else:
-        configured = next((url for url in _configured_bases(provider) if url and url == base), None)
-        if not configured:
-            with _public_catalog(base, headers) as result:
-                yield result
-            return
-        response = requests.get(configured + "/models", allow_redirects=False, **options)
-    with response:
+        with local_get(base + "/models", **options) as response:
+            yield response.status_code, response.iter_content(65536)
+        return
+    configured = next((url for url in _configured_bases(provider) if url and url == base), None)
+    if not configured:
+        with _public_catalog(base, headers) as result:
+            yield result
+        return
+    with remote_llm_session() as session, session.get(
+        configured + "/models", allow_redirects=False, **options
+    ) as response:
         yield response.status_code, response.iter_content(65536)

@@ -90,11 +90,11 @@ def test_atlascloud_openai_compatible_call_skips_response_format(monkeypatch):
         def json(self):
             return {"choices": [{"message": {"content": "{\"ok\": true}"}}]}
 
-    def fake_post(url, headers, json, timeout):
+    def fake_post(self, url, headers, json, timeout, stream=False):
         captured.update({"url": url, "headers": headers, "json": json, "timeout": timeout})
         return FakeResponse()
 
-    monkeypatch.setattr("app.services.llm.requests.post", fake_post)
+    monkeypatch.setattr("app.services.llm.requests.Session.post", fake_post)
     service = LLMService(provider="atlascloud")
     monkeypatch.setattr(service, "get_max_tokens", lambda: 16384)
 
@@ -894,11 +894,11 @@ def test_test_connection_uses_authenticated_endpoint_for_openrouter(monkeypatch)
     monkeypatch.setattr(service, "get_api_key", lambda provider=None: "openrouter-key")
     monkeypatch.setattr(service, "get_base_url", lambda provider=None: "https://openrouter.ai/api/v1")
 
-    def fake_get(url, headers=None, timeout=None):
+    def fake_get(self, url, headers=None, timeout=None):
         captured.update({"url": url, "headers": headers, "timeout": timeout})
         return _FakeHttpGetResponse(200, {"data": {}})
 
-    monkeypatch.setattr("app.services.llm.requests.get", fake_get)
+    monkeypatch.setattr("app.services.llm.requests.Session.get", fake_get)
 
     ok, detail = service.test_connection()
 
@@ -914,7 +914,7 @@ def test_test_connection_flags_openrouter_provisioning_key(monkeypatch):
     monkeypatch.setattr(service, "get_api_key", lambda provider=None: "provisioning-key")
     monkeypatch.setattr(service, "get_base_url", lambda provider=None: "https://openrouter.ai/api/v1")
     monkeypatch.setattr(
-        "app.services.llm.requests.get",
+        "app.services.llm.requests.Session.get",
         lambda *args, **kwargs: _FakeHttpGetResponse(200, {"data": {"is_provisioning_key": True}}),
     )
 
@@ -931,7 +931,7 @@ def test_test_connection_reports_http_failure(monkeypatch):
     monkeypatch.setattr(service, "get_api_key", lambda provider=None: secret)
     monkeypatch.setattr(service, "get_base_url", lambda provider=None: "https://openrouter.ai/api/v1")
     monkeypatch.setattr(
-        "app.services.llm.requests.get",
+        "app.services.llm.requests.Session.get",
         lambda *args, **kwargs: _FakeHttpGetResponse(
             401,
             None,
@@ -957,11 +957,11 @@ def test_test_connection_never_puts_google_key_in_url(monkeypatch):
         lambda provider=None: "https://generativelanguage.googleapis.com/v1beta",
     )
 
-    def fake_get(url, headers=None, timeout=None):
+    def fake_get(self, url, headers=None, timeout=None):
         captured.update({"url": url, "headers": headers})
         return _FakeHttpGetResponse(200, {})
 
-    monkeypatch.setattr("app.services.llm.requests.get", fake_get)
+    monkeypatch.setattr("app.services.llm.requests.Session.get", fake_get)
 
     ok, _ = service.test_connection()
 

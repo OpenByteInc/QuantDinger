@@ -518,7 +518,8 @@ def get_openrouter_balance():
     try:
         import requests
         from app.config.api_keys import APIKeys
-        
+        from app.services.llm_transport import remote_llm_get
+
         api_key = APIKeys.OPENROUTER_API_KEY
         if not api_key:
             return jsonify({
@@ -528,7 +529,7 @@ def get_openrouter_balance():
             })
         
         # https://openrouter.ai/docs#limits
-        resp = requests.get(
+        resp = remote_llm_get(
             'https://openrouter.ai/api/v1/auth/key',
             headers={
                 'Authorization': f'Bearer {api_key}',

@@ -19,6 +19,7 @@ from app.utils.redaction import redact_secrets
 from app.services.llm_response_format import rejects_response_format
 from app.services.ai_token_meter import metered, capture_usage, is_agent_wrap_up_call, output_limit
 from app.services.ai_token_catalog import selected_channel, channel_key
+from app.services.llm_transport import remote_llm_get, remote_llm_session
 from app.services.local_models import is_ollama_base, local_get, local_session, ollama_base_url
 from app.services.ai_model_selection import requested_model
 from app.services.ai_reasoning import request_reasoning_payload
@@ -390,7 +391,7 @@ class LLMService:
             if key:
                 headers["Authorization"] = f"Bearer {key}"
         try:
-            get = local_get if is_ollama_base(base) else requests.get
+            get = local_get if is_ollama_base(base) else remote_llm_get
             resp = get(url, headers=headers, timeout=15)
         except Exception as exc:
             return False, f"{p.value}: {redact_secrets(exc)}"
@@ -421,28 +422,9 @@ class LLMService:
         return self.get_base_url()
 
     @staticmethod
-    def _truthy(value: Any) -> bool:
-        return str(value or "").strip().lower() in {"1", "true", "yes", "on"}
-
-    @staticmethod
     def _normalize_error_type(value: Any) -> str:
         error_type = str(value or "").strip().lower()
         return LLM_ERROR_TYPE_ALIASES.get(error_type, error_type)
-
-    def _llm_proxy_url(self) -> str:
-        config = load_addon_config()
-        return str(
-            config.get("llm", {}).get("proxy_url")
-            or os.getenv("LLM_PROXY_URL", "")
-            or ""
-        ).strip()
-
-    def _llm_use_system_proxy(self) -> bool:
-        config = load_addon_config()
-        value = config.get("llm", {}).get("use_system_proxy")
-        if value is None:
-            value = os.getenv("LLM_USE_SYSTEM_PROXY", "false")
-        return self._truthy(value)
 
     def _llm_post(self, url: str, *, headers: dict, json_payload: dict, timeout: int, stream: bool = False):
         """
@@ -454,11 +436,7 @@ class LLMService:
         """
         base_url = url.removesuffix('/chat/completions')
         local = is_ollama_base(base_url)
-        session = local_session(base_url, headers) if local else requests.Session()
-        proxy_url = '' if local else self._llm_proxy_url()
-        use_system_proxy = not local and self._llm_use_system_proxy()
-        session.trust_env = use_system_proxy and not proxy_url
-
+        session = local_session(base_url, headers) if local else remote_llm_session()
         kwargs = {
             "headers": headers,
             "json": json_payload,
@@ -467,15 +445,8 @@ class LLMService:
         }
         if local:
             kwargs["allow_redirects"] = False
-        if proxy_url:
-            kwargs["proxies"] = {"http": proxy_url, "https": proxy_url}
 
         try:
-            if not stream and not proxy_url and not local:
-                session.close()
-                post_kwargs = dict(kwargs)
-                post_kwargs.pop("stream", None)
-                return requests.post(url, **post_kwargs)
             response = session.post(url, **kwargs)
             if local and 300 <= response.status_code < 400:
                 response.close()
@@ -1658,7 +1629,7 @@ class LLMService:
                 logger.warning(f"Alternative provider {alt_provider.value} also failed: {redact_secrets(e)}")
                 continue
         
-        raise Exception(f"All LLM providers failed. Please check your API key configurations.")
+        raise Exception("All LLM providers failed. Please check your API key configurations.")
 
     # Legacy method for backward compatibility
     def call_openrouter_api(self, messages: list, model: str = None, temperature: float = 0.7, use_fallback: bool = True) -> str:
