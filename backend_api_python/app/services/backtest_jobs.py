@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any, Callable
 
+from app.utils.flags import parse_flag
 from app.services.backtest_execution import (
     default_commission_if_missing,
     default_slippage_if_missing,
@@ -46,7 +47,7 @@ def run_backtest_job(
         raise ValueError("start_date and end_date are required (YYYY-MM-DD)")
 
     params = payload.get("params") or {}
-    leverage_enabled = bool(payload.get("leverageEnabled"))
+    leverage_enabled = parse_flag(payload.get("leverageEnabled"))
     emitted_progress = False
 
     def report_progress(event: dict[str, Any]) -> None:
@@ -72,7 +73,7 @@ def run_backtest_job(
         instrument_rules_snapshot_id=str(
             payload.get("instrumentRulesSnapshotId") or ""
         ).strip(),
-        persist=bool(payload.get("persist", True)),
+        persist=parse_flag(payload.get("persist", True)),
         on_progress=report_progress if on_progress else None,
     )
     if on_progress and not emitted_progress:

@@ -9,6 +9,7 @@ from typing import Any
 
 from flask import g, jsonify, request
 
+from app.utils.flags import parse_flag
 from app.openapi.blueprint import HumanBlueprint as Blueprint
 from app.routes.strategy_services import get_strategy_service
 from app.services.backtest_execution import (
@@ -118,7 +119,7 @@ def _prepare_run(payload: dict[str, Any], user_id: int) -> dict[str, Any]:
         raise ValueError("strategyV2.dateRangeRequired")
     start_date = datetime.strptime(start_raw, "%Y-%m-%d")
     end_date = datetime.strptime(end_raw, "%Y-%m-%d").replace(hour=23, minute=59, second=59)
-    leverage_enabled = bool(payload.get("leverageEnabled", False))
+    leverage_enabled = parse_flag(payload.get("leverageEnabled"))
     leverage = max(1.0, float(payload.get("leverage") or 1)) if leverage_enabled else 1.0
     manifest = inspect_strategy_v2(code).manifest
     if leverage > 1.0 and not manifest.leverage_allowed:
@@ -157,7 +158,7 @@ def _job_payload(prepared: dict[str, Any], payload: dict[str, Any]) -> dict[str,
         "leverage": prepared["leverage"],
         "params": prepared["params"],
         "instrumentRulesSnapshotId": prepared["instrument_rules_snapshot_id"],
-        "persist": bool(payload.get("persist", True)),
+        "persist": parse_flag(payload.get("persist", True)),
         "sourceId": prepared["source_id"],
         "strategyId": prepared["strategy_id"],
         "strategyName": prepared["strategy_name"],

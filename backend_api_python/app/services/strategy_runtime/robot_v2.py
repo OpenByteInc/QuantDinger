@@ -7,6 +7,7 @@ import hashlib
 import re
 from typing import Any
 
+from app.utils.flags import parse_flag
 from app.utils.numeric_precision import clean_generated_number
 
 
@@ -45,7 +46,7 @@ def _equity_risk_constants(config: dict[str, Any]) -> str:
     stop_loss = _clean_number(
         max(0.0, float(config.get("equity_stop_loss_pct") or 0.0))
     )
-    trailing_enabled = bool(config.get("equity_trailing_enabled"))
+    trailing_enabled = parse_flag(config.get("equity_trailing_enabled"))
     trailing_activation = _clean_number(max(
         0.0,
         float(config.get("equity_trailing_activation_pct") or 0.0),
@@ -112,7 +113,7 @@ def _build_grid_v2_source(
     side = str(config.get("side") or "long").strip().lower()
     if side not in {"long", "short", "neutral"}:
         side = "long"
-    dynamic_anchor = bool(config.get("dynamic_anchor"))
+    dynamic_anchor = parse_flag(config.get("dynamic_anchor"))
     start = float(config.get("start_price") or 0.0)
     end = float(config.get("end_price") or 0.0)
     count = max(2, int(config.get("grid_count") or 2))
@@ -475,7 +476,7 @@ def _build_neutral_grid_v2_source(
     timeframe: str,
 ) -> str:
     levels = list(preview.get("levels") or [])
-    dynamic_anchor = bool(config.get("dynamic_anchor"))
+    dynamic_anchor = parse_flag(config.get("dynamic_anchor"))
     reference_price = (
         float(config.get("start_price") or 0.0)
         + float(config.get("end_price") or 0.0)
@@ -734,14 +735,14 @@ def _build_dca_v2_source(
         total_budget_pct,
         max(0.0, float(config.get("dca_order_pct") or 0.0)),
     ))
-    dynamic_anchor = bool(config.get("dynamic_anchor"))
+    dynamic_anchor = parse_flag(config.get("dynamic_anchor"))
     reference_price = _clean_number(config.get("entry_price") or 0.0)
-    price_filter_enabled = bool(config.get("dca_price_filter_enabled"))
+    price_filter_enabled = parse_flag(config.get("dca_price_filter_enabled"))
     max_adverse_price_pct = _clean_number(max(
         0.0,
         float(config.get("dca_max_adverse_price_pct") or 0.0),
     ))
-    trailing_enabled = bool(config.get("trailing_take_profit_enabled"))
+    trailing_enabled = parse_flag(config.get("trailing_take_profit_enabled"))
     trailing_activation = _clean_number(config.get("trailing_activation_pct") or 0.0)
     trailing_callback = _clean_number(config.get("trailing_callback_pct") or 0.0)
     take_profit = _clean_number(
@@ -996,7 +997,7 @@ def build_robot_v2_source(
     levels = list(preview.get("levels") or [])
     prices = [float((item or {}).get("price") or 0.0) for item in levels]
     amounts = [float((item or {}).get("amount_quote") or 0.0) for item in levels]
-    dynamic_anchor = bool(config.get("dynamic_anchor"))
+    dynamic_anchor = parse_flag(config.get("dynamic_anchor"))
     if kind == "grid":
         reference_price = (
             float(config.get("start_price") or 0.0)
@@ -1044,7 +1045,7 @@ def build_robot_v2_source(
     level_capital_fraction = _clean_number(
         max(0.0, 1.0 - initial_position_pct) if kind == "grid" else 1.0
     )
-    restart_after_stop = bool(config.get("restart_after_stop"))
+    restart_after_stop = parse_flag(config.get("restart_after_stop"))
     leverage_line = "    context.allow_leverage(max_leverage=100)\n" if market_type == "swap" else ""
     constants = (
         f"INSTRUMENT = {instrument!r}\n"

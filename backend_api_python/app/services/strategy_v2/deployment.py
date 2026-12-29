@@ -7,6 +7,7 @@ import logging
 from datetime import datetime, timezone
 from typing import Any
 
+from app.utils.flags import parse_flag
 from app.services.script_source import AI_INVESTMENT_TEMPLATE, get_script_source_service
 from app.services.strategy_v2.entry_review import filter_enabled
 from app.services.live_trading.capabilities import (
@@ -156,15 +157,15 @@ class StrategyV2DeploymentService:
                 if client is not None:
                     client.disconnect()
 
-        leverage_enabled = bool(payload.get("leverageEnabled"))
-        leverage = float(payload.get("leverage") or 1)
+        leverage_enabled = parse_flag(payload.get("leverageEnabled"))
+        leverage = float(payload.get("leverage") or 1) if leverage_enabled else 1.0
         if leverage_enabled and not self._supports_contract_leverage(manifest.metadata()):
             raise StrategyV2ContractError("strategyV2.leverageCryptoSwapOnly")
         if leverage_enabled and not manifest.leverage_allowed:
             raise StrategyV2ContractError("strategyV2.leverageNotAllowed")
         if leverage_enabled and leverage > min(PLATFORM_MAX_LEVERAGE, manifest.max_leverage):
             raise StrategyV2ContractError("strategyV2.leverageExceedsStrategyLimit")
-        leverage = max(1.0, leverage if leverage_enabled else 1.0)
+        leverage = max(1.0, leverage)
         declared_payload_direction = payload.get("directionMode") or payload.get("direction_mode") or ""
         requested_direction = declared_payload_direction or (
             payload.get("positionSide") or payload.get("position_side") or ""
@@ -244,7 +245,7 @@ class StrategyV2DeploymentService:
                             legacy_executor_config.get("min_spread_between_orders") or 0.0
                         ),
                         "orderFrequency": int(legacy_executor_config.get("order_frequency") or 0),
-                        "dynamicAnchor": bool(legacy_executor_config.get("dynamic_anchor")),
+                        "dynamicAnchor": parse_flag(legacy_executor_config.get("dynamic_anchor")),
                     },
                 })
             source_runtime = {**legacy_runtime, **source_runtime}

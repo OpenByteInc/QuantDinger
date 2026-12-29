@@ -3,6 +3,7 @@ Portfolio API routes (local-only).
 Manages manual positions (user's existing holdings) and AI monitoring tasks.
 """
 from flask import g, jsonify, request
+from app.utils.flags import parse_flag
 from app.openapi.blueprint import HumanBlueprint as Blueprint
 from datetime import date, datetime
 import json
@@ -412,7 +413,7 @@ def add_monitor():
         monitor_type = (data.get('monitor_type') or 'ai').strip()
         config = data.get('config') or {}
         notification_config = data.get('notification_config') or {}
-        is_active = bool(data.get('is_active', True))
+        is_active = parse_flag(data.get('is_active', True))
 
         if not config.get('language'):
             request_language = (
@@ -515,7 +516,8 @@ def update_monitor(monitor_id):
         
         if 'is_active' in data:
             updates.append('is_active = ?')
-            params.append(1 if data.get('is_active') else 0)
+            is_active = parse_flag(data.get('is_active'))
+            params.append(int(is_active))
         
         if not updates:
             return jsonify({'code': 0, 'msg': 'No fields to update', 'data': None}), 400
@@ -585,7 +587,7 @@ def run_monitor_now(monitor_id):
         # Get parameters from request body
         data = request.get_json(force=True, silent=True) or {}
         language = data.get('language')
-        async_mode = data.get('async', True)  # Default to async mode
+        async_mode = parse_flag(data.get('async', True))
         
         # Fallback to Accept-Language header for language
         if not language:
@@ -700,7 +702,7 @@ def add_alert():
         alert_type = (data.get('alert_type') or 'price_above').strip()
         threshold = float(data.get('threshold') or 0)
         notification_config = data.get('notification_config') or {}
-        is_active = bool(data.get('is_active', True))
+        is_active = parse_flag(data.get('is_active', True))
         repeat_interval = int(data.get('repeat_interval') or 0)
         notes = (data.get('notes') or '').strip()
         
@@ -752,11 +754,12 @@ def add_alert():
                     """
                     UPDATE qd_position_alerts 
                     SET alert_type = ?, threshold = ?, notification_config = ?, 
-                        is_active = ?, is_triggered = 0, repeat_interval = ?, notes = ?, updated_at = NOW()
-                    WHERE id = ?
+                        is_active = ?, is_triggered = CASE WHEN ? = 1 THEN 0 ELSE is_triggered END,
+                        repeat_interval = ?, notes = ?, updated_at = NOW()
+                    WHERE id = ? AND user_id = ?
                     """,
                     (alert_type, threshold, notification_config_json,
-                     1 if is_active else 0, repeat_interval, notes, existing_alert_id)
+                     int(is_active), int(is_active), repeat_interval, notes, existing_alert_id, user_id)
                 )
                 alert_id = existing_alert_id
             else:
@@ -809,9 +812,10 @@ def update_alert(alert_id):
         
         if 'is_active' in data:
             updates.append('is_active = ?')
-            params.append(1 if data.get('is_active') else 0)
+            is_active = parse_flag(data.get('is_active'))
+            params.append(int(is_active))
             # Reset triggered state when re-activating
-            if data.get('is_active'):
+            if is_active:
                 updates.append('is_triggered = ?')
                 params.append(0)
         

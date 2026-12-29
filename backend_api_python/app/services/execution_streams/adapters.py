@@ -16,6 +16,7 @@ from typing import Any, Callable, Dict, Iterable, List, Optional
 from urllib.parse import urlencode, urlparse
 
 import requests
+from app.utils.flags import parse_flag
 from app.utils.binance_request_guard import guarded_binance_request
 
 from app.services.execution_streams.events import ExecutionEvent, FeeComponent
@@ -844,7 +845,7 @@ class AlpacaExecutionAdapter(PrivateWebSocketAdapter):
         return False
 
     def url(self) -> str:
-        paper = bool(self.config.get("paper", self.config.get("paper_trading", True)))
+        paper = parse_flag(self.config.get("paper", self.config.get("paper_trading")), default=True)
         return "wss://paper-api.alpaca.markets/stream" if paper else "wss://api.alpaca.markets/stream"
 
     def on_open_messages(self) -> List[Dict[str, Any]]:
