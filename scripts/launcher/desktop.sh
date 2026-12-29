@@ -92,6 +92,42 @@ healthy() {
         [[ "$(curl --noproxy '*' -s --max-time 2 -o /dev/null -w '%{http_code}' "http://127.0.0.1:$1$route")" = 200 ]] || return 1
     done
 }
+service_checks() {
+    local id="$1" services="$2" mode="$3" legacy=0 name result rows key port probe
+    if [[ "$mode" = diagnose ]]; then
+        for key in desktop mobile; do
+            if [[ "$key" = mobile ]]; then port=$(setting "$id" MOBILE_PORT); else port=$(setting "$id" FRONTEND_PORT); fi
+            [[ "$port" =~ ^[0-9]{4,5}$ ]] || fail invalid
+            if healthy "$port"; then result=ready; else result=unavailable; fi
+            echo "$(msg "$key") ($port) - $(msg "$result")"
+        done
+        rows=$(stack "$id" ps -a --format '{{.Service}}|{{.State}}|{{.Health}}')
+    fi
+    for name in chart-stream research-init research-db research-api research-collector; do
+        if ! grep -Fxq "$name" <<<"$services"; then
+            legacy=1
+            echo "$name - $(msg absent)"
+            continue
+        fi
+        # The initializer finishes before the database starts.
+        if [[ "$mode" != diagnose || "$name" = research-init ]]; then continue; fi
+        result=inactive
+        if grep -Fxq "$name|running|healthy" <<<"$rows"; then
+            result=ready
+        elif grep -Fq "$name|running|" <<<"$rows"; then
+            result=unavailable
+            if [[ "$name" = research-collector ]]; then
+                result=running
+            elif [[ "$name" = research-api ]]; then
+                # GET cannot start a research job. The reader returns 405 before authentication.
+                probe="import http.client as h; c=h.HTTPConnection('127.0.0.1',8080,timeout=2); c.request('GET','/research/v1/context'); raise SystemExit(c.getresponse().status!=405)"
+                if stack "$id" exec -T "$name" python -c "$probe" >/dev/null 2>&1; then result=ready; fi
+            fi
+        fi
+        echo "$name - $(msg "$result")"
+    done
+    if [[ "$legacy" = 1 ]]; then msg legacy; fi
+}
 lock_images() {
     msg pull
     stack "$1" base config --lock-image-digests -o "$STATE/$1/images.yml"
@@ -180,12 +216,10 @@ if [[ "$action" = diagnose ]]; then
     msg diagnose
     echo "$STATE"
     [[ -n "$slot" ]] || fail empty
-    stack "$slot" config --quiet
+    services=$(stack "$slot" config --services)
     stack "$slot" ps -a --format 'table {{.Service}}\t{{.State}}\t{{.Health}}\t{{.Ports}}'
     echo "$(msg version) $(setting "$slot" BACKEND_TAG)"
-    web=$(setting "$slot" FRONTEND_PORT)
-    [[ "$web" =~ ^[0-9]{4,5}$ ]] || fail invalid
-    if healthy "$web"; then msg ready; else msg timeout; fi
+    service_checks "$slot" "$services" diagnose
     exit 0
 fi
 if [[ -z "$slot" && "$action" = start ]]; then
@@ -199,7 +233,7 @@ if [[ -z "$slot" && "$action" = start ]]; then
 fi
 if [[ -z "$slot" && "$action" != restore ]]; then fail empty; fi
 if [[ -n "$slot" ]]; then
-    stack "$slot" config --quiet
+    services=$(stack "$slot" config --services)
     if [[ "$action" != stop && "$action" != restore ]]; then
         names=()
         for name in "${volumes[@]}"; do names+=("${slot}_$name"); done
@@ -209,7 +243,11 @@ if [[ -n "$slot" ]]; then
         docker volume inspect --format '{{.Name}}' "${names[@]}" >/dev/null
     fi
 fi
-if [[ "$action" = start ]]; then start_app "$slot"; exit 0; fi
+if [[ "$action" = start ]]; then
+    service_checks "$slot" "$services" start
+    start_app "$slot"
+    exit 0
+fi
 if [[ "$action" = update ]]; then
     installed=$(setting "$slot" BACKEND_TAG)
     echo "$(msg version) $installed"

@@ -40,6 +40,8 @@ shasum -a 256 QuantDinger-Launcher.zip
 
 ## Manage
 
+**Upgrading an older launcher installation?** Download and verify the latest ZIP, then extract it into a new folder. Pause live strategies, check open orders and wait for pending jobs. Run `QuantDinger-Update.bat` or `QuantDinger-Update.command` from the **new folder**, even if the backend version is unchanged. Keep the existing desktop data directory. Start reuses the installed configuration. Update applies the bundled Compose template, including chart streaming and research services. Use the new folder for future backups and updates.
+
 Double-click these files in the extracted folder. Use the menu for diagnostics, backups and restores. The launcher follows the system language or accepts `QD_LAUNCHER_LANG=en` or `zh`.
 
 | System | Menu | Update | Stop |
@@ -52,9 +54,9 @@ The first start resolves the latest stable backend and pins image digests. Subse
 | Action | Result |
 | --- | --- |
 | Start | Checks Docker and the web and API endpoints, then opens the local page. |
-| Diagnostics | Prints the directory, backend version, container state and published ports, plus an HTTP check. |
+| Diagnostics | Checks web and mobile HTTP endpoints and their API routes, chart streaming, the research database and reader, and the collector process. Lists services missing from older templates. |
 | Stop | Stops only the desktop Compose project. Keeps volumes and settings. |
-| Backup | Stops services, archives five local volumes, configuration, encryption keys and image references, and leaves the stack stopped. |
+| Backup | Stops services and saves the local volumes, configuration, encryption keys and image references. Current installations use nine volumes, including four for research. Older five-volume backups are supported. Services stay stopped. |
 | Update | Displays the installed and stable backend versions. After confirmation, backs up and restores into new volumes, refreshes image pins including web and mobile, then starts the updated stack. |
 | Restore | Select a trusted local backup by ID. Verifies checksums and restores into new volumes. Leaves the services stopped. |
 

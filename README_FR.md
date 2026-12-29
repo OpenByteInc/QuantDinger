@@ -1,4 +1,4 @@
-<!-- README source: sha256:14b7369e78ccd7c9f408e0b458089c2ac3c0d33da6ea1584bdff32ee92187176 -->
+<!-- README source: sha256:3d6e0fb7d8eb3fd652b33c50ed3816ade95f3503b4ac8836be0e4f86f7429180 -->
 
 <div align="center">
   <a id="top"></a>
@@ -126,6 +126,8 @@
 2. **[Télécharger le lanceur ZIP](https://quantdinger.com/assets/launcher/QuantDinger-Launcher.zip)** · [SHA-256](https://quantdinger.com/assets/launcher/QuantDinger-Launcher.zip.sha256)
 3. Extrayez toute l’archive et double-cliquez sur le fichier de votre système.<br>
    Windows [`QuantDinger-Start.bat`](QuantDinger-Start.bat) · macOS [`QuantDinger-Start.command`](QuantDinger-Start.command)
+
+> **Vous utilisez déjà le lanceur ?** Décompressez le dernier ZIP dans un nouveau dossier. Suspendez les stratégies en réel, vérifiez les ordres en cours, puis lancez Update depuis ce dossier pour installer les services de cotations en continu et de recherche.
 
 Choisissez votre plateforme dans le [guide d’installation](docs/getting-started/INSTALLATION.md).
 

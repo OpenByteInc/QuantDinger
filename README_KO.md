@@ -1,4 +1,4 @@
-<!-- README source: sha256:14b7369e78ccd7c9f408e0b458089c2ac3c0d33da6ea1584bdff32ee92187176 -->
+<!-- README source: sha256:3d6e0fb7d8eb3fd652b33c50ed3816ade95f3503b4ac8836be0e4f86f7429180 -->
 
 <div align="center">
   <a id="top"></a>
@@ -126,6 +126,8 @@
 2. **[실행기 ZIP 다운로드](https://quantdinger.com/assets/launcher/QuantDinger-Launcher.zip)** · [SHA-256](https://quantdinger.com/assets/launcher/QuantDinger-Launcher.zip.sha256)
 3. 전체 압축을 풀고 운영 체제에 맞는 파일을 두 번 클릭하세요.<br>
    Windows [`QuantDinger-Start.bat`](QuantDinger-Start.bat) · macOS [`QuantDinger-Start.command`](QuantDinger-Start.command)
+
+> **기존 실행 프로그램 사용자라면** 최신 ZIP을 새 폴더에 압축 해제하세요. 실거래 전략을 일시 중지하고 미체결 주문을 확인한 다음 새 폴더에서 Update를 실행해 시세 스트리밍과 투자 리서치 서비스를 설치하세요.
 
 [설치 개요](docs/getting-started/INSTALLATION.md)에서 사용할 플랫폼을 선택하세요.
 

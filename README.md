@@ -125,6 +125,8 @@
 3. Extract the entire folder, then double-click the file for your system.<br>
    Windows [`QuantDinger-Start.bat`](QuantDinger-Start.bat) · macOS [`QuantDinger-Start.command`](QuantDinger-Start.command)
 
+> **Already using the launcher?** Extract the latest ZIP into a new folder. Pause live strategies, check open orders, then run Update from the new folder to install the chart streaming and research services.
+
 If you are unsure whether to choose Windows, Linux/macOS, a cloud server, SaaS,
 or a mobile client, start with the
 [installation and deployment overview](docs/getting-started/INSTALLATION.md).
