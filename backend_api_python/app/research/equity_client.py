@@ -62,7 +62,14 @@ def read_crypto_options(symbol):
     return {}
 
 
-def _read(market, symbol, snapshot_id, *, refresh=False):
+def cached_snapshot(market, symbol):
+    """Observe completed work without enqueuing or extending a collection job."""
+    if not enabled(market, "professional"):
+        return {"status": "disabled"}
+    return _read(market, symbol, None, cached_only=True)
+
+
+def _read(market, symbol, snapshot_id, *, refresh=False, cached_only=False):
     token = credential("RESEARCH_TOKEN")
     url = os.getenv("EQUITY_RESEARCH_URL")
     if not token or not url:
@@ -70,10 +77,12 @@ def _read(market, symbol, snapshot_id, *, refresh=False):
     try:
         code = canonical(market, symbol)
         cache = g.setdefault("_equity_research", {}) if has_request_context() else {}
-        key = (market, code, snapshot_id)
+        key = (market, code, snapshot_id, "cached") if cached_only else (market, code, snapshot_id)
         if key in cache and not refresh:
             return deepcopy(cache[key])
         params = {"market": market, "symbol": code}
+        if cached_only:
+            params["cached_only"] = "1"
         if snapshot_id:
             if not isinstance(snapshot_id, str) or not re.fullmatch("[a-f0-9]{64}", snapshot_id):
                 return {"status": "invalid"}

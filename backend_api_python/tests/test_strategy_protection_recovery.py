@@ -1,3 +1,5 @@
+import sqlite3
+from contextlib import contextmanager
 from copy import deepcopy
 from unittest.mock import Mock
 
@@ -45,6 +47,143 @@ def recover(previous, leg=LEG):
     missing = continuity.prepare(live, {KEY: leg})
     live.synchronize_positions({KEY: leg})
     return live, continuity, missing
+
+
+@pytest.fixture(autouse=True)
+def ledger(monkeypatch):
+    db = sqlite3.connect(":memory:")
+    db.row_factory = sqlite3.Row
+    db.executescript("""
+        CREATE TABLE strategy_runs(id, strategy_id, user_id, credential_id);
+        INSERT INTO strategy_runs VALUES (102, 42, 1, 7);
+        CREATE TABLE pending_orders(id, strategy_id, user_id, strategy_run_id, credential_id,
+                                    execution_mode, signal_type, market_type, payload_json);
+        CREATE TABLE qd_strategy_positions(id, strategy_id, user_id, strategy_run_id, credential_id,
+                                           symbol_canonical, market_type, side, size);
+        CREATE TABLE qd_strategy_trades(id, strategy_id, user_id, strategy_run_id, credential_id,
+                                       symbol_canonical, market_type, type, pending_order_id);
+        CREATE TABLE qd_strategy_virtual_positions(id, strategy_id, user_id, strategy_run_id,
+                                                   symbol_canonical, market_type, side, size);
+        CREATE TABLE qd_strategy_virtual_trades(id, strategy_id, user_id, strategy_run_id,
+                                               symbol_canonical, market_type, type, pending_order_id);
+    """)
+
+    class Cursor(sqlite3.Cursor):
+        def execute(self, sql, params):
+            return super().execute(sql.replace("%s", "?"), params)
+
+    @contextmanager
+    def connection():
+        yield Mock(cursor=lambda: db.cursor(Cursor))
+
+    monkeypatch.setattr(recovery, "get_db_connection", connection)
+    try:
+        yield db
+    finally:
+        db.close()
+
+
+def entry(db, payload='{"protection":{}}', *, mode="live", symbol=SYMBOL, leg_id=99, side="long"):
+    prefix = "qd_strategy_virtual" if mode == "signal" else "qd_strategy"
+    credential = "" if mode == "signal" else "7,"
+    db.execute(f"INSERT INTO {prefix}_positions VALUES (?,42,1,101,{credential}?, 'swap', ?, 2)",
+               (leg_id, symbol, side))
+    db.execute(f"INSERT INTO {prefix}_trades VALUES (?,42,1,101,{credential}?, 'swap', ?, ?)",
+               (leg_id, symbol, "open_" + side, leg_id))
+    db.execute("INSERT INTO pending_orders VALUES (?,42,1,101,7,?,?,'swap',?)",
+               (leg_id, mode, "open_" + side, payload))
+
+
+@pytest.mark.parametrize("mode,side", [("live", "long"), ("live", "short"), ("signal", "long")])
+def test_signal_exit_without_protection_clears_legacy_warning_on_restart(ledger, mode, side):
+    entry(ledger, mode=mode, side=side)
+    identity = {SYMBOL: f"{mode}:99"}
+    saved = {"protection": {"ledgerIds": identity, "unresolvedLedgerIds": identity}}
+    tracker = recovery.ProtectionContinuity(42, 102, mode, saved)
+    live = session()
+    positions = {SYMBOL: dict(LEG, side=side, position_side="")}
+    assert tracker.prepare(live, positions) == []
+    assert tracker.unresolved_count(None) == 0
+    live.synchronize_positions(positions)
+    assert not live.evaluate_protections({SYMBOL: 2000})
+    store = Mock()
+    tracker.checkpoint(live.session_snapshot(), store, 5)
+    assert "unresolvedLedgerIds" not in store.save.call_args.args[0]["protection"]
+
+
+def test_only_unexpected_missing_rules_warn_and_reopen_is_rechecked(ledger):
+    entry(ledger)
+    entry(ledger, '{"protection":{"trailing_stop_pct":0.05}}', symbol="other", leg_id=100)
+    live = session()
+    tracker = recovery.ProtectionContinuity(42, 102, "live", {})
+    tracker.prior = {}
+    positions = {KEY: LEG, "other": dict(LEG, ledger_id=100)}
+    assert tracker.prepare(live, positions) == ["other"]
+    assert tracker.unresolved_count(None) == 1
+    assert not tracker.prepare(live, positions)
+    tracker.prepare(live, {})
+    ledger.execute("DELETE FROM qd_strategy_positions WHERE id=99")
+    entry(ledger, '{"protection":{"stop_loss_pct":0.05}}', leg_id=101)
+    assert tracker.prepare(live, {KEY: dict(LEG, ledger_id=101)}) == [KEY]
+
+
+@pytest.mark.parametrize("payload", [
+    '{}', 'bad', '{"protection":null}', '{"protection":{"take_profit_pct":0.2}}',
+    '{"protection":{},"stop_loss_pct":0.05}',
+])
+def test_absent_invalid_or_enabled_order_rules_do_not_clear_warning(ledger, payload):
+    entry(ledger, payload)
+    assert recover({})[2] == [KEY]
+
+
+def test_matching_prior_stop_and_managed_risk_take_precedence_over_order_payload(ledger):
+    entry(ledger)
+    live, _, missing = recover(checkpoint())
+    assert not missing
+    assert live.evaluate_protections({SYMBOL: 2780})[0].reason == "stop_loss"
+    tracker = recovery.ProtectionContinuity(42, 102, "live", {})
+    tracker.prior = {}
+    assert tracker.prepare(session(), {KEY: LEG}, managed_risk=Mock()) == [KEY]
+
+
+def test_entry_lookup_failure_retries_without_spamming_or_reviving_stale_rules(ledger, monkeypatch):
+    entry(ledger)
+    clock = Mock(return_value=100)
+    monkeypatch.setattr(recovery, "monotonic", clock)
+    original = recovery._entries_without_rules
+    lookup = Mock(side_effect=TimeoutError())
+    monkeypatch.setattr(recovery, "_entries_without_rules", lookup)
+    live, tracker, missing = recover({})
+    assert missing == [KEY] and tracker.unresolved_count(None) == 1
+    assert not tracker.prepare(live, {KEY: LEG})
+    assert lookup.call_count == 1
+    lookup.side_effect = original
+    clock.return_value += 31
+    assert not tracker.prepare(live, {KEY: LEG})
+    assert lookup.call_count == 2 and tracker.unresolved_count(None) == 0
+    assert not live.protection_snapshot()["specs"]
+
+
+def test_closed_or_unlinked_entry_is_not_proof_for_another_position(ledger):
+    entry(ledger)
+    ledger.execute("INSERT INTO qd_strategy_trades VALUES (100,42,1,101,7,?,'swap','close_long',100)", (SYMBOL,))
+    assert recover({})[2] == [KEY]
+    ledger.execute("INSERT INTO qd_strategy_trades VALUES (101,42,1,101,7,?,'swap','open_long',101)", (SYMBOL,))
+    assert recover({})[2] == [KEY]
+
+
+def test_protected_add_or_different_account_cannot_mask_missing_protection(ledger):
+    entry(ledger)
+    ledger.execute("UPDATE strategy_runs SET credential_id=8")
+    assert recover({})[2] == [KEY]
+    ledger.execute("UPDATE strategy_runs SET credential_id=7")
+    ledger.execute("INSERT INTO qd_strategy_trades VALUES (100,42,1,101,7,?,'swap','add_long',100)", (SYMBOL,))
+    assert recover({})[2] == [KEY]
+    ledger.execute("""INSERT INTO pending_orders VALUES
+                    (100,42,1,101,7,'live','add_long','swap','{"protection":{"time_limit_seconds":90}}')""")
+    assert recover({})[2] == [KEY]
+    ledger.execute("""UPDATE pending_orders SET payload_json='{"protection":{}}' WHERE id=100""")
+    assert recover({})[2] == []
 
 
 @pytest.mark.parametrize("price, reason", [(2780, "stop_loss"), (2950, "time_limit")])

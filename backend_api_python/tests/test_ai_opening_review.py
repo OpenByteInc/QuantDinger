@@ -18,6 +18,46 @@ class Lane:
         return fn(*args)
 
 
+def test_position_review_uses_one_risk_snapshot_across_slow_scan(monkeypatch):
+    now = pd.Timestamp("2026-11-25 15:10:00Z")
+    monkeypatch.setattr(runtime, "datetime", SimpleNamespace(now=lambda tz: now))
+    keys = ["USStock:" + name for name in ("AMZN", "META", "V", "BRK.B", "RTX", "ANET")]
+    members = [dict(key=k, market="USStock") for k in keys]
+    frames = dict.fromkeys(keys, pd.DataFrame({"close": [100.]}))
+    box = runtime.InvestmentMailbox(7, 12, dict(frequency="adaptive", market="USStock", instruments=keys))
+    box._check_headlines = Mock()
+    box._quote_keys = Mock(return_value=None)
+    box._exchange = Mock(return_value=[])
+    prices = dict.fromkeys(keys[:-1], 100.)
+    positions = [dict(symbol=k, size=2., side="long", entry_price=100.) for k in prices]
+    tick = SimpleNamespace(active_prices=prices, price_clock=400, execution_session_open=True,
+                           equity_stop_reason="", protected=set(), pending_count=0, positions_prices_fresh=True,
+                           equity_positions=positions, current_equity=10000., risk_timestamp=now)
+    quotes = {k: dict(last=v, quote_time=now.timestamp()) for k, v in prices.items()}
+    latest = [tick]
+
+    def scan(items):
+        assert items == members[-1:]
+        quotes[keys[0]] = dict(last=102., quote_time=now.timestamp())
+        latest[0] = SimpleNamespace(**{**vars(tick), "active_prices": {**prices, keys[0]: 102.},
+                                      "current_equity": 10004., "price_clock": 405})
+        return {keys[-1]: 55.}, {keys[-1]: dict(last=55., quote_time=now.timestamp())}
+
+    list(box.poll_tick(tick, Lane(), members, scan, quotes, "live", frames, 1, latest_tick=lambda: latest[0]))
+    box._exchange.assert_called_once()
+    state, = box._exchange.call_args.args
+    assert state["prices"][keys[0]] == 102. and state["equity"] == 10004.
+    assert state["weights"][keys[0]] == pytest.approx(20400 / 10004)
+    row = dict(state="consumed", observation={"sizes": {}}, decision={"review_minutes": 1440}, age=300)
+    assert runtime.review_event(row, state) == "positions_changed"
+    box._exchange.reset_mock()
+    box.next_poll = 0
+    latest[0].positions_prices_fresh = False
+    list(box.poll_tick(tick, Lane(), members, lambda _: ({}, {}), quotes, "live", frames, 1,
+                       latest_tick=lambda: latest[0]))
+    box._exchange.assert_not_called()
+
+
 @pytest.mark.parametrize("start", ["2026-12-22T14:30Z", "2026-07-06T13:30Z"])
 def test_only_us_manager_defers_new_reviews_until_thirty_minutes_after_open(start):
     box = runtime.InvestmentMailbox(1, 2, dict(frequency="adaptive", market="USStock"))

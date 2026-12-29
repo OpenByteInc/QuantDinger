@@ -1457,7 +1457,7 @@ class TradingExecutor:
                     current_prices=active_prices,
                     strategy_run_id=run_id,
                 )
-                missing = continuity.prepare(session, positions)
+                missing = continuity.prepare(session, positions, managed_risk=managed_risk)
                 if managed_risk and missing:
                     missing = managed_risk.recover(session, positions, missing)
                 if missing:
@@ -1836,6 +1836,7 @@ class TradingExecutor:
                             investment.peak = managed_risk.peak
                         ai_targets, active_prices = yield from investment.poll_tick(
                             tick, lane, candidates, scan_quotes, equity_quotes, execution_mode, frames, user_id,
+                            latest_tick=lambda: latest_risk,
                         )
                     if ai_targets and lane.invalidated:
                         for target in ai_targets:

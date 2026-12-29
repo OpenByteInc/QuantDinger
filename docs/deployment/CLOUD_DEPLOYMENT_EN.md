@@ -609,7 +609,9 @@ If the stream still fails, search the proxy error log for `upstream timed out`, 
 
 ### Connect to local Ollama
 
-Sign in as an administrator. Open **Settings → AI models & billing → Ollama (local)** on desktop or **My profile → Ollama (local)** on mobile. Use the address reachable from the backend. Both apps use the same server configuration.
+Use v7.2.6 or later for both the backend and desktop web app. Sign in as an administrator on desktop, open **Settings → AI models & billing**, and select **Ollama (local)** as the provider. Choose the address reachable from the backend and leave the API key blank. Mobile uses the models enabled on the server.
+
+If you see “Enter and save the API base URL in step 1 first” despite entering the URL, check the versions actually running on the backend and desktop. Older backends reject the Docker host HTTP address before contacting Ollama. Update both services, hard-refresh the page and click **Connect and fetch models**. You can fetch the model list before saving.
 
 | Ollama location | API base URL |
 | --- | --- |

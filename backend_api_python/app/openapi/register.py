@@ -294,8 +294,11 @@ def enrich_spec(spec_dict: dict) -> dict:
                     "type": "integer", "minimum": 1, "maximum": 9999999, "default": 1,
                 }}, {"name": "q", "in": "query", "description": "Decision text, symbol or review ID.", "schema": {
                     "type": "string", "maxLength": 100,
-                }}, {"name": "action", "in": "query", "description": "Decision history only.", "schema": {
-                    "type": "string", "enum": ["hold", "rebalance", "exit", "failed", "discarded"],
+                }}, {"name": "action", "in": "query", "description": (
+                    "Decision history only. The learning filter returns model reflections, hypothesis reviews, "
+                    "memory revisions and style changes."
+                ), "schema": {
+                    "type": "string", "enum": ["hold", "rebalance", "exit", "failed", "discarded", "learning"],
                 }}]
                 op["responses"]["404"] = {"description": "No owned AI investment deployment."}
             if tag:

@@ -62,6 +62,17 @@ def test_pending_snapshot_respects_total_deadline(monkeypatch, elapsed):
     assert [call.kwargs["timeout"] for call in gather.call_args_list] == expected
 
 
+def test_cooldown_omits_only_failed_optional_reads(monkeypatch):
+    a, b = "USStock:AAPL", "USStock:NVDA"
+    gather = Mock(return_value={})
+    monkeypatch.setattr(sources, "gather", gather)
+    result = sources.collect([a, b], 7, {(a, "snapshot"): "unavailable", (a, "valuation"): "empty"})
+    jobs = gather.call_args.args[1]
+    assert (a, "snapshot") not in jobs and (a, "valuation") not in jobs
+    assert (a, "1d") in jobs and (b, "snapshot") in jobs
+    assert result[a]["snapshot_paused"] and "snapshot" in result[a]["missing"]
+
+
 def test_technical_uses_ordered_deduplicated_samples_and_requires_valid_inputs():
     data = bars()
     clean = normalized_bars([{"time": 1, "close": "nan"}, *reversed(data), data[-1]])
@@ -140,7 +151,7 @@ def review(monkeypatch):
 
     monkeypatch.setattr(llm, "LLMService", lambda **kw: Mock(call_llm_api=answer))
 
-    def run(m, names, *, delayed=False, pool=False):
+    def run(m, names, *, delayed=False, pool=False, journal=None, recall=None):
         inputs.clear()
         cfg = validate(dict(name="fixture", mode="signal", model="fixture", market=m, frequency="adaptive",
                             capital=100000, symbols=names, drawdown=10))
@@ -153,6 +164,8 @@ def review(monkeypatch):
         obs = dict(equity=100000, weights={}, entry={}, trigger="initial", previous={}, prices=dict.fromkeys(keys, 100),
                    features={k: {"close": 100, "vol": 2, "date": "2025-01-02", "1": 4} for k in keys},
                    eligible=keys, pool_members=keys, close_only=keys if delayed else [], requested_at=time.time())
+        if journal is not None:
+            obs.update(journal=journal, recall=recall)
         return ai_allocation.decide(1, cfg, obs, "mock"), inputs
     return run
 
@@ -436,3 +449,62 @@ def test_sector_pressure_and_prior_market_close_are_labeled(monkeypatch):
     assert snapshot["series"]["XLK"]["cmf20_proxy"] == .3333
     assert snapshot["series"]["^GSPC"]["prior"]["date"] == "2025-01-29"
     assert "^VIX" in snapshot["missing"] and "live_session" in snapshot["basis"]
+
+
+def test_model_can_recall_then_revise_without_changing_its_chosen_allocation(review, monkeypatch):
+    calls = []
+    def reply(messages, **options):
+        data = json.loads(messages[1]["content"])
+        calls.append(data["decision_id"])
+        if len(calls) == 1:
+            return json.dumps(dict(decision_id=data["decision_id"], recall=["spread"]))
+        prior = data["portfolio"]["journal"]["recall"][0]["matches"][0]
+        assert prior["memory"]["text"] == "spread"
+        return json.dumps(dict(decision_id=data["decision_id"], outlook="Enter", review_minutes=60,
+                               targets=[dict(symbol="USStock:AAPL", pct=13, reason="new evidence")],
+                               next_test="watch volume", test_after_hours=72,
+                               memory=dict(replaces=prior["ref"], text="revision", why="new data"),
+                               style=dict(text="wait", why="reconsider")))
+
+    def lookup(term):
+        return dict(term=term, matches=[dict(ref="a"*12, memory=dict(text="spread"))], trades=[])
+
+    monkeypatch.setattr(llm, "LLMService", lambda **kw: Mock(call_llm_api=reply))
+    plan, _ = review("USStock", ["AAPL"], journal=dict(memories=[], tests=[], trades=[]), recall=lookup)
+    assert calls == ["mock-allocate", "mock-allocate2"]
+    assert plan["targets"] == [dict(symbol="USStock:AAPL", pct=13)]
+    assert plan["learning"]["memory"]["replaces"] == "a"*12
+    assert plan["learning"]["test"]["quotes"] == {"USStock:AAPL": 100}
+    assert plan["input_receipts"][-1]["journal"]["recalled"] == ["a"*12]
+
+
+def test_malformed_reply_is_retried_by_same_model_with_distinct_receipts(review, monkeypatch):
+    calls = []
+    contexts = []
+
+    def context(model, channel):
+        contexts.append((model, channel))
+        return nullcontext()
+
+    def reply(messages, **options):
+        assert options["use_fallback"] is False and options["try_alternative_providers"] is False
+        data = json.loads(messages[1]["content"])
+        calls.append(data["decision_id"])
+        if len(calls) == 1:
+            return '{"discarded":"private-prefix",'
+        assert data["repair"]["reason"] == "invalid_plan"
+        assert "private-prefix" not in str(messages)
+        return json.dumps(dict(decision_id=data["decision_id"], outlook="New decision", review_minutes=50,
+                               targets=[dict(symbol=data["required_symbols"][0], pct=10, reason="New choice")]))
+
+    monkeypatch.setattr(model_context, "model_context", context)
+    monkeypatch.setattr(llm, "LLMService", lambda **kw: Mock(call_llm_api=reply))
+    plan, _ = review("USStock", ["AAPL"])
+    assert contexts == [("fixture", "stub")] * 2
+    assert calls == ["mock-allocate", "mock-allocate2"]
+    assert plan["targets"] == [dict(symbol="USStock:AAPL", pct=10)]
+    first, second = plan["input_receipts"]
+    assert first["stage"] == "allocate" and second["stage"] == "allocate2"
+    assert first["reply_sha256"] != second["reply_sha256"]
+    assert "private-prefix" not in str(plan)
+    assert receipts.get() is None

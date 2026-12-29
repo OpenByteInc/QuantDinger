@@ -204,7 +204,8 @@ class StrategySignal:
             "order_type": self.order_type,
             "quantity": abs(self.amount),
             "notional": abs(notional),
-            "limit_price": self.price_hint if self.order_type == "limit" else 0.0,
+            "limit_price": (_to_float(self.metadata.get("limit_price")) or self.price_hint)
+                           if self.order_type == "limit" else 0.0,
             "execution_algo": self.execution_algo,
             "payload": self.to_signal_dict(),
         }

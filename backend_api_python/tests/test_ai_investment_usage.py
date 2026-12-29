@@ -21,6 +21,7 @@ def test_only_the_owner_can_read_call_receipts(client, monkeypatch):
     assert response.status_code == 200 and response.get_json()["data"]["page"] == 2
     response = client.get(path + "?view=decisions&q=%23abc&action=hold", headers=headers)
     assert response.get_json()["data"] == dict(page=1, query="#abc", action="hold")
+    assert client.get(path + "?view=decisions&action=learning", headers=headers).get_json()["data"]["action"] == "learning"
     for args in ("q=abc", "view=decisions&action=invalid", "view=decisions&q=%00", "view=decisions&q=" + "x"*101):
         assert client.get(path + "?" + args, headers=headers).status_code == 400
     assert response.cache_control.no_store and response.cache_control.private
@@ -61,7 +62,7 @@ def test_review_archives_only_owner_facing_fields(monkeypatch):
     assert events[0]["payload"]["trigger"] == "price_move"
     assert events[1]["payload"]["insufficient"] is True
     for fail, expected in (("output_limit", "outputLimit"), ("MeteringError", "meter"),
-                           ("LLMAPIError_429", "provider"), ("meter_input_limit", "inputLimit"),
+                           ("LLMAPIError_429", "modelRateLimit"), ("meter_input_limit", "inputLimit"),
                            ("outside_universe", "scope"), ("ambiguous_action", "invalidPlan"),
                            ("below_board_lot", "lotSize"), ("sensitive response", None)):
         receipt = usage.review_payload("c", row, {"failure": fail}, "failed")
@@ -169,7 +170,10 @@ def verify_receipts(db, read_usage):
         CREATE TEMP TABLE qd_ai_investment_cycles(strategy_id int, cycle_id text, run_id int, decision jsonb);
         CREATE TEMP TABLE strategy_runtime_state(strategy_run_id int, strategy_id int, state_key text, state_json jsonb);
         CREATE TEMP TABLE strategy_runs(id int, strategy_id int, user_id int);
-        CREATE TEMP TABLE strategy_runtime_events(strategy_run_id int, strategy_id int, event_type text, payload_json jsonb);
+        CREATE TEMP TABLE qd_strategy_logs(strategy_id int, timestamp timestamp, message text);
+        CREATE TEMP TABLE strategy_runtime_events(strategy_run_id int, strategy_id int, event_type text, payload_json jsonb,
+                                                  created_at timestamp DEFAULT now());
+        INSERT INTO qd_strategy_logs VALUES (7,now(),'[AI · sample] corrected=invalid_number');
         INSERT INTO qd_strategies_trading VALUES (7,1,'{"ai_investment":{}}'),(70,1,'{"ai_investment":{}}'),(9,1,'{}');
         INSERT INTO qd_ai_investment_cycles VALUES (7,repeat('a',32),23,
             '{"watch":{"HKStock:01044.HK":2},"price_levels":{"HKStock:01044.HK":{"below":21}},"notes":"private"}');
@@ -208,6 +212,8 @@ def verify_receipts(db, read_usage):
     assert read_usage(2, 7, 1, "decisions") is None
     plans = read_usage(1, 7, 1, "decisions")
     assert plans["count"] == 2 and "private" not in str(plans)
+    assert plans["items"][0]["audit"]["nearCorrection"]
+    assert not plans["items"][1]["audit"]["nearCorrection"]
     assert plans["items"][0]["action"] == "hold" and plans["items"][1]["outlook"] == "Old plan"
     old_call = next(row for row in rows if row["stage"] == "allocate")
     assert plans["items"][0]["ref"] == old_call["ref"] == "aaaaaaaa"
@@ -240,6 +246,19 @@ def verify_receipts(db, read_usage):
     assert read_usage(1, 7, 1, "decisions", query="test_100%")["count"] == 12
     assert read_usage(1, 7, 1, "decisions", query="test%")["count"] == 0
     assert read_usage(1, 7, 3)["items"] == []
+    cur.execute("""UPDATE strategy_runtime_events SET payload_json=payload_json ||
+                     '{"learning":{"style":{"text":"steady","why":"fees"}}}'::jsonb
+                   WHERE payload_json->>'cycle'=repeat('a',32);
+                   INSERT INTO strategy_runtime_events VALUES (23,7,'ai_investment_learning',
+                     jsonb_build_object('cycle',repeat('a',32)))""")
+    hits = read_usage(1, 7, 1, "decisions", query="steady", action="learning")
+    assert hits["count"] == 1 and hits["items"][0]["learning"]["recorded"]
+    assert read_usage(2, 7, 1, "decisions", action="learning") is None
+    from app.services.run_share_details import public_reviews
+
+    public = public_reviews(cur, 7, 1, [])
+    assert public and "steady" not in str(public)
+    assert all(not ({"audit", "learning", "inputReceipts"} & item.keys()) for item in public)
     cur.execute("DELETE FROM pg_temp.qd_ai_meter_attempts")
     empty = read_usage(1, 7, 1)
     assert not empty["items"] and empty["calls"] == 0 and empty["credits"] == "0"

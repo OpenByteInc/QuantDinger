@@ -45,6 +45,27 @@ CRYPTO_SEARCH = {
 MAX_QUERIES = 12
 MAX_EXTERNAL = 4
 MAX_PICKS = 24
+NO_DATA = frozenset({"pending", "unavailable", "empty", "disabled", "invalid", "stale", "failed", "timeout"})
+
+
+def _domain(data, topic):
+    values = {k: data[k] for k in DOMAINS[topic] if data.get(k)}
+    status = data.get("status") or "unavailable"
+    if not values and status in {"ready", "partial"}:
+        status = "empty"
+    return bounded({"status": status, "as_of": data.get("as_of"), **values}, chars=350, items=5)
+
+
+def completed_topics(pending):
+    """A cache miss never schedules collection or wakes a model."""
+    from functools import partial
+    from app.services.ai_allocation import snapshot
+    from app.services.ai_manager_sources import gather, _READERS
+
+    jobs = {k: (_READERS, partial(snapshot, k, cached_only=True)) for k, t in pending if t in DOMAINS}
+    results = gather(None, jobs, timeout=6) if jobs else {}
+    return [[k, t] for k, t in pending if k in results and t in DOMAINS
+            and _domain(results[k][0], t)["status"] in {"ready", "partial"}]
 
 
 def overview(market, eligible):
@@ -129,8 +150,7 @@ def _read(symbol, topic):
         return {"status": response.get("status", "unavailable")}
     brief = card(data)
     brief.update(project(brief))
-    return {"status": response["status"], "as_of": data.get("collected_at"),
-            **{k: brief[k] for k in DOMAINS[topic] if brief.get(k)}}
+    return _domain(dict(brief, status=response["status"], as_of=data.get("collected_at")), topic)
 
 
 def _safe_read(symbol, topic):
@@ -146,6 +166,41 @@ class ResearchDesk:
         self.deadline = time.monotonic() + min(270, 270 - (time.time() - requested_at))
         self.results = {}
         self.skipped = 0
+        self.paused = {}
+        self.snapshots = {}
+
+    def resume(self, state, allowed):
+        now = time.time()
+        arrived = {(s, t) for s, t in state.get("research_ready", [])}
+        arrived.update((s, "source/snapshot") for s, _ in state.get("research_ready", []))
+        for s, topic, status, until in state.get("research_limits", []):
+            if s not in allowed or until <= now or ((s, topic) in arrived and status == "pending"):
+                continue
+            self.paused[s, topic] = (status, until)
+
+    def limits(self):
+        return [[s, t, status, until] for (s, t), (status, until) in list(self.paused.items())[-128:]]
+
+    def _remember(self, key, status):
+        if status in NO_DATA:
+            # Skipping an unavailable source must never extend its original deadline.
+            ttl = 1800 if status in {"pending", "stale"} else 3600
+            self.paused.setdefault(key, (status, int(time.time()) + ttl))
+        elif status != "cooldown":
+            self.paused.pop(key, None)
+
+    def source_limits(self, keys):
+        return {(k, t.removeprefix("source/")): v[0] for (k, t), v in self.paused.items()
+                if k in keys and t.startswith("source/")}
+
+    def observe(self, research):
+        for symbol, data in research.items():
+            if self.market in ("USStock", "HKStock") and data.get("status") and not data.get("snapshot_paused"):
+                self.snapshots[symbol] = data
+                self._remember((symbol, "source/snapshot"), data["status"])
+            for source in data.get("missing", []):
+                if source in {"valuation", "southbound", "flows", "derivatives", "options"}:
+                    self._remember((symbol, "source/" + source), "unavailable")
 
     def remaining(self):
         seconds = self.deadline - time.monotonic()
@@ -232,8 +287,18 @@ class ResearchDesk:
                     self.skipped += 1
                     continue
                 raise ValueError("unknown_topic")
-            if (symbol, topic) not in self.results and (symbol, topic) not in jobs:
-                jobs.append((symbol, topic))
+            job = (symbol, topic)
+            if job in self.results or job in jobs:
+                if self.results.get(job, {}).get("status") in NO_DATA:
+                    self.skipped += 1
+                continue
+            if job in self.paused or (topic in DOMAINS and (symbol, "source/snapshot") in self.paused
+                                      and symbol not in self.snapshots):
+                self.skipped += 1
+                if len(self.results) < MAX_QUERIES:
+                    self.results[job] = {"status": "cooldown"}
+                continue
+            jobs.append(job)
         if not jobs:
             return False
         topics = CRYPTO_SEARCH if self.market == "Crypto" else SEARCH
@@ -251,10 +316,17 @@ class ResearchDesk:
         timeout = min(timeout or 12, self.remaining())
         pool = ThreadPoolExecutor(max_workers=4)
         try:
-            work = {job: pool.submit(_safe_read, *job) for job in tasks}
+            work = {}
+            for symbol, topic in tasks:
+                if topic in DOMAINS and symbol in self.snapshots:
+                    self.results[symbol, topic] = _domain(self.snapshots[symbol], topic)
+                else:
+                    work[symbol, topic] = pool.submit(_safe_read, symbol, topic)
             done, _ = wait(work.values(), timeout=timeout)
             for job, future in work.items():
                 self.results[job] = future.result() if future in done else {"status": "unavailable"}
+            for job in tasks:
+                self._remember(job, self.results[job]["status"])
         finally:
             pool.shutdown(wait=False, cancel_futures=True)
         return True

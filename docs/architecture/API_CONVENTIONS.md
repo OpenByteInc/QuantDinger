@@ -370,6 +370,42 @@ explicitly and unsupported cost comparisons remain unavailable.
 
 ---
 
+### Private adaptive AI investment reviews
+
+The owner can request `GET /api/strategies/{sid}/ai-usage?view=decisions&action=learning`
+and use `q` to search a review ID, instrument, phrase or trade reference.
+This filter includes earlier self-assessments. Clients should handle absent
+`learning`, `audit.tradeCycles` and `inputReceipts[].journal` fields on older rows.
+Public strategy links omit the private journal, ledger snapshots and input receipts.
+
+- Adaptive reviews use one coherent risk tick after an asynchronous quote
+  scan. Settled changes in strategy-owned quantities can wake a review after
+  the normal five-minute minimum, ahead of the model's scheduled review.
+- A failed or empty optional lookup pauses that instrument and topic for
+  one hour within the run. Pending or stale snapshots pause for 30 minutes.
+  A skipped lookup reports `cooldown` in `audit.evidence` without extending
+  the deadline. Expiry alone does not invoke a model. The worker can check
+  the research cache for pending topics on held or watched assets. A newly
+  available topic may trigger `research_ready` only for its originating cycle.
+- New adaptive `rationale` entries retain the complete submitted explanation.
+  Older records may contain an abbreviated explanation.
+- An adaptive model can request up to two literal searches per review. Each
+  returns up to three past proposals and two matching trade cycles. History
+  stays within the owner's strategy and account across compatible restarts.
+  Only explicit portfolio targets can request a change in exposure.
+- `learning.recorded` means the runtime consumed the validated plan and saved
+  its journal in one transaction. A hold can record a lesson. Confirm fills
+  separately with the strategy ledger. A revision or withdrawal preserves
+  the earlier event and removes its note from active memory.
+- The model may set a test horizon of 1 to 8760 hours. A due test returns
+  for reassessment at an eligible review, subject to market and execution
+  gates. Early or unresolved opinions leave the test open. The model supplies
+  the verdict, reasons, trade reflections and any change in approach.
+- Cycle totals cover recorded fills. The trace shows the first and latest
+  four fills, with reasons only for matched order intents. Missing fees and
+  incomplete or open cycles leave the final net result unknown. Quote
+  comparisons describe price changes independently of fills.
+
 ## 7. Contributing API changes
 
 1. **New Public route** — implement with flask-smorest in `app/openapi/routes/` (or migrate existing Blueprint).

@@ -47,7 +47,7 @@ def investment_usage(sid):
     query = request.args.get("q", "").strip()
     action = request.args.get("action", "")
     if (len(query) > 100 or "\x00" in query
-            or action not in {"", "hold", "rebalance", "exit", "failed", "discarded"}
+            or action not in {"", "hold", "rebalance", "exit", "failed", "discarded", "learning"}
             or (view != "decisions" and (query or action))):
         return _reply(None, 400)
     data = read_usage(int(g.user_id), sid, int(page), view, query=query, action=action)

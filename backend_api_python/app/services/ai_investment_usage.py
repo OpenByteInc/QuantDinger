@@ -23,6 +23,8 @@ def _issue(failure):
         return "inputLimit"
     if failure == "MeteringError" or str(failure).startswith("meter_"):
         return "meter"
+    if failure == "LLMAPIError_429":
+        return "modelRateLimit"
     if str(failure).startswith("LLMAPIError"):
         return "provider"
     if failure in ("review_expired", "TimeoutError"):
@@ -42,6 +44,8 @@ def _review_details(decision):
         "watch": decision.get("watch") or {},
         "levels": decision.get("price_levels") or {},
         "lotSkipped": [key for key, reason in decision.get("deferred", []) if reason == "below_board_lot"],
+        "blocked": [[key, reason] for key, reason in decision.get("deferred", [])
+                    if reason in {"no_live_quote", "removed_from_pool", "insufficient_history"}],
     }
 
 
@@ -50,7 +54,9 @@ def review_payload(cycle, row, result, state):
     observation = row["observation"]
     return {
         "cycle": cycle, "at": row["requested_at"].isoformat(), "state": state,
-        "per_target_receipts": True,
+        "per_target_receipts": True, "mode": row.get("execution_mode") or result.get("learning_mode"),
+        **({"audit": result["audit"]} if result.get("audit") else {}),
+        **({"learning": result["learning"]} if result.get("learning") else {}),
         **({"input_receipts": result["input_receipts"]} if result.get("input_receipts") else {}),
         **({"previous_observation": result["previous_observation"]} if result.get("previous_observation") else {}),
         "trigger": str(observation.get("trigger") or "").split(":")[0],
@@ -82,27 +88,43 @@ def _decisions(cur, uid, sid, page, *, query="", action="", page_size=PAGE_SIZE)
             WHERE id=%s AND user_id=%s AND jsonb_typeof(trading_config->'ai_investment')='object'
         ), runs AS (
             SELECT r.id FROM strategy_runs r JOIN owned t ON t.id=r.strategy_id AND t.user_id=r.user_id
+        ), saved AS (
+            SELECT e.strategy_run_id, e.payload_json->>'cycle' AS cycle
+              FROM strategy_runtime_events e JOIN runs r ON r.id=e.strategy_run_id
+              JOIN owned t ON t.id=e.strategy_id WHERE e.event_type='ai_investment_learning'
         ), records AS (
-            SELECT e.payload_json AS plan, CASE WHEN e.payload_json->>'state'='discarded' THEN 0 ELSE 1 END
+            SELECT e.payload_json || jsonb_build_object('recorded', s.cycle IS NOT NULL) || CASE WHEN NOT (e.payload_json ? 'audit') AND EXISTS (
+                        SELECT 1 FROM qd_strategy_logs l WHERE l.strategy_id=e.strategy_id
+                          AND l.timestamp BETWEEN e.created_at AND e.created_at + interval '1 second'
+                          AND starts_with(l.message,'[AI ') AND strpos(l.message,'] corrected=')>0
+                   ) THEN '{"nearCorrection":true}'::jsonb ELSE '{}'::jsonb END AS plan,
+                   CASE WHEN e.payload_json->>'state'='discarded' THEN 0 ELSE 1 END
                 AS priority FROM strategy_runtime_events e
-            JOIN runs r ON r.id=e.strategy_run_id WHERE e.strategy_id=%s AND e.event_type='ai_investment_review'
+            JOIN runs r ON r.id=e.strategy_run_id
+            LEFT JOIN saved s ON s.strategy_run_id=r.id AND s.cycle=e.payload_json->>'cycle'
+            WHERE e.strategy_id=%s AND e.event_type='ai_investment_review'
             UNION ALL
             SELECT p, 2 FROM strategy_runtime_state s JOIN runs r ON r.id=s.strategy_run_id
             CROSS JOIN LATERAL jsonb_array_elements(
                 CASE WHEN jsonb_typeof(s.state_json->'plans')='array' THEN s.state_json->'plans' ELSE '[]' END
             ) p WHERE s.strategy_id=%s AND s.state_key='ai_manager_reviews'
         ), unique_plans AS (
-            SELECT DISTINCT ON (plan->>'cycle') plan FROM records
+            SELECT DISTINCT ON (plan->>'cycle')
+                   COALESCE(max(CASE WHEN priority=2 THEN plan::text END)
+                     OVER (PARTITION BY plan->>'cycle')::jsonb,'{}'::jsonb) || plan AS plan FROM records
             WHERE plan->>'cycle' IS NOT NULL ORDER BY plan->>'cycle', priority
         ), filtered AS (
             SELECT plan FROM unique_plans
-             WHERE (%s='' OR CASE WHEN plan->>'state' IN ('failed','discarded') THEN plan->>'state'
+             WHERE (%s='' OR (%s='learning' AND (plan ? 'learning' OR plan->'assessment'->>'lesson' IS NOT NULL
+                       OR plan->'review_of_previous'->>'lesson' IS NOT NULL))
+                    OR CASE WHEN plan->>'state' IN ('failed','discarded') THEN plan->>'state'
                                   ELSE plan->>'action' END = %s)
                AND (%s='' OR strpos(lower(concat_ws(' ', '#' || right(plan->>'cycle',8),
-                    plan->>'outlook',plan->>'thesis',plan->>'targets',plan->>'rationale',
+                    right(plan->>'cycle',12),plan->>'learning',plan->>'outlook',plan->>'thesis',plan->>'targets',plan->>'rationale',
                     plan->'assessment'->>'test',plan->'assessment'->>'lesson',
                     plan->'review_of_previous'->>'test',plan->'review_of_previous'->>'lesson',
-                    plan->>'watch',plan->>'levels',plan->>'lotSkipped')),lower(%s)) > 0)
+                    plan->'audit'->>'proposal',plan->'audit'->'revision'->>'proposal',
+                    plan->'audit'->>'nextTest',plan->>'watch',plan->>'levels',plan->>'lotSkipped')),lower(%s)) > 0)
         )
         SELECT (SELECT COUNT(*) FROM filtered) AS count, (
             SELECT jsonb_build_object('cycle',c.cycle_id,'decision',c.decision)
@@ -114,7 +136,7 @@ def _decisions(cur, uid, sid, page, *, query="", action="", page_size=PAGE_SIZE)
                 LIMIT %s OFFSET %s
             ) d
         ) AS items FROM owned
-    """, (sid, uid, sid, sid, action, action, query, query, page_size, (page - 1) * page_size))
+    """, (sid, uid, sid, sid, action, action, action, query, query, page_size, (page - 1) * page_size))
     row = cur.fetchone()
     if not row:
         return None
@@ -125,13 +147,45 @@ def _decisions(cur, uid, sid, page, *, query="", action="", page_size=PAGE_SIZE)
     targeted = [p for p in row["items"] or [] if p.get("targets")]
     execution = outcomes(cur, uid, sid, [p["cycle"] for p in targeted],
                          legacy_cycles=[p["cycle"] for p in targeted if not p.get("per_target_receipts")])
+    historical = [p for p in row["items"] or [] if not p.get("audit") and (p.get("targets") or p.get("rationale"))]
+    catalog = {}
+    if historical:
+        from app.services.ai_investment_audit import names_for
+        cur.execute("SELECT trading_config->'ai_investment' AS cfg FROM qd_strategies_trading WHERE id=%s AND user_id=%s",
+                    (sid, uid))
+        cfg = (cur.fetchone() or {}).get("cfg") or {}
+        market = cfg.get("market")
+        if market in ("HKStock", "USStock", "CNStock"):
+            keys = set(cfg.get("instruments") or [])
+            keys.update(k for p in historical for k, _ in p.get("targets", []))
+            keys.update(k for p in historical for k, _ in p.get("rationale", []))
+            catalog = names_for(cur, market, keys, include_hk_issuers=True)
     for plan in row["items"] or []:
         if latest.get("cycle") == plan["cycle"] and latest.get("decision"):
             plan.update(_review_details(latest["decision"]))
-        receipts = execution.get(plan["cycle"], [])
+        receipts = list(execution.get(plan["cycle"], []))
+        recorded = {item["symbol"] for item in receipts}
+        for symbol, reason in plan.get("blocked", []):
+            if symbol not in recorded:
+                receipts.append(dict(symbol=symbol, status="deferred", reason=reason, filled=0., price=0.))
         deferred = {item["symbol"] for item in receipts if item["status"] == "deferred"}
+        audit = plan.get("audit")
+        if not audit:
+            from app.services.ai_investment_audit import identity_conflicts, hypothesis
+            from datetime import datetime
+
+            assessment = plan.get("assessment") or plan.get("review_of_previous")
+            keys = dict.fromkeys(k for k, _ in plan.get("targets", []) + plan.get("rationale", []))
+            audit = {"policy": "legacy", "nearCorrection": bool(plan.get("nearCorrection")),
+                     "evidence": plan.get("evidence_status", []),
+                     "nextTest": plan.get("next_test"), "timing": hypothesis(
+                         assessment, datetime.fromisoformat(plan["at"])) if assessment else {},
+                     "conflicts": identity_conflicts(catalog, [{"symbol": k} for k in keys],
+                                                     plan.get("rationale", []), plan.get("outlook", ""))}
         items.append({
-            "execution": receipts,
+            "execution": receipts, "audit": audit,
+            **({"learning": dict(plan["learning"], recorded=bool(plan.get("recorded")))}
+               if plan.get("learning") else {}),
             **({"inputReceipts": plan["input_receipts"]} if plan.get("input_receipts") else {}),
             **({"previousObservation": plan["previous_observation"]} if plan.get("previous_observation") else {}),
             "assessment": plan.get("assessment") or plan.get("review_of_previous"),
@@ -166,8 +220,15 @@ def read_usage(uid: int, sid: int, page: int, view="credits", *, query="", actio
                 CROSS JOIN LATERAL jsonb_array_elements(
                     CASE WHEN jsonb_typeof(s.state_json->'plans')='array' THEN s.state_json->'plans' ELSE '[]' END
                 ) p WHERE s.state_key='ai_manager_reviews'
+            ), failed AS (
+                SELECT DISTINCT e.payload_json->>'cycle' AS cycle
+                FROM strategy_runtime_events e JOIN owned t ON t.id=e.strategy_id
+                JOIN strategy_runs r ON r.id=e.strategy_run_id AND r.user_id=t.user_id AND r.strategy_id=t.id
+                WHERE e.event_type='ai_investment_review' AND e.payload_json->>'state'='failed'
             ), calls AS (
                 SELECT a.created_at, a.model, a.state,
+                       CASE WHEN split_part(m.request_key,'-',3)=t.id::text
+                            THEN split_part(m.request_key,'-',4) ELSE split_part(m.request_key,'-',3) END AS cycle,
                        CASE WHEN a.state='settled' THEN a.charged ELSE 0 END AS charged,
                        a.usage->>'total' AS tokens,
                        right(CASE WHEN split_part(m.request_key,'-',3)=t.id::text
@@ -183,6 +244,7 @@ def read_usage(uid: int, sid: int, page: int, view="credits", *, query="", actio
                         AND split_part(m.request_key,'-',3) IN (SELECT cycle_id FROM legacy)))
             ), totals AS (
                 SELECT COUNT(*) AS calls, COALESCE(SUM(charged),0)::text AS credits,
+                       COALESCE(SUM(charged) FILTER (WHERE cycle IN (SELECT cycle FROM failed)),0)::text AS "failedCredits",
                        COUNT(*) FILTER (WHERE state IN ('running','unknown')) AS pending FROM calls
             )
             SELECT totals.*, (

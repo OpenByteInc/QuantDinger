@@ -473,6 +473,14 @@ class TradingWorker:
             self._lease_heartbeat.watch_strategy(strategy_id)
         return token is not None
 
+    def _request_handoff(self, strategy_id: int) -> None:
+        request = getattr(self.executor, "request_runtime_handoff", None)
+        if callable(request):
+            try:
+                request(strategy_id)
+            except Exception:
+                logger.exception("Runtime wake failed during handoff: strategy=%s", strategy_id)
+
     def _renew_runtime_leases(self) -> None:
         # The heartbeat runs independently of runtime tasks. A natural exit or
         # a timed-out stop must not keep a dead runtime's lease alive forever.
@@ -490,6 +498,8 @@ class TradingWorker:
             logger.info("Released exited runtime lease: strategy=%s owner=%s", strategy_id, self.worker_id)
         while self._lease_losses:
             strategy_id = self._lease_losses.pop(0)
+            if strategy_id in local_ids and not self._lease_heartbeat.strategy_valid(strategy_id):
+                self._request_handoff(strategy_id)
             append_strategy_log(strategy_id, "error", "strategyRuntime.leaseLost")
 
     def _start_local_grid_poller(self) -> None:
@@ -555,6 +565,9 @@ class TradingWorker:
     def _shutdown_local_runtimes(self) -> None:
         local_strategy_ids = set(self._local_strategy_ids())
         watched_strategy_ids = set(self._lease_heartbeat.strategy_ids())
+        # Wake all sleeping runtimes before the first join. Never release a lease on timeout.
+        for strategy_id in sorted(local_strategy_ids):
+            self._request_handoff(strategy_id)
         for strategy_id in sorted(local_strategy_ids | watched_strategy_ids):
             try:
                 if strategy_id in local_strategy_ids:

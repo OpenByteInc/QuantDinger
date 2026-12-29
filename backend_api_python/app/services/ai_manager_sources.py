@@ -237,15 +237,18 @@ def _assemble(key, results):
     return data
 
 
-def collect(keys, uid):
+def collect(keys, uid, paused=None):
+    from app.services.ai_allocation import snapshot
+
     assets = {key: parse_instrument(key) for key in keys}
     jobs = dict(_jobs(assets))
+    skipped = {k: jobs.pop(k) for k in (paused or {}) if k in jobs}
     budget = 14 if len(keys) == 1 else 32
     deadline = time.monotonic() + budget
     results = gather(uid, jobs, timeout=budget)
     # An unpinned read requests a refresh. Recheck only selected issuers after the
     # other feeds have run, without extending the original research deadline.
-    refresh = {k: jobs[k] for k, result in results.items()
+    refresh = {k: (_READERS, partial(snapshot, k[0], cached_only=True)) for k, result in results.items()
                if k[1] == "snapshot" and result[0].get("status") in {"pending", "stale"}}
     remaining = deadline - time.monotonic()
     if refresh and remaining > 0:
@@ -253,11 +256,16 @@ def collect(keys, uid):
             data = result[0]
             if data.get("status") in {"ready", "partial"} and data.get("snapshot_id"):
                 results[k] = result
+    for k in skipped:
+        if k[1] == "snapshot":
+            results[k] = ({"status": paused[k], "snapshot_paused": True}, [])
     research = {}
     for key in assets:
         try:
             item = _assemble(key, results)
-            item["missing"] = [name for symbol, name in jobs if symbol == key and
+            if (key, "snapshot") in jobs and (key, "snapshot") not in results:
+                item["status"] = "unavailable"
+            item["missing"] = [name for symbol, name in (*jobs, *skipped) if symbol == key and
                                ((name == "snapshot" and not item.get("snapshot_id")) or
                                 ((symbol, name) not in results and name not in item["technical"]))]
             research[key] = item

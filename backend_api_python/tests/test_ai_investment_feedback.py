@@ -179,9 +179,13 @@ def test_feedback_separates_levels_and_marks_from_realized_fills():
 
 
 def test_no_invalid_percent_reuse_and_no_leak_of_model_text():
+    from app.services.ai_investment_audit import proposal
+    invalid = {"targets": [dict(symbol=A, pct="18%", internal="private output")]}
     result = pm.repair_hint("invalid_target_pct", {"targets": [
         dict(symbol=A, pct="18%", reason="private output"), dict(symbol="ZZ", pct=10)]}, {A: {}, B: {}})
     assert result == dict(reason="invalid_target_pct", invalid_pct_for=[A], missing_symbols=[B])
+    receipt = proposal(invalid)
+    assert receipt["targets"][0][1] == "18%" and "private output" not in str(receipt)
     assert failure_category("brokerAccounts.forthright.secondAuthRequired") == "authorization"
 
 

@@ -57,22 +57,25 @@ def _check_history(reason, rows):
             raise ValueError("unsupported_average_period")
 
 
-def snapshot(key):
+def snapshot(key, *, cached_only=False):
     from app.research import equity_client
     from app.research.equity_context import card
-    from app.services.ai_manager_evidence import project
+    from app.services.ai_manager_evidence import bounded, fields, project
 
     asset = parse_instrument(key)
     research, bars = {}, []
     if equity_client.enabled(asset.market, "professional"):
         try:
-            result = equity_client.read(asset.market, asset.symbol, "professional")
+            result = (equity_client.cached_snapshot(asset.market, asset.symbol) if cached_only
+                      else equity_client.read(asset.market, asset.symbol, "professional"))
             research["status"] = result.get("status", "unavailable")
             data = equity_client.analysis_data(result)
             if data:
                 bars = data.get("kline") or []
                 research.update(as_of=data.get("collected_at"), snapshot_id=data["research_evidence"]["id"])
-                research.update(project(card(data)))
+                brief = card(data)
+                research.update(project(brief))
+                research.update(bounded(fields(brief, "company supply_chain hiring capital_events revenue")))
         except Exception:
             research["status"] = "unavailable"
     return research, bars
@@ -100,6 +103,8 @@ def decide(uid, cfg, state, request_key):
         from app.services.ai_manager_market import market_context
 
         trail = []
+        if "audit_capture" in state:
+            state["audit_capture"]["inputs"] = trail
         token = receipts.set(trail)
         try:
             context = market_context(uid, cfg, state)
