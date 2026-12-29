@@ -1456,7 +1456,7 @@ class TradingExecutor:
                     current_prices=active_prices,
                     strategy_run_id=run_id,
                 )
-                missing = continuity.prepare(session, positions)
+                missing = continuity.prepare(session, positions, managed_risk=managed_risk)
                 if managed_risk and missing:
                     missing = managed_risk.recover(session, positions, missing)
                 if missing:

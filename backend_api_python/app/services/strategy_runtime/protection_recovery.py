@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import json
 import math
 from collections import defaultdict
 from copy import deepcopy
+from time import monotonic
 
 from app.services.strategy_runtime.order_intents import OrderIntentService
 from app.utils.db import get_db_connection
@@ -12,6 +14,10 @@ from app.utils.logger import get_logger
 
 logger = get_logger(__name__)
 _FIELDS = ("specs", "states", "exitTargets", "exitReasons", "exitOrders")
+_LEGACY_RULE_KEYS = {
+    "stop_loss_price", "stopLossPrice", "take_profit_price", "takeProfitPrice",
+    "stop_loss_pct", "take_profit_pct", "trailing_stop_pct", "trailing_stop_points", "time_limit_seconds",
+}
 
 
 def previous_protection(strategy_id, run_id):
@@ -43,6 +49,68 @@ def previous_protection(strategy_id, run_id):
         result = cur.fetchone() or {}
         cur.close()
     return result
+
+
+def _explicitly_unprotected(raw):
+    try:
+        payload = json.loads(raw or "{}")
+    except (TypeError, ValueError):
+        return False
+    return (isinstance(payload, dict) and payload.get("protection") == {}
+            and not _LEGACY_RULE_KEYS.intersection(payload))
+
+
+def _entries_without_rules(strategy_id, run_id, mode, ledger_ids):
+    """Confirm an explicit opt-out on the opening fill and every subsequent addition."""
+    if not run_id or not ledger_ids or mode not in ("live", "signal"):
+        return set()
+    if mode == "live":
+        prefix = "qd_strategy"
+        account = """AND active.credential_id = p.credential_id
+                     AND t.credential_id = p.credential_id AND o.credential_id = p.credential_id"""
+    else:
+        prefix = "qd_strategy_virtual"
+        account = ""
+    # A missing order is unknown, not an opt-out. Keep unmatched fills in the
+    # result and never substitute a previous position's order on the same side.
+    placeholders = ", ".join(["%s"] * len(ledger_ids))
+    with get_db_connection() as db:
+        cur = db.cursor()
+        cur.execute(
+            f"""
+            SELECT p.id AS ledger_id, t.type, o.payload_json
+            FROM {prefix}_positions p
+            JOIN strategy_runs active ON active.id = %s AND active.strategy_id = p.strategy_id
+                AND active.user_id = p.user_id
+            JOIN {prefix}_trades t ON t.strategy_id = p.strategy_id AND t.user_id = p.user_id
+                AND t.market_type = p.market_type AND t.symbol_canonical = p.symbol_canonical
+                AND t.type IN ('open_' || p.side, 'add_' || p.side, 'close_' || p.side)
+                AND t.id >= (
+                    SELECT MAX(first_fill.id) FROM {prefix}_trades first_fill
+                    WHERE first_fill.strategy_id = p.strategy_id AND first_fill.user_id = p.user_id
+                      AND first_fill.market_type = p.market_type
+                      AND first_fill.symbol_canonical = p.symbol_canonical
+                      AND first_fill.type = 'open_' || p.side
+                )
+            LEFT JOIN pending_orders o ON o.id = t.pending_order_id AND o.strategy_id = p.strategy_id
+                AND o.user_id = p.user_id AND o.strategy_run_id = p.strategy_run_id
+                AND o.strategy_run_id = t.strategy_run_id AND o.execution_mode = %s
+                AND o.market_type = p.market_type AND o.signal_type = t.type {account}
+            WHERE p.strategy_id = %s AND p.id IN ({placeholders})
+              AND p.strategy_run_id > 0 AND p.size > 0 AND p.symbol_canonical <> ''
+            """,
+            (run_id, mode, strategy_id, *ledger_ids),
+        )
+        rows = cur.fetchall() or []
+        cur.close()
+    confirmed = set()
+    uncertain = set()
+    for row in rows:
+        if row["type"].startswith("close_") or not _explicitly_unprotected(row["payload_json"]):
+            uncertain.add(row["ledger_id"])
+        elif row["type"].startswith("open_"):
+            confirmed.add(row["ledger_id"])
+    return confirmed - uncertain
 
 
 def _matches(prior, key, row, identity):
@@ -93,19 +161,22 @@ class ProtectionContinuity:
         self.ledger = dict(saved.get("ledgerIds") or {})
         self.unresolved = dict(saved.get("unresolvedLedgerIds") or {})
         self.last_seen = None
+        self.entry_retry_at = None
         self.pending = {}
         self.last_critical = None
 
-    def prepare(self, session, positions):
+    def prepare(self, session, positions, *, managed_risk=None):
         identities = {
             key: f"{self.mode}:{row['ledger_id']}"
             for key, row in positions.items()
             if row.get("ledger_id") and abs(row.get("amount", 0)) > 1e-12
         }
-        if identities == self.last_seen:
+        retry = self.entry_retry_at is not None and monotonic() >= self.entry_retry_at
+        if identities == self.last_seen and not retry:
             return []
         if not identities:
             self.last_seen = {}
+            self.entry_retry_at = None
             self.ledger = {}
             self.unresolved = {}
             return []
@@ -149,10 +220,28 @@ class ProtectionContinuity:
                     missing.append(key)
         if changed:
             session.restore_protection_snapshot(protection)
+        # Managed portfolios have independent per-position risk settings. Their
+        # recovery must run even when the order itself carried no rules.
+        if (missing or retry) and managed_risk is None:
+            self._check_entries(positions, unresolved)
+            missing = [key for key in missing if key in unresolved]
         self.unresolved = unresolved
         self.ledger = self.last_seen = identities
         self._track_orders(protection)
         return missing
+
+    def _check_entries(self, positions, unresolved):
+        ids = {key: positions[key]["ledger_id"] for key in unresolved}
+        try:
+            optional = _entries_without_rules(self.strategy_id, self.run_id, self.mode, list(ids.values()))
+        except Exception:
+            logger.warning("Entry protection lookup failed for strategy %s", self.strategy_id, exc_info=True)
+            self.entry_retry_at = monotonic() + 30
+            return
+        self.entry_retry_at = None
+        for key, ledger_id in ids.items():
+            if ledger_id in optional:
+                unresolved.pop(key)
 
     def _track_orders(self, protection):
         self.pending = defaultdict(list)
