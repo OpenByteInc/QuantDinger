@@ -669,12 +669,32 @@ CREATE TABLE IF NOT EXISTS qd_strategy_trades (
     market_type VARCHAR(20) DEFAULT 'swap',
     credential_id INTEGER DEFAULT 0,
     inst_id VARCHAR(80) DEFAULT '',
-    fill_source VARCHAR(32) DEFAULT '',
+    fill_source VARCHAR(64) DEFAULT '',
     pending_order_id INTEGER DEFAULT 0,
     strategy_run_id INTEGER DEFAULT 0,
     order_intent_id INTEGER DEFAULT 0,
     created_at TIMESTAMP DEFAULT NOW()
 );
+
+-- Add and widen fill_source for existing installations so values such as
+-- 'private_websocket_native_protection' (35 chars) do not truncate.
+ALTER TABLE qd_strategy_trades
+    ADD COLUMN IF NOT EXISTS fill_source VARCHAR(64) DEFAULT '';
+DO $$
+BEGIN
+    IF EXISTS (
+        SELECT 1
+        FROM information_schema.columns
+        WHERE table_schema = current_schema()
+          AND table_name = 'qd_strategy_trades'
+          AND column_name = 'fill_source'
+          AND character_maximum_length IS NOT NULL
+          AND character_maximum_length < 64
+    ) THEN
+        ALTER TABLE qd_strategy_trades
+            ALTER COLUMN fill_source TYPE VARCHAR(64);
+    END IF;
+END $$;
 
 CREATE INDEX IF NOT EXISTS idx_trades_user_id ON qd_strategy_trades(user_id);
 CREATE INDEX IF NOT EXISTS idx_trades_strategy_id ON qd_strategy_trades(strategy_id);
@@ -2838,6 +2858,10 @@ ALTER TABLE qd_strategy_trades ADD COLUMN IF NOT EXISTS fee_status VARCHAR(24) N
 ALTER TABLE qd_strategy_trades ADD COLUMN IF NOT EXISTS fee_source VARCHAR(24) NOT NULL DEFAULT '';
 CREATE UNIQUE INDEX IF NOT EXISTS uq_strategy_trades_execution_event
   ON qd_strategy_trades(execution_event_id) WHERE execution_event_id > 0;
+ALTER TABLE qd_strategy_trades ADD COLUMN IF NOT EXISTS credential_id INTEGER DEFAULT 0;
+CREATE INDEX IF NOT EXISTS idx_strategy_trades_exchange_fill
+  ON qd_strategy_trades(strategy_id, credential_id, exchange_fill_id)
+  WHERE exchange_fill_id <> '';
 
 ALTER TABLE strategy_order_fills ADD COLUMN IF NOT EXISTS credential_id INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE strategy_order_fills ADD COLUMN IF NOT EXISTS commission_quote DECIMAL(28, 12);

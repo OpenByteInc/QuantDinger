@@ -10,6 +10,7 @@ from app.services.live_trading.leg_context import resolve_leg_context
 from app.services.live_trading.fill_evidence import require_execution
 from app.services.live_trading.records import (
     apply_fill_to_local_position,
+    has_recorded_exchange_fill,
     record_trade,
 )
 from app.services.pending_orders.position_sync_cache import invalidate_position_sync_snapshot_for_exchange
@@ -178,6 +179,24 @@ def _persist_strategy_fill(
         fill_source=str(fill_source or "worker"),
         pending_order_id=int(order_id or 0),
     )
+    fill_identity = str(exchange_fill_id or "").strip()
+    if fill_identity and has_recorded_exchange_fill(
+        strategy_id=int(strategy_id),
+        exchange_fill_id=fill_identity,
+        credential_id=int(leg.credential_id or 0),
+        market_type=leg.normalized_market_type(),
+        symbol=str(symbol or ""),
+        inst_id=str(leg.inst_id or ""),
+    ):
+        logger.info(
+            "Skip already recorded strategy fill: strategy_id=%s symbol=%s credential_id=%s fill_id=%s source=%s",
+            strategy_id,
+            symbol,
+            leg.credential_id,
+            fill_identity,
+            fill_source,
+        )
+        return None, None
     position_qty = float(position_filled) if position_filled is not None else filled_qty
     profit_out, _pos, matched_entry = apply_fill_to_local_position(
         strategy_id=int(strategy_id),
