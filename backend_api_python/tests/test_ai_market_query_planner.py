@@ -209,3 +209,28 @@ def test_completeness_reports_missing_instrument_timeframe_and_metrics():
     assert status["complete"] is False
     assert status["missing"][0]["reason"] == "metric_history_insufficient"
     assert status["missing"][0]["metrics"] == ["macd"]
+
+
+def test_metric_and_timeframe_keywords_do_not_match_inside_english_words():
+    plan = build_market_query_plan(
+        "What is the difference between BTC and ETH?",
+        {},
+        [_instrument("BTC/USDT"), _instrument("ETH/USDT")],
+    )
+    assert plan["task"] == "comparison"
+    assert "macd" not in plan["metrics"]
+    assert plan["timeframes"] == ["1D"]
+
+    quote = build_market_query_plan("What is the BTC current price today?", {}, [_instrument()])
+    assert quote["task"] == "quote"
+    assert quote["timeframes"] == []
+    assert snapshot_options_from_plan(quote)["skip_klines"] is True
+
+    weekend = build_market_query_plan("Compare BTC and ETH this weekend", {}, [
+        _instrument("BTC/USDT"),
+        _instrument("ETH/USDT"),
+    ])
+    assert "1W" not in weekend["timeframes"]
+
+    assert extract_timeframes("BTC DIF and DEA crossover") == []
+    assert extract_timeframes("Review BTC over 5 days") == ["1D"]

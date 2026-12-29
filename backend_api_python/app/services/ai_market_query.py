@@ -70,7 +70,7 @@ METRIC_LOOKBACK = {
 
 _METRIC_PATTERNS: tuple[tuple[str, str], ...] = (
     ("rsi14", r"(?<![a-z0-9])rsi(?![a-z0-9])|相对强弱|超买|超卖"),
-    ("macd", r"(?<![a-z0-9])macd(?![a-z0-9])|金叉|死叉|柱体|dif|dea"),
+    ("macd", r"(?<![a-z0-9])(?:macd|dif|dea)(?![a-z0-9])|金叉|死叉|柱体"),
     ("bollinger20", r"boll(?:inger)?|布林|上轨|下轨|中轨"),
     ("ema200", r"(?:ema|指数均线)\s*200|200\s*(?:日|周期)?均线"),
     ("ema60", r"(?:ema|指数均线)\s*60|60\s*(?:日|周期)?均线"),
@@ -124,8 +124,8 @@ def extract_timeframes(message: str) -> list[str]:
         (r"(1|3|5|15|30)\s*分钟", lambda m: f"{m.group(1)}m"),
         (r"(?:1\s*小时|一小时)", lambda _m: "1H"),
         (r"(?:4\s*小时|四小时)", lambda _m: "4H"),
-        (r"日线|交易日|\d+\s*(?:日|天)|daily|days?", lambda _m: "1D"),
-        (r"周线|weekly|weeks?", lambda _m: "1W"),
+        (r"日线|交易日|\d+\s*(?:日|天)|(?<![a-z0-9])daily(?![a-z0-9])|(?<![a-z0-9])days?(?![a-z0-9])", lambda _m: "1D"),
+        (r"周线|(?<![a-z0-9])weekly(?![a-z0-9])|(?<![a-z0-9])weeks?(?![a-z0-9])", lambda _m: "1W"),
     )
     for pattern, mapper in patterns:
         for match in re.finditer(pattern, text, re.I):
