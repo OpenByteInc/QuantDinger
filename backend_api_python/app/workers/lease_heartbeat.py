@@ -1,6 +1,7 @@
 """Renew trading leases independently of exchange I/O and the application pool."""
 from __future__ import annotations
 
+import os
 import threading
 import time
 
@@ -10,6 +11,17 @@ from app.utils.db_postgres import _get_database_url, _parse_database_url
 from app.utils.logger import get_logger
 
 logger = get_logger(__name__)
+
+
+def _int_env(name: str, default: int, *, minimum: int) -> int:
+    raw = os.getenv(name)
+    if raw is None or not str(raw).strip():
+        return default
+    try:
+        value = int(str(raw).strip())
+    except ValueError:
+        return default
+    return max(minimum, value)
 
 
 class LeaseHeartbeat:
@@ -32,10 +44,20 @@ class LeaseHeartbeat:
         params = _parse_database_url(_get_database_url())
         if not params:
             raise RuntimeError("Trading heartbeat requires DATABASE_URL")
-        params.update(connect_timeout=3, application_name="quantdinger-trading-heartbeat",
-                      options="-c timezone=UTC -c statement_timeout=3000 -c lock_timeout=1000",
-                      keepalives=1, keepalives_idle=5, keepalives_interval=2, keepalives_count=2,
-                      tcp_user_timeout=5000)
+        connect_timeout = _int_env("TRADING_HEARTBEAT_CONNECT_TIMEOUT_SEC", 3, minimum=1)
+        statement_timeout = _int_env("TRADING_HEARTBEAT_STATEMENT_TIMEOUT_MS", 3000, minimum=500)
+        lock_timeout = _int_env("TRADING_HEARTBEAT_LOCK_TIMEOUT_MS", 1000, minimum=200)
+        tcp_user_timeout = _int_env("TRADING_HEARTBEAT_TCP_USER_TIMEOUT_MS", 5000, minimum=1000)
+        params.update(
+            connect_timeout=connect_timeout,
+            application_name="quantdinger-trading-heartbeat",
+            options=f"-c timezone=UTC -c statement_timeout={statement_timeout} -c lock_timeout={lock_timeout}",
+            keepalives=1,
+            keepalives_idle=5,
+            keepalives_interval=2,
+            keepalives_count=2,
+            tcp_user_timeout=tcp_user_timeout,
+        )
         conn = psycopg2.connect(**params)
         conn.autocommit = True
         return conn

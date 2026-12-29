@@ -530,6 +530,10 @@ def _apply_init_sql(logger, *, strict: bool = False):
                 conn, logger, name="storage-maintenance-20261226",
                 path=Path(__file__).resolve().parent.parent.parent / "migrations" / "20261226_storage_maintenance.sql",
             )
+            _apply_migration_component(
+                conn, logger, name="widen-trade-fill-source-20261229",
+                path=Path(__file__).resolve().parent.parent.parent / "migrations" / "20261229_widen_trade_fill_source.sql",
+            )
         logger.info("Database bootstrap components are current")
         _migration_progress("all components complete")
     except Exception as exc:

@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import ast
 import hashlib
+import math
 import os
+import threading
 from copy import deepcopy
 from dataclasses import dataclass
 from datetime import date, datetime
@@ -57,7 +59,21 @@ V2_HANDLER_NAMES = (
     "on_rebalance",
 )
 
-STRATEGY_COMPILE_TIMEOUT_SECONDS = 10
+def _parse_compile_timeout_seconds(default: float = 10.0) -> float:
+    raw = os.getenv("STRATEGY_COMPILE_TIMEOUT_SECONDS")
+    if raw is None or not str(raw).strip():
+        return default
+    try:
+        value = float(str(raw).strip())
+    except ValueError:
+        return default
+    if not math.isfinite(value):
+        return default
+    return max(10.0, value)
+
+
+STRATEGY_COMPILE_TIMEOUT_SECONDS = _parse_compile_timeout_seconds()
+_DISCOVERY_LOCK = threading.Lock()
 STRATEGY_COMPILE_MEMORY_MB = 512
 MAX_STRATEGY_SOURCE_BYTES = 512 * 1024
 
@@ -277,11 +293,12 @@ def _compile_strategy_v2(
         discovery_result = deepcopy(discovery_snapshot.get("response") or {})
     else:
         try:
-            discovery_result = _discover_strategy_isolated_cached(
-                raw,
-                STRATEGY_COMPILE_TIMEOUT_SECONDS,
-                STRATEGY_COMPILE_MEMORY_MB,
-            )
+            with _DISCOVERY_LOCK:
+                discovery_result = _discover_strategy_isolated_cached(
+                    raw,
+                    STRATEGY_COMPILE_TIMEOUT_SECONDS,
+                    STRATEGY_COMPILE_MEMORY_MB,
+                )
         except _IsolatedDiscoveryFailure as exc:
             discovery_result = exc.result
     if not discovery_result.get("success"):

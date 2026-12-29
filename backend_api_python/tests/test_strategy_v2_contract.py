@@ -673,3 +673,81 @@ def rebalance(context, data):
 
     assert manifest.factor_dependencies == ()
     assert manifest.fundamental_dependencies == ("MARKET_CAP",)
+
+
+def test_parse_compile_timeout_seconds_env_bounds_and_fallback(monkeypatch):
+    monkeypatch.delenv("STRATEGY_COMPILE_TIMEOUT_SECONDS", raising=False)
+    assert strategy_contract._parse_compile_timeout_seconds() == 10.0
+
+    monkeypatch.setenv("STRATEGY_COMPILE_TIMEOUT_SECONDS", "30")
+    assert strategy_contract._parse_compile_timeout_seconds() == 30.0
+
+    monkeypatch.setenv("STRATEGY_COMPILE_TIMEOUT_SECONDS", "3")
+    assert strategy_contract._parse_compile_timeout_seconds() == 10.0
+
+    for invalid in ("bad", "nan", "inf", ""):
+        monkeypatch.setenv("STRATEGY_COMPILE_TIMEOUT_SECONDS", invalid)
+        assert strategy_contract._parse_compile_timeout_seconds() == 10.0
+
+
+def test_concurrent_inspect_strategy_v2_serializes_discovery_and_reuses_cache(monkeypatch):
+    import threading
+
+    code = """
+def initialize(context):
+    context.set_universe(["USStock:AAPL"])
+    context.subscribe(frequency="1d")
+
+def handle_data(context, data):
+    pass
+"""
+    calls = 0
+    in_flight = 0
+    max_in_flight = 0
+    counter_lock = threading.Lock()
+
+    def fake_discover(_source, *, timeout, max_memory_mb):
+        nonlocal calls, in_flight, max_in_flight
+        del timeout, max_memory_mb
+        with counter_lock:
+            calls += 1
+            in_flight += 1
+            max_in_flight = max(max_in_flight, in_flight)
+        try:
+            time.sleep(0.05)
+            return {
+                "success": True,
+                "result": {
+                    "state": {},
+                    "handlers": ["initialize", "handle_data"],
+                    "calls": [
+                        {"name": "set_universe", "args": [["USStock:AAPL"]], "kwargs": {}},
+                        {"name": "subscribe", "args": [], "kwargs": {"frequency": "1d"}},
+                    ],
+                },
+            }
+        finally:
+            with counter_lock:
+                in_flight -= 1
+
+    strategy_contract._discover_strategy_isolated_cached.cache_clear()
+    monkeypatch.setattr(strategy_contract, "safe_discover_strategy_isolated", fake_discover)
+    errors = []
+
+    def worker():
+        try:
+            manifest = strategy_contract.inspect_strategy_v2(code).manifest
+            assert manifest.primary_frequency == "1d"
+        except Exception as exc:
+            errors.append(exc)
+
+    threads = [threading.Thread(target=worker) for _ in range(3)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(5)
+
+    assert not errors
+    assert calls == 1
+    assert max_in_flight == 1
+    strategy_contract._discover_strategy_isolated_cached.cache_clear()

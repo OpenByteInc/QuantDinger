@@ -75,6 +75,7 @@ from app.services.strategy_v2 import (
     StrategyV2BacktestService,
     inspect_strategy_v2,
 )
+from app.services.strategy_v2.contract import StrategyV2ContractError
 from app.services.strategy_v2.live_execution import LiveOrderRequest, StrategyV2OrderGateway
 from app.services.strategy_v2.entry_review import requires_entry_review
 from app.services.strategy_v2.instruments import instrument_key_from_metadata, parse_instrument
@@ -2297,24 +2298,9 @@ class TradingExecutor:
                 append_strategy_log(strategy_id, "warning", exit_reason)
                 self._mark_stopped(strategy_id, expected_epoch=int(strategy.get("desired_runtime_epoch") or 1))
         except Exception as exc:
-            exit_reason = str(exc)
-            self._last_exit_reason[strategy_id] = exit_reason
-            cooldown_exit = bool(exchange_cooldown_seconds(exc))
-            if cooldown_exit:
-                self._defer_exchange_start(strategy_id, exc, strategy)
-                logger.warning("Strategy %s waiting for exchange cooldown", strategy_id)
-            else:
-                logger.exception("Strategy %s stopped after runtime failure", strategy_id)
-            level = "warning" if cooldown_exit else "error"
-            if isinstance(exc, MarketDataUnavailableError):
-                append_strategy_log(strategy_id, level, format_market_data_log(exc.failure))
-            else:
-                append_strategy_log(strategy_id, level, exit_reason)
-            if not cooldown_exit and (not self.runtime_guard or self.runtime_guard(strategy_id)):
-                self._mark_stopped(
-                    strategy_id,
-                    expected_epoch=int(strategy.get("desired_runtime_epoch") or 1) if strategy else None,
-                )
+            cooldown_exit, exit_reason = self._handle_strategy_loop_exception(
+                strategy_id, strategy, session, exc
+            )
         finally:
             if investment is not None:
                 self._investment_wakeups.unregister(investment)
@@ -2322,6 +2308,48 @@ class TradingExecutor:
                 strategy_id, strategy, run_id, stop_event, session, state_store, market_price_feed,
                 bar_subscriptions, event_subscription_repository, cooldown_exit, exit_reason,
             )
+
+    def _handle_strategy_loop_exception(
+        self,
+        strategy_id: int,
+        strategy: dict[str, Any] | None,
+        session: Any,
+        exc: Exception,
+    ) -> tuple[bool, str]:
+        exit_reason = str(exc)
+        self._last_exit_reason[strategy_id] = exit_reason
+        cooldown_exit = bool(exchange_cooldown_seconds(exc))
+        transient_compile_timeout = (
+            session is None
+            and isinstance(exc, StrategyV2ContractError)
+            and "timed out" in exit_reason.lower()
+        )
+        if cooldown_exit:
+            self._defer_exchange_start(strategy_id, exc, strategy)
+            logger.warning("Strategy %s waiting for exchange cooldown", strategy_id)
+        elif transient_compile_timeout:
+            logger.warning(
+                "Strategy %s startup compile timed out; keeping desired status running for retry: %s",
+                strategy_id,
+                exit_reason,
+            )
+        else:
+            logger.exception("Strategy %s stopped after runtime failure", strategy_id)
+        level = "warning" if (cooldown_exit or transient_compile_timeout) else "error"
+        if isinstance(exc, MarketDataUnavailableError):
+            append_strategy_log(strategy_id, level, format_market_data_log(exc.failure))
+        else:
+            append_strategy_log(strategy_id, level, exit_reason)
+        if (
+            not cooldown_exit
+            and not transient_compile_timeout
+            and (not self.runtime_guard or self.runtime_guard(strategy_id))
+        ):
+            self._mark_stopped(
+                strategy_id,
+                expected_epoch=int(strategy.get("desired_runtime_epoch") or 1) if strategy else None,
+            )
+        return (cooldown_exit or transient_compile_timeout), exit_reason
 
     def _execute_strategy_v2_intent(
         self,

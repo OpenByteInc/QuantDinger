@@ -16,7 +16,10 @@ _retry_after = 0.0
 
 
 def enabled():
-    return os.getenv("PENDING_ORDER_EVENTS_ENABLED", "true").lower() in {"1", "true", "yes", "on"}
+    raw = os.getenv("PENDING_ORDER_EVENTS_ENABLED")
+    if raw is None or not str(raw).strip():
+        raw = os.getenv("KAFKA_EVENT_PUBLISH_ENABLED", "true")
+    return str(raw).strip().lower() in {"1", "true", "yes", "on"}
 
 
 def notify_order_enqueued(request, pending_id):

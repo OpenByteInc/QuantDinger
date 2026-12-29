@@ -669,12 +669,17 @@ CREATE TABLE IF NOT EXISTS qd_strategy_trades (
     market_type VARCHAR(20) DEFAULT 'swap',
     credential_id INTEGER DEFAULT 0,
     inst_id VARCHAR(80) DEFAULT '',
-    fill_source VARCHAR(32) DEFAULT '',
+    fill_source VARCHAR(64) DEFAULT '',
     pending_order_id INTEGER DEFAULT 0,
     strategy_run_id INTEGER DEFAULT 0,
     order_intent_id INTEGER DEFAULT 0,
     created_at TIMESTAMP DEFAULT NOW()
 );
+
+-- Widen fill_source for existing installations so values such as
+-- 'private_websocket_native_protection' (35 chars) do not truncate.
+ALTER TABLE qd_strategy_trades
+    ALTER COLUMN fill_source TYPE VARCHAR(64);
 
 CREATE INDEX IF NOT EXISTS idx_trades_user_id ON qd_strategy_trades(user_id);
 CREATE INDEX IF NOT EXISTS idx_trades_strategy_id ON qd_strategy_trades(strategy_id);
