@@ -20,7 +20,7 @@ def test_document_only_answer_skips_skills_and_market_tools(monkeypatch):
     def unexpected(*args, **kwargs):
         raise AssertionError('Document-only answers must not fetch data or inject tool catalogs')
 
-    for name in ['match_skills', 'build_skill_prompt', 'build_tool_prompt',
+    for name in ['selected_skills', 'build_skill_prompt', 'build_tool_prompt',
                  'build_market_query_plan', '_build_research_context', '_snapshot_for_candidate']:
         monkeypatch.setattr(ai_chat, name, unexpected)
     monkeypatch.setattr(ai_chat, '_research_targets', lambda *args: [])

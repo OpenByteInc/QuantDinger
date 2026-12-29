@@ -7,7 +7,7 @@ LLM picked grid bounds out of thin air).
 """
 import pytest
 
-from app.services.ai_bot_symbol_detect import detect_market_and_symbol
+from app.services.ai_bot_symbol_detect import detect_market_and_symbol, resolve_requested_instrument
 
 
 class TestCryptoDetection:
@@ -116,3 +116,19 @@ class TestNoMatch:
         # Without the stop-list they'd be returned as USStock false positives.
         assert detect_market_and_symbol("set up a grid bot to buy") is None
         assert detect_market_and_symbol("DCA bot please") is None
+
+@pytest.mark.parametrize(("response", "expected"), [
+    ({"mention": "イーサリアム", "market": "Crypto", "symbol": "ETH/USDT"}, ("Crypto", "ETH/USDT")),
+    ({"mention": "イーサリアム", "market": "Crypto", "symbol": "ETH/USDC"}, ("Crypto", "ETH/USDC")),
+    ({"mention": "imaginary", "market": "Crypto", "symbol": "BTC/USDT"}, None),
+    ({"mention": "BTC", "market": "Crypto", "symbol": "BTC/USDT or ETH/USDT"}, None),
+    ({"mention": "BTC", "market": "Forex", "symbol": "BTC/USDT"}, None),
+    ({}, None),
+])
+def test_bot_resolves_only_validated_model_target(response, expected):
+    class FakeRouter:
+        def safe_call_llm(self, system, user, default, **options):
+            assert "BTC" in user and "イーサリアム" in user
+            return response
+
+    assert resolve_requested_instrument(FakeRouter(), "BTCは除いてイーサリアムで作って") == expected

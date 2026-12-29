@@ -724,17 +724,20 @@ def list_tools(language: str = "zh-CN") -> list[dict[str, Any]]:
     return [tool.to_public(language) for tool in items]
 
 
-def build_tool_prompt(language: str = "zh-CN", intent: str = "") -> str:
-    intent_text = (intent or "").lower()
-    tools = [tool for tool in (*TOOLS, *MCP_AGENT_TOOLS) if tool.enabled]
-    if intent_text:
-        targeted = [
-            tool for tool in tools
-            if tool.category in intent_text or any(token in tool.id for token in intent_text.split("_"))
-        ]
-        if targeted:
-            tools = targeted
-    tools = sorted(tools, key=lambda tool: (-tool.priority, tool.id))[:8]
+def routing_tool_ids() -> list[str]:
+    return [tool.id for tool in (*TOOLS, *MCP_AGENT_TOOLS) if tool.enabled]
+
+
+def selected_tool_ids(ids: Any) -> list[str]:
+    if not isinstance(ids, list):
+        return []
+    available = set(routing_tool_ids())
+    return list(dict.fromkeys(key for key in ids if isinstance(key, str) and key in available))[:8]
+
+
+def build_tool_prompt(language: str = "zh-CN", tool_ids: list[str] | None = None) -> str:
+    registry = {tool.id: tool for tool in (*TOOLS, *MCP_AGENT_TOOLS) if tool.enabled}
+    tools = [registry[key] for key in selected_tool_ids(tool_ids)]
     lines = [
         "[QuantDinger tool registry]",
         "These are available system workflows. Treat write tools as user-confirmed handoffs, not autonomous execution.",

@@ -56,17 +56,14 @@ def _ratio(value: Any, default: float) -> float:
     return number / 100 if number > 1 else number
 
 
-def _fetch_market_context(prompt: str) -> tuple[str, Optional[str], str]:
+def _fetch_market_context(target: Optional[tuple[str, str]]) -> tuple[str, Optional[str], str]:
     detected_market = ""
     detected_symbol: Optional[str] = None
     market_data_section = ""
 
     try:
-        from app.services.ai_bot_symbol_detect import detect_market_and_symbol
-
-        hit = detect_market_and_symbol(prompt)
-        if hit:
-            detected_market, detected_symbol = hit
+        if target:
+            detected_market, detected_symbol = target
 
         if not detected_symbol:
             return detected_market, detected_symbol, market_data_section
@@ -286,7 +283,10 @@ def _normalize_recommendation(result: Dict[str, Any], detected_market: str, dete
 def recommend_bot_strategy(llm: Any, prompt: str) -> Dict[str, Any]:
     from app.services.broker_market_policy import allowed_bot_types
 
-    detected_market, detected_symbol, market_data_section = _fetch_market_context(prompt)
+    from app.services.ai_bot_symbol_detect import resolve_requested_instrument
+
+    target = resolve_requested_instrument(llm, prompt)
+    detected_market, detected_symbol, market_data_section = _fetch_market_context(target)
     allowed_bots = sorted(allowed_bot_types(detected_market)) if detected_market else []
     if not allowed_bots:
         allowed_bots = ["grid", "martingale", "trend", "dca"]

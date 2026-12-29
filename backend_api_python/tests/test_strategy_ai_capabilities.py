@@ -7,10 +7,15 @@ from app.services.strategy_ai_generation import (
     build_strategy_generation_request,
     build_strategy_system_prompt,
     resolve_strategy_validation_intent,
+    strategy_authoring_request,
     validate_generated_strategy,
 )
 from app.services.strategy_authoring import get_strategy_authoring_contract
 from app.services.strategy_v2 import StrategyV2ContractError
+
+
+def _requirements(*capabilities, mode="", factors=()):
+    return {"strategy_spec": {"direction_mode": mode, "factor_ids": list(factors), "capabilities": list(capabilities)}}
 
 
 @pytest.mark.parametrize("structured_request", [False, True])
@@ -25,12 +30,14 @@ def test_indicator_conversion_ignores_template_and_visual_source_capabilities(st
         "# supertrend marker in both directions\n```"
     )
     context = {
+        **_requirements("protection"),
         "source": "indicator_ide_conversion",
         "instrument": "Crypto:SOL/USDT@spot",
         "timeframe": "1d",
     }
     if structured_request:
         context["conversionRequest"] = request
+    assert strategy_authoring_request(prompt, context) == request
     intent = resolve_strategy_generation_intent(prompt=prompt, context=context)
     assert intent.capabilities == ("protection",)
     assert intent.requested_direction_mode == ""
@@ -41,6 +48,7 @@ def test_indicator_conversion_preserves_explicit_capability_requests():
     intent = resolve_strategy_generation_intent(
         prompt="Conversion template",
         context={
+            **_requirements("protection", "order_lifecycle", mode="one_way"),
             "source": "indicator_ide_conversion",
             "conversionRequest": "Build a grid with long and short and stop loss",
             "instrument": "Crypto:SOL/USDT@swap",
@@ -62,11 +70,14 @@ def test_indicator_conversion_parses_legacy_crlf_prompt_without_regex():
     intent = resolve_strategy_generation_intent(
         prompt=prompt,
         context={
+            **_requirements("protection", mode="long_only"),
             "source": "indicator_ide_conversion",
             "instrument": "Crypto:BTC/USDT@spot",
         },
     )
 
+    request = strategy_authoring_request(prompt, {"source": "indicator_ide_conversion"})
+    assert request == "Add a stop loss and keep the strategy long-only"
     assert intent.requested_direction_mode == "long_only"
     assert "protection" in intent.capabilities
 
@@ -134,7 +145,7 @@ VALID_BOTH_BODY = '''    long_position = get_position(g.symbol, position_side="l
 def test_capability_resolver_maps_general_long_short_request_to_one_way():
     intent = resolve_strategy_generation_intent(
         prompt="交易标的改成 ETH/USDT 永续，并且多空都交易",
-        context={"instrument": "Crypto:ETH/USDT@swap"},
+        context={**_requirements(mode="one_way"), "instrument": "Crypto:ETH/USDT@swap"},
     )
 
     assert intent.requested_direction_mode == "one_way"
@@ -144,7 +155,7 @@ def test_capability_resolver_maps_general_long_short_request_to_one_way():
 def test_capability_resolver_prefers_complete_one_way_phrase_over_both_token():
     intent = resolve_strategy_generation_intent(
         prompt="Trade BTC perpetual in both directions with one net position",
-        context={"instrument": "Crypto:BTC/USDT@swap"},
+        context={**_requirements(mode="one_way"), "instrument": "Crypto:BTC/USDT@swap"},
     )
 
     assert intent.requested_direction_mode == "one_way"
@@ -153,7 +164,7 @@ def test_capability_resolver_prefers_complete_one_way_phrase_over_both_token():
 def test_capability_resolver_reserves_both_for_explicit_hedge_mode():
     intent = resolve_strategy_generation_intent(
         prompt="使用对冲模式双向持仓，保持独立多空腿",
-        context={"instrument": "Crypto:ETH/USDT@swap"},
+        context={**_requirements(mode="both"), "instrument": "Crypto:ETH/USDT@swap"},
     )
 
     assert intent.requested_direction_mode == "both"
@@ -197,6 +208,7 @@ def test_unrelated_edit_does_not_retroactively_enforce_legacy_grid_lifecycle():
 def test_grid_lifecycle_contract_remains_required_when_requested():
     validation_intent = resolve_strategy_validation_intent(
         prompt="修复网格订单状态跟踪",
+        context=_requirements("order_lifecycle"),
         existing_code="",
     )
 
@@ -214,19 +226,30 @@ def test_grid_lifecycle_contract_remains_required_when_requested():
     ],
 )
 def test_direction_resolver_uses_the_requested_target_not_an_old_mode(prompt, expected):
-    intent = resolve_strategy_generation_intent(prompt=prompt)
+    intent = resolve_strategy_generation_intent(
+        context=_requirements(mode=expected), prompt=prompt, existing_code=_swap_source(direction_mode="short_only")
+    )
 
     assert intent.requested_direction_mode == expected
 
 
-def test_perpetual_alias_without_canonical_context_loads_swap_capability():
+def test_rejected_terms_cannot_add_authoring_requirements():
+    intent = resolve_strategy_generation_intent(
+        prompt="Do not use perpetuals, stop loss or MACD. Grid trading is only an example.",
+        context=_requirements(mode="long_only", factors=["rsi"]),
+    )
+    assert intent.required_factor_ids == ("rsi",)
+    assert intent.capabilities == ("technical_factors",)
+
+
+def test_model_requested_swap_does_not_depend_on_prompt_language():
     for prompt in ("交易 ETHUSDTSWAP", "交易 ETH 永续", "Build an ETH perpetual strategy"):
-        intent = resolve_strategy_generation_intent(prompt=prompt)
+        intent = resolve_strategy_generation_intent(context=_requirements("crypto_swap"), prompt=prompt)
         assert "crypto_swap" in intent.capabilities
 
 
 def test_supertrend_request_loads_the_canonical_indicator_capability():
-    intent = resolve_strategy_generation_intent(prompt="构建 ETH 永续 Supertrend 策略")
+    intent = resolve_strategy_generation_intent(context=_requirements("crypto_swap", factors=["supertrend"]), prompt="构建 ETH 永续 Supertrend 策略")
 
     assert "supertrend" in intent.capabilities
     assert "technical_factors" in intent.capabilities
@@ -238,6 +261,7 @@ def test_supertrend_request_loads_the_canonical_indicator_capability():
 def test_registered_factor_resolver_selects_only_requested_factor_definitions():
     prompt, intent = build_strategy_system_prompt(
         prompt="构建使用 MACD 和 KDJ 的 BTC 永续策略",
+        context=_requirements("crypto_swap", factors=["macd", "kdj"]),
         asset_type="script",
     )
 
@@ -253,6 +277,7 @@ def test_registered_factor_resolver_selects_only_requested_factor_definitions():
 def test_talib_081_factor_is_available_to_ai_authoring():
     prompt, intent = build_strategy_system_prompt(
         prompt="Build a PERCENTRANK factor strategy for SPY",
+        context=_requirements(factors=["talib:PERCENTRANK"]),
         asset_type="script",
     )
 
@@ -270,7 +295,7 @@ def test_generation_prompt_injects_only_relevant_capability_packs():
     swap_prompt, swap_intent = build_strategy_system_prompt(
         prompt="ETH 永续多空双向，带止盈止损",
         asset_type="script",
-        context={"instrument": "Crypto:ETH/USDT@swap"},
+        context={**_requirements("protection", mode="one_way"), "instrument": "Crypto:ETH/USDT@swap"},
     )
 
     assert stock_intent.capabilities == ()
@@ -285,6 +310,7 @@ def test_generation_prompt_injects_only_relevant_capability_packs():
 def test_structured_request_exposes_machine_readable_capability_intent():
     request = build_strategy_generation_request(
         prompt="改成多空双向",
+        context=_requirements(mode="one_way"),
         asset_type="script",
         existing_code=_swap_source(direction_mode="long_only"),
     )
@@ -295,6 +321,7 @@ def test_structured_request_exposes_machine_readable_capability_intent():
 
     factor_request = build_strategy_generation_request(
         prompt="使用 RSI 和布林带",
+        context=_requirements(factors=["rsi", "bollinger_bands"]),
         asset_type="script",
     )
     assert '"requested_factor_ids": ["bollinger_bands", "rsi"]' in factor_request
@@ -338,6 +365,7 @@ def handle_data(context, data):
             source,
             asset_type="script",
             prompt="使用 RSI 构建策略",
+            context=_requirements(factors=["rsi"]),
         )
 
     native = source.replace(
@@ -346,7 +374,7 @@ def handle_data(context, data):
     if len(values) >= 2 and float(values.iloc[-1]) > 50:
         order_target_percent(g.symbol, 0.2, reason="rsi_entry")''',
     )
-    validate_generated_strategy(native, asset_type="script", prompt="使用 RSI 构建策略")
+    validate_generated_strategy(native, asset_type="script", context=_requirements(factors=["rsi"]), prompt="使用 RSI 构建策略")
 
 
 @pytest.mark.parametrize(
@@ -374,7 +402,7 @@ def handle_data(context, data):
     prompt = "使用 MACD 构建策略" if '"macd"' in call else "使用 RSI 构建策略"
 
     with pytest.raises(StrategyV2ContractError, match=error):
-        validate_generated_strategy(source, asset_type="script", prompt=prompt)
+        validate_generated_strategy(source, asset_type="script", context=_requirements(factors=["macd" if "macd" in call else "rsi"]), prompt=prompt)
 
 
 def test_strict_authoring_rejects_metadata_only_bidirectional_strategy():
@@ -383,6 +411,7 @@ def test_strict_authoring_rejects_metadata_only_bidirectional_strategy():
             _swap_source(),
             asset_type="script",
             prompt="策略使用对冲模式双向持仓",
+            context=_requirements(mode="both"),
         )
 
 
@@ -412,6 +441,7 @@ def test_strict_authoring_accepts_one_way_signed_net_position():
         _swap_source(direction_mode="one_way", body=body),
         asset_type="script",
         prompt="单向持仓，开多平空、开空平多",
+        context=_requirements(mode="one_way"),
     )
 
     assert program.manifest.direction_mode == "one_way"
@@ -475,6 +505,7 @@ def test_strict_authoring_accepts_genuine_bidirectional_swap_behavior():
         _swap_source(body=VALID_BOTH_BODY),
         asset_type="script",
         prompt="策略使用对冲模式双向持仓",
+        context=_requirements(mode="both"),
     )
 
     assert program.manifest.direction_mode == "both"
@@ -490,6 +521,7 @@ def test_requested_direction_must_match_manifest():
             _swap_source(direction_mode="long_only", body=long_body),
             asset_type="script",
             prompt="改成对冲模式双向持仓",
+            context=_requirements(mode="both"),
         )
 
 
@@ -512,13 +544,14 @@ def handle_data(context, data):
             source,
             asset_type="script",
             prompt=risk_request,
+            context=_requirements("protection"),
         )
 
     protected = source.replace(
         'reason="entry")',
         'reason="entry", stop_loss_pct=0.03)',
     )
-    validate_generated_strategy(protected, asset_type="script", prompt=risk_request)
+    validate_generated_strategy(protected, asset_type="script", context=_requirements("protection"), prompt=risk_request)
 
 
 def test_conversion_risk_request_activates_native_contract_without_template_capabilities():
@@ -526,7 +559,7 @@ def test_conversion_risk_request_activates_native_contract_without_template_capa
         prompt="Do not generate grid or DCA; optional Crypto @swap leverage.",
         asset_type="script",
         generation_mode="indicator_conversion",
-        context={
+        context={**_requirements("protection"),
             "source": "indicator_ide_conversion",
             "conversionRequest": "增加风控",
             "instrument": "Crypto:SOL/USDT@spot",
@@ -563,7 +596,7 @@ def handle_data(context, data):
 '''.format(body=body)
 
     with pytest.raises(StrategyV2ContractError, match="aiProtectionImplementationRequired"):
-        validate_generated_strategy(source, asset_type="script", prompt="增加止损")
+        validate_generated_strategy(source, asset_type="script", context=_requirements("protection"), prompt="增加止损")
 
 
 def test_zero_only_orders_cannot_claim_bidirectional_opening_behavior():
@@ -579,6 +612,7 @@ def test_zero_only_orders_cannot_claim_bidirectional_opening_behavior():
             _swap_source(body=body),
             asset_type="script",
             prompt="对冲模式双向持仓",
+            context=_requirements(mode="both"),
         )
 
 
@@ -610,6 +644,7 @@ def submit(symbol, side, target):
         source,
         asset_type="script",
         prompt="改成对冲模式双向持仓",
+        context=_requirements(mode="both"),
     )
 
     assert program.manifest.direction_mode == "both"
@@ -658,7 +693,7 @@ def test_initialize_rejects_runtime_only_api_calls():
 
 
 def test_simple_limit_request_does_not_require_order_lifecycle_pack():
-    intent = resolve_strategy_generation_intent(prompt="把入场改成限价单")
+    intent = resolve_strategy_generation_intent(context=_requirements("advanced_execution"), prompt="把入场改成限价单")
 
     assert "advanced_execution" in intent.capabilities
     assert "order_lifecycle" not in intent.capabilities
@@ -678,6 +713,7 @@ def test_legacy_limit_alias_still_requires_a_positive_price():
             _swap_source(direction_mode="long_only", body=body),
             asset_type="script",
             prompt="改成限价单",
+            context=_requirements("advanced_execution"),
         )
 
     validate_generated_strategy(
@@ -687,6 +723,7 @@ def test_legacy_limit_alias_still_requires_a_positive_price():
         ),
         asset_type="script",
         prompt="改成限价单",
+        context=_requirements("advanced_execution"),
     )
 
 
@@ -704,6 +741,7 @@ def test_order_lifecycle_requires_ids_and_linked_status_checks():
             lifecycle_source,
             asset_type="script",
             prompt="增加订单状态检查",
+            context=_requirements("order_lifecycle"),
         )
 
     unrelated_status = without_id.replace(
@@ -716,6 +754,7 @@ def test_order_lifecycle_requires_ids_and_linked_status_checks():
             + _swap_source(direction_mode="long_only", body=unrelated_status),
             asset_type="script",
             prompt="增加订单状态检查",
+            context=_requirements("order_lifecycle"),
         )
 
     linked_status = unrelated_status.replace(
@@ -727,6 +766,7 @@ def test_order_lifecycle_requires_ids_and_linked_status_checks():
         + _swap_source(direction_mode="long_only", body=linked_status),
         asset_type="script",
         prompt="增加订单状态检查",
+        context=_requirements("order_lifecycle"),
     )
 
 
@@ -747,7 +787,7 @@ def test_order_status_mapping_must_read_its_status_field():
     )
 
     with pytest.raises(StrategyV2ContractError, match="aiOrderStatusFieldRequired"):
-        validate_generated_strategy(source, asset_type="script", prompt="检查订单状态")
+        validate_generated_strategy(source, asset_type="script", context=_requirements("order_lifecycle"), prompt="检查订单状态")
 
 
 def test_bidirectional_lifecycle_ids_must_vary_by_logical_order():
@@ -772,7 +812,7 @@ def test_bidirectional_lifecycle_ids_must_vary_by_logical_order():
     source = "PERSIST_RUNTIME_STATE = True\n\n" + _swap_source(body=body)
 
     with pytest.raises(StrategyV2ContractError, match="aiClientOrderIdMustVary"):
-        validate_generated_strategy(source, asset_type="script", prompt="多空订单状态对账")
+        validate_generated_strategy(source, asset_type="script", context=_requirements("order_lifecycle"), prompt="多空订单状态对账")
 
 
 def test_custom_supertrend_reimplementation_is_rejected():
@@ -787,6 +827,7 @@ def test_custom_supertrend_reimplementation_is_rejected():
             _swap_source(direction_mode="long_only", body=body),
             asset_type="script",
             prompt="创建 Supertrend 策略",
+            context=_requirements(factors=["supertrend"]),
         )
 
 
@@ -808,7 +849,7 @@ def handle_data(context, data):
     )
 '''
 
-    validate_generated_strategy(source, asset_type="script", prompt="增加止盈止损")
+    validate_generated_strategy(source, asset_type="script", context=_requirements("protection"), prompt="增加止盈止损")
 
 
 @pytest.mark.parametrize(
@@ -838,6 +879,7 @@ def test_restart_sensitive_strategy_requires_persistent_state_contract():
             source,
             asset_type="script",
             prompt="改成网格策略并支持重启恢复",
+            context=_requirements("order_lifecycle"),
         )
 
 
@@ -868,6 +910,7 @@ def test_persistence_flag_must_be_declared_at_module_scope():
             source,
             asset_type="script",
             prompt="网格策略支持跨重启",
+            context=_requirements("order_lifecycle"),
         )
 
 

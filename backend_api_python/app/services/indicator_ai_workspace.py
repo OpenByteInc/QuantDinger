@@ -20,69 +20,6 @@ RECENT_MESSAGE_LIMIT = 8
 WORKSPACE_MESSAGE_LIMIT = 60
 
 
-_MUTATION_RE = re.compile(
-    r"(?:写|编写|写成|生成|创建|新建|新增|做成|产出|添加|加入|删除|移除|替换|重构|修复|优化|调整|实现|改进|增强|"
-    r"降低|提高|减少|增加|改成|修改|改一下|改(?:代码|源码|掉|吧|啊|呀)?|做一个|画出|标记|"
-    r"write|generate|create|build|add|remove|delete|replace|refactor|fix|optimi[sz]e|"
-    r"adjust|implement|improve|change|modify|update)",
-    re.IGNORECASE,
-)
-_QUESTION_RE = re.compile(
-    r"(?:解释|说明|讲解|分析|梳理|为什么|为何|怎么|如何|是什么|有什么|什么意思|"
-    r"是否|能否|可以吗|会不会|原理|逻辑|区别|风险|问题|用途|作用|"
-    r"explain|describe|why|how|what|whether|can\s+you|review|analy[sz]e|"
-    r"\?|？|吗(?:\s|$))",
-    re.IGNORECASE,
-)
-_EXPLICIT_CHANGE_RE = re.compile(
-    r"(?:帮我|请(?:直接)?|把|将|需要你|替我|我让你|给我|"
-    r"不要(?:再)?.{0,8}解释|按(?:上面|刚才)?.{0,12}|继续)(?:.{0,32})"
-    r"(?:写|编写|写成|生成|创建|新建|新增|做成|产出|输出(?:完整)?代码|(?:完整)?(?:代码|源码|脚本)|添加|加入|删除|移除|替换|重构|修复|优化|调整|实现|改成|修改|"
-    r"改(?:代码|源码|掉|吧|啊|呀)?|写入|应用|执行|"
-    r"write|generate|create|build|add|remove|delete|replace|refactor|fix|optimi[sz]e|adjust|implement|change|modify|update)",
-    re.IGNORECASE,
-)
-_DIRECT_CHANGE_RE = re.compile(
-    r"^\s*(?:(?:直接|现在就|马上|继续)(?:.{0,16}))?"
-    r"(?:写|编写|写成|生成|创建|新建|做成|产出|输出(?:完整)?代码|改(?:代码|源码|掉|吧|啊|呀)?|修改|写入|应用|执行|"
-    r"write|generate|create|build|change|modify|update)",
-    re.IGNORECASE,
-)
-_IMPLEMENTATION_SPEC_RE = re.compile(
-    r"(?:用|采用|使用|只要|只需)(?:.{0,96})"
-    r"(?:即可|就行|快线|慢线|买卖信号|买入信号|卖出信号|金叉|死叉|均线|周期|参数|绘制|显示|报警|回测)|"
-    r"(?:SMA|EMA|WMA|VWMA|RSI|MACD|KDJ|ATR)(?:.{0,64})(?:signal|period|cross|plot|marker|alert|\d)",
-    re.IGNORECASE,
-)
-
-
-def classify_indicator_ai_intent(prompt: str, requested_mode: str = "auto") -> str:
-    """Resolve an IDE turn to a safe discussion or an explicit code change.
-
-    Ambiguous messages default to discussion so a question can never silently
-    become a replacement-code candidate.  The client may explicitly tag its
-    curated change prompts as ``modify``.
-    """
-    requested = str(requested_mode or "auto").strip().lower()
-    if requested in {"discussion", "discuss", "question", "chat"}:
-        return "discussion"
-    if requested in {"modify", "change", "code", "candidate"}:
-        return "modify"
-
-    text = re.sub(r"\s+", " ", str(prompt or "").strip())
-    if not text:
-        return "discussion"
-    if _EXPLICIT_CHANGE_RE.search(text) or _DIRECT_CHANGE_RE.search(text):
-        return "modify"
-    if _QUESTION_RE.search(text):
-        return "discussion"
-    if _IMPLEMENTATION_SPEC_RE.search(text):
-        return "modify"
-    if _MUTATION_RE.search(text):
-        return "modify"
-    return "discussion"
-
-
 def _json_dumps(value: Any) -> str:
     return json.dumps(value, ensure_ascii=False, separators=(",", ":"), default=str)
 

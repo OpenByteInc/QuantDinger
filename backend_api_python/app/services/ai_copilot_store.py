@@ -63,27 +63,11 @@ def get_user_memories(cur, user_id: int, limit: int = 12) -> list[dict]:
         return []
 
 
-def detect_memory_candidates(message: str, language: str) -> list[dict]:
-    text = (message or "").strip()
-    if len(text) < 8:
+def detect_memory_candidates(plan: dict, language: str) -> list[dict]:
+    candidate = plan.get("memory_candidate")
+    if not candidate:
         return []
-    lower = text.lower()
-    zh = (language or "").lower().startswith("zh")
-    markers = [
-        "我偏好", "我的偏好", "我喜欢", "我不喜欢", "不要", "不希望", "风险偏好", "交易周期",
-        "timeframe", "risk profile", "i prefer", "i like", "i don't want", "avoid", "do not",
-    ]
-    if not any(m.lower() in lower for m in markers):
-        return []
-    title = "交易偏好" if zh else "Trading preference"
-    if any(m in lower for m in ("不要", "不希望", "avoid", "don't want", "do not")):
-        title = "交易限制" if zh else "Trading constraint"
-    return [{
-        "category": "preference",
-        "title": title,
-        "content": text[:500],
-        "confidence": 75,
-    }]
+    return [{**candidate, "title": candidate["content"][:80], "confidence": plan.get("confidence", 0)}]
 
 
 def ensure_tables(cur) -> None:

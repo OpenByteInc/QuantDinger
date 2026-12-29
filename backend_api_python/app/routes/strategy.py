@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import re
 from typing import Any
 
 from flask import g, jsonify, request
@@ -27,6 +26,7 @@ from app.services.strategy_ai_generation import (
     build_strategy_system_prompt,
     resolve_strategy_validation_intent,
     select_strategy_system_prompt,
+    strategy_authoring_request,
     validate_generated_strategy,
 )
 from app.services.strategy_ai_capabilities import (
@@ -38,7 +38,6 @@ from app.services.strategy_ai_capabilities import (
 from app.services.strategy_ai_behavior import validate_strategy_ai_behavior
 from app.services.strategy_ai_workspace import (
     begin_strategy_ai_turn,
-    classify_strategy_ai_intent,
     clear_strategy_ai_workspace,
     complete_strategy_candidate_turn,
     complete_strategy_discussion_turn,
@@ -397,6 +396,16 @@ def generate_strategy():
         generation_mode = str(payload.get("generationMode") or "authoring").strip().lower()
         context = payload.get("context") if isinstance(payload.get("context"), dict) else {}
         existing_code = str(payload.get("existingCode") or "")
+        if not isinstance(context.get("strategy_spec"), dict):
+            request_text = strategy_authoring_request(prompt, context)
+            if request_text:
+                decision = resolve_authoring_intent(
+                    prompt=request_text,
+                    existing_code=existing_code,
+                    asset_kind="cta_strategy" if asset_type == "script" else "portfolio_strategy",
+                    llm=llm,
+                )
+                context = {**context, "strategy_spec": decision.get("strategy_spec") or {}}
         system_prompt, generation_intent = build_strategy_system_prompt(
             prompt=prompt,
             asset_type=asset_type,
@@ -649,10 +658,11 @@ def run_strategy_workspace_turn():
             asset_kind="portfolio_strategy" if asset_type == "portfolio_strategy" else "cta_strategy",
             existing_code=existing_code,
             recent_messages=(intent_workspace or {}).get("messages") or [],
-            fallback_classifier=classify_strategy_ai_intent,
             llm=llm,
         )
         intent = str(intent_decision["intent"])
+        if "strategy_spec" in intent_decision:
+            context = {**context, "strategy_spec": intent_decision["strategy_spec"]}
         logger.info(
             "strategy authoring intent=%s source=%s confidence=%.2f",
             intent,
@@ -769,8 +779,7 @@ def run_strategy_workspace_turn():
         deterministic_edit = apply_deterministic_strategy_edit(
             existing_code,
             prompt,
-            summary=(workspace or {}).get("summary") or {},
-            recent_messages=(workspace or {}).get("recent_messages") or [],
+            single_timeframe_edit=intent_decision.get("single_timeframe_edit"),
         )
         if deterministic_edit:
             candidate_code, edit_plan = deterministic_edit

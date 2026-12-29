@@ -35,7 +35,11 @@ def test_eight_research_questions_keep_conversation_entity(question, domain, mon
         {"role": "user", "content": "查询 TSLA 股东"},
         {"role": "assistant", "content": "SEC was incorrectly mapped to SECR"},
     ]}
-    assert domain in ai_chat._heuristic_research_domains(question, "general")
+    context["agent_intent"] = ai_chat._normalize_agent_intent({
+        "intent": "general", "entities": {"symbol": "TSLA", "market": "USStock", "target_mentions": []},
+        "research_request": {"requirements": [{"domain": domain}]},
+    }, question, False, context, "zh-CN")
+    assert domain in context["agent_intent"]["entities"]["research_domains"]
     assert ai_chat._research_targets(question, context)[0]["symbol"] == "TSLA"
 
 
@@ -249,7 +253,7 @@ def test_free_search_falls_back_after_api_error_and_parses_reordered_attributes(
 
 
 def test_english_target_price_does_not_start_unrelated_price_or_news_fetch():
-    flags = ai_chat._research_task_flags("latest analyst price target", "market_analysis",
+    flags = ai_chat._research_task_flags("market_analysis",
                                          research_domains=["analyst_expectations"])
     assert not flags["needs_market_data"]
     assert not flags["needs_news"]
@@ -277,13 +281,14 @@ def test_compound_request_keeps_all_domains_when_budget_runs_out():
 def test_concept_question_skips_market_and_research_lookups(monkeypatch, workflow):
     def unexpected(*args, **kwargs):
         pytest.fail("Conceptual questions must not fetch market or company data")
-    monkeypatch.setattr(ai_chat, "_research_targets", lambda *args: [ENTITY])
+    monkeypatch.setattr(ai_chat, "_research_targets", unexpected)
+    monkeypatch.setattr(ai_chat, "_requested_targets", unexpected)
     monkeypatch.setattr(ai_chat, "_snapshot_for_candidate", unexpected)
     monkeypatch.setattr(ai_chat, "_build_research_context", unexpected)
     monkeypatch.setattr(agent, "_submit", unexpected)
     result = ai_chat._enrich_context({"user_message": "Explain implied volatility",
         "agent_intent": {"workflow": workflow, "research_request": {"answer_mode": "knowledge"},
-                         "entities": {"research_domains": ["options"]}}})
+                         "entities": {**ENTITY, "research_domains": ["options"]}}})
     workspace = result["research_context"]["research_agent"]
     assert workspace["stop_reason"] == "knowledge_answer"
     assert workspace["tool_executions"] == []

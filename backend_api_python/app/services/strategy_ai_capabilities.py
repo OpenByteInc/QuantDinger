@@ -11,7 +11,7 @@ import ast
 import json
 import re
 from dataclasses import dataclass
-from typing import Any, Iterable
+from typing import Any
 
 from app.services.factors import list_factor_catalog
 from app.services.strategy_direction import DIRECTION_MODES, normalize_direction_mode
@@ -343,133 +343,6 @@ CAPABILITY_PACKS: dict[str, StrategyAICapability] = {
 }
 
 
-_ONE_WAY_TERMS = (
-    "多空双向",
-    "双向/多空",
-    "多空都",
-    "多空交易",
-    "单向持仓",
-    "净持仓",
-    "开多平空",
-    "开空平多",
-    "long and short",
-    "long/short",
-    "bidirectional",
-    "both directions",
-    "one way",
-    "one-way",
-    "one_way",
-    "net position",
-    "single position",
-    'direction_mode="one_way"',
-    "direction_mode='one_way'",
-)
-_BIDIRECTIONAL_TERMS = (
-    "双向持仓",
-    "对冲模式",
-    "独立多空腿",
-    "hedge mode",
-    "hedged",
-    "independent long and short legs",
-    "both",
-    'direction_mode="both"',
-    "direction_mode='both'",
-)
-_NEUTRAL_TERMS = (
-    "中性双腿",
-    "market neutral",
-    "neutral",
-    'direction_mode="neutral"',
-    "direction_mode='neutral'",
-)
-_SHORT_ONLY_TERMS = (
-    "仅做空",
-    "只做空",
-    "short only",
-    "short-only",
-    "short_only",
-    'direction_mode="short_only"',
-)
-_LONG_ONLY_TERMS = (
-    "仅做多",
-    "只做多",
-    "long only",
-    "long-only",
-    "long_only",
-    'direction_mode="long_only"',
-)
-_DIRECTION_TERM_MAP = {
-    **{term: "neutral" for term in _NEUTRAL_TERMS},
-    **{term: "both" for term in _BIDIRECTIONAL_TERMS},
-    **{term: "one_way" for term in _ONE_WAY_TERMS},
-    **{term: "short_only" for term in _SHORT_ONLY_TERMS},
-    **{term: "long_only" for term in _LONG_ONLY_TERMS},
-}
-_PROTECTION_TERMS = (
-    "风控",
-    "風控",
-    "risk control",
-    "risk management",
-    "止损",
-    "止盈",
-    "移动止损",
-    "部分退出",
-    "部分止盈",
-    "保护订单",
-    "stop loss",
-    "stop-loss",
-    "take profit",
-    "take-profit",
-    "trailing stop",
-    "partial exit",
-    "stop_loss_pct",
-    "take_profit_pct",
-    "trailing_stop_pct",
-    "stop_loss_price",
-    "take_profit_price",
-    "trailing_stop_points",
-    "exit_fraction",
-    "set_default_protection",
-)
-_ORDER_LIFECYCLE_TERMS = (
-    "订单状态",
-    "部分成交",
-    "撤单",
-    "重试订单",
-    "订单重试",
-    "对账",
-    "client_order_id",
-    "get_order_status",
-    "cancel_order",
-    "partial fill",
-    "order status",
-    "idempotent order",
-    "reconcile order",
-)
-_ADVANCED_EXECUTION_TERMS = (
-    "限价单",
-    "限价",
-    "maker",
-    "limit order",
-    "order_type",
-    "execution_algo",
-    "maker_wait_sec",
-    "maker_offset_bps",
-)
-_SUPERTREND_TERMS = (
-    "supertrend",
-    "super trend",
-    "超级趋势",
-)
-_FACTOR_ALIASES = {
-    "布林": "bollinger_bands",
-    "唐奇安": "donchian_channels",
-    "肯特纳": "keltner_channels",
-    "超级趋势": "supertrend",
-    "威廉指标": "williams_r",
-    "资金流量指标": "mfi",
-    "商品通道指标": "cci",
-}
 _LEGACY_FACTOR_ALIASES = {
     "stoch": "stochastic",
 }
@@ -481,79 +354,57 @@ _TECHNICAL_FACTOR_LOOKUP = {
     factor_id.lower(): factor_id
     for factor_id in _TECHNICAL_FACTOR_DEFINITIONS
 }
-_BUILTIN_FACTOR_IDS = {
-    factor_id.lower()
-    for factor_id, definition in _TECHNICAL_FACTOR_DEFINITIONS.items()
-    if definition.get("provider") != "ta-lib"
-}
-_PERSISTENCE_TERMS = (
-    "跨重启",
-    "状态恢复",
-    "持久化状态",
-    "网格",
-    "马丁",
-    "dca",
-    "grid",
-    "martingale",
-    "persist_runtime_state",
-)
-_SCHEDULE_TERMS = (
-    "定时",
-    "调度",
-    "每天",
-    "每周",
-    "每月",
-    "run_daily",
-    "run_weekly",
-    "run_monthly",
-    "scheduled callback",
-)
 
 
-def _contains_any(text: str, terms: Iterable[str]) -> bool:
-    lowered = text.lower()
-    return any(term.lower() in lowered for term in terms)
+STRATEGY_SPEC_PROMPT = """
+For a trading script include strategy_spec with direction_mode, capabilities, factor_ids,
+excluded_capabilities and excluded_factor_ids. All except direction_mode are arrays of catalog IDs.
+Interpret the full request in any language. Include only requested requirements, never negations,
+examples, superseded settings or references to unrelated source code. Use registered IDs only.
+Place expressly rejected features in excluded_capabilities and rejected indicators in excluded_factor_ids,
+never in the positive lists. In particular a request for neither stop-loss nor take-profit excludes
+protection. Do not exclude the whole protection capability if the user wants either one.
+Use direction_mode long_only or short_only when restricted, one_way for long and short reversals,
+both only for explicitly independent hedge legs, neutral for a neutral mandate, otherwise leave empty.
+Use crypto_swap for perpetuals, protection for requested stops or profit exits, order_lifecycle
+for grid/order tracking, persistent_state for restart continuity, advanced_execution for special
+order handling, scheduling for scheduled callbacks. Include technical factor names as canonical IDs
+(e.g. bollinger_bands, rsi, macd, supertrend) only for indicators the user wants implemented.
+"""
 
 
-def _requested_factor_ids(text: str) -> tuple[str, ...]:
-    lowered = str(text or "").lower()
-    selected = set()
-    for factor_id, definition in _TECHNICAL_FACTOR_DEFINITIONS.items():
-        normalized_id = factor_id.lower()
-        aliases = {
-            normalized_id,
-            normalized_id.replace("_", " "),
-            normalized_id.replace("_", "-"),
-        }
-        library_id = str(definition.get("library_id") or "").lower()
-        if (
-            library_id
-            and definition.get("introduced_in")
-            and library_id not in _BUILTIN_FACTOR_IDS
-            and len(library_id) >= 3
-        ):
-            aliases.update({library_id, library_id.replace("_", " ")})
-        if any(
-            re.search(
-                rf"(?<![a-z0-9_]){re.escape(alias)}(?![a-z0-9_])",
-                lowered,
-            )
-            for alias in aliases
-        ):
-            selected.add(factor_id)
-    selected.update(
-        factor_id
-        for alias, factor_id in _FACTOR_ALIASES.items()
-        if alias in lowered
-    )
-    return tuple(sorted(selected))
+def strategy_spec_catalog() -> dict:
+    return {"capabilities": sorted(CAPABILITY_PACKS), "factor_ids": sorted(_TECHNICAL_FACTOR_DEFINITIONS)}
 
 
-def _source_factor_ids(source: str) -> tuple[str, ...]:
-    try:
-        tree = ast.parse(str(source or ""))
-    except SyntaxError:
-        return ()
+def normalize_strategy_spec(raw: Any) -> dict:
+    spec = raw if isinstance(raw, dict) else {}
+
+    def selected(key: str) -> set[str]:
+        items = spec.get(key)
+        if not isinstance(items, list):
+            return set()
+        return {item for item in items if isinstance(item, str)}
+
+    def factors(key: str) -> set[str]:
+        return {factor for item in selected(key) if (factor := _TECHNICAL_FACTOR_LOOKUP.get(item.lower()))}
+
+    direction = str(spec.get("direction_mode") or "")
+    excluded_caps = selected("excluded_capabilities").intersection(CAPABILITY_PACKS)
+    excluded_factors = factors("excluded_factor_ids")
+    result = {
+        "direction_mode": direction if direction in DIRECTION_MODES else "",
+        "capabilities": sorted(selected("capabilities").intersection(CAPABILITY_PACKS) - excluded_caps),
+        "factor_ids": sorted(factors("factor_ids") - excluded_factors)[:24],
+    }
+    if excluded_caps:
+        result["excluded_capabilities"] = sorted(excluded_caps)
+    if excluded_factors:
+        result["excluded_factor_ids"] = sorted(excluded_factors)[:24]
+    return result
+
+
+def _source_factor_ids(tree: ast.AST) -> tuple[str, ...]:
     selected: set[str] = set()
     for node in ast.walk(tree):
         if not isinstance(node, ast.Call):
@@ -588,56 +439,44 @@ def _source_factor_ids(source: str) -> tuple[str, ...]:
     return tuple(sorted(selected))
 
 
-def _requested_direction(prompt: str, existing_code: str) -> str:
-    request = str(prompt or "").lower()
-    mentions = [
-        (request.rfind(term.lower()), len(term), mode)
-        for term, mode in _DIRECTION_TERM_MAP.items()
-        if request.rfind(term.lower()) >= 0
-    ]
-    if mentions:
-        return max(mentions, key=lambda item: (item[0], item[1]))[2]
-    matches = list(re.finditer(
-        r"(?:direction_mode\s*=|['\"]direction_mode['\"]\s*[:,])\s*"
-        r"['\"](long_only|short_only|one_way|both|neutral)['\"]",
-        str(existing_code or ""),
-        flags=re.IGNORECASE,
-    ))
-    return normalize_direction_mode(matches[-1].group(1)) if matches else ""
-
-
 def resolve_strategy_generation_intent(
     *,
     prompt: str,
     existing_code: str = "",
     context: dict | None = None,
 ) -> StrategyAIGenerationIntent:
-    """Select capability packs from explicit request, source, and IDE context."""
-    context = dict(context or {})
-    if context.get("source") == "indicator_ide_conversion":
-        conversion_request = context.pop("conversionRequest", None)
-        if conversion_request is None:
-            # Older clients embed the request between template and indicator source.
-            normalized_prompt = str(prompt or "").replace("\r\n", "\n")
-            _, start, request_tail = normalized_prompt.partition("User conversion request:")
-            request_text, end, _ = request_tail.partition("\nIndicator source code:")
-            conversion_request = request_text.strip() if start and end else prompt
-        prompt = str(conversion_request or "")
-    serialized_context = json.dumps(context, ensure_ascii=False, sort_keys=True)
-    combined = "\n".join((str(prompt or ""), str(existing_code or ""), serialized_context))
-    capabilities: set[str] = set()
-    direction = _requested_direction(prompt, existing_code)
-    required_factor_ids = _requested_factor_ids(
-        "\n".join((str(prompt or ""), serialized_context))
-    )
-    factor_ids = tuple(sorted({
-        *required_factor_ids,
-        *_source_factor_ids(existing_code),
-    }))
-
-    if re.search(r"@(?:[a-z0-9_-]+:)?swap\b|usdtswap\b|usdt[ /_-]*swap\b|\bperpetual\b|永续", combined, re.IGNORECASE):
+    """Combine validated authoring requirements with structured source and IDE facts."""
+    context = context or {}
+    spec = normalize_strategy_spec(context.get("strategy_spec"))
+    capabilities = set(spec["capabilities"])
+    direction = spec["direction_mode"]
+    required_factor_ids = tuple(spec["factor_ids"])
+    try:
+        tree = ast.parse(existing_code or "")
+    except SyntaxError:
+        tree = ast.Module(body=[], type_ignores=[])
+    direction = direction or _declared_direction_mode(tree, _collect_static_strings(tree))
+    factor_ids = tuple(sorted(set(required_factor_ids).union(_source_factor_ids(tree))))
+    instrument = context.get("instrument") or context.get("sourceInstrument") or ""
+    if re.search(r"@(?:[a-z0-9_-]+:)?swap$", str(instrument), re.I):
         capabilities.add("crypto_swap")
-    if _contains_any(combined, _SUPERTREND_TERMS):
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            if re.fullmatch(r"Crypto:[^\s]+@(?:[a-z0-9_-]+:)?swap", node.value, re.I):
+                capabilities.add("crypto_swap")
+        if isinstance(node, ast.Assign) and any(
+            isinstance(target, ast.Name) and target.id == "PERSIST_RUNTIME_STATE" for target in node.targets
+        ) and isinstance(node.value, ast.Constant) and node.value.value is True:
+            capabilities.add("persistent_state")
+        if isinstance(node, ast.Call):
+            name = _call_name(node)
+            if name == "set_default_protection" or any(kw.arg in PROTECTION_ARGUMENTS for kw in node.keywords):
+                capabilities.add("protection")
+            if name in {"get_order_status", "cancel_order"}:
+                capabilities.add("order_lifecycle")
+            if name in {"run_daily", "run_weekly", "run_monthly"}:
+                capabilities.add("scheduling")
+    if "supertrend" in factor_ids:
         capabilities.add("supertrend")
     if factor_ids:
         capabilities.add("technical_factors")
@@ -645,16 +484,6 @@ def resolve_strategy_generation_intent(
         capabilities.update(("crypto_swap", "bidirectional"))
     if direction == "one_way":
         capabilities.update(("crypto_swap", "one_way_reversal"))
-    if _contains_any(combined, _PROTECTION_TERMS):
-        capabilities.add("protection")
-    if _contains_any(combined, _ORDER_LIFECYCLE_TERMS):
-        capabilities.update(("advanced_execution", "order_lifecycle", "persistent_state"))
-    if _contains_any(combined, _ADVANCED_EXECUTION_TERMS):
-        capabilities.add("advanced_execution")
-    if _contains_any(combined, _PERSISTENCE_TERMS):
-        capabilities.update(("persistent_state", "order_lifecycle"))
-    if _contains_any(combined, _SCHEDULE_TERMS):
-        capabilities.add("scheduling")
 
     explicit = context.get("strategyCapabilities") or context.get("strategy_capabilities") or []
     if isinstance(explicit, str):
@@ -662,6 +491,10 @@ def resolve_strategy_generation_intent(
     if isinstance(explicit, (list, tuple, set)):
         capabilities.update(str(item).strip() for item in explicit if str(item).strip() in CAPABILITY_PACKS)
 
+    if "order_lifecycle" in capabilities:
+        capabilities.update(("advanced_execution", "persistent_state"))
+    if "persistent_state" in capabilities:
+        capabilities.add("order_lifecycle")
     return StrategyAIGenerationIntent(
         tuple(sorted(capabilities)),
         direction,

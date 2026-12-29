@@ -1,6 +1,6 @@
 """Deterministic market-query planning and technical evidence for AI Copilot.
 
-The LLM may contribute validated semantic hints, but it never calculates market
+The router interprets the request in the user's language. It never calculates market
 numbers. One structured plan drives data fetching, derived indicators,
 completeness checks, caching and the final explanation context.
 """
@@ -11,6 +11,8 @@ import re
 import statistics
 from datetime import datetime, timezone
 from typing import Any, Iterable
+
+from app.utils.flags import parse_flag
 
 
 SUPPORTED_TIMEFRAMES = ("1m", "3m", "5m", "15m", "30m", "1H", "4H", "1D", "1W")
@@ -51,6 +53,7 @@ ALLOWED_METRICS = {
     "support_resistance",
     "breakout",
 }
+REQUIRED_TASK_METRIC = {"quote": "price", "support_resistance": "support_resistance", "breakout_analysis": "breakout"}
 METRIC_LOOKBACK = {
     "price": 1,
     "returns": 21,
@@ -68,22 +71,13 @@ METRIC_LOOKBACK = {
     "breakout": 120,
 }
 
-_METRIC_PATTERNS: tuple[tuple[str, str], ...] = (
-    ("rsi14", r"(?<![a-z0-9])rsi(?![a-z0-9])|相对强弱|超买|超卖"),
-    ("macd", r"(?<![a-z0-9])macd(?![a-z0-9])|金叉|死叉|柱体|dif|dea"),
-    ("bollinger20", r"boll(?:inger)?|布林|上轨|下轨|中轨"),
-    ("ema200", r"(?:ema|指数均线)\s*200|200\s*(?:日|周期)?均线"),
-    ("ema60", r"(?:ema|指数均线)\s*60|60\s*(?:日|周期)?均线"),
-    ("ema20", r"(?:ema|指数均线)\s*20|20\s*(?:日|周期)?均线|均线|moving average"),
-    ("atr14", r"(?<![a-z0-9])atr(?![a-z0-9])|真实波幅|波动区间"),
-    ("volume_ratio", r"成交量|交易量|放量|缩量|量价|volume|turnover"),
-    ("support_resistance", r"支撑|阻力|压力位|关键位|前高|前低|回踩|承压|support|resistance|level"),
-    ("breakout", r"突破|上破|冲破|站上|站稳|破位|跌破|失守|新高|新低|breakout|breakdown|clear(?:ed)?\s+(?:the\s+)?(?:high|resistance)"),
-    ("realized_volatility", r"波动率|振幅|volatility"),
-    ("returns", r"收益|涨幅|跌幅|表现|回报|return|performance|change"),
-    ("trend", r"趋势|强弱|多头|空头|走势|trend|momentum"),
-    ("price", r"当前价|现价|实时价格|多少钱|股价|报价|current price|live price|quote"),
-)
+# Only standalone protocol codes are meaningful without a semantic plan.
+_METRIC_CODES = {
+    "rsi": "rsi14", "rsi14": "rsi14", "macd": "macd", "dif": "macd", "dea": "macd",
+    "boll": "bollinger20", "bollinger20": "bollinger20", "atr": "atr14", "atr14": "atr14",
+    "ema20": "ema20", "ema60": "ema60", "ema200": "ema200",
+}
+_CODE_TOKEN = re.compile(r"(?<![a-z0-9_])[a-z0-9]+(?![a-z0-9_])", re.I | re.ASCII)
 
 
 def _unique(values: Iterable[str]) -> list[str]:
@@ -98,65 +92,41 @@ def _unique(values: Iterable[str]) -> list[str]:
 
 def normalize_timeframe(value: Any) -> str:
     raw = str(value or "").strip()
-    lower = raw.lower().replace(" ", "")
-    aliases = {
-        "1m": "1m", "1min": "1m", "1分钟": "1m",
-        "3m": "3m", "3min": "3m", "3分钟": "3m",
-        "5m": "5m", "5min": "5m", "5分钟": "5m",
-        "15m": "15m", "15min": "15m", "15分钟": "15m",
-        "30m": "30m", "30min": "30m", "30分钟": "30m",
-        "1h": "1H", "1hour": "1H", "1小时": "1H", "一小时": "1H",
-        "4h": "4H", "4hour": "4H", "4小时": "4H", "四小时": "4H",
-        "1d": "1D", "1day": "1D", "日线": "1D", "每天": "1D", "daily": "1D",
-        "1w": "1W", "1week": "1W", "周线": "1W", "weekly": "1W",
-    }
-    return aliases.get(lower, raw if raw in SUPPORTED_TIMEFRAMES else "")
+    if raw == "1M":  # Monthly candles are unsupported, not one minute.
+        return ""
+    return next((tf for tf in SUPPORTED_TIMEFRAMES if tf.lower() == raw.lower()), "")
 
 
 def extract_timeframes(message: str) -> list[str]:
-    text = message or ""
-    matches: list[tuple[int, str]] = []
-    patterns = (
-        (r"(?<![a-z0-9])(1|3|5|15|30)\s*(?:m|min|minute)(?![a-z0-9])", lambda m: f"{m.group(1)}m"),
-        (r"(?<![a-z0-9])(1|4)\s*(?:h|hour)(?![a-z0-9])", lambda m: f"{m.group(1)}H"),
-        (r"(?<![a-z0-9])1\s*(?:d|day)(?![a-z0-9])", lambda _m: "1D"),
-        (r"(?<![a-z0-9])1\s*(?:w|week)(?![a-z0-9])", lambda _m: "1W"),
-        (r"(1|3|5|15|30)\s*分钟", lambda m: f"{m.group(1)}m"),
-        (r"(?:1\s*小时|一小时)", lambda _m: "1H"),
-        (r"(?:4\s*小时|四小时)", lambda _m: "4H"),
-        (r"日线|交易日|\d+\s*(?:日|天)|daily|days?", lambda _m: "1D"),
-        (r"周线|weekly|weeks?", lambda _m: "1W"),
-    )
-    for pattern, mapper in patterns:
-        for match in re.finditer(pattern, text, re.I):
-            timeframe = normalize_timeframe(mapper(match))
-            if timeframe:
-                matches.append((match.start(), timeframe))
-    return _unique(timeframe for _, timeframe in sorted(matches, key=lambda item: item[0]))
+    return _unique(normalize_timeframe(code) for code in _CODE_TOKEN.findall(message or ""))
 
 
-def _detected_metrics(message: str) -> list[str]:
-    text = message or ""
-    return _unique(metric for metric, pattern in _METRIC_PATTERNS if re.search(pattern, text, re.I))
+def normalize_market_fields(entities: dict) -> dict:
+    def values(key: str) -> list:
+        items = entities.get(key)
+        return items if isinstance(items, list) else []
+
+    def metric_ids(key: str) -> list[str]:
+        # The strategy catalog calls the same indicator rsi. Accept that structured ID on either list.
+        ids = ("rsi14" if item == "rsi" else item for item in values(key) if isinstance(item, str))
+        return _unique(item for item in ids if item in ALLOWED_METRICS)
+
+    task = str(entities.get("market_task") or "").strip()
+    excluded = metric_ids("excluded_metrics")
+    return {
+        "market_task": task if task in ALLOWED_TASKS else "",
+        "metrics": [item for item in metric_ids("metrics") if item not in excluded],
+        "excluded_metrics": excluded,
+        "analysis_timeframes": _unique(normalize_timeframe(item) for item in values("analysis_timeframes")),
+        "return_horizons": list(dict.fromkeys(
+            n for n in values("return_horizons") if type(n) is int and 1 <= n <= 60
+        )),
+        "needs_live_price": entities.get("needs_live_price") is True and "price" not in excluded,
+    }
 
 
-def _return_horizons(message: str) -> list[int]:
-    matches: list[tuple[int, int]] = []
-    patterns = (
-        r"(?:最近|近|过去|前)\s*(\d+)\s*(?:个)?交易日",
-        r"(?:last|past|previous)\s+(\d+)\s+(?:trading\s+)?days?",
-    )
-    for pattern in patterns:
-        for match in re.finditer(pattern, message or "", re.I):
-            value = int(match.group(1))
-            if 1 <= value <= 60:
-                matches.append((match.start(), value))
-    return [int(value) for value in _unique(str(value) for _, value in sorted(matches))]
-
-
-def _task_from_text(message: str, instrument_count: int, metrics: list[str]) -> str:
-    text = message or ""
-    if instrument_count >= 2 or re.search(r"比较|对比|排名|哪个更|孰强|versus|\bvs\.?\b|compare|rank", text, re.I):
+def _task_from_fields(instrument_count: int, metrics: list[str]) -> str:
+    if instrument_count >= 2:
         return "comparison"
     if "breakout" in metrics:
         return "breakout_analysis"
@@ -188,13 +158,13 @@ def build_market_query_plan(
         if item.get("market") and item.get("symbol")
     ]
     hints = semantic_hints if isinstance(semantic_hints, dict) else {}
-    deterministic_metrics = _detected_metrics(message)
-    hinted_metrics = [str(item) for item in hints.get("metrics") or [] if str(item) in ALLOWED_METRICS]
-    metrics = _unique([*deterministic_metrics, *hinted_metrics])
-    hinted_task = str(hints.get("market_task") or "")
-    task = _task_from_text(message, len(instruments), metrics)
-    if hinted_task in ALLOWED_TASKS and task == "market_diagnosis":
-        task = hinted_task
+    fields = normalize_market_fields(hints)
+    metrics = fields["metrics"]
+    if not hints:
+        metrics = _unique(_METRIC_CODES.get(code.lower(), "") for code in _CODE_TOKEN.findall(message or ""))
+    task = fields["market_task"] or _task_from_fields(len(instruments), metrics)
+    timeframes = fields["analysis_timeframes"] if hints else extract_timeframes(message)
+    confidence = 95 if metrics or timeframes or fields["market_task"] else 65
 
     defaults = {
         "quote": ["price"],
@@ -205,49 +175,34 @@ def build_market_query_plan(
         "breakout_analysis": ["price", "atr14", "volume_ratio", "support_resistance", "breakout", "trend", "macd"],
         "market_diagnosis": ["price", "returns", "volume_ratio", "trend", "rsi14", "macd", "atr14", "support_resistance"],
     }
-    # Explicit questions should not silently expand into a much larger generic
-    # diagnosis. Only structural studies add their required dependencies.
-    if task in {"breakout_analysis", "support_resistance"}:
-        metrics = _unique([*metrics, *defaults[task]])
-    elif not metrics:
-        metrics = list(defaults[task])
-    elif task == "quote" and "price" not in metrics:
-        metrics.insert(0, "price")
+    excluded = fields["excluded_metrics"]
+    if not metrics:
+        metrics = [item for item in defaults[task] if item not in excluded]
+    required = REQUIRED_TASK_METRIC.get(task)
+    if required and required not in metrics and required not in excluded:
+        metrics.insert(0, required)
 
-    timeframes = extract_timeframes(message)
-    if not timeframes:
-        hinted_timeframes = [normalize_timeframe(item) for item in hints.get("analysis_timeframes") or []]
-        timeframes = [item for item in hinted_timeframes if item]
-    if not timeframes:
+    ambiguities = []
+    if not timeframes and task != "quote":
         selected = normalize_timeframe(context.get("timeframe") or context.get("selected_timeframe"))
-        timeframes = [] if task == "quote" else [selected or "1D"]
+        timeframes = [selected or "1D"]
+        if not selected:
+            ambiguities.append("No timeframe was explicit; defaulted to 1D.")
 
-    temporal_live_hint = bool(re.search(r"现在|当前|此刻|实时|最新|目前|now|current|live|latest", message or "", re.I))
-    needs_live_price = (
-        task == "quote"
-        or "price" in deterministic_metrics
-        or (temporal_live_hint and "price" in metrics)
-        or bool(hints.get("needs_live_price"))
-    )
-    if task != "quote" and not timeframes:
-        timeframes = ["1D"]
+    needs_live_price = "price" not in excluded and (task == "quote" or fields["needs_live_price"])
     lookback = max((METRIC_LOOKBACK.get(metric, 1) for metric in metrics), default=1)
-    return_horizons = _return_horizons(message)
+    return_horizons = fields["return_horizons"] if "returns" in metrics else []
     if "returns" in metrics and return_horizons:
         lookback = max(lookback, max(return_horizons) + 1)
     lookback = max(5, min(300, lookback)) if timeframes else 0
     close_only = task not in {"quote"}
-    confidence = 95 if deterministic_metrics or extract_timeframes(message) else (75 if hinted_metrics else 65)
-    ambiguities = []
-    if task != "quote" and not extract_timeframes(message) and not context.get("timeframe"):
-        ambiguities.append("No timeframe was explicit; defaulted to 1D.")
-
     return {
         "version": "market-query-plan-v1",
         "task": task,
         "instruments": instruments,
         "timeframes": timeframes,
         "metrics": metrics,
+        "excluded_metrics": excluded,
         "parameters": {
             "return_horizons": return_horizons or ([1, 5, 20] if "returns" in metrics else []),
             "volatility_window": 20 if "realized_volatility" in metrics else None,
@@ -265,7 +220,7 @@ def build_market_query_plan(
         and context.get("market") == instruments[0]["market"] else "",
         "confidence": confidence,
         "ambiguities": ambiguities,
-        "semantic_hints_used": bool(hinted_metrics or hinted_task in ALLOWED_TASKS),
+        "semantic_hints_used": any(fields.values()),
     }
 
 
@@ -273,8 +228,8 @@ def snapshot_options_from_plan(plan: dict) -> dict:
     return {
         "snapshot_timeframes": list(plan.get("timeframes") or []),
         "snapshot_limit": int(plan.get("lookback") or 120),
-        "include_price": bool(plan.get("include_live_price")),
-        "force_price_refresh": bool(plan.get("force_price_refresh")),
+        "include_price": parse_flag(plan.get("include_live_price")),
+        "force_price_refresh": parse_flag(plan.get("force_price_refresh")),
         "exchange_id": plan.get("exchange_id") or "",
         "market_type": plan.get("market_type") or "",
         "instrument_id": plan.get("instrument_id") or "",
