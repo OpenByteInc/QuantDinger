@@ -452,7 +452,24 @@ def ensure_position_ledger_schema() -> None:
         "ALTER TABLE qd_strategy_trades ADD COLUMN IF NOT EXISTS credential_id INTEGER DEFAULT 0",
         "ALTER TABLE qd_strategy_trades ADD COLUMN IF NOT EXISTS inst_id VARCHAR(80) DEFAULT ''",
         "ALTER TABLE qd_strategy_trades ADD COLUMN IF NOT EXISTS symbol_canonical VARCHAR(50) DEFAULT ''",
-        "ALTER TABLE qd_strategy_trades ADD COLUMN IF NOT EXISTS fill_source VARCHAR(32) DEFAULT ''",
+        "ALTER TABLE qd_strategy_trades ADD COLUMN IF NOT EXISTS fill_source VARCHAR(64) DEFAULT ''",
+        """
+        DO $$
+        BEGIN
+            IF EXISTS (
+                SELECT 1
+                FROM information_schema.columns
+                WHERE table_schema = current_schema()
+                  AND table_name = 'qd_strategy_trades'
+                  AND column_name = 'fill_source'
+                  AND character_maximum_length IS NOT NULL
+                  AND character_maximum_length < 64
+            ) THEN
+                ALTER TABLE qd_strategy_trades
+                    ALTER COLUMN fill_source TYPE VARCHAR(64);
+            END IF;
+        END $$
+        """,
         "ALTER TABLE qd_strategy_trades ADD COLUMN IF NOT EXISTS pending_order_id INTEGER DEFAULT 0",
         "ALTER TABLE qd_strategy_trades ADD COLUMN IF NOT EXISTS grid_order_id INTEGER DEFAULT 0",
         "ALTER TABLE qd_strategy_trades ADD COLUMN IF NOT EXISTS strategy_run_id INTEGER DEFAULT 0",
@@ -463,6 +480,7 @@ def ensure_position_ledger_schema() -> None:
         "ALTER TABLE qd_strategy_trades ADD COLUMN IF NOT EXISTS fee_status VARCHAR(24) DEFAULT 'pending'",
         "ALTER TABLE qd_strategy_trades ADD COLUMN IF NOT EXISTS fee_source VARCHAR(24) DEFAULT ''",
         "CREATE UNIQUE INDEX IF NOT EXISTS uq_strategy_trades_execution_event ON qd_strategy_trades(execution_event_id) WHERE execution_event_id > 0",
+        "CREATE INDEX IF NOT EXISTS idx_strategy_trades_exchange_fill ON qd_strategy_trades(strategy_id, credential_id, exchange_fill_id) WHERE exchange_fill_id <> ''",
         "ALTER TABLE qd_strategy_positions ADD COLUMN IF NOT EXISTS market_type VARCHAR(20) DEFAULT 'swap'",
         "ALTER TABLE qd_strategy_positions ADD COLUMN IF NOT EXISTS credential_id INTEGER DEFAULT 0",
         "ALTER TABLE qd_strategy_positions ADD COLUMN IF NOT EXISTS inst_id VARCHAR(80) DEFAULT ''",
@@ -539,6 +557,68 @@ def ensure_position_ledger_schema() -> None:
                 cur.close()
         except Exception:
             pass
+
+
+def _fill_market_type_aliases(market_type: str) -> List[str]:
+    mt = str(market_type or "").strip().lower()
+    if mt in ("", "swap", "futures", "future", "perp", "perpetual"):
+        return ["swap", "futures", "future", "perp", "perpetual"]
+    if mt in ("spot", "crypto"):
+        return ["spot", "crypto"]
+    return [mt]
+
+
+def has_recorded_exchange_fill(
+    *,
+    strategy_id: int,
+    exchange_fill_id: str,
+    credential_id: Optional[int] = None,
+    market_type: str = "",
+    symbol: str = "",
+    inst_id: str = "",
+) -> bool:
+    """Return True when an exchange fill identity is already present in the trade ledger."""
+    sid = int(strategy_id or 0)
+    fill_id = str(exchange_fill_id or "").strip()
+    if sid <= 0 or not fill_id:
+        return False
+
+    clauses = ["strategy_id = %s", "exchange_fill_id = %s"]
+    params: List[Any] = [sid, fill_id]
+
+    if credential_id is not None:
+        clauses.append("COALESCE(credential_id, 0) = %s")
+        params.append(int(credential_id))
+
+    mt = str(market_type or "").strip()
+    if mt:
+        clauses.append("LOWER(COALESCE(NULLIF(market_type, ''), 'swap')) = ANY(%s)")
+        params.append(_fill_market_type_aliases(mt))
+
+    sym = str(symbol or "").strip()
+    if sym:
+        norm = normalize_strategy_symbol(sym)
+        sym_candidates = {cand.upper() for cand in _position_symbol_candidates(sym)}
+        if norm and "/" in norm:
+            sym_candidates.add(norm.replace("/", "-").upper())
+        if sym_candidates:
+            clauses.append("UPPER(COALESCE(NULLIF(symbol_canonical, ''), symbol)) = ANY(%s)")
+            params.append(sorted(sym_candidates))
+
+    iid = str(inst_id or "").strip()
+    if iid:
+        clauses.append("(COALESCE(inst_id, '') = '' OR UPPER(inst_id) = UPPER(%s))")
+        params.append(iid)
+
+    with get_db_connection() as db:
+        cur = db.cursor()
+        cur.execute(
+            f"SELECT 1 FROM qd_strategy_trades WHERE {' AND '.join(clauses)} LIMIT 1",
+            tuple(params),
+        )
+        exists = cur.fetchone() is not None
+        cur.close()
+    return bool(exists)
 
 
 def record_trade(

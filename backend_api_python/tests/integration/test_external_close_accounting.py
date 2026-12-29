@@ -212,3 +212,259 @@ def test_normal_fill_during_history_read_is_not_double_posted(ledger, monkeypatc
     closes = ledger.query("SELECT amount, pending_order_id FROM qd_strategy_trades WHERE type='close_long'")
     assert len(closes) == 1
     assert closes[0]["pending_order_id"] == 1
+
+
+@pytest.mark.parametrize("position_sync_first", [True, False])
+def test_native_protection_and_position_sync_deduplicate_in_both_orders(ledger, position_sync_first):
+    records.record_trade(
+        strategy_id=2,
+        symbol="BTC/USDT",
+        trade_type="open_long",
+        amount=4.0,
+        price=100.0,
+        credential_id=10,
+        inst_id="BTC-USDT-SWAP",
+        market_type="swap",
+    )
+    records.upsert_position(
+        strategy_id=2,
+        symbol="BTC/USDT",
+        side="long",
+        size=4.0,
+        entry_price=100.0,
+        current_price=100.0,
+        credential_id=10,
+        inst_id="BTC-USDT-SWAP",
+        market_type="swap",
+    )
+
+    def run_position_sync():
+        return external.record_external_flat_close(
+            strategy_id=2,
+            symbol="BTC/USDT",
+            side="long",
+            amount=2.0,
+            entry_price=100.0,
+            close_price=110.0,
+            commission=0.2,
+            commission_ccy="USDT",
+            fill_source="position_sync",
+            exchange_fill_id="okx-fill-101",
+            credential_id=10,
+            inst_id="",
+            market_type="swap",
+        )
+
+    def run_native_protection():
+        return fill_records.persist_strategy_fill(
+            strategy_id=2,
+            symbol="BTC/USDT",
+            signal_type="close_long",
+            filled=2.0,
+            avg_price=110.0,
+            exchange_config={"exchange_id": "okx", "credential_id": 10},
+            market_type="swap",
+            inst_id="BTC-USDT-SWAP",
+            order_id=0,
+            fill_source="private_websocket_native_protection",
+            execution_event_id=101,
+            exchange_fill_id="okx-fill-101",
+            commission=0.2,
+            commission_ccy="USDT",
+            commission_quote=0.2,
+        )
+
+    order = (
+        (run_position_sync, run_native_protection)
+        if position_sync_first
+        else (run_native_protection, run_position_sync)
+    )
+    order[0]()
+    order[1]()
+    # Replaying event 101 remains a no-op.
+    run_native_protection()
+
+    totals = ledger.query(
+        """SELECT COUNT(*) AS n, SUM(amount) AS qty, SUM(commission_quote) AS fee, SUM(profit) AS profit
+           FROM qd_strategy_trades WHERE strategy_id = 2 AND type = 'close_long'"""
+    )[0]
+    assert totals["n"] == 1
+    assert float(totals["qty"]) == pytest.approx(2.0)
+    assert float(totals["fee"]) == pytest.approx(0.2)
+    assert float(totals["profit"]) == pytest.approx(20.0)
+    positions = ledger.query(
+        "SELECT size FROM qd_strategy_positions WHERE strategy_id = 2 AND symbol = 'BTC/USDT' AND side = 'long'"
+    )
+    assert len(positions) == 1
+    assert float(positions[0]["size"]) == pytest.approx(2.0)
+
+
+def test_duplicate_fill_guard_is_scoped_by_account_instrument_and_fill_id(ledger):
+    records.record_trade(
+        strategy_id=3,
+        symbol="BTC/USDT",
+        trade_type="close_long",
+        amount=1.0,
+        price=100.0,
+        credential_id=10,
+        inst_id="BTC-USDT-SWAP",
+        market_type="swap",
+        exchange_fill_id="shared-fill-id",
+    )
+    assert records.has_recorded_exchange_fill(
+        strategy_id=3,
+        exchange_fill_id="shared-fill-id",
+        credential_id=10,
+        market_type="swap",
+        symbol="BTC/USDT",
+        inst_id="BTC-USDT-SWAP",
+    ) is True
+    assert records.has_recorded_exchange_fill(
+        strategy_id=3,
+        exchange_fill_id="shared-fill-id",
+        credential_id=20,
+        market_type="swap",
+        symbol="BTC/USDT",
+        inst_id="BTC-USDT-SWAP",
+    ) is False
+    assert records.has_recorded_exchange_fill(
+        strategy_id=3,
+        exchange_fill_id="shared-fill-id",
+        credential_id=10,
+        market_type="spot",
+        symbol="BTC/USDT",
+        inst_id="BTC-USDT-SWAP",
+    ) is False
+    assert records.has_recorded_exchange_fill(
+        strategy_id=3,
+        exchange_fill_id="shared-fill-id",
+        credential_id=10,
+        market_type="swap",
+        symbol="ETH/USDT",
+        inst_id="BTC-USDT-SWAP",
+    ) is False
+    assert records.has_recorded_exchange_fill(
+        strategy_id=3,
+        exchange_fill_id="shared-fill-id",
+        credential_id=10,
+        market_type="swap",
+        symbol="BTC/USDT",
+        inst_id="ETH-USDT-SWAP",
+    ) is False
+    assert records.has_recorded_exchange_fill(
+        strategy_id=3,
+        exchange_fill_id="other-fill-id",
+        credential_id=10,
+        market_type="swap",
+        symbol="BTC/USDT",
+        inst_id="BTC-USDT-SWAP",
+    ) is False
+
+
+def test_fill_source_migration_handles_missing_column_widening_and_repeat_run(monkeypatch):
+    from pathlib import Path
+    import psycopg2
+    from psycopg2 import sql
+    from psycopg2.pool import ThreadedConnectionPool
+
+    dsn = os.environ.get("QD_TEST_POSTGRES_DSN")
+    if not dsn:
+        pytest.skip("QD_TEST_POSTGRES_DSN is required (isolated initialized test database)")
+    migration_sql = (
+        Path(__file__).resolve().parents[2] / "migrations" / "20261229_widen_trade_fill_source.sql"
+    ).read_text(encoding="utf-8")
+
+    cases = [
+        (
+            "missing",
+            "CREATE TABLE qd_strategy_trades (id SERIAL PRIMARY KEY, strategy_id INTEGER, symbol VARCHAR(50))",
+        ),
+        (
+            "narrow",
+            "CREATE TABLE qd_strategy_trades (id SERIAL PRIMARY KEY, strategy_id INTEGER, symbol VARCHAR(50), fill_source VARCHAR(32) DEFAULT '')",
+        ),
+        (
+            "fresh",
+            "CREATE TABLE qd_strategy_trades (id SERIAL PRIMARY KEY, strategy_id INTEGER, symbol VARCHAR(50), fill_source VARCHAR(64) DEFAULT '', credential_id INTEGER DEFAULT 0, exchange_fill_id VARCHAR(160) NOT NULL DEFAULT '')",
+        ),
+    ]
+    admin = psycopg2.connect(dsn)
+    admin.autocommit = True
+    try:
+        for label, ddl in cases:
+            schema = f"qd_fill_source_{label}_{uuid4().hex}"
+            with admin.cursor() as cur:
+                cur.execute(sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(schema)))
+            try:
+                conn = psycopg2.connect(dsn, options=f"-c search_path={schema}")
+                conn.autocommit = True
+                try:
+                    with conn.cursor() as cur:
+                        cur.execute(ddl)
+                        cur.execute(migration_sql)
+                        # Repeat run must remain idempotent.
+                        cur.execute(migration_sql)
+                        cur.execute(
+                            """SELECT character_maximum_length FROM information_schema.columns
+                               WHERE table_schema = current_schema()
+                                 AND table_name = 'qd_strategy_trades'
+                                 AND column_name = 'fill_source'"""
+                        )
+                        assert cur.fetchone()[0] == 64
+                        cur.execute(
+                            "INSERT INTO qd_strategy_trades (strategy_id, fill_source) VALUES (1, %s)",
+                            ("private_websocket_native_protection",),
+                        )
+                finally:
+                    conn.close()
+            finally:
+                with admin.cursor() as cur:
+                    cur.execute(sql.SQL("DROP SCHEMA IF EXISTS {} CASCADE").format(sql.Identifier(schema)))
+
+        for runtime_label, runtime_ddl in (
+            (
+                "missing",
+                "CREATE TABLE qd_strategy_trades (id SERIAL PRIMARY KEY, strategy_id INTEGER, symbol VARCHAR(50))",
+            ),
+            (
+                "narrow",
+                "CREATE TABLE qd_strategy_trades (id SERIAL PRIMARY KEY, strategy_id INTEGER, symbol VARCHAR(50), fill_source VARCHAR(32) DEFAULT '')",
+            ),
+        ):
+            runtime_schema = f"qd_fill_source_runtime_{runtime_label}_{uuid4().hex}"
+            with admin.cursor() as cur:
+                cur.execute(sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(runtime_schema)))
+            pool = None
+            try:
+                pool = ThreadedConnectionPool(1, 2, dsn, options=f"-c search_path={runtime_schema}")
+                monkeypatch.setattr(pg, "_get_connection_pool", lambda _pool=pool: _pool)
+                monkeypatch.setattr(pg, "_acquire_conn_with_wait", lambda p: p.getconn())
+                with pg.get_pg_connection() as db:
+                    cur = db.cursor()
+                    cur.execute(runtime_ddl)
+                    db.commit()
+                    cur.close()
+                records.ensure_position_ledger_schema()
+                records.ensure_position_ledger_schema()
+                with pg.get_pg_connection() as db:
+                    cur = db.cursor()
+                    cur.execute(
+                        """SELECT character_maximum_length FROM information_schema.columns
+                           WHERE table_schema = current_schema()
+                             AND table_name = 'qd_strategy_trades'
+                             AND column_name = 'fill_source'"""
+                    )
+                    assert cur.fetchone()["character_maximum_length"] == 64
+                    cur.execute(
+                        "INSERT INTO qd_strategy_trades (strategy_id, fill_source) VALUES (1, %s)",
+                        ("private_websocket_native_protection",),
+                    )
+                    db.commit()
+                    cur.close()
+            finally:
+                if pool is not None:
+                    pool.closeall()
+                with admin.cursor() as cur:
+                    cur.execute(sql.SQL("DROP SCHEMA IF EXISTS {} CASCADE").format(sql.Identifier(runtime_schema)))
+    finally:
+        admin.close()

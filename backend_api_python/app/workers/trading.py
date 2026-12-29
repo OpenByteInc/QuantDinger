@@ -8,8 +8,11 @@ import threading
 import time
 import uuid
 
+from typing import Any
+
 from app.services.strategy_command_repository import StrategyCommand, StrategyCommandRepository
 from app.services.strategy_runtime.cooldown import exchange_cooldown_seconds
+from app.services.strategy_v2.contract import StrategyV2ContractError
 from app.utils.logger import get_logger
 from app.utils.strategy_runtime_logs import append_strategy_log
 from app.workers.lease_heartbeat import LeaseHeartbeat
@@ -41,7 +44,13 @@ class TradingWorker:
             1,
             int(os.getenv("STRATEGY_RESTORE_MAX_ATTEMPTS", "5")),
         )
+        self.restore_retry_backoff_seconds = max(
+            0.0,
+            float(os.getenv("STRATEGY_RESTORE_RETRY_BACKOFF_SEC", "5")),
+        )
         self._restore_failure_counts: dict[int, int] = {}
+        self._restore_retry_after: dict[int, float] = {}
+        self._pending_local_starts: dict[int, Any] = {}
         self._stop = threading.Event()
         self._last_heartbeat = 0.0
         self._global_lease_key = "trading-global-services"
@@ -127,9 +136,159 @@ class TradingWorker:
         elif kind in {"global", "command"}:
             self._stop.set()
 
+    def _clear_restore_retry_state(self, strategy_id: int) -> None:
+        sid = int(strategy_id)
+        self._restore_failure_counts.pop(sid, None)
+        self._restore_retry_after.pop(sid, None)
+        self._pending_local_starts.pop(sid, None)
+
+    def _restore_backoff_seconds(self, failures: int) -> float:
+        if self.restore_retry_backoff_seconds <= 0:
+            return 0.0
+        return min(300.0, self.restore_retry_backoff_seconds * (2 ** max(0, int(failures) - 1)))
+
+    def _local_runtime_handle(self, strategy_id: int) -> Any:
+        sid = int(strategy_id)
+        lock = getattr(self.executor, "lock", None)
+        running = getattr(self.executor, "running_strategies", {})
+        if lock is None:
+            return running.get(sid)
+        with lock:
+            discard_dead = getattr(self.executor, "_discard_dead_runtimes", None)
+            if callable(discard_dead):
+                discard_dead()
+            return running.get(sid)
+
+    def _pop_last_started_handle(self, strategy_id: int) -> Any:
+        sid = int(strategy_id)
+        handles = getattr(self.executor, "_last_started_handles", None)
+        if not isinstance(handles, dict):
+            return None
+        lock = getattr(self.executor, "lock", None)
+        if lock is None:
+            return handles.pop(sid, None)
+        with lock:
+            return handles.pop(sid, None)
+
+    @staticmethod
+    def _runtime_handle_ready(handle: Any) -> bool | None:
+        has_been_ready = getattr(handle, "has_been_ready", None)
+        if callable(has_been_ready) and has_been_ready():
+            return True
+        is_ready = getattr(handle, "is_ready", None)
+        if callable(is_ready):
+            return bool(is_ready())
+        return None
+
+    def _pop_local_exit_reason(self, strategy_id: int) -> str:
+        reasons = getattr(self.executor, "_last_exit_reason", None)
+        if not isinstance(reasons, dict):
+            return ""
+        lock = getattr(self.executor, "lock", None)
+        if lock is None:
+            return str(reasons.pop(int(strategy_id), "") or "")
+        with lock:
+            return str(reasons.pop(int(strategy_id), "") or "")
+
+    def _release_exited_local_lease(self, strategy_id: int) -> bool:
+        sid = int(strategy_id)
+        if sid not in self._lease_heartbeat.strategy_ids():
+            return False
+        try:
+            self.repository.release_strategy_lease(
+                strategy_id=sid,
+                owner_id=self.worker_id,
+            )
+        except Exception:
+            logger.warning("Exited runtime lease cleanup will retry: strategy=%s", sid, exc_info=True)
+            return False
+        self._lease_heartbeat.forget_strategy(sid)
+        clear_token = getattr(self.executor, "clear_runtime_fencing_token", None)
+        if callable(clear_token):
+            clear_token(sid)
+        return True
+
+    def _record_restore_failure(
+        self,
+        strategy_id: int,
+        reason: str,
+        *,
+        apply_backoff: bool,
+        failed_at: float | None = None,
+        exc_info: bool = False,
+    ) -> bool:
+        from app.services.strategy_lifecycle import maybe_auto_stop_on_exchange_error
+
+        sid = int(strategy_id)
+        if exchange_cooldown_seconds(reason):
+            self._clear_restore_retry_state(sid)
+            return False
+        failures = self._restore_failure_counts.get(sid, 0) + 1
+        self._restore_failure_counts[sid] = failures
+        stopped = maybe_auto_stop_on_exchange_error(
+            sid,
+            str(reason),
+            source="strategy_restore",
+            consecutive_failures=failures,
+            consecutive_threshold=self.restore_max_attempts,
+        )
+        if stopped:
+            self._clear_restore_retry_state(sid)
+            logger.error(
+                "Strategy restore stopped after failure: strategy=%s attempts=%s reason=%s",
+                sid,
+                failures,
+                reason,
+                exc_info=exc_info,
+            )
+            return True
+        backoff = self._restore_backoff_seconds(failures) if apply_backoff else 0.0
+        if backoff > 0:
+            now = time.monotonic()
+            base_time = (
+                failed_at
+                if isinstance(failed_at, (int, float)) and 0.0 <= now - failed_at <= 3600.0
+                else now
+            )
+            self._restore_retry_after[sid] = base_time + backoff
+        logger.warning(
+            "Strategy restore will retry: strategy=%s attempt=%s/%s reason=%s",
+            sid,
+            failures,
+            self.restore_max_attempts,
+            reason,
+            exc_info=exc_info,
+        )
+        return False
+
+    def _reconcile_pending_local_starts(self, *, desired_ids: set[int]) -> set[int]:
+        stopped_now: set[int] = set()
+        local_ids = set(self._local_strategy_ids())
+        for sid, handle in list(self._pending_local_starts.items()):
+            if sid not in desired_ids:
+                self._clear_restore_retry_state(sid)
+                continue
+            if self._runtime_handle_ready(handle) is True:
+                self._clear_restore_retry_state(sid)
+                continue
+            alive_fn = getattr(handle, "is_alive", None)
+            still_alive = bool(alive_fn()) if callable(alive_fn) else (sid in local_ids)
+            if still_alive and sid in local_ids:
+                continue
+            self._pending_local_starts.pop(sid, None)
+            reason = self._pop_local_exit_reason(sid) or "strategyRuntime.startFailed"
+            self._release_exited_local_lease(sid)
+            if self._record_restore_failure(
+                sid,
+                reason,
+                apply_backoff=True,
+                failed_at=getattr(handle, "finished_at", None),
+            ):
+                stopped_now.add(sid)
+        return stopped_now
+
     def restore_desired_strategies(self) -> None:
         from app.services.strategy import StrategyService
-        from app.services.strategy_lifecycle import maybe_auto_stop_on_exchange_error
 
         rows = StrategyService().get_running_strategies_with_type()
         desired_ids = {
@@ -137,17 +296,27 @@ class TradingWorker:
             for row in (rows or [])
             if int(row.get("id") or 0) > 0
         }
-        for strategy_id in set(self._restore_failure_counts) - desired_ids:
-            self._restore_failure_counts.pop(strategy_id, None)
+        tracked_ids = (
+            set(self._restore_failure_counts)
+            | set(self._restore_retry_after)
+            | set(self._pending_local_starts)
+        )
+        for strategy_id in tracked_ids - desired_ids:
+            self._clear_restore_retry_state(strategy_id)
+        stopped_now = self._reconcile_pending_local_starts(desired_ids=desired_ids)
         restored = 0
         for row in rows or []:
             if self._stop.is_set():
                 break
             strategy_id = int(row["id"])
+            if strategy_id in stopped_now:
+                continue
             if (
                 strategy_id in self._distributed_strategy_ids
                 or strategy_id in self._local_strategy_ids()
             ):
+                continue
+            if time.monotonic() < self._restore_retry_after.get(strategy_id, 0.0):
                 continue
             if strategy_id in self._remote_strategy_ids:
                 if self._has_active_strategy_lease(strategy_id):
@@ -162,39 +331,43 @@ class TradingWorker:
                 if self.repository.has_pending_stop(strategy_id):
                     continue
                 result = self._start(strategy_id, wait_ready=False)
-                if result.get("runtime_owner") == "trading-worker-pool":
+                owner = result.get("runtime_owner")
+                if owner == "trading-worker-pool":
                     self._remote_strategy_ids.add(strategy_id)
-                self._restore_failure_counts.pop(strategy_id, None)
+                    self._clear_restore_retry_state(strategy_id)
+                elif owner == "strategy-evaluator-group" or result.get("status") == "skipped":
+                    self._clear_restore_retry_state(strategy_id)
+                elif (
+                    result.get("status") == "starting"
+                    and float(result.get("retry_after_seconds") or 0) > 0
+                ):
+                    pass
+                else:
+                    handle = self._pop_last_started_handle(strategy_id) or self._local_runtime_handle(strategy_id)
+                    if handle is not None:
+                        if self._runtime_handle_ready(handle) is False:
+                            self._pending_local_starts[strategy_id] = handle
+                        else:
+                            self._clear_restore_retry_state(strategy_id)
+                    else:
+                        reason = self._pop_local_exit_reason(strategy_id)
+                        if reason:
+                            self._release_exited_local_lease(strategy_id)
+                            self._record_restore_failure(strategy_id, reason, apply_backoff=True)
+                        else:
+                            self._clear_restore_retry_state(strategy_id)
                 restored += int(result.get("status") == "running")
             except Exception as exc:
-                if exchange_cooldown_seconds(exc):
-                    self._restore_failure_counts.pop(strategy_id, None)
-                    continue
                 # Retry transient recovery failures, but stop deterministic or
                 # repeatedly failing strategies so recovery cannot loop forever.
-                failures = self._restore_failure_counts.get(strategy_id, 0) + 1
-                self._restore_failure_counts[strategy_id] = failures
-                stopped = maybe_auto_stop_on_exchange_error(
+                is_compile_timeout = (
+                    isinstance(exc, StrategyV2ContractError)
+                    and "timed out" in str(exc).lower()
+                )
+                self._record_restore_failure(
                     strategy_id,
                     str(exc),
-                    source="strategy_restore",
-                    consecutive_failures=failures,
-                    consecutive_threshold=self.restore_max_attempts,
-                )
-                if stopped:
-                    self._restore_failure_counts.pop(strategy_id, None)
-                    logger.error(
-                        "Strategy restore stopped after failure: strategy=%s attempts=%s",
-                        strategy_id,
-                        failures,
-                        exc_info=True,
-                    )
-                    continue
-                logger.warning(
-                    "Strategy restore will retry: strategy=%s attempt=%s/%s",
-                    strategy_id,
-                    failures,
-                    self.restore_max_attempts,
+                    apply_backoff=is_compile_timeout,
                     exc_info=True,
                 )
         if restored:
@@ -416,6 +589,7 @@ class TradingWorker:
         close_positions: bool = False,
         persist_status: bool = True,
     ) -> dict:
+        self._clear_restore_retry_state(strategy_id)
         append_strategy_log(strategy_id, "info", "strategyRuntime.stopCommand")
         if self.distributed_bar_evaluation:
             from app.services.strategy_event_subscriptions import (
@@ -474,6 +648,10 @@ class TradingWorker:
         return token is not None
 
     def _renew_runtime_leases(self) -> None:
+        # Clear pending startup tracking once a local runtime reaches readiness.
+        for sid, handle in list(self._pending_local_starts.items()):
+            if self._runtime_handle_ready(handle) is True:
+                self._clear_restore_retry_state(sid)
         # The heartbeat runs independently of runtime tasks. A natural exit or
         # a timed-out stop must not keep a dead runtime's lease alive forever.
         local_ids = set(self._local_strategy_ids())

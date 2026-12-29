@@ -338,6 +338,7 @@ class TradingExecutor:
         self.order_gateway = StrategyV2OrderGateway()
         self._last_start_failure = ""
         self._last_exit_reason: dict[int, str] = {}
+        self._last_started_handles: dict[int, Any] = {}
         self.runtime_guard = None
         self.external_bar_triggers = (
             _env_enabled("STRATEGY_EXTERNAL_BAR_TRIGGERS_ENABLED", default=False)
@@ -370,6 +371,7 @@ class TradingExecutor:
                 self._last_start_failure = "strategyRuntime.leaseLost"
                 return False
             stop_event = threading.Event()
+            self._last_exit_reason.pop(strategy_id, None)
             self._runtime_handoff_ids.discard(strategy_id)
             self._bar_event_pending[strategy_id] = threading.Event()
             runtime = self._run_strategy_loop(strategy_id, stop_event, cooperative=True)
@@ -379,11 +381,13 @@ class TradingExecutor:
                 stop_event=stop_event,
             )
             self.running_strategies[strategy_id] = handle
+            self._last_started_handles[strategy_id] = handle
             self._runtime_stop_events[strategy_id] = stop_event
             try:
                 handle.start()
             except Exception as exc:
                 self.running_strategies.pop(strategy_id, None)
+                self._last_started_handles.pop(strategy_id, None)
                 self._runtime_stop_events.pop(strategy_id, None)
                 self._runtime_fencing_tokens.pop(strategy_id, None)
                 self._bar_event_pending.pop(strategy_id, None)

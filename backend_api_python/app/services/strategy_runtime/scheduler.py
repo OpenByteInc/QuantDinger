@@ -46,6 +46,7 @@ class ScheduledRuntimeHandle:
         self._last_event: Any = None
         self._step_condition = threading.Condition()
         self._completed_steps = 0
+        self.finished_at: float | None = None
 
     def start(self) -> None:
         if self._started:
@@ -67,6 +68,9 @@ class ScheduledRuntimeHandle:
     def is_ready(self) -> bool:
         return self._ready.is_set() and not self._done.is_set()
 
+    def has_been_ready(self) -> bool:
+        return self._ready.is_set()
+
     def wait_ready(self, timeout: float | None = None) -> bool:
         self._ready.wait(timeout)
         return self.is_ready()
@@ -75,6 +79,7 @@ class ScheduledRuntimeHandle:
         self._ready.set()
 
     def _mark_done(self) -> None:
+        self.finished_at = time.monotonic()
         self._done.set()
         with self._step_condition:
             self._step_condition.notify_all()
