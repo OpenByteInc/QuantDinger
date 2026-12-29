@@ -691,6 +691,7 @@ def test_parse_compile_timeout_seconds_env_bounds_and_fallback(monkeypatch):
 
 
 def test_concurrent_inspect_strategy_v2_serializes_discovery_and_reuses_cache(monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
     import threading
 
     code = """
@@ -732,22 +733,12 @@ def handle_data(context, data):
 
     strategy_contract._discover_strategy_isolated_cached.cache_clear()
     monkeypatch.setattr(strategy_contract, "safe_discover_strategy_isolated", fake_discover)
-    errors = []
 
-    def worker():
-        try:
-            manifest = strategy_contract.inspect_strategy_v2(code).manifest
-            assert manifest.primary_frequency == "1d"
-        except Exception as exc:
-            errors.append(exc)
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        futures = [pool.submit(strategy_contract.inspect_strategy_v2, code) for _ in range(3)]
+        frequencies = [future.result(timeout=5).manifest.primary_frequency for future in futures]
 
-    threads = [threading.Thread(target=worker) for _ in range(3)]
-    for thread in threads:
-        thread.start()
-    for thread in threads:
-        thread.join(5)
-
-    assert not errors
+    assert frequencies == ["1d", "1d", "1d"]
     assert calls == 1
     assert max_in_flight == 1
     strategy_contract._discover_strategy_isolated_cached.cache_clear()
