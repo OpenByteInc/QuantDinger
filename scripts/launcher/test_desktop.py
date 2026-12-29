@@ -3,6 +3,7 @@
 import hashlib
 import os
 import plistlib
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -192,6 +193,82 @@ class DesktopTests(unittest.TestCase):
                 .splitlines()
             ):
                 self.assertEqual(len(line.split("\t")), 3)
+
+
+class DiagnosticTests(unittest.TestCase):
+    """Run the shell functions against synthetic Compose output, without a Docker daemon."""
+
+    def check_report(self, report):
+        self.assertIn("Web and API (8890) - Ready", report)
+        self.assertIn("Mobile and API (8889) - Not ready", report)
+        self.assertIn("chart-stream - Ready", report)
+        self.assertIn("research-db - Not ready", report)
+        self.assertIn("research-api - Ready", report)
+        self.assertIn("research-api - Not ready", report)
+        self.assertIn("research-collector - Running (process only)", report)
+        self.assertNotIn("research-init - Not running", report)
+        self.assertIn("chart-stream - Missing from the installed template", report)
+        self.assertEqual(report.count("Older installation."), 1)
+
+    def test_bash_diagnostics(self):
+        bash = shutil.which("bash") if os.name != "nt" else r"C:\Program Files\Git\bin\bash.exe"
+        if not bash or not Path(bash).is_file():
+            self.skipTest("Bash not available")
+        source = (ROOT / "scripts/launcher/desktop.sh").read_text(encoding="utf-8")
+        functions, marker, _ = source.partition('if [[ "$action" = menu ]]')
+        self.assertTrue(marker)
+        script = functions + r"""
+setting() { if [[ "$2" = MOBILE_PORT ]]; then echo 8889; else echo 8890; fi; }
+healthy() { [[ "$1" = 8890 ]]; }
+stack() {
+    if [[ "$2" = ps ]]; then
+        printf '%s\n' 'chart-stream|running|healthy' 'research-db|running|unhealthy' 'research-api|running|' 'research-collector|running|'
+    else
+        [[ "$2" = exec && "$4" = research-api && "$reader" = up ]]
+    fi
+}
+services=$(printf '%s\n' chart-stream research-init research-db research-api research-collector)
+for reader in up down; do service_checks slot "$services" diagnose; done
+service_checks slot frontend start
+"""
+        result = subprocess.run(
+            [bash, "-c", script, "scripts/launcher/desktop.sh"], cwd=ROOT,
+            env=dict(os.environ, QD_LAUNCHER_LANG="en"), check=True, stdout=subprocess.PIPE,
+        )
+        self.check_report(result.stdout.decode())
+
+    def test_powershell_diagnostics(self):
+        shell = shutil.which("powershell.exe") or shutil.which("pwsh")
+        if not shell:
+            self.skipTest("PowerShell not available")
+        source = (ROOT / "scripts/launcher/desktop.ps1").read_text(encoding="utf-8")
+        functions, marker, _ = source.partition("try {Invoke-Launcher}")
+        self.assertTrue(marker)
+        script = functions + r"""
+function Get-Setting($Slot,$Key) {if ($Key -eq 'MOBILE_PORT') {return 8889}; return 8890}
+function Test-Application($Port) {return $Port -eq 8890}
+function Invoke-Stack($Slot,$Command) {
+    if ($Command[0] -eq 'ps') {
+        return 'chart-stream|running|healthy','research-db|running|unhealthy','research-api|running|','research-collector|running|'
+    }
+    if ($Command[0] -ne 'exec' -or $Command[2] -ne 'research-api' -or !$reader) {throw 'offline'}
+}
+$services = 'chart-stream','research-init','research-db','research-api','research-collector'
+foreach ($reader in $true,$false) {Show-ServiceChecks slot $services -Diagnose}
+Show-ServiceChecks slot frontend
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            kit = Path(tmp) / "scripts/launcher"
+            kit.mkdir(parents=True)
+            shutil.copyfile(ROOT / "scripts/launcher/messages.tsv", kit / "messages.tsv")
+            test = kit / "diagnose.ps1"
+            test.write_text(script, encoding="utf-8-sig")
+            result = subprocess.run(
+                [shell, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "RemoteSigned", "-File", str(test)],
+                cwd=tmp, env=dict(os.environ, QD_LAUNCHER_LANG="en"),
+                check=True, stdout=subprocess.PIPE,
+            )
+            self.check_report(result.stdout.decode())
 
 
 if __name__ == "__main__":

@@ -25,6 +25,13 @@ stable	Latest stable backend	最新稳定后端
 invalid	Invalid or missing deployment files. Check the launcher guide. No data will be reset.	部署文件缺失或无效，请查看启动指南。不会重置数据。
 failed	Action failed. Check Docker, free disk space and registry access. Run Diagnostics and see the guide.	操作失败，请检查 Docker、磁盘空间与镜像网络。运行诊断并查阅指南。
 diagnose	Diagnostics · service status, ports and health only	诊断 · 仅显示服务状态、端口和健康检查结果
+desktop	Web and API	网页及 API
+mobile	Mobile and API	移动端及 API
+unavailable	Not ready	尚未就绪
+absent	Missing from the installed template	当前部署模板缺少此服务
+inactive	Not running	未运行
+running	Running (process only)	进程运行中
+legacy	Older installation. Download and extract the latest launcher ZIP. Pause live strategies and check open orders before running Update from the new folder.	检测到旧版部署。请下载并完整解压最新启动包，暂停实盘策略并核对挂单后，在新目录运行 Update。
 open	Open QuantDinger	打开 QuantDinger
 cancel	Cancelled	已取消
 maintenance	Choose a maintenance action	选择维护操作

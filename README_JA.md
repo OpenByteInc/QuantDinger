@@ -1,4 +1,4 @@
-<!-- README source: sha256:14b7369e78ccd7c9f408e0b458089c2ac3c0d33da6ea1584bdff32ee92187176 -->
+<!-- README source: sha256:3d6e0fb7d8eb3fd652b33c50ed3816ade95f3503b4ac8836be0e4f86f7429180 -->
 
 <div align="center">
   <a id="top"></a>
@@ -126,6 +126,8 @@
 2. **[起動用 ZIP をダウンロード](https://quantdinger.com/assets/launcher/QuantDinger-Launcher.zip)** · [SHA-256](https://quantdinger.com/assets/launcher/QuantDinger-Launcher.zip.sha256)
 3. すべて展開してから、お使いの OS のファイルをダブルクリックします。<br>
    Windows [`QuantDinger-Start.bat`](QuantDinger-Start.bat) · macOS [`QuantDinger-Start.command`](QuantDinger-Start.command)
+
+> **すでにランチャーをお使いの方へ** 最新の ZIP を新しいフォルダーに展開してください。実取引の戦略を一時停止し、未約定注文を確認してから、新しいフォルダーで Update を実行すると、相場配信と投資調査のサービスが追加されます。
 
 環境に合った方法を[インストールガイド](docs/getting-started/INSTALLATION.md)から選びます。
 

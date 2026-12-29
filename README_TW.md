@@ -1,4 +1,4 @@
-<!-- README source: sha256:14b7369e78ccd7c9f408e0b458089c2ac3c0d33da6ea1584bdff32ee92187176 -->
+<!-- README source: sha256:3d6e0fb7d8eb3fd652b33c50ed3816ade95f3503b4ac8836be0e4f86f7429180 -->
 
 <div align="center">
   <a id="top"></a>
@@ -126,6 +126,8 @@
 2. **[下載啟動包 ZIP](https://quantdinger.com/assets/launcher/QuantDinger-Launcher.zip)** · [SHA-256](https://quantdinger.com/assets/launcher/QuantDinger-Launcher.zip.sha256)
 3. 完整解壓縮後，按兩下對應系統的啟動檔。<br>
    Windows [`QuantDinger-Start.bat`](QuantDinger-Start.bat) · macOS [`QuantDinger-Start.command`](QuantDinger-Start.command)
+
+> **已使用過啟動包？** 請將最新 ZIP 解壓縮至新資料夾，暫停實盤策略並核對掛單，再從新資料夾執行 Update，補齊行情推送與投研服務。
 
 不確定該選擇 Windows、Linux/macOS、云服務器、SaaS 還是移動端？先閱讀
 [安裝與部署總覽](docs/getting-started/INSTALLATION_CN.md)。每條路徑都包含安裝、驗證、升級、

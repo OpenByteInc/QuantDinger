@@ -1,4 +1,4 @@
-<!-- README source: sha256:14b7369e78ccd7c9f408e0b458089c2ac3c0d33da6ea1584bdff32ee92187176 -->
+<!-- README source: sha256:3d6e0fb7d8eb3fd652b33c50ed3816ade95f3503b4ac8836be0e4f86f7429180 -->
 
 <div align="center">
   <a id="top"></a>
@@ -126,6 +126,8 @@
 2. **[Launcher-ZIP herunterladen](https://quantdinger.com/assets/launcher/QuantDinger-Launcher.zip)** · [SHA-256](https://quantdinger.com/assets/launcher/QuantDinger-Launcher.zip.sha256)
 3. Entpacke das gesamte Archiv und doppelklicke auf die Datei für dein System.<br>
    Windows [`QuantDinger-Start.bat`](QuantDinger-Start.bat) · macOS [`QuantDinger-Start.command`](QuantDinger-Start.command)
+
+> **Launcher schon im Einsatz?** Entpacke die neueste ZIP-Datei in einen neuen Ordner. Pausiere Live-Strategien, prüfe offene Aufträge und starte dort Update, um Kursstreaming und Research-Dienste zu installieren.
 
 Wählen Sie eine Plattform in der [Installationsübersicht](docs/getting-started/INSTALLATION.md).
 

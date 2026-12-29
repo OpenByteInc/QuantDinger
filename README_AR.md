@@ -1,4 +1,4 @@
-<!-- README source: sha256:14b7369e78ccd7c9f408e0b458089c2ac3c0d33da6ea1584bdff32ee92187176 -->
+<!-- README source: sha256:3d6e0fb7d8eb3fd652b33c50ed3816ade95f3503b4ac8836be0e4f86f7429180 -->
 
 <div align="center">
   <a id="top"></a>
@@ -126,6 +126,8 @@
 2. **[تنزيل المشغّل بصيغة ZIP](https://quantdinger.com/assets/launcher/QuantDinger-Launcher.zip)** · [SHA-256](https://quantdinger.com/assets/launcher/QuantDinger-Launcher.zip.sha256)
 3. فك ضغط الأرشيف بالكامل ثم انقر مرتين على الملف المناسب لنظامك.<br>
    Windows [`QuantDinger-Start.bat`](QuantDinger-Start.bat) · macOS [`QuantDinger-Start.command`](QuantDinger-Start.command)
+
+> **هل تستخدم المشغّل بالفعل؟** فك ضغط أحدث ملف ZIP في مجلد جديد. أوقف استراتيجيات التداول الفعلي مؤقتًا وراجع الأوامر المفتوحة، ثم شغّل Update من المجلد الجديد لتثبيت خدمتي بث الأسعار والأبحاث.
 
 اختر المنصة من [نظرة عامة على التثبيت](docs/getting-started/INSTALLATION.md).
 

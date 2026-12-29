@@ -1,4 +1,4 @@
-<!-- README source: sha256:14b7369e78ccd7c9f408e0b458089c2ac3c0d33da6ea1584bdff32ee92187176 -->
+<!-- README source: sha256:3d6e0fb7d8eb3fd652b33c50ed3816ade95f3503b4ac8836be0e4f86f7429180 -->
 
 <div align="center">
   <a id="top"></a>
@@ -126,6 +126,8 @@
 2. **[Tải trình khởi chạy ZIP](https://quantdinger.com/assets/launcher/QuantDinger-Launcher.zip)** · [SHA-256](https://quantdinger.com/assets/launcher/QuantDinger-Launcher.zip.sha256)
 3. Giải nén toàn bộ rồi nhấp đúp vào tệp tương ứng với hệ điều hành của bạn.<br>
    Windows [`QuantDinger-Start.bat`](QuantDinger-Start.bat) · macOS [`QuantDinger-Start.command`](QuantDinger-Start.command)
+
+> **Đã dùng trình khởi chạy?** Giải nén ZIP mới nhất vào thư mục mới. Tạm dừng các chiến lược giao dịch thật, kiểm tra lệnh đang mở rồi chạy Update từ thư mục mới để cài dịch vụ truyền giá trực tiếp và nghiên cứu đầu tư.
 
 Chọn nền tảng trong [hướng dẫn cài đặt](docs/getting-started/INSTALLATION.md).
 

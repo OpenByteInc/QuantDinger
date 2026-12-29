@@ -137,8 +137,8 @@ function Get-Setting($Slot,$Key) {
     return $matchesFound[0].Split('=',2)[1].Trim().Trim('"').Trim("'")
 }
 
-function Get-WebPort($Slot) {
-    $web = Get-Setting $Slot 'FRONTEND_PORT'
+function Get-WebPort($Slot, $Key = 'FRONTEND_PORT') {
+    $web = Get-Setting $Slot $Key
     if ($web -notmatch '^[0-9]{4,5}$') {throw $Messages.invalid}
     return $web
 }
@@ -151,6 +151,46 @@ function Test-Application($Port) {
         } catch {return $false}
     }
     return $true
+}
+
+function Show-ServiceChecks($Slot, $Services, [switch]$Diagnose) {
+    $legacy = $false
+    if ($Diagnose) {
+        foreach ($key in 'desktop','mobile') {
+            $setting = if ($key -eq 'mobile') {'MOBILE_PORT'} else {'FRONTEND_PORT'}
+            $port = Get-WebPort $Slot $setting
+            $result = if (Test-Application $port) {$Messages.ready} else {$Messages.unavailable}
+            Write-Host "$($Messages[$key]) ($port) - $result"
+        }
+        $rows = @(Invoke-Stack $Slot -Command @('ps','-a','--format','{{.Service}}|{{.State}}|{{.Health}}'))
+    }
+    foreach ($name in 'chart-stream','research-init','research-db','research-api','research-collector') {
+        if ($name -notin $Services) {
+            $legacy = $true
+            Write-Host "$name - $($Messages.absent)"
+            continue
+        }
+        # The one-shot initializer is expected to exit after creating credentials.
+        if (!$Diagnose -or $name -eq 'research-init') {continue}
+        $result = $Messages.inactive
+        if ("$name|running|healthy" -in $rows) {
+            $result = $Messages.ready
+        } elseif ($rows -like "$name|running|*") {
+            $result = $Messages.unavailable
+            if ($name -eq 'research-collector') {
+                $result = $Messages.running
+            } elseif ($name -eq 'research-api') {
+                # GET is rejected before authentication or a research job can run.
+                $probe = "import http.client as h; c=h.HTTPConnection('127.0.0.1',8080,timeout=2); c.request('GET','/research/v1/context'); raise SystemExit(c.getresponse().status!=405)"
+                try {
+                    Invoke-Stack $Slot -Command @('exec','-T',$name,'python','-c',$probe) 2>$null | Out-Null
+                    $result = $Messages.ready
+                } catch { $result = $Messages.unavailable }
+            }
+        }
+        Write-Host "$name - $result"
+    }
+    if ($legacy) {Write-Host $Messages.legacy -ForegroundColor Yellow}
 }
 
 function Get-Release {
@@ -228,10 +268,10 @@ function Invoke-Launcher {
             Write-Host $Messages.diagnose
             Write-Host $State
             if (!$slot) {Write-Host $Messages.empty; return}
-            Invoke-Stack $slot -Command @('config','--quiet')
+            $services = @(Invoke-Stack $slot -Command @('config','--services'))
             Invoke-Stack $slot -Command @('ps','-a','--format','table {{.Service}}\t{{.State}}\t{{.Health}}\t{{.Ports}}')
             Write-Host "$($Messages.version) $(Get-Setting $slot BACKEND_TAG)"
-            Write-Host "HTTP: $(Test-Application (Get-WebPort $slot))"
+            Show-ServiceChecks $slot $services -Diagnose
             return
         }
         if (!$slot -and $Action -eq 'start') {
@@ -244,7 +284,7 @@ function Invoke-Launcher {
         }
         if (!$slot -and $Action -ne 'restore') {throw $Messages.empty}
         if ($slot) {
-            Invoke-Stack $slot -Command @('config','--quiet')
+            $services = @(Invoke-Stack $slot -Command @('config','--services'))
             if ($Action -notin @('stop','restore')) {
                 $names = @($Volumes | ForEach-Object {"$($slot)_$_"})
                 if (Select-String -LiteralPath (Join-Path $State "$slot/storage.yml") -Pattern '^  research_db:' -Quiet) {
@@ -253,7 +293,11 @@ function Invoke-Launcher {
                 Invoke-Engine volume inspect --format '{{.Name}}' @names | Out-Null
             }
         }
-        if ($Action -eq 'start') {Start-Deployment $slot; return}
+        if ($Action -eq 'start') {
+            Show-ServiceChecks $slot $services
+            Start-Deployment $slot
+            return
+        }
         if ($Action -eq 'update') {
             $old = Get-Setting $slot BACKEND_TAG
             Write-Host "$($Messages.version) $old"
