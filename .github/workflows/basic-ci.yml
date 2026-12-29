@@ -144,6 +144,7 @@ jobs:
         shell: bash
         env:
           TEST_CATALOG_NAMES_DSN: ${{ env.DATABASE_URL }}
+          TEST_AI_USAGE_DSN: ${{ env.DATABASE_URL }}
         run: |
           mapfile -t test_files < <(find tests -maxdepth 1 -type f -name 'test_*.py' | sort)
           selected=()

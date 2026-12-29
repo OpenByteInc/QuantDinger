@@ -126,6 +126,21 @@ def test_upgrade_recovers_alias_and_keeps_disabled_alias_disabled(catalog):
     assert names.localize_names(found, 'zh-TW')[0]['name'] == '蘋果'
 
 
+def test_futures_catalog_filters_expiry_before_pagination(catalog):
+    raw, _ = catalog
+    with raw.cursor() as cur:
+        cur.execute("""INSERT INTO qd_market_symbols (market, symbol, exchange, product_type, product_meta) VALUES
+            ('Futures', 'ABC', 'TEST', 'futures', '{}'),
+            ('Futures', 'ABC01', 'TEST', 'futures', '{"expiry":"20000101"}'),
+            ('Futures', 'ABC02', 'TEST', 'futures', '{"expiry":"20990101"}')""")
+    first, second = [instrument_catalog.list_instrument_catalog('Futures', 'ABC', page=page, page_size=1)
+                     for page in (1, 2)]
+    assert first['total'] == second['total'] == 2
+    assert [(row['symbol'], row['expired']) for page in (first, second) for row in page['items']] == [
+        ('ABC01', True), ('ABC02', False),
+    ]
+
+
 def test_catalog_pagination_and_aliases_do_not_duplicate_rows(catalog):
     raw, _ = catalog
     with raw.cursor() as cur:

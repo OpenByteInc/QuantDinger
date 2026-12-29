@@ -19,7 +19,7 @@ _JOURNAL = _SCOPE + """, journal AS (
     JOIN runs r ON r.id=e.strategy_run_id AND r.strategy_id=e.strategy_id
     WHERE e.event_type='ai_investment_learning' AND e.payload_json->>'mode'=%s
 ), replaced AS (
-    SELECT p->'memory'->>'replaces' AS ref FROM journal WHERE p->'memory' ? 'replaces'
+    SELECT p->'memory'->>'replaces' AS ref FROM journal WHERE jsonb_exists(p->'memory', 'replaces')
 )"""
 
 
@@ -147,24 +147,25 @@ def snapshot(cur, scope, mode, observation, at):
     ), pending AS (
         SELECT p->>'ref' AS ref,p->>'at' AS at,p->'test' AS test,o.last_at,o.previous
         FROM journal j LEFT JOIN opinions o ON o.ref=j.p->>'ref'
-        WHERE p ? 'test' AND NOT COALESCE(o.answered,false)
+        WHERE jsonb_exists(p, 'test') AND NOT COALESCE(o.answered,false)
     )
     SELECT (SELECT jsonb_agg(n) FROM (
                SELECT p->>'ref' AS ref, p->>'at' AS at, p->'memory' AS memory FROM journal
-               WHERE p ? 'memory' AND NOT (p->'memory' ? 'withdraw')
+               WHERE jsonb_exists(p, 'memory') AND NOT jsonb_exists(p->'memory', 'withdraw')
                  AND NOT EXISTS (SELECT 1 FROM replaced r WHERE r.ref=p->>'ref')
                ORDER BY (p->>'at')::timestamptz DESC LIMIT 6) n) AS memories,
            (SELECT jsonb_agg(n) FROM (
                SELECT p->>'ref' AS ref, p->>'at' AS at, p->'reflection'->'trade'->>'ref' AS trade,
                       p->'reflection'->'trade'->>'symbol' AS symbol, p->'reflection'->>'text' AS reflection
-               FROM journal WHERE p ? 'reflection' ORDER BY (p->>'at')::timestamptz DESC LIMIT 2) n) AS reflections,
+               FROM journal WHERE jsonb_exists(p, 'reflection')
+               ORDER BY (p->>'at')::timestamptz DESC LIMIT 2) n) AS reflections,
            (SELECT jsonb_agg(n) FROM (
                SELECT o.previous->>'ref' AS ref, o.ref AS test_ref, p->'test'->>'text' AS test,
                       o.last_at AS at, o.previous->>'verdict' AS verdict, o.previous->>'lesson' AS lesson
                FROM journal j JOIN opinions o ON o.ref=j.p->>'ref'
                WHERE o.answered ORDER BY o.last_at DESC LIMIT 3) n) AS conclusions,
            (SELECT p->'style' || jsonb_build_object('ref',p->>'ref','at',p->>'at') FROM journal
-               WHERE p ? 'style' ORDER BY (p->>'at')::timestamptz DESC LIMIT 1) AS style,
+               WHERE jsonb_exists(p, 'style') ORDER BY (p->>'at')::timestamptz DESC LIMIT 1) AS style,
            (SELECT jsonb_agg(d) FROM (
                 SELECT ref, at, test, previous FROM pending
                 ORDER BY ((test->>'due')::timestamptz<=%s) DESC, last_at NULLS FIRST,

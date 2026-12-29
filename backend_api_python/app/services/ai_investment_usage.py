@@ -93,7 +93,8 @@ def _decisions(cur, uid, sid, page, *, query="", action="", page_size=PAGE_SIZE)
               FROM strategy_runtime_events e JOIN runs r ON r.id=e.strategy_run_id
               JOIN owned t ON t.id=e.strategy_id WHERE e.event_type='ai_investment_learning'
         ), records AS (
-            SELECT e.payload_json || jsonb_build_object('recorded', s.cycle IS NOT NULL) || CASE WHEN NOT (e.payload_json ? 'audit') AND EXISTS (
+            SELECT e.payload_json || jsonb_build_object('recorded', s.cycle IS NOT NULL) ||
+                   CASE WHEN NOT jsonb_exists(e.payload_json, 'audit') AND EXISTS (
                         SELECT 1 FROM qd_strategy_logs l WHERE l.strategy_id=e.strategy_id
                           AND l.timestamp BETWEEN e.created_at AND e.created_at + interval '1 second'
                           AND starts_with(l.message,'[AI ') AND strpos(l.message,'] corrected=')>0
@@ -115,7 +116,7 @@ def _decisions(cur, uid, sid, page, *, query="", action="", page_size=PAGE_SIZE)
             WHERE plan->>'cycle' IS NOT NULL ORDER BY plan->>'cycle', priority
         ), filtered AS (
             SELECT plan FROM unique_plans
-             WHERE (%s='' OR (%s='learning' AND (plan ? 'learning' OR plan->'assessment'->>'lesson' IS NOT NULL
+             WHERE (%s='' OR (%s='learning' AND (jsonb_exists(plan, 'learning') OR plan->'assessment'->>'lesson' IS NOT NULL
                        OR plan->'review_of_previous'->>'lesson' IS NOT NULL))
                     OR CASE WHEN plan->>'state' IN ('failed','discarded') THEN plan->>'state'
                                   ELSE plan->>'action' END = %s)

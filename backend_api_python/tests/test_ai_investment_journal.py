@@ -3,11 +3,13 @@ import json
 import os
 from contextlib import nullcontext
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 
 import pytest
 
 from app.services import ai_investment_journal as journal
 from app.services.ai_manager import scheduled_review
+from app.utils.db_postgres import PostgresCursor
 
 NOW = datetime(2026, 12, 11, tzinfo=timezone.utc)
 KEY = "USStock:AAPL"
@@ -99,7 +101,8 @@ def ledger(monkeypatch):
                 SELECT 100+id,user_id,strategy_id,id,0,'OTHER','buy',4,5,0,0,'',now()
                 FROM strategy_runs WHERE id NOT IN (1,6);
         """)
-        monkeypatch.setattr("app.utils.db_postgres.get_pg_connection", lambda: nullcontext(db))
+        wrapped = SimpleNamespace(cursor=lambda: PostgresCursor(db.cursor()))
+        monkeypatch.setattr("app.utils.db_postgres.get_pg_connection", lambda: nullcontext(wrapped))
         yield cur
     finally:
         db.rollback()
@@ -149,12 +152,12 @@ def test_recall_revisions_and_future_tests_are_isolated_and_survive_restart(ledg
     save(1, 7, "a", 0, dict(memory=dict(text="spread", why="observation"), style=dict(text="slow", why="study"),
                              test=dict(text="later", due=(NOW + timedelta(days=3)).isoformat(), quotes={KEY: 22})))
     def read(day):
-        return journal.snapshot(ledger, SCOPE, "live", OBS, NOW + timedelta(days=day))
+        return journal.snapshot(PostgresCursor(ledger), SCOPE, "live", OBS, NOW + timedelta(days=day))
 
     first = read(1)
     assert len(first["memories"]) == 1 and first["style"]["text"] == "slow"
     assert first["tests"][0]["early"] and first["tests"][0]["quotes"][0]["now"] == 30
-    assert journal.snapshot(ledger, SCOPE, "signal", OBS, NOW)["memories"] == []
+    assert journal.snapshot(PostgresCursor(ledger), SCOPE, "signal", OBS, NOW)["memories"] == []
     assert not journal.recall(SCOPE, "signal", "test AAPL")["matches"]
     plan = {"targets": []}
     journal.annotate(plan, dict(reflection=dict(ref="trade-1", text="verify costs"),
