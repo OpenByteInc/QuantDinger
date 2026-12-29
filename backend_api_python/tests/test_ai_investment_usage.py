@@ -1,11 +1,13 @@
 """Private investment metering, including retries and historical attribution."""
 import os
 from contextlib import nullcontext
+from types import SimpleNamespace
 
 import pytest
 
 from app.services import ai_investment_usage as usage
 from app.services.strategy_share import preferences
+from app.utils.db_postgres import PostgresCursor
 
 
 def test_only_the_owner_can_read_call_receipts(client, monkeypatch):
@@ -143,7 +145,7 @@ def test_private_long_term_memory_postgres():
         db.close()
 
 
-def test_meter_receipts_postgres(monkeypatch):
+def test_meter_receipts_postgres(monkeypatch, client):
     dsn = os.getenv("TEST_AI_USAGE_DSN")
     if not dsn:
         pytest.skip("Set TEST_AI_USAGE_DSN for the isolated PostgreSQL receipt test")
@@ -152,8 +154,25 @@ def test_meter_receipts_postgres(monkeypatch):
 
     db = psycopg2.connect(dsn, cursor_factory=RealDictCursor)
     try:
-        monkeypatch.setattr(usage, "get_pg_connection", lambda: nullcontext(db))
+        wrapped = SimpleNamespace(cursor=lambda: PostgresCursor(db.cursor()))
+        monkeypatch.setattr(usage, "get_pg_connection", lambda: nullcontext(wrapped))
         verify_receipts(db, usage.read_usage)
+        db.cursor().execute("""
+            INSERT INTO strategy_runtime_events VALUES (23,7,'ai_investment_review',
+                '{"cycle":"cccccccccccccccccccccccccccccccc","at":"2026-12-29T04:08:57Z","state":"ready",
+                  "action":"hold","audit":{},"rationale":[["Crypto:BTC/USDT@binance:spot","wait"]]}')
+        """)
+        monkeypatch.setattr("app.utils.auth.verify_token", lambda token:
+                            {"user_id": int(token), "_verified_user_role": "user"})
+        path = "/api/strategies/7/ai-usage?view=decisions&page=1"
+        headers = {"Authorization": "Bearer 1"}
+        response = client.get(path, headers=headers)
+        assert response.status_code == 200
+        items = response.get_json()["data"]["items"]
+        assert len(items) == 10 and items[0]["ref"] == "cccccccc"
+        filtered = client.get(path + "&q=BTC%2FUSDT&action=hold", headers=headers).get_json()["data"]
+        assert filtered["count"] == 1 and filtered["items"] == items[:1]
+        assert client.get(path, headers={"Authorization": "Bearer 2"}).status_code == 404
     finally:
         db.rollback()
         db.close()
@@ -256,7 +275,7 @@ def verify_receipts(db, read_usage):
     assert read_usage(2, 7, 1, "decisions", action="learning") is None
     from app.services.run_share_details import public_reviews
 
-    public = public_reviews(cur, 7, 1, [])
+    public = public_reviews(PostgresCursor(cur), 7, 1, [])
     assert public and "steady" not in str(public)
     assert all(not ({"audit", "learning", "inputReceipts"} & item.keys()) for item in public)
     cur.execute("DELETE FROM pg_temp.qd_ai_meter_attempts")

@@ -46,7 +46,7 @@ from app.services.strategy_ai_workspace import (
     normalize_asset_type,
     set_strategy_ai_change_status,
 )
-from app.services.strategy import redact_strategy_row
+from app.services.strategy import StrategyDeleteBlocked, redact_strategy_row
 from app.services.strategy_start import dispatch_strategy_start
 from app.services.strategy_daily_pnl import load_strategy_daily_metrics
 from app.services.settings.capabilities import is_live_trading_enabled
@@ -235,17 +235,35 @@ def update_strategy(strategy_id: int):
         return _error(public_strategy_error(exc))
 
 
+@strategy_blp.route("/strategies/<int:strategy_id>/delete-preview", methods=["GET"])
+@login_required
+def preview_strategy_deletion(strategy_id: int):
+    try:
+        state = get_strategy_service().deletion_preview(strategy_id, int(g.user_id))
+    except StrategyDeleteBlocked as exc:
+        return _error(public_strategy_error(exc), 409)
+    if state is None:
+        return _error("strategyV2.strategyNotFound", 404)
+    response = _ok(state)
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
 @strategy_blp.route("/strategies/<int:strategy_id>", methods=["DELETE"])
 @login_required
 def delete_strategy(strategy_id: int):
-    from app.services.strategy import StrategyDeleteBlocked
-
     if not _strategy(strategy_id):
         return _error("strategyV2.strategyNotFound", 404)
     if get_trading_executor().is_running(strategy_id):
         return _error("strategyV2.stopBeforeDelete", 409)
+    payload = request.get_json(silent=True) if request.get_data() else {}
+    if not isinstance(payload, dict) or not isinstance(payload.get("keep_positions", False), bool):
+        return _error("strategyV2.deleteStateChanged")
     try:
-        if not get_strategy_service().delete_strategy(strategy_id, user_id=int(g.user_id)):
+        if not get_strategy_service().delete_strategy(
+            strategy_id, user_id=int(g.user_id), keep_positions=payload.get("keep_positions", False),
+            snapshot=payload.get("delete_snapshot"),
+        ):
             return _error("strategyV2.strategyNotFound", 404)
     except StrategyDeleteBlocked as exc:
         return _error(public_strategy_error(exc), 409)
@@ -277,6 +295,17 @@ def stop_strategy(strategy_id: int):
     if not row:
         return _error("strategyV2.strategyNotFound", 404)
     payload = dict(request.get_json(silent=True) or {})
+    if "delete_snapshot" in payload:
+        if payload.get("close_positions") is not True:
+            return _error("strategyV2.deleteStateChanged")
+        try:
+            command = get_strategy_service().queue_deletion_close(
+                strategy_id, int(g.user_id), payload["delete_snapshot"],
+            )
+        except StrategyDeleteBlocked as exc:
+            return _error(public_strategy_error(exc), 409)
+        return _ok({"id": strategy_id, "status": "stopping", "command_id": command.id,
+                    "success": True, "close_requested": True}, "strategyV2.stopAndCloseQueued"), 202
     close_positions = bool(
         payload.get("close_positions")
         or payload.get("closePositions")
@@ -312,7 +341,8 @@ def strategy_command_status(strategy_id: int, command_id: int):
     if result is None:
         return _error("strategyV2.commandNotFound", 404)
     status = str(result.get("status") or "")
-    if status == "stopped":
+    # A deletion close was submitted against a stopped run. Polling it must not stop a later run.
+    if status == "stopped" and not result.get("deletion_close"):
         get_strategy_service().update_strategy_status(strategy_id, "stopped", user_id=int(g.user_id))
     if not result.get("success"):
         message = "strategyV2.stopClosePartialFailure" if status == "stopped" else "strategyV2.stopFailed"

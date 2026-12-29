@@ -1,6 +1,7 @@
 """Select public error messages from trusted application constants."""
 
 STRATEGY_ERROR_CODES = frozenset({
+    'strategyV2.deleteOpenPositions', 'strategyV2.deletePendingOrders', 'strategyV2.deleteStateChanged',
     'INLINE_STRATEGY_SECRETS_NOT_ALLOWED', 'change_is_not_pending', 'change_not_found',
     'runTools.accountInUse', 'runTools.rebindAccount',
     'invalid_change_status', 'strategy.invalidAssetType', 'strategy_source_not_found',

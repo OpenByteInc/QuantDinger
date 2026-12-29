@@ -395,6 +395,20 @@ class TradingWorker:
             if command.command_type == "start":
                 result = self._start(command.strategy_id)
             elif command.command_type == "stop":
+                if "delete_snapshot" in command.payload:
+                    from app.services.strategy import StrategyDeleteBlocked, StrategyService
+
+                    try:
+                        StrategyService().verify_deletion_close(
+                            command.strategy_id, command.user_id, command.payload["delete_snapshot"],
+                            executing_command=command.id,
+                        )
+                    except StrategyDeleteBlocked as exc:
+                        if self._lease_heartbeat.command_valid(command.id):
+                            self.repository.complete(command.id, result={
+                                "status": "skipped", "success": False, "close_errors": [str(exc)],
+                            })
+                        return
                 if command.payload.get("auto_stop"):
                     from app.services.strategy_lifecycle import complete_order_failure_stop
 

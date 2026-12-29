@@ -14,9 +14,10 @@ def list_instrument_catalog(market, keyword="", page=1, page_size=30):
     )
     clause = f"market = ? AND {name_clause}"
     params = [market, *name_params]
-    clause += " AND exchange = 'HKEX' AND is_active = 1" if market == "HKStock" else " AND product_type = 'futures' AND product_meta ? 'expiry'"
-    # Use jsonb_exists because the database wrapper rewrites question-mark placeholders.
-    clause = clause.replace("product_meta ? 'expiry'", "jsonb_exists(product_meta, 'expiry')")
+    if market == "HKStock":
+        clause += " AND exchange = 'HKEX' AND is_active = 1"
+    else:
+        clause += " AND product_type = 'futures' AND jsonb_exists(product_meta, 'expiry')"
     with get_db_connection() as db:
         cur = db.cursor()
         cur.execute(f"SELECT COUNT(*) AS total FROM qd_market_symbols WHERE {clause}", params)

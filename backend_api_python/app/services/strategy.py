@@ -7,6 +7,9 @@ import os
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
+from app.services.strategy_deletion import (
+    StrategyDeleteBlocked, check_snapshot, check_stopped, investment_state, lock_deletion,
+)
 from app.utils.db import get_db_connection
 from app.utils.logger import get_logger
 from app.utils.structured_redaction import (
@@ -28,11 +31,6 @@ class StrategyLimitExceeded(Exception):
         super().__init__("strategyV2.strategyLimitExceeded")
         self.limit = int(limit)
         self.running = int(running)
-
-
-class StrategyDeleteBlocked(Exception):
-    def __init__(self):
-        super().__init__("strategyV2.stopBeforeDelete")
 
 
 def _strip_legacy_risk_pct_basis(value: Any) -> Any:
@@ -346,7 +344,47 @@ class StrategyService:
             cur.close()
         return changed > 0
 
-    def delete_strategy(self, strategy_id: int, user_id: int | None = None) -> bool:
+    @staticmethod
+    def deletion_preview(strategy_id: int, user_id: int, *, lock=False, executing_command=None):
+        with get_db_connection() as db:
+            cur = db.cursor()
+            try:
+                if lock:
+                    lock_deletion(cur, strategy_id)
+                cur.execute(
+                    """SELECT id, user_id, status, execution_mode, desired_runtime_epoch, market_category,
+                              trading_config->'ai_investment' AS investment
+                       FROM qd_strategies_trading WHERE id = %s AND user_id = %s"""
+                    + (" FOR UPDATE" if lock else ""), (strategy_id, user_id),
+                )
+                strategy = cur.fetchone()
+                if not strategy or not strategy.get("investment"):
+                    return None
+                check_stopped(cur, strategy, executing_command=executing_command)
+                return investment_state(cur, strategy)
+            finally:
+                cur.close()
+
+    def verify_deletion_close(self, strategy_id, user_id, snapshot, *, executing_command=None):
+        state = self.deletion_preview(strategy_id, user_id, lock=executing_command is None,
+                                      executing_command=executing_command)
+        if not state or not state["positions"]:
+            raise StrategyDeleteBlocked("strategyV2.deleteStateChanged")
+        check_snapshot(state, snapshot)
+
+    def queue_deletion_close(self, strategy_id, user_id, snapshot):
+        from app.services.strategy_command_repository import StrategyCommandRepository
+        from app.utils.db import get_db_transaction
+
+        with get_db_transaction():
+            self.verify_deletion_close(strategy_id, user_id, snapshot)
+            return StrategyCommandRepository().enqueue(
+                strategy_id=strategy_id, user_id=user_id, command_type="stop",
+                payload={"close_positions": True, "delete_snapshot": snapshot},
+            )
+
+    def delete_strategy(self, strategy_id: int, user_id: int | None = None, *,
+                        keep_positions: bool = False, snapshot: str | None = None) -> bool:
         where = "id = ?"
         values: list[Any] = [int(strategy_id)]
         if user_id is not None:
@@ -355,8 +393,10 @@ class StrategyService:
         with get_db_connection() as db:
             cur = db.cursor()
             try:
+                lock_deletion(cur, int(strategy_id))
                 cur.execute(
-                    f"""SELECT id, user_id, source_version_id, trading_config->'ai_investment' AS investment
+                    f"""SELECT id, user_id, source_version_id, status, desired_runtime_epoch,
+                               execution_mode, market_category, trading_config->'ai_investment' AS investment
                         FROM qd_strategies_trading WHERE {where} FOR UPDATE""",
                     tuple(values),
                 )
@@ -365,18 +405,17 @@ class StrategyService:
                     db.rollback()
                     return False
 
-                cur.execute(
-                    """
-                    SELECT 1
-                    FROM qd_strategy_runtime_leases
-                    WHERE strategy_id = ? AND lease_expires_at >= NOW()
-                    LIMIT 1
-                    """,
-                    (int(strategy_id),),
-                )
-                active_lease = bool(cur.fetchone())
-                if active_lease:
-                    raise StrategyDeleteBlocked()
+                check_stopped(cur, strategy)
+                if strategy.get("investment"):
+                    state = investment_state(cur, strategy)
+                    if keep_positions or snapshot is not None:
+                        check_snapshot(state, snapshot)
+                    if keep_positions and (keep_positions is not True or not user_id or not state["can_keep"]):
+                        raise StrategyDeleteBlocked("strategyV2.deleteStateChanged")
+                    if state["positions"] and not keep_positions:
+                        raise StrategyDeleteBlocked("strategyV2.deleteOpenPositions")
+                elif keep_positions or snapshot is not None:
+                    raise StrategyDeleteBlocked("strategyV2.deleteStateChanged")
 
                 cur.execute(
                     """
@@ -396,28 +435,6 @@ class StrategyService:
                     """,
                     (int(strategy_id),),
                 )
-                cur.execute(
-                    """
-                    SELECT 1
-                    FROM qd_strategy_commands
-                    WHERE strategy_id = ?
-                      AND status = 'processing'
-                      AND COALESCE(lease_expires_at, NOW()) >= NOW()
-                    LIMIT 1
-                    """,
-                    (int(strategy_id),),
-                )
-                if cur.fetchone():
-                    raise StrategyDeleteBlocked()
-
-                if strategy.get("investment"):
-                    cur.execute("""SELECT 1 FROM qd_strategy_positions WHERE strategy_id = ?
-                                   AND position_state = 'open' AND size <> 0
-                                   UNION ALL SELECT 1 FROM pending_orders WHERE strategy_id = ?
-                                   AND status NOT IN ('filled','cancelled','canceled','rejected','failed','expired')
-                                   LIMIT 1""", (strategy_id, strategy_id))
-                    if cur.fetchone():
-                        raise StrategyDeleteBlocked()
                 self._cleanup_strategy_references(cur, int(strategy_id))
                 cur.execute(f"DELETE FROM qd_strategies_trading WHERE {where}", tuple(values))
                 changed = int(cur.rowcount or 0)

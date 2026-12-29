@@ -136,6 +136,8 @@ class StrategyCommandClient:
             "attempts": int(command.attempts or 0),
             "close_requested": bool(command.payload.get("close_positions")),
         }
+        if command.command_type == "stop" and "delete_snapshot" in command.payload:
+            base["deletion_close"] = True
         if command.command_type == "start":
             state = {"failed": "failed", "cancelled": "cancelled"}.get(command.status, "starting")
             if command.status == "succeeded":
