@@ -89,6 +89,8 @@ def orders(row, state, cfg, skipped=None):
     if len({t["symbol"] for t in plan}) != len(plan):
         return []
     skipped = [] if skipped is None else skipped
+    audit = row["decision"].get("audit") or {}
+    conflicts = {c["symbol"] for c in audit.get("conflicts", [])}
     allocations = dict(state["weights"])
     cash_pct = 100 - sum(allocations.values())
     proposed = dict(old["weights"])
@@ -120,6 +122,19 @@ def orders(row, state, cfg, skipped=None):
         target = dict(pct=value)
         if not reason and manager and cfg.get("market") == "HKStock" and value and "lot_shares" in item:
             target, reason = _hk_lot_target(old, state, key, value, item["lot_shares"], cfg["cap"], cash_pct)
+        if not reason and manager and intended > 0 and key in conflicts and audit.get("kind") not in ("signal", "paper"):
+            reason = "identityConflict"
+        if not reason and manager and target["pct"] > 0:
+            equity = state.get("equity") or 0
+            notional = equity * abs(target["pct"] - allocations.get(key, 0)) / 100
+            fee = cfg.get("fee_buffer", 0)
+            if notional < cfg.get("min_trade", 0) or (fee and notional <= fee):
+                reason = "tradeFloor"
+            elif intended > 0 and fee:
+                if notional + fee > equity * cash_pct / 100 + 1e-8:
+                    reason = "feeReserve"
+                else:
+                    cash_pct -= fee * 100 / equity
         if reason:
             if not manager:
                 return []
@@ -218,6 +233,8 @@ class InvestmentMailbox:
         self.headline_request = None
         self.headline_baseline = None
         self.next_headlines = 0
+        self.waiting_research = None
+        self.completed_research = None
 
     def _queued(self, cur, cycle):
         if cur.rowcount == 1:
@@ -268,6 +285,7 @@ class InvestmentMailbox:
             cur = db.cursor()
             cur.execute("""SELECT state, requested_at, EXTRACT(EPOCH FROM NOW()-requested_at) AS age,
                                   decision->'review_minutes' AS review_minutes, decision->'targets' AS targets,
+                                  decision->'test_due_seconds' AS test_due_seconds,
                                   decision->'watch' AS watch, decision->'price_levels' AS price_levels,
                                   CASE WHEN state='failed' THEN observation->'previous' END AS prior,
                                   decision->'invalid_streak' AS invalid_streak,
@@ -290,9 +308,15 @@ class InvestmentMailbox:
         return self.watch
 
     def _observe(self, prices, positions, equity, frames, uid, candidates):
-        if self.frames is not frames:
+        # The daily feed can replace or append bars without replacing the frames mapping.
+        signature = tuple(
+            (key, id(frame), len(frame), str(frame.index[-1]), str(frame["close"].iat[-1]),
+             str(frame["volume"].iat[-1]) if "volume" in frame else "")
+            for key, frame in frames.items() if frame is not None and len(frame) and "close" in frame
+        )
+        if self.frames is not frames or getattr(self, "_bars", None) != signature:
             self.features = history_features(frames)
-            self.frames = frames
+            self.frames, self._bars = frames, signature
         pool = universe(self.cfg, uid)
         allowed = pool & {m["key"] for m in candidates if m["market"] == self.cfg["market"]}
         allowed &= self.features.keys()
@@ -313,19 +337,24 @@ class InvestmentMailbox:
                          features={k: self.features[k] for k in current if k in self.features})
         return state
 
-    def poll_tick(self, tick, lane, candidates, scan_quotes, equity_quotes, mode, frames=None, uid=None):
+    def _can_review(self, tick):
         from app.services.market_schedule import equity_daily_execution_session, equity_order_session_error
+
+        if (not tick.execution_session_open or tick.equity_stop_reason or tick.protected or tick.pending_count
+                or not tick.positions_prices_fresh or (not tick.active_prices and (
+                    not self.batch_equities or tick.equity_positions))
+                or equity_order_session_error(self.cfg["market"], now=tick.risk_timestamp)):
+            return False
+        return (not self.manager or self.cfg["market"] != "USStock" or
+                equity_daily_execution_session("USStock", now=tick.risk_timestamp, opening_delay_minutes=30) is not None)
+
+    def poll_tick(self, tick, lane, candidates, scan_quotes, equity_quotes, mode, frames=None, uid=None,
+                  *, latest_tick=None):
         from app.services.strategy_runtime.price_freshness import filter_execution_prices
 
         prices = tick.active_prices
         expedited = self._ready.is_set()
-        if ((tick.price_clock < self.next_poll and not expedited) or not tick.execution_session_open
-                or (not prices and (not self.batch_equities or tick.equity_positions))
-                or tick.equity_stop_reason or tick.protected or tick.pending_count or not tick.positions_prices_fresh
-                or equity_order_session_error(self.cfg["market"], now=tick.risk_timestamp)):
-            return [], prices
-        if (self.manager and self.cfg["market"] == "USStock" and
-                equity_daily_execution_session("USStock", now=tick.risk_timestamp, opening_delay_minutes=30) is None):
+        if (tick.price_clock < self.next_poll and not expedited) or not self._can_review(tick):
             return [], prices
         if expedited:
             self._waiting = None
@@ -356,14 +385,24 @@ class InvestmentMailbox:
                 if not prices and not keys and frames:
                     keys = {next(iter(frames))}
             missing = [m for m in missing if m["key"] in keys]
+        additional, observations = {}, {}
         if missing and (self.manager or mode == "live"):
             additional, observations = yield from lane.run(scan_quotes, missing)
-            equity_quotes.update(observations)
+        if lane.invalidated:
+            return [], prices
+        # A slow scan can yield to several risk ticks. Never pair new quote metadata
+        # with the pre-scan marks or compute weights against the pre-scan equity.
+        if latest_tick is not None:
+            current = latest_tick()
+            if current is not tick:
+                if not self._can_review(current):
+                    return [], current.active_prices
+                tick, prices = current, current.active_prices
+        if additional or observations or (latest_tick is not None and self.batch_equities):
+            equity_quotes.update({k: v for k, v in observations.items() if k not in prices})
             prices = filter_execution_prices(
                 {**additional, **prices}, equity_quotes, now=datetime.now(timezone.utc), execution_mode=mode,
             )
-        if lane.invalidated:
-            return [], prices
         if not prices:
             self.next_poll = tick.price_clock + 30
             return [], prices
@@ -398,13 +437,18 @@ class InvestmentMailbox:
 
     def _check_headlines(self, clock, state):
         keys = set(state["weights"]) | self.watch
-        if not keys:
+        if not keys and not self.waiting_research:
             return
         try:
             if self.headline_request:
                 from app.utils.cache import CacheManager
 
-                items = CacheManager().get(f"investment:headlines:{self.sid}:{self.run_id}:{self.headline_request}")
+                cache = CacheManager()
+                if self.waiting_research:
+                    update = cache.get(f"investment:research:{self.sid}:{self.run_id}:{self.headline_request}")
+                    if update and update.get("cycle") == self.waiting_research["cycle"]:
+                        self.completed_research = update
+                items = cache.get(f"investment:headlines:{self.sid}:{self.run_id}:{self.headline_request}")
                 if items is not None:
                     self.headline_request = None
                     self.headlines = items
@@ -415,8 +459,9 @@ class InvestmentMailbox:
 
                 self.next_headlines = clock + 300
                 request_id = uuid.uuid4().hex
+                args = (self.sid, self.run_id, request_id, self.cfg["market"], sorted(keys))
                 refresh_headlines.apply_async(
-                    args=(self.sid, self.run_id, request_id, self.cfg["market"], sorted(keys)),
+                    args=args + (self.waiting_research,) if self.waiting_research else args,
                     queue="maintenance", expires=180, retry=False,
                 )
                 self.headline_request = request_id
@@ -425,6 +470,25 @@ class InvestmentMailbox:
             self.headline_request = None
         if self.headlines is not None:
             state["headlines"] = [item for item in self.headlines if item[0] in keys]
+
+    def _research_updates(self, previous, state):
+        """Only pending, explicitly requested evidence may wake the originating review."""
+        self.waiting_research = None
+        if not previous or previous["state"] != "consumed" or not self.batch_equities:
+            return
+        cycle = previous["cycle_id"]
+        plan = previous.get("decision") or {}
+        active = set(state.get("weights", {})) | self.watch
+        pending = [[s, t] for s, t, status, until in plan.get("research_limits", [])
+                   if status == "pending" and s in active and not t.startswith("source/") and until > time.time()]
+        if not pending:
+            return
+        self.waiting_research = {"cycle": cycle, "topics": pending[:12]}
+        update = self.completed_research
+        if update and update.get("cycle") == cycle:
+            ready = [item for item in pending if item in update.get("topics", [])]
+            if ready:
+                state["research_ready"] = ready
 
     def _discard(self, cur, row, reason):
         from app.services.ai_investment_usage import record_review
@@ -469,6 +533,7 @@ class InvestmentMailbox:
                     self._discard(cur, previous, "authorization changed" if restored else "expired")
                     previous["state"] = "discarded"
                 if not previous or previous["state"] != "ready":
+                    self._research_updates(previous, state)
                     if previous and previous["state"] in ("consumed", "failed") and previous["age"] >= 300:
                         old = previous["observation"].get("headlines", self.headline_baseline)
                         if old is not None and state.get("headlines") and previous["age"] >= 900:
@@ -500,6 +565,9 @@ class InvestmentMailbox:
                         if baseline is not None:
                             state["headlines"] = baseline
                     state["previous"] = previous_review(previous)
+                    if previous:
+                        state["research_limits"] = memo.get("research_limits",
+                                                             previous["observation"].get("research_limits", []))
                     state["alert_prices"] = alert_baselines(previous)
                     cycle = uuid.uuid4().hex
                     cur.execute("""INSERT INTO qd_ai_investment_cycles AS c

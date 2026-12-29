@@ -5518,7 +5518,8 @@ paths:
           maxLength: 100
       - name: action
         in: query
-        description: Decision history only.
+        description: Decision history only. The learning filter returns model reflections,
+          hypothesis reviews, memory revisions and style changes.
         schema:
           type: string
           enum:
@@ -5527,6 +5528,7 @@ paths:
           - exit
           - failed
           - discarded
+          - learning
       - name: sid
         in: path
         required: true

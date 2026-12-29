@@ -166,6 +166,9 @@ def _attach_runtime_health(rows, *, user_id: int | None = None, client_timezone:
         if resolved_bot_type:
             row["resolved_bot_type"] = resolved_bot_type
     if user_id is not None:
+        from app.services.ai_investment_health import attach
+
+        attach(items, int(user_id))
         metrics = load_strategy_daily_metrics(
             items,
             user_id=int(user_id),

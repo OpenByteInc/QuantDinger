@@ -1835,6 +1835,7 @@ class TradingExecutor:
                             investment.peak = managed_risk.peak
                         ai_targets, active_prices = yield from investment.poll_tick(
                             tick, lane, candidates, scan_quotes, equity_quotes, execution_mode, frames, user_id,
+                            latest_tick=lambda: latest_risk,
                         )
                     if ai_targets and lane.invalidated:
                         for target in ai_targets:

@@ -1,5 +1,6 @@
 """Private, bounded review history and actual ledger outcomes. No model access here."""
 import json
+import re
 from decimal import Decimal
 
 
@@ -22,8 +23,14 @@ def remember(cur, row):
         review_focus=plan.get("review_focus"), next_test=plan.get("next_test"),
         reference_prices={k: prices[k] for k in list(tracked)[:24] if k in prices and k not in delayed},
         targets=[(t["symbol"], t["pct"]) for t in plan["targets"]][:24],
-        rationale=plan.get("rationale", [])[:12],
+        rationale=[[s, text[:900]] for s, text in plan.get("rationale", [])[:12]],
     )
+    if plan.get("learning"):
+        from app.services.ai_investment_journal import persist
+
+        persist(cur, row)
+        if plan["learning"].get("test"):
+            record["test_due"] = plan["learning"]["test"]["due"]
     if plan.get("deferred"):
         record["deferred"] = plan["deferred"][:24]
     if plan.get("review_of_previous"):
@@ -119,7 +126,7 @@ def _link_earlier_fills(cur, sid, rows, refs, plans):
             continue
         p = archive[key]
         refs[key] = len(plans) + 1
-        plans.append(dict(plan_number=refs[key], at=p["at"], action=p["action"], thesis=p["thesis"],
+        plans.append(dict(plan_number=refs[key], **({"plan_ref": p["cycle"][-12:]} if re.fullmatch("[0-9a-f]{32}", p["cycle"]) else {}), at=p["at"], action=p["action"], thesis=p["thesis"],
                           targets=(p["targets"] or [])[:24], archived=True))
 
 
@@ -147,6 +154,8 @@ def experience(cur, sid, uid, run, mode):
     for index, plan in enumerate(plans, 1):
         plan["plan_number"] = index
         cycle = plan.pop("cycle", None)
+        if re.fullmatch("[0-9a-f]{32}", cycle or ""):
+            plan["plan_ref"] = cycle[-12:]
         if cycle in executions:
             plan["execution"] = executions[cycle]
         if cycle:
@@ -170,7 +179,10 @@ def experience(cur, sid, uid, run, mode):
     rows = [dict(r) for r in cur.fetchall()]
     _link_earlier_fills(cur, sid, rows, refs, plans)
     for r in rows:
-        r["plan_number"] = refs.get((r.get("strategy_run_id"), r.pop("origin")))
+        origin = r.pop("origin")
+        r["plan_number"] = refs.get((r.get("strategy_run_id"), origin))
+        if r["plan_number"] and re.fullmatch("[0-9a-f]{32}", origin or ""):
+            r["plan_ref"] = origin[-12:]
     return {"accepted_plans_not_fills": plans, "milestones": _milestones(records, plans),
             "manager_assessments_not_facts": [lesson for r in records for lesson in (r.get("lessons") or [])][:6],
             **history, **summarize(rows)}
@@ -204,7 +216,7 @@ def with_outcomes(history, state):
     result = {**history, "accepted_plans_not_fills": plans}
     if plans:
         due = plans[0].get("review_due")
-        if not due and plans[0].get("next_test") and plans[0].get("at"):
+        if not due and not plans[0].get("test_due") and plans[0].get("next_test") and plans[0].get("at"):
             due = dict(test=plans[0]["next_test"], at=plans[0]["at"])
         if due:
             source = next((p for p in plans if p.get("at") == due["at"]), {})
@@ -238,7 +250,7 @@ def summarize(rows):
             stats[0] += 1
             stats[1] = round(stats[1] + realized, 8)
         if len(fills) < 20:
-            fills.append(dict(plan_number=r.get("plan_number"), symbol=r["symbol"], side=r["type"], at=r["created_at"].isoformat(),
+            fills.append(dict(plan_number=r.get("plan_number"), **({"plan_ref": r["plan_ref"]} if r.get("plan_ref") else {}), symbol=r["symbol"], side=r["type"], at=r["created_at"].isoformat(),
                               price=float(r["price"]), amount=float(r["amount"]), gross=realized,
                               fee=None if fee is None else float(fee), exit_reason=(r["close_reason"] or "")[:80]))
     return dict(latest_fills=fills, window=dict(

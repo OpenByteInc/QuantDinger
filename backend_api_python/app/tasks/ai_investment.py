@@ -28,12 +28,19 @@ def scan_investments():
 
 
 @celery_app.task(name="quantdinger.tasks.investment_headlines", ignore_result=True)
-def refresh_headlines(sid, run, request_id, market, keys):
+def refresh_headlines(sid, run, request_id, market, keys, waiting=None):
     """The trading worker has no network route or credentials for the research API."""
     from app.services.ai_manager_research import monitored_headlines
     from app.utils.cache import CacheManager
 
-    items = monitored_headlines(market, keys)
+    if waiting:
+        from app.services.ai_manager_research import completed_topics
+
+        ready = completed_topics(waiting["topics"])
+        if ready:
+            CacheManager().set(f"investment:research:{sid}:{run}:{request_id}",
+                               {"cycle": waiting["cycle"], "topics": ready}, ttl=300)
+    items = monitored_headlines(market, keys) if keys else None
     if items is not None:
         CacheManager().set(f"investment:headlines:{sid}:{run}:{request_id}", items, ttl=300)
 
@@ -49,26 +56,44 @@ def allocate(sid, cycle):
                         WHERE c.strategy_id=%s AND t.id=c.strategy_id AND cycle_id=%s AND state='queued'
                         AND requested_at>=NOW()-INTERVAL '5 minutes' AND {ACTIVE}
                         RETURNING observation,t.trading_config->'ai_investment' AS cfg,t.user_id,
-                                  c.run_id,t.execution_mode,c.requested_at,
+                                  c.run_id,t.execution_mode,c.requested_at,t.trading_config->>'initial_capital' AS capital,
                                   t.exchange_config::jsonb->>'exchange_id' AS venue,
                                   t.exchange_config::jsonb->>'credential_id' AS credential""", (sid, cycle))
         row = cur.fetchone()
     if not row or not row["cfg"]:
         return
+    from app.services.ai_investment_audit import account_kind, cohort, evaluate, names_for, observation_dates
+
+    observation, cfg, names = row["observation"], row["cfg"], {}
+    capture = observation["audit_capture"] = {}
     try:
         if row.get("execution_mode") == "live" and row.get("venue") == "forthright" and row.get("credential"):
             from app.services.openapi_brokers.forthright_authorization import authorization_block_reason
             if authorization_block_reason(user_id=row["user_id"], credential_id=row["credential"]):
                 raise ValueError("authorization_required")
         if row["cfg"].get("frequency") == "adaptive":
+            from functools import partial
+            from app.services.ai_investment_journal import recall, snapshot
             from app.services.ai_investment_memory import experience
 
+            observation["account_kind"] = account_kind(row)
+            observation["cohort"] = cohort(cfg, observation, observation["account_kind"], row.get("capital"))
+            observation["sessions"] = observation_dates(cfg.get("market"), observation.get("features", {}),
+                                                          row["requested_at"])
             with get_pg_connection() as db:
+                keys = set(observation.get("pool_members") or observation.get("eligible", []))
+                names = names_for(db.cursor(), cfg.get("market"), keys | set(observation.get("weights", {})))
+                observation["instrument_names"] = names
                 row["observation"]["experience"] = experience(
                     db.cursor(), sid, row["user_id"], row["run_id"], row["execution_mode"])
-            row["observation"]["requested_at"] = row["requested_at"].timestamp()
+                scope = (row["run_id"], sid, row["user_id"])
+                observation["journal"] = snapshot(db.cursor(), scope, row["execution_mode"], observation, row["requested_at"])
+            observation["recall"] = partial(recall, scope, row["execution_mode"])
+            observation["requested_at"] = row["requested_at"].timestamp()
         # The mailbox overwrites its cycle on each review. Keep attribution in the durable meter key.
         result = decide(row["user_id"], row["cfg"], row["observation"], f"ai-invest-{sid}-{cycle}")
+        if result.get("learning"):
+            result["learning_mode"] = row["execution_mode"]
         status = "ready"
         notes = result["notes"]
     except Exception as exc:
@@ -91,6 +116,13 @@ def allocate(sid, cycle):
             if _issue(cause) in {"scope", "budget", "invalidPlan", "outputLimit", "lotSize"}:
                 result["invalid_streak"] = min(5, 1 + row["observation"].get("invalid_streak", 0))
         notes = [f"AI review skipped ({cause}). No AI orders. Independent risk checks remain enabled."]
+    if cfg.get("frequency") == "adaptive":
+        if status == "failed":
+            result["research_limits"] = capture.get("research_limits", observation.get("research_limits", []))
+            result["queries"] = capture.get("queries", [])
+        if capture.get("inputs"):
+            result["input_receipts"] = capture["inputs"]
+        result["audit"] = evaluate(observation, cfg, result, names, row["requested_at"])
     with get_pg_transaction() as db:
         cur = db.cursor()
         cur.execute(f"""UPDATE qd_ai_investment_cycles c SET state=CASE WHEN requested_at<NOW()-INTERVAL '5 minutes'

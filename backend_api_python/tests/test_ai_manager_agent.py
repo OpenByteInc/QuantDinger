@@ -33,6 +33,142 @@ def state():
                 experience={"window": {"negative_exits": 1, "gross_realized": -50}})
 
 
+def test_failed_research_is_not_retried_and_real_reason_survives(monkeypatch):
+    from app.services.ai_investment_usage import review_payload
+
+    reason = "Recent growth supports this thesis. " * 30 + "Reassess if the close breaks SMA20."
+    screen = dict(research=[A], thesis="Check guidance", queries=[
+        dict(symbol=A, topic="earnings"), dict(symbol=A, topic="financials")])
+    plan = dict(targets=[dict(symbol="AAPL", pct="hold", reason=reason)], outlook="Wait", review_minutes=1440)
+    asks = Mock(side_effect=[screen, plan, screen, plan])
+    fetch = Mock(return_value={"status": "unavailable"})
+    monkeypatch.setattr(pm, "_ask", asks)
+    monkeypatch.setattr(pm, "overview", lambda *_: {})
+    monkeypatch.setattr(desk, "_read", fetch)
+    monkeypatch.setattr(pm, "_research", lambda *_: {A: {"status": "pending"}})
+    first = pm.manage(8, settings(), state(), "first")
+    fetch.assert_called_once_with(A, "earnings_call")
+    assert [A, "financials", "pending"] in first["queries"]
+    assert [A, "earnings_call", "unavailable"] in first["queries"]
+    receipt = review_payload("review", dict(observation=state(), requested_at=NOW), first, "ready")
+    assert receipt["rationale"] == [[A, reason]]
+    next_state = dict(state(), research_limits=first["research_limits"])
+    second = pm.manage(8, settings(), next_state, "second")
+    assert fetch.call_count == 1
+    assert second["research_limits"] == first["research_limits"]
+    assert all(status == "cooldown" for _, _, status in second["queries"])
+    assert asks.call_args_list[2].args[-1]["portfolio"]["paused_research"]
+    assert second["action"] == "hold" and not second["targets"]
+
+
+def test_research_cooldown_scope_expiry_and_aliases(monkeypatch):
+    fetch = Mock(return_value={"status": "unverified_search"})
+    monkeypatch.setattr(desk, "_read", fetch)
+    batch = [dict(symbol="AAPL", topic="earnings"), dict(symbol=B, topic="earnings_call")]
+    for duration, expected in ((300, 1), (-1, 2)):
+        fetch.reset_mock()
+        work = desk.ResearchDesk("USStock", time.time())
+        work.resume({"research_limits": [[A, "earnings_call", "empty", time.time() + duration]]}, {A, B})
+        assert work.query(batch, {A, B}, optional=True)
+        assert fetch.call_count == expected
+        assert not work.query(batch, {A, B}, optional=True)
+        assert fetch.call_count == expected
+
+
+def test_only_new_requested_evidence_wakes_its_cycle(monkeypatch):
+    from app.services import ai_allocation
+
+    read = Mock(return_value=({"status": "ready", "events": ["event"]}, []))
+    monkeypatch.setattr(ai_allocation, "snapshot", read)
+    topics = [[A, "financials"], [A, "filings"]]
+    assert desk.completed_topics(topics) == [[A, "filings"]]
+    read.assert_called_once_with(A, cached_only=True)
+    box = InvestmentMailbox(1, 2, settings())
+    box.watch = {A}
+    obs = state()
+    plan = dict(review_minutes=1440, research_limits=[
+        [A, "financials", "unavailable", time.time() + 60], [A, "filings", "pending", time.time() + 60]])
+    row = dict(cycle_id="review", state="consumed", observation=state(), decision=plan, age=400)
+    box.completed_research = {"cycle": "other", "topics": topics}
+    box._research_updates(row, obs)
+    assert not pm.review_event(row, obs)
+    box.completed_research["cycle"] = "review"
+    box._research_updates(row, obs)
+    assert obs["research_ready"] == [[A, "filings"]]
+    assert pm.review_event(row, obs) == "research_ready"
+
+
+def test_late_maintenance_result_cannot_wake_another_review(monkeypatch):
+    from app.tasks.ai_investment import refresh_headlines
+    from app.utils.cache import CacheManager
+
+    cache = {}
+    monkeypatch.setattr(CacheManager, "get", lambda self, key: cache.get(key))
+    monkeypatch.setattr(CacheManager, "set", lambda self, key, value, ttl: cache.update({key: value}))
+    queue = Mock()
+    monkeypatch.setattr(refresh_headlines, "apply_async", queue)
+    monkeypatch.setattr(desk, "monitored_headlines", lambda *_: None)
+    probe = Mock(return_value=[[A, "filings"]])
+    monkeypatch.setattr(desk, "completed_topics", probe)
+    box = InvestmentMailbox(12, 7, settings())
+    box.watch = {A}
+    until = time.time() + 1800
+    plan = dict(review_minutes=1440, research_limits=[
+        [A, "filings", "pending", until], [A, "financials", "unavailable", until],
+        [B, "filings", "pending", until]])
+    row = dict(cycle_id="first", state="consumed", observation=state(), decision=plan, age=400)
+    obs = state()
+    box._research_updates(row, obs)
+    box._check_headlines(1, obs)
+    row["cycle_id"] = "second"
+    box._research_updates(row, obs)
+    refresh_headlines.run(*queue.call_args.kwargs["args"])
+    probe.assert_called_once_with([[A, "filings"]])
+    box._check_headlines(31, obs)
+    box._research_updates(row, obs)
+    assert not pm.review_event(row, obs)
+    box._check_headlines(302, obs)
+    assert queue.call_count == 2
+    refresh_headlines.run(*queue.call_args.kwargs["args"])
+    box._check_headlines(332, obs)
+    box._research_updates(row, obs)
+    assert pm.review_event(row, obs) == "research_ready"
+    assert obs["research_ready"] == [[A, "filings"]]
+
+
+@pytest.mark.parametrize("pct,accepted", [(11, True), ("11%", False)])
+def test_same_model_self_correction_preserves_both_proposals(monkeypatch, pct, accepted):
+    from app.services.ai_investment_audit import evaluate
+    from app.services.ai_investment_usage import review_payload
+
+    first = dict(outlook="first", review_minutes=30, targets=[dict(symbol=A, pct="18%", reason="initial")])
+    revised = dict(outlook="second", review_minutes=45, targets=[dict(symbol=A, pct=pct, reason="revised")])
+    ask = Mock(side_effect=[dict(research=[A], thesis="test"), first, revised])
+    monkeypatch.setattr(pm, "_ask", ask)
+    monkeypatch.setattr(pm, "_research", lambda keys, uid: {k: {} for k in keys})
+    monkeypatch.setattr(pm, "overview", lambda *_: {})
+    obs, cfg = dict(state(), audit_capture={}), settings()
+    if accepted:
+        result = pm.manage(2, cfg, obs, "cycle")
+        assert result["targets"] == [dict(symbol=A, pct=11)]
+        assert result["rationale"] == [[A, "revised"]]
+    else:
+        with pytest.raises(ValueError, match="invalid_target_pct"):
+            pm.manage(2, cfg, obs, "cycle")
+        result = {"failure": "invalid_target_pct"}
+    assert [call.args[3] for call in ask.call_args_list] == ["screen", "allocate", "allocate2"]
+    assert all(call.args[:3] == (2, cfg, "cycle") for call in ask.call_args_list)
+    assert ask.call_args.args[-1]["repair"] == dict(reason="invalid_target_pct", missing_symbols=[], invalid_pct_for=[A])
+    result["audit"] = evaluate(obs, cfg, result, {}, NOW)
+    payload = review_payload("cycle", dict(requested_at=NOW, observation=obs), result, "ready" if accepted else "failed")
+    audit = payload["audit"]
+    assert audit["proposal"]["targets"] == [[A, "18%", "initial"]]
+    assert audit["stage"] == "allocate" and audit["revision"]["stage"] == "allocate2"
+    assert audit["revision"]["proposal"]["targets"] == [[A, pct, "revised"]]
+    assert audit["revision"]["accepted"] is accepted
+    assert payload["targets"] == ([[A, 11]] if accepted else [])
+
+
 def test_recovery_is_bounded_and_never_converts_a_bad_order(monkeypatch):
     bad = dict(outlook="test", review_minutes=30, targets=[dict(symbol=A, pct="10%", reason="bad")])
     asks = Mock(side_effect=[dict(research=[A], thesis="test"), bad])
@@ -253,7 +389,9 @@ def test_truncated_screen_uses_one_new_compact_request(monkeypatch):
                             dict(targets=[], outlook="wait", review_minutes=30)])
     monkeypatch.setattr(pm, "_ask", ask)
     monkeypatch.setattr(pm, "overview", lambda *_: {"events": [1]})
-    result = pm.manage(8, settings(), state(), "retry")
+    capture = {}
+    result = pm.manage(8, settings(), dict(state(), audit_capture=capture), "retry")
+    assert capture["screenRetry"] == "output_limit" and "revision" not in capture
     assert result["action"] == "hold"
     assert [call.args[3] for call in ask.call_args_list] == ["screen", "screen2", "allocate"]
     assert ask.call_args_list[1].args[-1]["cached_events"] == {}
@@ -482,6 +620,7 @@ def test_failed_review_has_no_targets_and_does_not_log_secrets(monkeypatch, erro
 
     db, logs, decide = Mock(), Mock(), Mock(side_effect=error)
     cur = db.cursor.return_value
+    cur.fetchall.return_value = []
     cur.fetchone.side_effect = [dict(user_id=8, run_id=5, execution_mode="signal", requested_at=NOW,
                                      observation=state(), cfg=settings()), {"state": "failed"}]
     monkeypatch.setattr(jobs, "get_pg_transaction", lambda: nullcontext(db))
@@ -490,6 +629,7 @@ def test_failed_review_has_no_targets_and_does_not_log_secrets(monkeypatch, erro
     archive = Mock()
     monkeypatch.setattr("app.services.ai_investment_usage.record_review", archive)
     monkeypatch.setattr("app.services.ai_allocation.decide", decide)
+    monkeypatch.setattr("app.services.ai_investment_journal.snapshot", lambda *_: {})
     history = Mock(return_value={"window": {"negative_exits": 2}})
     monkeypatch.setattr("app.services.ai_investment_memory.experience", history)
     jobs.allocate.run(7, "current")
@@ -498,7 +638,8 @@ def test_failed_review_has_no_targets_and_does_not_log_secrets(monkeypatch, erro
     history.assert_called_once_with(cur, 7, 8, 5, "signal")
     assert decide.call_args.args[2]["experience"]["window"]["negative_exits"] == 2
     status, payload, sid, cycle = cur.execute.call_args.args[1]
-    assert (sid, cycle, status, json.loads(payload)) == (7, "current", "failed", {"failure": cause})
+    assert (sid, cycle, status, json.loads(payload)["failure"]) == (7, "current", "failed", cause)
+    assert "targets" not in json.loads(payload) and "sensitive" not in payload
     assert logs.call_args.args[1] == "warning" and "sensitive" not in str(logs.call_args)
 
 
@@ -553,7 +694,10 @@ def test_watch_correction_requires_new_valid_plan(monkeypatch, thesis):
     monkeypatch.setattr(pm, "_ask", asks)
     monkeypatch.setattr(pm, "_research", lambda keys, uid: {k: {} for k in keys})
     monkeypatch.setattr(pm, "overview", lambda *args: {})
-    result = pm.manage(2, settings(), state(), "test")
+    capture = {}
+    result = pm.manage(2, settings(), dict(state(), audit_capture=capture), "test")
+    assert capture["proposal"]["parameters"]["watch." + A] == "bad"
+    assert "watch." + A not in capture["revision"]["proposal"]["parameters"]
     assert result["action"] == "hold" and result["targets"] == []
     assert asks.call_count == 3 and "watch={}" in asks.call_args.args[4]
     asks.side_effect = [dict(research=[A], thesis=thesis), wrong, wrong]

@@ -161,6 +161,25 @@ def test_internal_reader_accepts_only_authenticated_service_requests(enabled, mo
     assert reader.post(endpoint, json=payload, headers=headers).get_json() == {"status": "pending"}
 
 
+def test_cached_snapshot_probe_never_queues_new_research(monkeypatch, enabled):
+    from contextlib import nullcontext
+    from unittest.mock import Mock
+    from app.research import equity_store
+
+    reader = Client(api, use_cookies=False)
+    cur = Mock()
+    cur.fetchone.return_value = None
+    monkeypatch.setattr(equity_store, "cursor", lambda **kw: nullcontext(cur))
+    headers = {"Authorization": "Bearer " + os.environ["RESEARCH_TOKEN"]}
+    payload = {"market": "USStock", "symbol": "AAPL", "cached_only": "1"}
+    assert reader.post("/research/v1/context", json=payload, headers=headers).get_json() == {"status": "pending"}
+    cur.execute.assert_called_once()
+    assert "FROM evidence" in cur.execute.call_args.args[0]
+    payload.pop("cached_only")
+    reader.post("/research/v1/context", json=payload, headers=headers)
+    assert "request_refresh" in cur.execute.call_args_list[1].args[0]
+
+
 def test_scoped_headlines_require_auth_and_filter_dates(monkeypatch, enabled):
     from contextlib import nullcontext
     from unittest.mock import Mock

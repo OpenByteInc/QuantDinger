@@ -6,7 +6,7 @@ import json
 import math
 from contextvars import ContextVar
 
-REVIEW_VERSION = "investment-research-v2"
+REVIEW_VERSION = "investment-research-v4"
 receipts = ContextVar("investment_receipts", default=None)
 
 
@@ -18,7 +18,12 @@ def record_input(stage, model, messages):
     encoded = json.dumps(messages, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode()
     research = {key: row.get("research", {}) for key, row in content.get("instruments", {}).items()}
     context = content.get("market_context") or {}
-    ledger.append({"stage": stage, "model": model, "version": REVIEW_VERSION,
+    journal = content.get("portfolio", {}).get("journal") or {}
+    sources = {key: [x["ref"] for x in journal.get(key, [])]
+               for key in ("memories", "tests", "trades", "reflections", "conclusions")}
+    sources["style"] = (journal.get("style") or {}).get("ref")
+    sources["recalled"] = [x["ref"] for q in journal.get("recall", []) for x in q["matches"] + q["trades"]]
+    ledger.append({**({"journal": sources} if journal else {}), "stage": stage, "model": model, "version": REVIEW_VERSION,
                    "sha256": hashlib.sha256(encoded).hexdigest(), "bytes": len(encoded),
                    "time_utc": content.get("time_utc"), "compression": content.get("compression", 0),
                    "universe_size": len(content.get("universe", [])),
@@ -27,6 +32,13 @@ def record_input(stage, model, messages):
                    "research": {key: sorted(item) for key, item in research.items()},
                    "snapshots": {key: fields(item, "as_of snapshot_id status history_source missing")
                                  for key, item in research.items()}})
+
+
+def record_reply(stage, raw):
+    """Fingerprint even a malformed answer without storing provider text."""
+    ledger = receipts.get()
+    if ledger and ledger[-1]["stage"] == stage and isinstance(raw, str):
+        ledger[-1]["reply_sha256"] = hashlib.sha256(raw.encode("utf-8", errors="replace")).hexdigest()
 
 
 def fields(row, names):

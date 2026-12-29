@@ -133,6 +133,7 @@ def mailbox_db(monkeypatch):
             CREATE TEMP TABLE strategy_runs(id int, strategy_id int, user_id int, runtime_epoch int, runtime_status text);
             CREATE TEMP TABLE qd_ai_investment_cycles(strategy_id int primary key, run_id int, cycle_id text,
                 requested_at timestamptz default now(), state text, observation jsonb, decision jsonb);
+            CREATE TEMP TABLE qd_strategy_logs(strategy_id int, timestamp timestamp, message text);
             CREATE TEMP TABLE strategy_runtime_events(strategy_run_id int, strategy_id int, event_type text,
                 payload_json jsonb, severity text, message text, created_at timestamp);
             CREATE TEMP TABLE strategy_runtime_state(strategy_run_id int, strategy_id int, state_key text,
@@ -188,6 +189,43 @@ def test_pg_rotation_waits_for_settlement_and_rechecks_authorization(mailbox_db)
     cur.execute("UPDATE qd_ai_investment_cycles SET state='ready',decision=%s", (json.dumps(plan),))
     assert box._exchange(flat) == [dict(symbol=B, pct=80, ref="ai-" + restored["cycle_id"] + "-0")]
     assert not box._exchange(flat)
+
+
+def test_pg_orders_settle_then_single_position_review_and_no_duplicate(mailbox_db, monkeypatch):
+    cur = mailbox_db
+    box = runtime.InvestmentMailbox(1, 9, dict(frequency="adaptive", market="USStock", drawdown=12, cap=100))
+    box.scanned = True
+    monkeypatch.setattr(runtime, "run_after_commit", Mock())
+    obs = dict(prices={A: 100}, weights={}, sizes={}, equity=10000, eligible=[A], close_only=[])
+    plan = dict(review_minutes=1440, targets=[dict(symbol=A, pct=9)], watch={A: 2},
+                research_limits=[[A, "guidance", "unavailable", 1900000000]])
+    cur.execute("""INSERT INTO qd_ai_investment_cycles
+        VALUES (1,9,repeat('a',32),now()-interval '5 minutes','consumed',%s,%s)""",
+                (json.dumps(obs), json.dumps(plan)))
+    cur.execute("INSERT INTO pending_orders(strategy_id, status) VALUES (1, 'submitted')")
+    now = dict(obs, sizes={A: 9}, weights={A: 9})
+    assert not box._exchange(dict(now))
+    runtime.run_after_commit.assert_not_called()
+    cur.execute("UPDATE pending_orders SET status='filled'")
+    assert not box._exchange(dict(now))
+    assert not box._exchange(dict(now))
+    runtime.run_after_commit.assert_called_once()
+    cur.execute("SELECT * FROM qd_ai_investment_cycles")
+    row = cur.fetchone()
+    assert row["state"] == "queued"
+    assert row["observation"]["trigger"] == "positions_changed"
+    assert row["observation"]["research_limits"] == plan["research_limits"]
+    assert row["observation"]["sizes"] == {A: 9}
+
+
+def test_pg_timed_test_refreshes_quotes_before_normal_review(mailbox_db):
+    plan = dict(review_minutes=480, test_due_seconds=3600, targets=[], watch={}, price_levels={})
+    mailbox_db.execute("""INSERT INTO qd_ai_investment_cycles
+        VALUES (1,9,repeat('a',32),now()-interval '65 minutes','consumed','{}',%s)""", (json.dumps(plan),))
+    box = runtime.InvestmentMailbox(1, 9, dict(frequency="adaptive", market="USStock", drawdown=10, cap=100))
+    assert box._quote_keys() is None
+    mailbox_db.execute("UPDATE qd_ai_investment_cycles SET requested_at=now()-interval '55 minutes'")
+    assert box._quote_keys() == set()
 
 
 @pytest.mark.parametrize("missing", [A, B])

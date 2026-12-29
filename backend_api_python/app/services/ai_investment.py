@@ -65,6 +65,8 @@ def validate(body):
     return dict(**({"pool_id": pool_id} if pool_id else {}), model=body["model"], instruments=instruments, market=market, frequency=body["frequency"],
                 drawdown=0 if auto else number(body.get("drawdown"), 0.1, 99), profit=number(body.get("profit", 0), 0, 1000),
                 cap=number(body.get("cap", 100 if manager else None), 1, 100),
+                min_trade=number(body.get("minTrade", 0), 0, 1e12),
+                fee_buffer=number(body.get("feeBuffer", 0), 0, 1e12),
                 stop=0 if manager and "stop" not in body else number(body.get("stop"), 0.1, 99),
                 take=number(body.get("take", 0), 0, 500 if manager else 1000),
                 weights=weights, preference=preference.strip())

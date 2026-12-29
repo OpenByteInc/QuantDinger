@@ -7,6 +7,7 @@ from app.utils.strategy_runtime_logs import append_strategy_log
 
 DEFERRED_REASONS = {
     "removed_from_pool", "no_live_quote", "direction_changed", "review_price_changed",
+    "identityConflict", "tradeFloor", "feeReserve", "insufficient_history",
     "below_board_lot", "insufficient_cash", "position_cap", "lotUnavailable",
 }
 REJECTION_REASONS = {
@@ -38,7 +39,7 @@ def rejection(sid, run, ref, symbol, reason):
 
 def failure_category(message):
     text = str(message or "")
-    if "secondAuthRequired" in text or "unlockRequired" in text:
+    if "secondAuthRequired" in text or "unlockRequired" in text or "passwordRejected" in text:
         return "authorization"
     if "429" in text or "readThrottled" in text:
         return "rateLimit"

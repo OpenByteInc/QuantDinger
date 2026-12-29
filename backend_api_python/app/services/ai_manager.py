@@ -9,7 +9,7 @@ from decimal import Decimal
 
 from app.services.ai_investment import FACTORS, number
 from app.services.ai_investment_memory import with_outcomes
-from app.services.ai_manager_evidence import compact, record_input
+from app.services.ai_manager_evidence import compact, record_input, record_reply
 from app.services.ai_manager_research import MAX_PICKS, ResearchDesk, overview
 
 ADAPTIVE = "adaptive"
@@ -40,6 +40,8 @@ def universe(cfg, uid):
 
 
 def history_features(frames):
+    from app.services.market_schedule import equity_bar_session_date
+
     result = {}
     for key, frame in frames.items():
         if frame is None or frame.empty or "close" not in frame:
@@ -49,6 +51,9 @@ def history_features(frames):
             continue
         last = float(closes.iloc[-1])
         row = {"close": last, "date": str(closes.index[-1])[:10]}
+        market = key.partition(":")[0]
+        if market in ("HKStock", "CNStock", "AStock") and isinstance(closes.index[-1], datetime):
+            row["date"] = equity_bar_session_date(closes.index[-1], market).isoformat()
         if key.startswith("Crypto:") and isinstance(closes.index[-1], datetime):
             # The exchange day may start at 16:00 UTC on the previous calendar day.
             opened = closes.index[-1]
@@ -78,10 +83,15 @@ def scheduled_review(row):
         decision = row.get("decision") or {}
         streak = int(decision.get("failure_streak") or 1)
         delay = 900 * 2 ** min(4, max(0, streak - 1))
+        if decision.get("failure") == "LLMAPIError_429":
+            delay = max(delay, 1800)
         if decision.get("failure") in ("insufficient_credits", "meter_budget_exceeded"):
             delay = max(delay, 3600)
         return "retry" if age >= delay else None
     minutes = row.get("review_minutes") or (row.get("decision") or {}).get("review_minutes", 240)
+    deadline = row.get("test_due_seconds") or (row.get("decision") or {}).get("test_due_seconds")
+    if deadline and age >= max(900, deadline):
+        return "manager_review"
     if age >= max(300, minutes * 60):
         return "manager_review"
     return None
@@ -146,6 +156,8 @@ def review_event(row, state):
         return "positions_changed"
     if state.get("execution_event"):
         return "order_update"
+    if state.get("research_ready"):
+        return "research_ready"
     if state.get("news_event"):
         return "market_event"
     # Coverage may fluctuate during a session without any change to the owner's universe.
@@ -198,6 +210,11 @@ def _review_messages(prompt, data, max_input):
                 if field in history:
                     history[field] = history[field][:days]
             reduced["portfolio"] = dict(portfolio, experience=history)
+        if portfolio.get("journal"):
+            from app.services.ai_investment_journal import compress
+
+            reduced["portfolio"] = dict(reduced.get("portfolio", portfolio),
+                                        journal=compress(portfolio["journal"], level))
         if "cached_events" in data:
             events = data["cached_events"]
             reduced["cached_events"] = dict(events, recent_sample=events.get("recent_sample", [])[:days])
@@ -284,7 +301,8 @@ def _ask(uid, cfg, key, stage, instruction, data):
         "Audit prior intentions against actual fills and realized outcomes. Distinguish open risk, missing fees, "
         "and proposals. A previous status of discarded_before_order means no order was submitted for that plan. "
         "Never describe it as an unmatched order, broker rejection or sale. Even adopted_plan_only does not "
-        "confirm submission. Only matching plan_number proves a fill belongs to a plan. Never infer trade causes, "
+        "confirm submission. plan_number is local to this snapshot and changes on each review. Use plan_ref "
+        "across reviews. Only a linked fill confirms execution. Never infer trade causes, "
         "slippage, attribution or execution from chart prices or plans. Ledger execution prices are authoritative. "
         "Window totals exclude unrealized P&L. Quote changes are hypothetical comparisons, not trade returns. "
         "Test earlier next_test hypotheses against current evidence. Separate execution failures, fees, "
@@ -317,6 +335,7 @@ def _ask(uid, cfg, key, stage, instruction, data):
         raw = LLMService(billing_user_id=uid).call_llm_api(
             messages,
             model=cfg["model"], temperature=0.2, timeout_seconds=min(90, timeout), use_json_mode=True, use_fallback=False, try_alternative_providers=False)
+    record_reply(stage, raw)
     return parse_plan(raw, decision_id)
 
 
@@ -337,9 +356,9 @@ def _research_note(value):
     return _note(value) if isinstance(value, str) and value.strip() else ""
 
 
-def _research(keys, uid):
+def _research(keys, uid, paused=None):
     from app.services.ai_manager_sources import collect
-    return collect(keys, uid)
+    return collect(keys, uid, paused) if paused else collect(keys, uid)
 
 
 def _price_comparisons(price, research):
@@ -395,7 +414,10 @@ def _screen(uid, cfg, key, instruction, evidence, desk, stage="screen", depth=0)
     from app.services.ai_token_pricing import MeteringError
 
     try:
-        return _ask(uid, cfg, key, stage, instruction, evidence)
+        screen = _ask(uid, cfg, key, stage, instruction, evidence)
+        if "targets" in screen:
+            raise ValueError("ambiguous_action")
+        return screen
     except MeteringError as exc:
         rows = evidence["universe"]
         if str(exc) != "meter_input_limit" or len(rows) < 2 or depth >= 2:
@@ -413,7 +435,7 @@ def _screen(uid, cfg, key, instruction, evidence, desk, stage="screen", depth=0)
             raise ValueError("invalid_plan")
         parts.append(part)
     merged = {"thesis": [_research_note(p.get("thesis")) for p in parts]}
-    for field in ("research", "queries"):
+    for field in ("research", "queries", "recall"):
         queues = [p.get(field, []) for p in parts if isinstance(p.get(field, []), list)]
         merged[field] = [q[i] for i in range(max(map(len, queues), default=0)) for q in queues if i < len(q)]
     merged["thesis"] = " ".join(merged["thesis"])
@@ -421,14 +443,23 @@ def _screen(uid, cfg, key, instruction, evidence, desk, stage="screen", depth=0)
 
 
 def manage(uid, cfg, state, key):
+    from app.services.ai_investment_audit import proposal
+    from app.services.ai_investment_journal import GUIDE, SEARCH, annotate, retrieve
     from app.services.ai_manager_market import relative_context
 
     portfolio = {k: state[k] for k in ("equity", "weights", "entry", "trigger", "previous")}
+    if state.get("account_kind"):
+        portfolio["account_kind"] = state["account_kind"]
+    if state.get("sessions"):
+        portfolio["completed_sessions"] = state["sessions"]
     portfolio["cash_pct"] = round(100 - sum(state["weights"].values()), 3)
     if state.get("news_event"):
         portfolio["new_events_to_verify"] = state["news_event"]
     limit = cfg["drawdown"] or cfg.get("manager_drawdown")
     portfolio["limits_pct"] = {k: cfg[k] for k in ("cap", "stop", "take", "profit") if cfg[k]}
+    if cfg.get("min_trade") or cfg.get("fee_buffer"):
+        portfolio["execution_limits_in_account_currency"] = {
+            "min_trade_except_full_exit": cfg.get("min_trade", 0), "fee_reserve_per_buy": cfg.get("fee_buffer", 0)}
     if limit:
         portfolio["limits_pct"]["drawdown"] = limit
     if "peak_equity" in state:
@@ -476,8 +507,19 @@ def manage(uid, cfg, state, key):
                            "Allow room for fees and price changes. Skip buys missing lot data. "
                            "Consider affordable alternatives or wait. ")
     desk = ResearchDesk(market, state.get("requested_at", time.time()))
+    desk.resume(state, allowed)
+    if desk.paused:
+        portfolio["paused_research"] = [[s, t, status] for s, t, status, _ in desk.limits()]
+    if state.get("research_ready"):
+        portfolio["newly_available_research"] = state["research_ready"]
+    strategy += ("Do not retry missing, pending, unavailable, empty or paused research, including aliases. "
+                 "Treat gaps as unknown. Decide independently using available evidence. ")
     if "experience" in state:
         portfolio["experience"] = with_outcomes(state["experience"], state)
+    journal = state.get("journal")
+    lookup = state.get("recall") if journal is not None else None
+    if journal is not None:
+        portfolio["journal"] = journal
     prior = portfolio.get("experience", {}).get("accepted_plans_not_fills", [])
     review = portfolio.get("experience", {}).get("review_due")
     events = overview(market, sorted(eligible)) if not single and "requested_at" in state else {}
@@ -488,10 +530,11 @@ def manage(uid, cfg, state, key):
         'Holdings are included automatically. A null quote is research-only. Evaluate the other instruments '
         'independently. If a material catalyst or contradiction is unclear, look it up. '
         'Keep this screening reply compact. No per-asset explanations, analysis transcript or targets. '
-        'Use one sentence for thesis. ' + desk.directions()
+        'Use one sentence for thesis. ' + desk.directions() + (SEARCH if lookup else "")
     )
     evidence = {"portfolio": portfolio, "columns": columns, "universe": universe_rows,
                 "cached_events": events, "market_context": context, "_timeout": desk.remaining()}
+    capture = state.get("audit_capture")
     recovering = (state.get("invalid_streak") or 0) >= 2
     turns = 1 if recovering else 3
     if recovering:
@@ -501,10 +544,13 @@ def manage(uid, cfg, state, key):
         screen = ({"research": sorted(scope), "thesis": "Assess timing and risk versus cash."} if single
                   else _screen(uid, cfg, key, screen_instruction, evidence, desk))
     except ValueError as exc:
-        if (recovering or _reply_error(exc) not in ("output_limit", "invalid_plan", "unmatched_plan",
-                                                    "missing_plan", "duplicate_field") or desk.remaining() < 140):
+        reason = _reply_error(exc)
+        if (recovering or reason not in ("output_limit", "invalid_plan", "unmatched_plan", "missing_plan",
+                                        "duplicate_field", "ambiguous_action") or desk.remaining() < 140):
             raise
         # Re-screen with a fresh request ID. Never recover targets from truncated output.
+        if capture is not None:
+            capture["screenRetry"] = reason
         turns -= 1
         screen = _screen(uid, cfg, key, lot_instruction +
                       'Screen the universe for further research. Return decision_id, "research" (0 to 6 distinct '
@@ -517,6 +563,7 @@ def manage(uid, cfg, state, key):
     correction = ""
     repair = {}
     for turn in range(turns):
+        recalled = retrieve(request, journal, lookup)
         requested = request.get("research", [])
         if not isinstance(requested, list) or (not turn and "research" not in request):
             raise ValueError("outside_universe")
@@ -541,27 +588,38 @@ def manage(uid, cfg, state, key):
         if requested and not seen:
             raise ValueError("outside_universe")
         pending = [k for k in dict.fromkeys([*state["weights"], *selected]) if k not in facts]
-        queried = desk.query(request.get("queries"), allowed, optional=True)
         desk.remaining()
-        research = _research(pending, uid) if pending else {}
+        research = {}
+        if pending:
+            paused = desk.source_limits(pending)
+            research = _research(pending, uid, paused) if paused else _research(pending, uid)
+            desk.observe(research)
+        queried = desk.query(request.get("queries"), allowed, optional=True)
         if not correction and market in ("HKStock", "USStock", "Crypto") and "requested_at" in state:
             desk.supplement(research, allowed)
+        if capture is not None:
+            capture["research_limits"] = desk.limits()
+            capture["queries"] = [[s, t, r["status"]] for (s, t), r in desk.results.items()]
         for k in pending:
             facts[k] = {"price": state["prices"][k], "close_only": k in delayed, "eligible": k in eligible,
                         "price_vs_sma": _price_comparisons(state["prices"][k], research[k]),
                         "history": state["features"].get(k), "research": research[k]}
+            if state.get("instrument_names", {}).get(k):
+                facts[k]["issuer_names"] = state["instrument_names"][k]
             if market == "HKStock":
                 facts[k]["board_lot"] = lots.get(k)
         relative_context(market, facts, context, state["weights"])
-        can_query = (not single and turn + 1 < turns and desk.remaining() > 75 and bool(allowed) and not desk.skipped
-                     and (not turn or queried or bool(pending)))
+        more = turn + 1 < turns and desk.remaining() > 75 and not correction
+        can_recall = bool(more and lookup and len(journal.get("recall", [])) < 2 and (not turn or recalled or queried or pending))
+        can_query = (more and not single and bool(allowed) and not desk.skipped
+                     and (not turn or queried or recalled or bool(pending)))
         guidance = ""
         if correction:
             can_query = False
             guidance = (f"The prior reply was rejected ({correction}). Issue a fresh complete decision with "
                         "the new decision_id, no research or queries. Use watch={} if unsure. Include each "
                         "instrument exactly once. Count held weights and check total <=100 and lot costs. "
-                        "If the intended budget cannot afford a whole lot, use hold. Keep reasons to one sentence. ")
+                        "Choose the allocation independently within those constraints. Keep reasons to one sentence. ")
             guidance += _NUMBER_HINTS.get(correction, "")
         elif can_query:
             guidance = (
@@ -569,6 +627,10 @@ def manage(uid, cfg, state, key):
                 '"queries":[new requests] and "thesis": what remains uncertain. Do not repeat completed calls. '
                 f'Up to {MAX_PICKS - len(picks)} more new candidates. ' + desk.directions()
             )
+        if can_recall:
+            guidance += SEARCH + 'To search only, return decision_id and recall without targets. '
+        if journal is not None:
+            guidance += GUIDE
         instruction = (
             strategy + mandate + lot_instruction + 'Challenge the initial thesis. Decide whether to wait, enter, resize or exit. '
             'Only eligible instruments with history and live quotes may increase. Use hold for close_only. '
@@ -590,7 +652,7 @@ def manage(uid, cfg, state, key):
             'If experience.review_due exists, return "verdict" (supported, contradicted, or unresolved) '
             'and "lesson" (one evidence-based adjustment or the missing evidence). Assess that exact test. '
             'Cover held names with review triggers. Explain concentration and reassess what would warrant exits. '
-            'Write "next_test": one concrete, falsifiable observation to revisit next time, '
+            'Write "next_test": one concrete, falsifiable observation to revisit, '
             'including what would change your mind. Prior notes are hypotheses only. '
             'If trade and market prices conflict, flag uncertainty. '
             '"factor": the closest reporting category '
@@ -612,25 +674,31 @@ def manage(uid, cfg, state, key):
             verified = sorted(eligible.intersection(lots), key=lambda k: (lots[k]["cost_hkd"], k))
             evidence["screen_lot_coverage"] = {"eligible": len(eligible), "priced": len(verified)}
             evidence["screen_board_lots_hkd"] = {k: lots[k] for k in verified[:MAX_PICKS]}
+        stage = "allocate" if not turn else f"allocate{turn + 1}"
+        request = {}
         try:
-            if not can_query or correction:
+            if not can_query and not can_recall:
                 evidence["final_reply_only"] = {
                     "required_fields": ["decision_id", "targets", "outlook", "review_minutes", "next_test"]
                     + (["verdict", "lesson"] if review else []),
                     "target_fields": {"symbol": "required_symbols key", "pct": "JSON number or hold",
                                       "reason": "nonempty sentence"},
-                    "omit_fields": ["queries", "research"],
+                    "omit_fields": ["queries", "research"] + (["recall"] if lookup else []),
                 }
             if correction:
                 evidence["repair"] = repair
                 if correction == "output_limit":
                     instruction += (" Use only required fields plus drawdown_pct if required. "
                                     "Keep each reason under 80 characters and outlook under 200 characters.")
-            request = _ask(uid, cfg, key, "allocate" if not turn else f"allocate{turn + 1}", instruction, evidence)
-            if "targets" not in request and not (request.get("queries") or request.get("research")):
+            request = _ask(uid, cfg, key, stage, instruction, evidence)
+            researching = request.get("queries") or request.get("research") or request.get("recall")
+            if capture is not None and ("targets" in request or not researching):
+                attempt = capture["revision"] if correction else capture
+                attempt.update(stage=stage, proposal=proposal(request))
+            if "targets" not in request and not researching:
                 raise ValueError("incomplete_plan")
             if "targets" in request:
-                if request.get("queries") or request.get("research"):
+                if researching:
                     raise ValueError("ambiguous_action")
                 desk.remaining()
                 plan = portfolio_plan(cfg, state, facts, request, thesis,
@@ -645,12 +713,18 @@ def manage(uid, cfg, state, key):
                 raise
             correction = reason
             repair = repair_hint(reason, request, facts)
+            if capture is not None:
+                capture["stage"] = stage
+                capture["revision"] = {"reason": reason, "stage": f"allocate{turn + 2}", "accepted": False}
             request = {}
             continue
         if "targets" in request:
             if correction:
+                if capture is not None:
+                    capture["revision"]["accepted"] = True
                 plan["notes"].append("corrected=" + correction)
-            plan["rationale"] = [[r["symbol"], _note(r["reason"])[:160]] for r in request["targets"]]
+            plan["rationale"] = [[_instrument_key(r["symbol"], facts), r["reason"].replace("\x00", "").strip()]
+                                 for r in request["targets"]]
             if prior and prior[0].get("at") and not prior[0].get("archived"):
                 last = prior[0]
                 plan["previous_observation"] = {
@@ -675,6 +749,7 @@ def manage(uid, cfg, state, key):
                 else:
                     plan["review_due"] = pending_test
             plan["queries"] = [[s, t, result["status"]] for (s, t), result in desk.results.items()]
+            plan["research_limits"] = desk.limits()
             plan["source_status"] = {
                 k: [name for name in ("daily_close_volume", "financial_periods", "fundamental",
                                      "news", "events", "options", "macro", "macro_series", "technical", "valuation",
@@ -683,8 +758,11 @@ def manage(uid, cfg, state, key):
             }
             if plan["queries"]:
                 plan["notes"].append(" | ".join(" · ".join(q) for q in plan["queries"]))
+            if journal is not None:
+                annotate(plan, request, state, journal)
             return plan
-        if not can_query:
+        if ((request.get("recall") and not can_recall)
+                or ((request.get("queries") or request.get("research")) and not can_query)):
             raise ValueError("research_budget")
     raise ValueError("incomplete_plan")
 
@@ -738,7 +816,8 @@ def portfolio_plan(cfg, state, facts, decision, thesis, *, defer_small=False):
         raise ValueError("invalid_watch")
     watch = {k: _plan_number(v, 0.5, 50, "invalid_watch_value") for k, v in normalized.items()}
     levels = _price_levels(decision.get("price_levels", {}), facts, state)
-    watch = holding_watch({"watch": watch, "price_levels": levels}, state)
+    model_watch = watch
+    watch = holding_watch({"watch": model_watch, "price_levels": levels}, state)
     outlook = _note(decision.get("outlook"))
     notes = [" · ".join(filter(None, (state["trigger"], thesis))), f"{outlook} · {minutes:g} min"]
     if watch:
@@ -746,6 +825,7 @@ def portfolio_plan(cfg, state, facts, decision, thesis, *, defer_small=False):
     for key, bounds in levels.items():
         notes.append(key + " " + " / ".join(("≥" if side == "above" else "≤") + f"{v:g}" for side, v in bounds.items()))
     remaining, allocations, changes, small = set(facts), dict(state["weights"]), [], []
+    blocked = []
     for row in rows:
         if not isinstance(row, dict) or not {"symbol", "pct"} <= row.keys():
             raise ValueError("incomplete_plan")
@@ -762,7 +842,13 @@ def portfolio_plan(cfg, state, facts, decision, thesis, *, defer_small=False):
             info = facts[symbol]
             if target > old and (info.get("close_only") or not info["eligible"] or not (
                     info["history"] or info["research"].get("daily_close_volume"))):
-                label = "hold (blocked)"
+                cause = "insufficient_history"
+                if info.get("close_only"):
+                    cause = "no_live_quote"
+                elif not info["eligible"]:
+                    cause = "removed_from_pool"
+                blocked.append((symbol, cause))
+                label = f"hold ({cause})"
             elif (target > 0 and abs(old - target) > 0.0001 and "board_lot" in info and (
                     not info["board_lot"] or abs(target - old) + 1e-8 < info["board_lot"]["min_change_pct"])):
                 small.append(symbol)
@@ -782,8 +868,10 @@ def portfolio_plan(cfg, state, facts, decision, thesis, *, defer_small=False):
         raise ValueError("overallocated")
     changes.sort(key=lambda row: row["pct"] - state["weights"].get(row["symbol"], 0))
     limits = {}
-    if small:
-        limits["deferred"] = [(k, "below_board_lot") for k in small]
+    if watch.keys() - model_watch.keys():
+        limits["system_watch"] = sorted(watch.keys() - model_watch.keys())
+    if small or blocked:
+        limits["deferred"] = blocked + [(k, "below_board_lot") for k in small]
     if (cfg.get("drawdown") == 0 and not cfg.get("manager_drawdown")
             and any(t["pct"] > state["weights"].get(t["symbol"], 0) for t in changes)):
         limit = _plan_number(decision.get("drawdown_pct"), 0.1, 99, "invalid_drawdown_pct")

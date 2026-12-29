@@ -123,7 +123,7 @@ def headlines(market, symbols):
     return {"coverage": len(rows), "items": sorted(items, key=lambda x: x[1], reverse=True)[:60]}
 
 
-def query(market, symbol, as_of=None, snapshot_id=None):
+def query(market, symbol, as_of=None, snapshot_id=None, cached_only=None):
     symbol = canonical(market, symbol)
     if not allowed("MARKETS", market):
         return {"status": "disabled"}
@@ -131,7 +131,7 @@ def query(market, symbol, as_of=None, snapshot_id=None):
     if cutoff.tzinfo is None or cutoff > utc():
         raise ValueError("Invalid cutoff")
     with cursor(reader=True) as cur:
-        if not as_of and not snapshot_id:
+        if not as_of and not snapshot_id and not cached_only:
             cur.execute("SELECT request_refresh(%s,%s)", (market, symbol))
         cur.execute("""SELECT payload, available_at FROM evidence
                        WHERE market=%s AND symbol=%s AND available_at<=%s
