@@ -463,6 +463,60 @@ def _make_fake_local_runtime(monkeypatch):
     return worker, executor, clock, auto_stop, released
 
 
+def test_deferred_start_replaces_timed_out_restore_without_losing_lease(monkeypatch):
+    from app.services.strategy_command_repository import StrategyCommand
+
+    worker, executor, clock, auto_stop, released = _make_fake_local_runtime(monkeypatch)
+    worker.repository.defer_start = Mock()
+    worker.repository.complete = Mock()
+    command = StrategyCommand(8, 7, 1, "start", "processing", "start-7", {})
+    worker._restore_if_due(force=True)
+    old = executor.running_strategies[7]
+    worker._execute(command)
+    worker.repository.defer_start.assert_called_once()
+
+    clock[0] += 10
+    executor._last_exit_reason[7] = "Code execution timed out"
+    old._mark_done()
+    worker._renew_runtime_leases()
+    worker._restore_if_due()
+    worker._execute(command)
+    replacement = executor.running_strategies[7]
+    assert replacement is not old
+    replacement._mark_ready()
+    clock[0] += 2
+    worker._execute(command)
+    assert worker.repository.complete.call_args.kwargs["result"]["status"] == "running"
+    clock[0] += 3
+    worker._renew_runtime_leases()
+    worker._restore_if_due()
+    assert executor.runtime_guard(7)
+    assert len(released) == 1
+    assert worker._restore_failure_counts == {}
+    assert not worker._pending_local_starts
+    auto_stop.assert_not_called()
+
+
+@pytest.mark.parametrize("new_epoch, peer_active", [(2, False), (1, True)])
+def test_old_failure_cannot_stop_replacement(monkeypatch, new_epoch, peer_active):
+    from app.services import strategy
+
+    worker, executor, clock, auto_stop, _ = _make_fake_local_runtime(monkeypatch)
+    worker.restore_max_attempts = 1
+    worker.restore_desired_strategies()
+    executor.running_strategies[7]._mark_done()
+    worker._renew_runtime_leases()
+    service = strategy.StrategyService()
+    service.get_running_strategies_with_type = lambda: [{"id": 7, "desired_runtime_epoch": new_epoch}]
+    service.get_strategy = lambda sid: {"id": sid, "status": "running", "desired_runtime_epoch": new_epoch}
+    worker.repository.has_active_strategy_lease = lambda sid: peer_active
+    clock[0] += 15
+    worker.restore_desired_strategies()
+    auto_stop.assert_not_called()
+    assert worker._restore_failure_counts == {}
+    assert executor.start_calls == (1 if peer_active else 2)
+
+
 def test_local_worker_mode_bounds_async_discovery_timeout_retries_with_backoff(monkeypatch):
     worker, executor, clock, auto_stop, released = _make_fake_local_runtime(monkeypatch)
     timeout_msg = "Code execution timed out after 10 seconds; subprocess terminated"
@@ -497,6 +551,7 @@ def test_local_worker_mode_bounds_async_discovery_timeout_retries_with_backoff(m
                 7,
                 f"Repeated exchange errors (5): {timeout_msg}",
                 source="strategy_restore",
+                expected_epoch=1,
             )
             assert worker._restore_failure_counts == {}
             assert worker._restore_retry_after == {}
@@ -606,6 +661,7 @@ def test_distributed_worker_mode_bounds_timeout_retries_and_resets_on_recovery(m
                 7,
                 f"Repeated exchange errors (5): {timeout_err}",
                 source="strategy_restore",
+                expected_epoch=1,
             )
             assert worker2._restore_failure_counts == {}
             assert worker2._restore_retry_after == {}

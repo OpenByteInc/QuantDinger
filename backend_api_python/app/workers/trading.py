@@ -50,6 +50,7 @@ class TradingWorker:
         )
         self._restore_failure_counts: dict[int, int] = {}
         self._restore_retry_after: dict[int, float] = {}
+        self._restore_epochs: dict[int, int] = {}
         self._pending_local_starts: dict[int, Any] = {}
         self._stop = threading.Event()
         self._last_heartbeat = 0.0
@@ -138,6 +139,7 @@ class TradingWorker:
 
     def _clear_restore_retry_state(self, strategy_id: int) -> None:
         sid = int(strategy_id)
+        self._restore_epochs.pop(sid, None)
         self._restore_failure_counts.pop(sid, None)
         self._restore_retry_after.pop(sid, None)
         self._pending_local_starts.pop(sid, None)
@@ -230,6 +232,7 @@ class TradingWorker:
             sid,
             reason_text,
             source="strategy_restore",
+            expected_epoch=self._restore_epochs[sid],
             consecutive_failures=failures,
             consecutive_threshold=self.restore_max_attempts,
         )
@@ -262,23 +265,21 @@ class TradingWorker:
         )
         return False
 
-    def _reconcile_pending_local_starts(self, *, desired_ids: set[int]) -> set[int]:
+    def _reconcile_pending_local_starts(self) -> set[int]:
         stopped_now: set[int] = set()
-        local_ids = set(self._local_strategy_ids())
         for sid, handle in list(self._pending_local_starts.items()):
-            if sid not in desired_ids:
+            current = self._local_runtime_handle(sid)
+            if self._runtime_handle_ready(handle) or (current is not None and current is not handle):
                 self._clear_restore_retry_state(sid)
                 continue
-            if self._runtime_handle_ready(handle) is True:
-                self._clear_restore_retry_state(sid)
-                continue
-            alive_fn = getattr(handle, "is_alive", None)
-            still_alive = bool(alive_fn()) if callable(alive_fn) else (sid in local_ids)
-            if still_alive and sid in local_ids:
+            if current is handle:
                 continue
             self._pending_local_starts.pop(sid, None)
-            reason = self._pop_local_exit_reason(sid) or "strategyRuntime.startFailed"
             self._release_exited_local_lease(sid)
+            if self._has_active_strategy_lease(sid):
+                self._clear_restore_retry_state(sid)
+                continue
+            reason = self._pop_local_exit_reason(sid) or "strategyRuntime.startFailed"
             if self._record_restore_failure(
                 sid,
                 reason,
@@ -292,19 +293,15 @@ class TradingWorker:
         from app.services.strategy import StrategyService
 
         rows = StrategyService().get_running_strategies_with_type()
-        desired_ids = {
-            int(row["id"])
+        desired_epochs = {
+            int(row["id"]): int(row.get("desired_runtime_epoch") or 1)
             for row in (rows or [])
             if int(row.get("id") or 0) > 0
         }
-        tracked_ids = (
-            set(self._restore_failure_counts)
-            | set(self._restore_retry_after)
-            | set(self._pending_local_starts)
-        )
-        for strategy_id in tracked_ids - desired_ids:
-            self._clear_restore_retry_state(strategy_id)
-        stopped_now = self._reconcile_pending_local_starts(desired_ids=desired_ids)
+        for sid, epoch in list(self._restore_epochs.items()):
+            if desired_epochs.get(sid) != epoch:
+                self._clear_restore_retry_state(sid)
+        stopped_now = self._reconcile_pending_local_starts()
         restored = 0
         for row in rows or []:
             if self._stop.is_set():
@@ -328,6 +325,7 @@ class TradingWorker:
                 and not self._global_services_leader
             ):
                 continue
+            self._restore_epochs[strategy_id] = desired_epochs[strategy_id]
             try:
                 if self.repository.has_pending_stop(strategy_id):
                     continue
@@ -505,6 +503,9 @@ class TradingWorker:
         strategy = StrategyService().get_strategy(strategy_id)
         if not strategy or str(strategy.get("status") or "").lower() != "running":
             return {"strategy_id": strategy_id, "status": "skipped", "reason": "desired_state_changed"}
+        epoch = int(strategy.get("desired_runtime_epoch") or 1)
+        if not wait_ready and self._restore_epochs.get(strategy_id, epoch) != epoch:
+            return {"strategy_id": strategy_id, "status": "skipped", "reason": "desired_state_changed"}
         request = self.repository.runtime_request(strategy_id)
         retry_at = float(request.get("startup_retry_at") or 0)
         if float(request.get("retry_after_seconds") or 0) > 0:
@@ -519,7 +520,6 @@ class TradingWorker:
                 StrategyEventSubscriptionPlanner,
             )
 
-            epoch = int(strategy.get("desired_runtime_epoch") or 1)
             registered = self._distributed_runtime_epochs.get(strategy_id) == epoch
             streams = set() if registered else StrategyEventSubscriptionPlanner().register(strategy_id)
             if streams or registered:
@@ -550,6 +550,9 @@ class TradingWorker:
                     "status": "running",
                 }
             raise RuntimeError("Strategy runtime lease is owned by another trading worker.")
+        if wait_ready:
+            # A deferred command can replace a failed restore between two scans.
+            self._clear_restore_retry_state(strategy_id)
         if not self.executor.start_strategy(strategy_id):
             self._lease_heartbeat.forget_strategy(strategy_id)
             self.repository.release_strategy_lease(strategy_id=strategy_id, owner_id=self.worker_id)
@@ -564,6 +567,7 @@ class TradingWorker:
                 "runtime_owner": self.worker_id,
                 "status": "running",
             }
+        self._pop_last_started_handle(strategy_id)
         alive, hint = self.executor.wait_strategy_running(strategy_id, timeout=3.0)
         if not alive:
             if strategy_id in self._local_strategy_ids():

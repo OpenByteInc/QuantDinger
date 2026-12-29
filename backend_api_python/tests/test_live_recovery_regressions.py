@@ -157,6 +157,7 @@ def test_permanent_restore_failure_stops_without_unbounded_retries(monkeypatch):
         7,
         "TRADING_VENUE_DISABLED",
         source="strategy_restore",
+        expected_epoch=1,
     )
     assert worker._restore_failure_counts == {}
 
@@ -181,6 +182,7 @@ def test_transient_restore_failure_stops_after_configured_limit(monkeypatch):
         7,
         "Repeated exchange errors (5): temporary exchange outage",
         source="strategy_restore",
+        expected_epoch=1,
     )
     assert worker._restore_failure_counts == {}
 
