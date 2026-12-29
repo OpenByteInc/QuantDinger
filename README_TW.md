@@ -27,12 +27,7 @@
     <a href="https://sonarcloud.io/summary/new_code?id=OpenByteInc_QuantDinger"><img src="https://sonarcloud.io/api/project_badges/measure?project=OpenByteInc_QuantDinger&metric=alert_status" alt="SonarQube Cloud Quality Gate"></a>
     <a href="https://codecov.io/gh/OpenByteInc/QuantDinger"><img src="https://codecov.io/gh/OpenByteInc/QuantDinger/branch/main/graph/badge.svg" alt="Codecov"></a>
     <a href="https://glama.ai/mcp/servers/OpenByteInc/QuantDinger"><img src="https://glama.ai/mcp/servers/OpenByteInc/QuantDinger/badges/score.svg" alt="QuantDinger MCP · Glama"></a>
-    <a href="https://doi.org/10.5281/zenodo.25245206">
-      <picture>
-        <source srcset="docs/badges/zenodo.25245206.svg">
-        <img src="https://zenodo.org/badge/DOI/10.5281/zenodo.25245206.svg" alt="DOI: 10.5281/zenodo.25245206">
-      </picture>
-    </a>
+    <a href="https://doi.org/10.2139/ssrn.7829718"><img src="docs/badges/ssrn.7829718.svg" alt="SSRN DOI: 10.2139/ssrn.7829718"></a>
   </p>
   <p><a href="https://github.com/OpenByteInc/QuantDinger-Vue">PC 桌面版原始碼</a> &nbsp;·&nbsp; <a href="https://github.com/OpenByteInc/QuantDinger-Mobile">手機版原始碼</a> &nbsp;·&nbsp; <a href="https://github.com/OpenByteInc/QuantDinger_Codex_Plugin">Codex 外掛原始碼</a></p>
   <a id="watch-quantdinger-in-action"></a>
@@ -275,13 +270,13 @@ QuantDinger 提供基于文件的[社區代碼庫](library/)，用戶不需要�
 
 ## 研究與論文
 
-**[Auditing Directional Forecasts in a Financial LLM Agent: Evidence from Three Markets and a Protocol for Testing Outcome Memory](https://doi.org/10.5281/zenodo.25245206)**
+**[Auditing Directional Forecasts in a Financial LLM Agent: Evidence from Three Markets and a Protocol for Testing Outcome Memory](https://doi.org/10.2139/ssrn.7829718)**
 
-Henry Xu · Felix Xu · OPEN BYTE INC · 預印本 · Zenodo · 2026-12-15
+Henry Xu · Felix Xu · OPEN BYTE INC · 預印本 · SSRN · 2026-12-28
 
 我們核對了三個市場的 224 份 QuantDinger 報告，其中 146 份判斷對了漲跌方向（65.18%）。事後以整體多數方向為基準，命中率為 59.38%，按各市場的多數方向計算則為 70.54%。
 
-[DOI 10.5281/zenodo.25245206](https://doi.org/10.5281/zenodo.25245206) · [下載重算腳本 (Python)](https://zenodo.org/records/25245206/files/audit.py?download=1)
+[DOI 10.2139/ssrn.7829718](https://doi.org/10.2139/ssrn.7829718) · [下載重算腳本 (Python)](https://zenodo.org/records/25245206/files/audit.py?download=1)
 
 <a id="architecture"></a>
 
