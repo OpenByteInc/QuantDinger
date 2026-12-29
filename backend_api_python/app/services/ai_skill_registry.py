@@ -15,6 +15,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from app.utils.flags import parse_flag
 from app.services.ai_generation_contracts import STRATEGY_INSTRUMENT_IDENTITY_CONTRACT
 
 
@@ -797,7 +798,7 @@ def _skill_from_payload(payload: dict[str, Any]) -> SkillDefinition:
         route=str(payload.get("route") or "").strip()[:160] or None,
         action_type=action_type,
         risk_level=risk_level,
-        read_only=bool(payload.get("read_only", risk_level == "read")),
+        read_only=parse_flag(payload.get("read_only"), default=risk_level == "read"),
         priority=int(payload.get("priority") or 40),
         ui=payload.get("ui") if isinstance(payload.get("ui"), dict) else {},
     )
@@ -825,7 +826,7 @@ def _all_skill_entries(include_disabled: bool = False) -> list[tuple[SkillDefini
     for skill in (*_SKILLS, *_EXTRA_SKILLS):
         entries.append((skill, {"source": "builtin", "builtin": True, "enabled": True, "kind": "prompt"}))
     for payload in _load_installed_payloads():
-        enabled = bool(payload.get("enabled", True))
+        enabled = payload.get("enabled", True)
         if not enabled and not include_disabled:
             continue
         skill = _skill_from_payload(payload)
@@ -877,7 +878,7 @@ def install_prompt_skill(payload: dict[str, Any], install_source: str = "manual"
     now = _utc_now_iso()
     stored = dict(payload)
     stored["kind"] = "prompt"
-    stored["enabled"] = bool(stored.get("enabled", True))
+    stored.setdefault("enabled", True)
     stored["install_source"] = install_source
     stored["created_at"] = now
     stored["updated_at"] = now
@@ -894,6 +895,8 @@ def install_prompt_skill(payload: dict[str, Any], install_source: str = "manual"
 
 
 def set_skill_enabled(skill_id: str, enabled: bool) -> dict[str, Any]:
+    if not isinstance(enabled, bool):
+        raise ValueError("enabled must be a boolean")
     if skill_id in _builtin_ids():
         raise ValueError("builtin skills cannot be disabled")
     if not _SKILL_ID_RE.fullmatch(skill_id or ""):
@@ -902,7 +905,7 @@ def set_skill_enabled(skill_id: str, enabled: bool) -> dict[str, Any]:
     if path is None:
         raise FileNotFoundError("skill not found")
     payload = json.loads(path.read_text(encoding="utf-8"))
-    payload["enabled"] = bool(enabled)
+    payload["enabled"] = enabled
     payload["updated_at"] = _utc_now_iso()
     path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
     return payload
@@ -935,58 +938,22 @@ def render_prompt_template(skill: SkillDefinition, language: str, context: dict[
         return skill.prompt_template.pick(language)
 
 
-def match_skills(message: str, intent: str = "", limit: int = 5) -> list[SkillDefinition]:
-    text = (message or "").lower()
-    intent = (intent or "").lower()
-    wants_trade_plan = any(token in text for token in ("交易计划", "trade plan", "trading plan", "entry trigger", "stop loss", "take profit", "position sizing"))
-    wants_strategy = any(token in text for token in ("策略", "写策略", "生成策略", "创建策略", "设计策略", "交易策略", "strategy", "bot"))
-    wants_market_data = any(token in text for token in ("行情", "价格", "实时价格", "k线", "kline", "klines", "ohlcv", "成交量", "quote", "price"))
-    wants_code = any(token in text for token in ("代码", "指标", "脚本", "indicator", "script", "code", "ide"))
-    wants_news = any(token in text for token in ("新闻", "消息", "事件", "影响", "为什么", "latest", "news", "headline", "event"))
-    wants_macro = any(token in text for token in ("非农", "cpi", "fomc", "fed", "利率", "pce", "gdp", "就业", "失业", "宏观", "nfp", "payroll", "inflation"))
-    wants_entity = any(token in text for token in ("spac", "spacex", "ipo", "上市", "私有", "未上市", "ticker", "symbol", "多少钱", "估值"))
-    scored: list[tuple[int, SkillDefinition]] = []
-    for skill, _ in _all_skill_entries(include_disabled=False):
-        score = 0
-        if skill.category in intent or skill.id in intent:
-            score += 20
-        if wants_trade_plan and skill.id == "trade_plan":
-            score += 30
-        for keyword in skill.keywords:
-            if keyword.lower() in text:
-                score += 10
-        if intent == "market_analysis" and skill.id in {"market_diagnosis", "opportunity_radar"}:
-            score += 8
-        if intent == "strategy_build" and skill.category == "strategy":
-            score += 8
-        if intent == "diagnosis" and skill.id == "setup_doctor":
-            score += 8
-        if wants_strategy and skill.id == "strategy_requirements_interview":
-            score += 22
-        if wants_strategy and skill.id in {"indicator_research", "script_strategy", "script_template_plan"}:
-            score += 14
-        if wants_code and skill.id in {"indicator_research", "script_strategy", "indicator_authoring", "indicator_validation"}:
-            score += 12
-        if wants_market_data and skill.id == "market_data_lookup":
-            score += 24
-        if wants_market_data and skill.id in {"market_diagnosis", "symbol_resolver", "data_source_doctor"}:
-            score += 8
-        if wants_news and skill.id == "news_research":
-            score += 24
-        if wants_macro and skill.id == "macro_economic_data":
-            score += 26
-        if wants_entity and skill.id in {"entity_discovery", "symbol_resolver"}:
-            score += 24
-        if score:
-            scored.append((score + skill.priority // 10, skill))
-    scored.sort(key=lambda item: (-item[0], -item[1].priority, item[1].id))
-    return [skill for _, skill in scored[:limit]]
+def routing_skill_ids() -> list[str]:
+    return [skill.id for skill, _ in _all_skill_entries(include_disabled=False)]
 
 
-def build_skill_prompt(language: str, message: str = "", intent: str = "") -> str:
-    matched = match_skills(message, intent, limit=6)
+def selected_skills(ids: list, limit: int = 6) -> list[SkillDefinition]:
+    if not ids:
+        return []
+    registry = {skill.id: skill for skill, _ in _all_skill_entries(include_disabled=False)}
+    return [registry[sid] for sid in dict.fromkeys(item for item in ids if isinstance(item, str))
+            if sid in registry][:limit]
+
+
+def build_skill_prompt(language: str, skill_ids: list[str]) -> str:
+    matched = selected_skills(skill_ids)
     if not matched:
-        matched = [skill for skill, _ in sorted(_all_skill_entries(False), key=lambda item: (-item[0].priority, item[0].id))[:6]]
+        return ""
     lines = [
         "[QuantDinger skill registry]",
         "Use these registered skills as the allowed workflow map. Skills describe capabilities, requirements, outputs, and safety level.",

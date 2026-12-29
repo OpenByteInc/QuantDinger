@@ -5,6 +5,7 @@ Admin-only endpoints for system configuration management.
 """
 import os
 import re
+import requests
 from flask import jsonify, request
 from app.openapi.blueprint import HumanBlueprint as Blueprint
 from app.utils.logger import get_logger
@@ -516,9 +517,9 @@ def save_settings():
 def get_openrouter_balance():
     """Query OpenRouter account balance (admin only)."""
     try:
-        import requests
         from app.config.api_keys import APIKeys
-        
+        from app.services.llm_transport import remote_llm_get
+
         api_key = APIKeys.OPENROUTER_API_KEY
         if not api_key:
             return jsonify({
@@ -528,7 +529,7 @@ def get_openrouter_balance():
             })
         
         # https://openrouter.ai/docs#limits
-        resp = requests.get(
+        resp = remote_llm_get(
             'https://openrouter.ai/api/v1/auth/key',
             headers={
                 'Authorization': f'Bearer {api_key}',
@@ -602,7 +603,6 @@ def test_connection():
             return jsonify({'code': 1 if ok else 0, 'msg': detail})
         
         elif service == 'finnhub':
-            import requests
             api_key = data.get('api_key') or os.getenv('FINNHUB_API_KEY')
             if not api_key:
                 return jsonify({'code': 0, 'msg': 'API key is not configured'})

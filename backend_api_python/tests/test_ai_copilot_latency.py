@@ -255,7 +255,7 @@ def test_frontend_routing_result_cannot_override_server_conversation_routing(str
 ])
 def test_mobile_diagnosis_shortcut_uses_one_answer_call(stream_harness, message, language):
     state, stream = stream_harness
-    with stream({'mobile': True, 'market': 'Crypto', 'symbol': 'BTC/USDT', 'timeframe': '1H'}, {
+    with stream({'mobile': True, 'market': 'Crypto', 'symbol': 'BTC/USDT', 'timeframe': '1H', 'selected_task': 'diagnose'}, {
         'message': message, 'language': language,
     }) as events:
         output = list(events)
@@ -404,7 +404,7 @@ def test_chat_terminal_router_failure_stops_before_answer(stream_harness, monkey
     assert 'enrich' not in state['events']
 
 
-def test_mobile_btc_chat_uses_research_after_malformed_router_reply(stream_harness, monkeypatch):
+def test_mobile_malformed_router_reply_never_guesses_a_research_target(stream_harness, monkeypatch):
     state, stream = stream_harness
     service = ai_chat.LLMService()
     calls = []
@@ -431,9 +431,9 @@ def test_mobile_btc_chat_uses_research_after_malformed_router_reply(stream_harne
         output = list(events)
     meta = next(json.loads(event.splitlines()[1][6:]) for event in output if event.startswith('event: meta\n'))
     assert meta['agent_intent']['source'] == 'routing_fallback'
-    assert meta['agent_intent']['workflow'] == 'research'
+    assert meta['agent_intent']['workflow'] == 'chat'
     assert not meta['agent_intent']['should_execute']
-    assert snapshots == [('Crypto', 'BTC/USDT')]
+    assert snapshots == []
     assert calls == ['你分析一下btc']
     assert state['events'].count('provider') == 1
     assert output[-1].startswith('event: done\n')

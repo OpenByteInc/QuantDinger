@@ -7,6 +7,7 @@ import hashlib
 import math
 from typing import Any
 
+from app.utils.flags import parse_flag
 from app.services.backtest_limits import BacktestRangeLimitError
 from app.services.script_source import get_script_source_service
 from app.services.strategy_v2 import StrategyV2BacktestService
@@ -53,8 +54,8 @@ class StrategyEvolutionService:
         code = adapt_source_for_parameters(code, parameter_rows)
         constraints = discover_parameter_constraints(code, {item.name for item in parameters})
         initial_capital = max(10.0, float(payload.get("initialCapital") or 10_000))
-        leverage_enabled = bool(payload.get("leverageEnabled", False))
-        leverage = max(1.0, float(payload.get("leverage") or 1.0))
+        leverage_enabled = parse_flag(payload.get("leverageEnabled"))
+        leverage = max(1.0, float(payload.get("leverage") or 1.0)) if leverage_enabled else 1.0
         commission = max(0.0, min(1.0, float(payload.get("commission") or 0.0)))
         slippage = max(0.0, min(1.0, float(payload.get("slippage") or 0.0)))
 
@@ -129,6 +130,7 @@ class StrategyEvolutionService:
             raise ValueError("strategyEvolution.parametersRequired")
         code = adapt_source_for_parameters(code, parameter_rows)
         manifest = inspect_strategy_v2(code).manifest
+        leverage_enabled = parse_flag(payload.get("leverageEnabled"))
         try:
             evaluator = PreparedEvolutionEvaluator(
                 backtest_service=self.backtest_service,
@@ -137,8 +139,8 @@ class StrategyEvolutionService:
                 start_date=start_date,
                 end_date=end_date,
                 initial_capital=max(10.0, float(payload.get("initialCapital") or 10_000)),
-                leverage_enabled=bool(payload.get("leverageEnabled", False)),
-                leverage=max(1.0, float(payload.get("leverage") or 1.0)),
+                leverage_enabled=leverage_enabled,
+                leverage=max(1.0, float(payload.get("leverage") or 1.0)) if leverage_enabled else 1.0,
                 source_id=source_id,
                 strategy_name=str(source.get("name") or ""),
                 candidate_limit=8 if manifest.strategy_type == "portfolio" else None,

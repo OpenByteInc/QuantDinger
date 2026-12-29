@@ -21,7 +21,6 @@ from app.routes.strategy import (
 from app.services.strategy_ai_workspace import (
     RECENT_MESSAGE_LIMIT,
     WORKSPACE_MESSAGE_LIMIT,
-    classify_strategy_ai_intent,
     normalize_asset_type,
     _owned_source,
 )
@@ -226,11 +225,6 @@ def test_strategy_workspace_memory_is_bounded_and_asset_scoped():
     assert normalize_asset_type("portfolio") == "portfolio_strategy"
     assert RECENT_MESSAGE_LIMIT == 8
     assert RECENT_MESSAGE_LIMIT <= WORKSPACE_MESSAGE_LIMIT <= 100
-    assert classify_strategy_ai_intent("解释当前止损逻辑") == "discussion"
-    assert classify_strategy_ai_intent("把止损改成 ATR 两倍") == "modify"
-    assert classify_strategy_ai_intent("我让你直接在代码里改啊") == "modify"
-    assert classify_strategy_ai_intent("我让你改啊") == "modify"
-    assert classify_strategy_ai_intent("不要再解释，直接改代码") == "modify"
 
 
 def test_strategy_workspace_turn_uses_model_routing_and_filters_discussion_history():
@@ -246,6 +240,7 @@ def test_single_timeframe_edit_is_minimal_and_updates_runtime_dependencies():
     result = apply_deterministic_strategy_edit(
         CTA_SWAP,
         "把策略周期从 4h 改成 1h",
+        single_timeframe_edit="1h",
     )
 
     assert result is not None
@@ -268,18 +263,14 @@ def test_referential_followup_resolves_previous_timeframe_request():
     result = apply_deterministic_strategy_edit(
         CTA_SWAP,
         "我让你直接在代码里改啊",
-        summary={"timeframe": "1h"},
-        recent_messages=[
-            {"role": "user", "content": "把策略周期从 4h 改成 1h"},
-            {"role": "assistant", "content": "需要将 frequency 改为 1h。"},
-        ],
+        single_timeframe_edit="1h",
     )
 
     assert result is not None
     candidate, plan = result
     assert 'context.subscribe(frequency="1h")' in candidate
     assert 'get_history(2, "1h", "close", g.symbol)' in candidate
-    assert plan["resolved_from"] == "把策略周期从 4h 改成 1h"
+    assert plan["resolved_from"] == "我让你直接在代码里改啊"
 
 
 def test_deterministic_editor_falls_through_for_broad_or_ambiguous_requests():
@@ -293,6 +284,7 @@ def test_deterministic_editor_falls_through_for_broad_or_ambiguous_requests():
             '    context.subscribe(frequency="4h")\n    context.subscribe(frequency="1d")',
         ),
         "把周期改成 1h",
+        single_timeframe_edit="1h",
     ) is None
 
 

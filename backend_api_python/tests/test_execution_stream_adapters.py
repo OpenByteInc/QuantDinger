@@ -433,6 +433,17 @@ def test_htx_authentication_failures_pause_after_limit(monkeypatch):
     assert adapter._stop.is_set()
 
 
+@pytest.mark.parametrize("flags,paper", [
+    ({}, True), ({"paper": "true"}, True), ({"paper": "false"}, False),
+    ({"paper_trading": "off"}, False), ({"paper": "unknown"}, True),
+])
+def test_alpaca_stream_session_flag(flags, paper):
+    adapter, _states = _adapter(AlpacaExecutionAdapter, market_type="usstock")
+    adapter.config.pop("paper")
+    adapter.config.update(flags)
+    assert adapter.url() == ("wss://paper-api.alpaca.markets/stream" if paper else "wss://api.alpaca.markets/stream")
+
+
 def test_alpaca_listens_for_trade_updates_after_authorization():
     adapter, _states = _adapter(AlpacaExecutionAdapter, market_type="usstock")
     assert adapter.on_open_messages()[0]["action"] == "auth"

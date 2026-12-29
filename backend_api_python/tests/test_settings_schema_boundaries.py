@@ -101,7 +101,7 @@ def test_openrouter_balance_failures(admin_settings_client, monkeypatch, caplog,
         get.side_effect = requests.exceptions.Timeout('private-provider-detail')
     elif failure == 'unexpected':
         get.side_effect = ValueError('private-provider-detail')
-    monkeypatch.setattr(requests, 'get', get)
+    monkeypatch.setattr(requests.Session, 'get', get)
 
     response = admin_settings_client.get('/api/settings/openrouter-balance')
     assert response.status_code == 200
@@ -114,7 +114,7 @@ def test_openrouter_balance_preserves_unlimited_credit(admin_settings_client, mo
     monkeypatch.setenv('OPENROUTER_API_KEY', 'test-key')
     provider = Mock(status_code=200)
     provider.json.return_value = {'data': {'usage': 1.23456, 'limit': None}}
-    monkeypatch.setattr(requests, 'get', Mock(return_value=provider))
+    monkeypatch.setattr(requests.Session, 'get', Mock(return_value=provider))
     response = admin_settings_client.get('/api/settings/openrouter-balance')
     assert response.status_code == 200
     body = response.get_json()

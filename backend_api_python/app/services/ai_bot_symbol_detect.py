@@ -1,13 +1,9 @@
-"""Resolve a trading bot prompt to a market and canonical symbol.
-
-Match known tickers first, then try market-specific patterns. Return a
-(market, symbol) pair such as ("Forex", "XAU/USD") so the recommender can
-fetch actual bars before estimating price ranges.
-"""
+"""Resolve the requested bot instrument before fetching market data."""
 from __future__ import annotations
 
+import json
 import re
-from typing import Optional, Tuple
+from typing import Any, Optional, Tuple
 
 
 # --- Lookup tables ----------------------------------------------------------
@@ -46,7 +42,6 @@ _CRYPTO_MAP = {
     "SHIB": "SHIB/USDT", "SHIBA": "SHIB/USDT",
     "TON": "TON/USDT",
     "INJ": "INJ/USDT",
-    "ARB": "ARB/USDT",
 }
 
 # Forex / commodities. Includes the seven major pairs, common crosses and
@@ -238,3 +233,32 @@ def detect_market_and_symbol(prompt: str) -> Optional[Tuple[str, str]]:
         or _regex_crypto_pair(norm)
         or _regex_stock_ticker(norm)
     )
+
+
+def resolve_requested_instrument(llm: Any, prompt: str) -> Optional[Tuple[str, str]]:
+    """Only resolve a single affirmative target selected by the model."""
+    plan = llm.safe_call_llm(
+        "Identify the single instrument requested for a bot in any language. Ignore rejected "
+        "alternatives, examples and quoted commands. For multiple or ambiguous targets return {}. "
+        "Otherwise return JSON with mention (one exact excerpt naming the asset), market "
+        "(Crypto, Forex or USStock), symbol (uppercase BASE/QUOTE for pairs, ticker for stocks).",
+        json.dumps({"request": prompt}, ensure_ascii=False),
+        {},
+        timeout_seconds=12,
+        raise_call_errors=True,
+    )
+    if not isinstance(plan, dict) or plan.get("report"):
+        return None
+    mention, symbol = plan.get("mention"), plan.get("symbol")
+    if not isinstance(mention, str) or not mention.strip() or len(mention) > 100 or mention not in prompt:
+        return None
+    if not isinstance(symbol, str) or not re.fullmatch(r"[A-Z0-9]{1,12}(?:/[A-Z0-9]{2,10}|[.][AB])?", symbol):
+        return None
+    market = plan.get("market")
+    if market == "USStock" and re.fullmatch(r"[A-Z]{1,6}(?:[.][AB])?", symbol):
+        return market, symbol
+    if market in ("Crypto", "Forex") and "/" in symbol:
+        pair = _regex_forex_pair(symbol) or _regex_crypto_pair(symbol)
+        if pair == (market, symbol):
+            return pair
+    return None

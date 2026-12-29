@@ -11,6 +11,7 @@ from datetime import datetime, timezone, timedelta
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from typing import Dict, Any, Optional, Tuple
 
+from app.utils.flags import read_flag
 from app.utils.db import get_db_connection
 from app.utils.logger import get_logger
 from app.services.billing_config import FEATURE_NAMES, load_billing_config, load_membership_plans
@@ -185,10 +186,10 @@ class BillingService:
                     "credits_once": max(0, int(raw.get("credits_once") or 0)),
                     "credits_monthly": max(0, int(raw.get("credits_monthly") or 0)),
                     "strategy_limit": max(1, int(raw.get("strategy_limit") or 10)),
-                    "referral_eligible": bool(raw.get("referral_eligible")),
-                    "is_lifetime": bool(raw.get("is_lifetime")),
-                    "is_active": bool(raw.get("is_active", True)),
-                    "is_popular": bool(raw.get("is_popular")),
+                    "referral_eligible": read_flag(raw, "referral_eligible"),
+                    "is_lifetime": read_flag(raw, "is_lifetime"),
+                    "is_active": read_flag(raw, "is_active", default=True),
+                    "is_popular": read_flag(raw, "is_popular"),
                     "sort_order": int(raw.get("sort_order") or 0),
                     "stripe_price_id": str(raw.get("stripe_price_id") or "").strip()[:255],
                 }

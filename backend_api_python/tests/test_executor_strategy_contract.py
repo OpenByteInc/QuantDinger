@@ -47,6 +47,16 @@ def _robot_payload(executor_type: str, **overrides):
     return payload
 
 
+@pytest.mark.parametrize("kind", ["grid", "dca", "martingale", "layered_martingale"])
+def test_robot_disabled_flags_match_boolean_input(kind):
+    fields = ["dynamic_anchor", "equity_trailing_enabled", "trailing_take_profit_enabled",
+              "dca_price_filter_enabled", "restart_after_stop"]
+    raw = build_executor_strategy_payload(_robot_payload(kind, **dict.fromkeys(fields, "false")), user_id=7)
+    expected = build_executor_strategy_payload(_robot_payload(kind, **dict.fromkeys(fields, False)), user_id=7)
+    assert raw["trading_config"]["executor_config"] == expected["trading_config"]["executor_config"]
+    assert raw["code"] == expected["code"]
+
+
 def test_executor_templates_expose_only_supported_robot_types():
     catalog = executor_templates()
     items = catalog["items"]

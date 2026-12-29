@@ -4,7 +4,6 @@ from app.services.indicator_ai_workspace import (
     ASSET_TYPE,
     RECENT_MESSAGE_LIMIT,
     WORKSPACE_MESSAGE_LIMIT,
-    classify_indicator_ai_intent,
     code_hash,
     _owned_indicator,
 )
@@ -35,45 +34,17 @@ def test_indicator_ai_context_preserves_a_share_market_and_symbol():
     assert "timeframe=1D" in context
 
 
-def test_indicator_ai_intent_routes_questions_without_creating_code_candidates():
-    for prompt in (
-        "解释一下这段指标逻辑",
-        "为什么这个指标没有信号？",
-        "如何优化这个指标？",
-        "ATR 参数有什么作用",
-        "Explain why this signal can repaint",
-    ):
-        assert classify_indicator_ai_intent(prompt) == "discussion"
+def test_indicator_workspace_uses_explicit_modes_or_discussion_on_router_failure():
+    from app.services.ai_authoring_intent import resolve_authoring_intent
+    from types import SimpleNamespace
 
-
-def test_indicator_ai_intent_routes_only_explicit_changes_to_code_generation():
-    for prompt in (
-        "给我写个双均线策略",
-        "用sma 快线20 慢线60 出买卖信号即可",
-        "写成全新的指标",
-        "就按 SMA20/60 金叉死叉，直接做成一个全新的 Pine 指标",
-        "继续，按 Pine v5 纯指标版写",
-        "直接给我 Pine v5 完整代码",
-        "把 ATR 周期改成 20",
-        "请减少重复信号并优化事件标记",
-        "修复重复买入标记",
-        "我让你直接在代码里改啊",
-        "我让你改啊",
-        "不要再解释，直接改代码",
-        "按上面说的改吧",
-        "Add a configurable RSI filter",
-    ):
-        assert classify_indicator_ai_intent(prompt) == "modify"
-
-    for prompt in (
-        "为什么不能直接改代码？",
-        "你能直接改代码吗？",
-        "这个指标应该怎么写？",
-    ):
-        assert classify_indicator_ai_intent(prompt) == "discussion"
-
-    assert classify_indicator_ai_intent("解释指标", "modify") == "modify"
-    assert classify_indicator_ai_intent("优化配色", "discussion") == "discussion"
+    offline = SimpleNamespace(is_configured=lambda: False)
+    for prompt in ("Explain why this signal can repaint", "给我写个双均线策略", "修改失败的原因是什么", "変更しないで"):
+        result = resolve_authoring_intent(prompt=prompt, asset_kind="chart_indicator", llm=offline)
+        assert result["intent"] == "discussion"
+    for mode in ("modify", "discussion"):
+        result = resolve_authoring_intent(prompt="RSI", requested_mode=mode, asset_kind="chart_indicator", llm=offline)
+        assert result["intent"] == mode and result["source"] == "explicit"
 
 
 def test_indicator_generator_treats_an_empty_editor_as_a_new_native_indicator():

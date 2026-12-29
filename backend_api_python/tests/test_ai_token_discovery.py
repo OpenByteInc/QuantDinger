@@ -189,7 +189,7 @@ def test_discovery_network_errors_are_safe(monkeypatch, exception, code):
     discovery_fixture(monkeypatch)
     def fail(*args, **kwargs):
         raise exception('upstream-secret')
-    monkeypatch.setattr(ai_token_admin.requests, 'get', fail)
+    monkeypatch.setattr(requests.Session, 'get', fail)
     with pytest.raises(MeteringError, match='^model_discovery_' + code + '$'):
         ai_token_admin.discover_models('test')
 

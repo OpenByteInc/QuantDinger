@@ -72,6 +72,7 @@ def handle_data(context, data):
 
 def _intent():
     return resolve_strategy_generation_intent(
+        context={"strategy_spec": {"direction_mode": "both", "factor_ids": ["supertrend"], "capabilities": ["protection"]}},
         prompt="ETH 永续 Supertrend 对冲模式双向持仓，3% 止损和 6% 止盈"
     )
 
@@ -111,7 +112,7 @@ def test_runtime_smoke_rejects_static_order_paths_that_never_execute():
 
 
 def test_runtime_smoke_applies_to_any_registered_technical_factor():
-    intent = resolve_strategy_generation_intent(prompt="使用 RSI 构建 SPY 策略")
+    intent = resolve_strategy_generation_intent(prompt="使用 RSI 构建 SPY 策略", context={"strategy_spec": {"factor_ids": ["rsi"]}})
     program = validate_generated_strategy(
         NATIVE_RSI_SOURCE,
         asset_type="script",

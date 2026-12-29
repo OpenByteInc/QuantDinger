@@ -14,6 +14,7 @@ from typing import Any, Dict, List, Mapping, Optional, Tuple
 
 import pandas as pd
 
+from app.utils.flags import parse_flag
 from app.data_sources import DataSourceFactory
 from app.data_sources.base import usable_ticker_price
 from app.data_sources.errors import (
@@ -3092,7 +3093,7 @@ class TradingExecutor:
                 1,
                 int(namespace.get("MAX_OPEN_ENTRY_ORDERS") or count),
             ),
-            "dynamicAnchor": bool(namespace.get("DYNAMIC_ANCHOR")),
+            "dynamicAnchor": parse_flag(namespace.get("DYNAMIC_ANCHOR")),
         })
         if cell_budget_pcts:
             existing["cellBudgetPcts"] = cell_budget_pcts
@@ -3131,7 +3132,7 @@ class TradingExecutor:
             if isinstance(runtime_config.get("bot_params"), dict)
             else {}
         )
-        if not bool(grid_params.get("dynamicAnchor")):
+        if not parse_flag(grid_params.get("dynamicAnchor")):
             return runtime_config
         lower_ratio = float(grid_params.get("lowerPrice") or 0.0)
         upper_ratio = float(grid_params.get("upperPrice") or 0.0)
@@ -3235,7 +3236,7 @@ class TradingExecutor:
         bot_type = str(config.get("bot_type") or "").strip().lower()
         if bot_type in {"grid", "dca"}:
             return None
-        if exit_owner != "engine" or config.get("enable_server_side_stop_loss") is False:
+        if exit_owner != "engine" or not parse_flag(config.get("enable_server_side_stop_loss"), default=True):
             return None
         stop_ratio = self._risk_ratio(config, risk, "stopLossPct", "stop_loss_pct")
         price = float(current_price or 0.0)
@@ -3274,14 +3275,14 @@ class TradingExecutor:
         config, risk, exit_owner = self._code_risk_settings(trading_config)
         if str(config.get("bot_type") or "").strip().lower() in {"grid", "dca"}:
             return None
-        if exit_owner != "engine" or config.get("enable_server_side_take_profit") is False:
+        if exit_owner != "engine" or not parse_flag(config.get("enable_server_side_take_profit"), default=True):
             return None
         price = float(current_price or 0.0)
         if price <= 0:
             return None
         take_ratio = self._risk_ratio(config, risk, "takeProfitPct", "take_profit_pct")
         trailing_data = risk.get("trailing") if isinstance(risk.get("trailing"), dict) else {}
-        trailing_enabled = bool(trailing_data.get("enabled", config.get("trailing_stop_enabled", False)))
+        trailing_enabled = parse_flag(trailing_data.get("enabled", config.get("trailing_stop_enabled")))
         trailing_ratio = (
             min(1.0, max(0.0, float(trailing_data.get("pct") or 0.0)))
             if "pct" in trailing_data

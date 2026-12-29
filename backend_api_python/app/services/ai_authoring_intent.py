@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import json
 import re
-from typing import Any, Callable, Iterable
+from typing import Any, Iterable
 
 from app.utils.logger import get_logger
 from app.utils.model_text import json_object_text, strip_code_fence
@@ -16,7 +16,7 @@ _EXPLICIT_MODIFY_MODES = {"modify", "change", "code", "candidate"}
 _VALID_INTENTS = {"discussion", "modify"}
 
 _INTENT_SYSTEM_PROMPT = """You route user turns in a code authoring workspace.
-Return one JSON object only: {"intent":"discussion|modify","confidence":0.0,"reason":"short reason"}.
+Return one JSON object only. Include intent (discussion or modify), confidence (0..1) and a short reason.
 
 Choose discussion when the user only asks for an explanation, review, diagnosis, comparison, or advice and does not ask the system to create or change source code.
 Choose modify when the user asks to create, write, generate, fix, edit, apply, or replace code; supplies implementation details that continue an earlier creation request; approves a previously discussed implementation; or asks the system to carry out an earlier plan.
@@ -50,7 +50,7 @@ def _compact_history(messages: Iterable[dict[str, Any]] | None) -> list[dict[str
     return compact[-6:]
 
 
-def _parse_model_decision(raw: Any) -> tuple[str, float, str]:
+def _parse_model_decision(raw: Any) -> tuple[str, float, str, dict]:
     if isinstance(raw, dict):
         payload = raw
     else:
@@ -76,7 +76,7 @@ def _parse_model_decision(raw: Any) -> tuple[str, float, str]:
         confidence /= 100.0
     confidence = max(0.0, min(1.0, confidence))
     reason = re.sub(r"\s+", " ", str(payload.get("reason") or "").strip())[:240]
-    return intent, confidence, reason
+    return intent, confidence, reason, payload
 
 
 def resolve_authoring_intent(
@@ -86,11 +86,10 @@ def resolve_authoring_intent(
     asset_kind: str,
     existing_code: str = "",
     recent_messages: Iterable[dict[str, Any]] | None = None,
-    fallback_classifier: Callable[[str, str], str],
     llm: Any | None = None,
     timeout_seconds: float = 12.0,
 ) -> dict[str, Any]:
-    """Resolve an authoring turn with the model, retaining rules as fallback only."""
+    """Only explicit user modes or a valid model response may initiate code changes."""
     explicit = _normalize_explicit_mode(requested_mode)
     if explicit:
         return {
@@ -99,10 +98,6 @@ def resolve_authoring_intent(
             "reason": "explicit_interaction_mode",
             "source": "explicit",
         }
-
-    fallback = fallback_classifier(prompt, "auto")
-    if fallback not in _VALID_INTENTS:
-        fallback = "discussion"
 
     try:
         if llm is None:
@@ -118,10 +113,29 @@ def resolve_authoring_intent(
             "recent_conversation": _compact_history(recent_messages),
             "current_user_turn": str(prompt or "").strip()[:4000],
         }
+        system = _INTENT_SYSTEM_PROMPT
+        strategy = asset_kind in ("cta_strategy", "portfolio_strategy")
+        if strategy:
+            from app.services.strategy_ai_capabilities import STRATEGY_SPEC_PROMPT, strategy_spec_catalog
+            from app.services.strategy_v2.frequencies import SUPPORTED_SUBSCRIPTION_FREQUENCIES
+
+            system += STRATEGY_SPEC_PROMPT
+            routing_payload["strategy_catalog"] = strategy_spec_catalog()
+            routing_payload["available_frequencies"] = SUPPORTED_SUBSCRIPTION_FREQUENCIES
+            system += (
+                "For modify, always include two top-level fields: strategy_spec with the requested changes "
+                "and single_timeframe_edit. If the only edit is changing one existing candle interval, "
+                "set single_timeframe_edit to the requested available_frequencies ID and strategy_spec to {}. "
+                "For all other turns use null for single_timeframe_edit. Never infer edits from examples "
+                "or negated requests. Return this shape:\n"
+                '{"intent":"discussion|modify","confidence":0.0,"reason":"short",'
+                '"strategy_spec":{"capabilities":[],"direction_mode":"","factor_ids":[],'
+                '"excluded_capabilities":[],"excluded_factor_ids":[]},"single_timeframe_edit":null}'
+            )
         raw = llm.call_llm_api(
             messages=[
-                {"role": "system", "content": _INTENT_SYSTEM_PROMPT},
-                {"role": "user", "content": json.dumps(routing_payload, ensure_ascii=False)},
+                {"role": "system", "content": system},
+                {"role": "user", "content": json.dumps(routing_payload, ensure_ascii=False, separators=(",", ":"))},
             ],
             model=llm.get_default_model(),
             temperature=0.0,
@@ -130,17 +144,25 @@ def resolve_authoring_intent(
             try_alternative_providers=False,
             timeout_seconds=timeout_seconds,
         )
-        intent, confidence, reason = _parse_model_decision(raw)
+        intent, confidence, reason, payload = _parse_model_decision(raw)
+        details = {}
+        if strategy:
+            from app.services.strategy_ai_capabilities import normalize_strategy_spec
+            spec = normalize_strategy_spec(payload.get("strategy_spec"))
+            details["strategy_spec"] = spec
+            if intent == "modify" and not any(spec.values()):
+                details["single_timeframe_edit"] = payload.get("single_timeframe_edit")
         return {
+            **details,
             "intent": intent,
             "confidence": confidence,
             "reason": reason,
             "source": "model",
         }
     except Exception as exc:
-        logger.warning("authoring intent router fell back to rules: %s", exc)
+        logger.warning("authoring intent router unavailable: %s", type(exc).__name__)
         return {
-            "intent": fallback,
+            "intent": "discussion",
             "confidence": 0.0,
             "reason": type(exc).__name__,
             "source": "fallback",

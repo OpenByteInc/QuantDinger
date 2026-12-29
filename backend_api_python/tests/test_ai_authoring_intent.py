@@ -1,7 +1,6 @@
 import json
 
 from app.services.ai_authoring_intent import resolve_authoring_intent
-from app.services.indicator_ai_workspace import classify_indicator_ai_intent
 
 
 class FakeLLM:
@@ -29,11 +28,9 @@ def test_auto_mode_uses_model_as_the_canonical_router():
     result = resolve_authoring_intent(
         prompt="就照前面的方案落地",
         asset_kind="chart_indicator",
-        fallback_classifier=classify_indicator_ai_intent,
         llm=llm,
     )
 
-    assert classify_indicator_ai_intent("就照前面的方案落地") == "discussion"
     assert result == {
         "intent": "modify",
         "confidence": 0.94,
@@ -54,11 +51,9 @@ def test_model_can_route_a_keyword_false_positive_to_discussion():
     result = resolve_authoring_intent(
         prompt="生成失败的原因是什么",
         asset_kind="cta_strategy",
-        fallback_classifier=classify_indicator_ai_intent,
         llm=llm,
     )
 
-    assert classify_indicator_ai_intent("生成失败的原因是什么") == "modify"
     assert result["intent"] == "discussion"
     assert result["confidence"] == 0.88
     assert result["source"] == "model"
@@ -71,7 +66,6 @@ def test_explicit_mode_bypasses_the_model_router():
         prompt="解释这个策略",
         requested_mode="modify",
         asset_kind="cta_strategy",
-        fallback_classifier=classify_indicator_ai_intent,
         llm=llm,
     )
 
@@ -80,24 +74,22 @@ def test_explicit_mode_bypasses_the_model_router():
     assert llm.calls == []
 
 
-def test_invalid_or_unavailable_model_falls_back_to_rules():
+def test_invalid_or_unavailable_model_never_infers_edit_permission():
     invalid = FakeLLM("not-json")
     unavailable = FakeLLM("", configured=False)
 
     invalid_result = resolve_authoring_intent(
         prompt="把参数改成 20",
         asset_kind="chart_indicator",
-        fallback_classifier=classify_indicator_ai_intent,
         llm=invalid,
     )
     unavailable_result = resolve_authoring_intent(
         prompt="为什么没有信号？",
         asset_kind="chart_indicator",
-        fallback_classifier=classify_indicator_ai_intent,
         llm=unavailable,
     )
 
-    assert invalid_result["intent"] == "modify"
+    assert invalid_result["intent"] == "discussion"
     assert invalid_result["source"] == "fallback"
     assert unavailable_result["intent"] == "discussion"
     assert unavailable_result["source"] == "fallback"
@@ -123,7 +115,6 @@ def test_router_uses_recent_context_without_prior_assistant_discussion():
                 "message_type": "candidate",
             },
         ],
-        fallback_classifier=classify_indicator_ai_intent,
         llm=llm,
     )
 
@@ -134,3 +125,39 @@ def test_router_uses_recent_context_without_prior_assistant_discussion():
         {"role": "user", "content": "给我写一个轮动策略"},
         {"role": "assistant", "content": "Candidate generated"},
     ]
+
+def test_authoring_turn_uses_only_validated_model_requirements():
+    llm = FakeLLM({"intent": "modify", "strategy_spec": {
+        "direction_mode": "long_only", "factor_ids": ["RSI", "made_up"],
+        "capabilities": ["unknown", "crypto_swap"],
+    }, "single_timeframe_edit": "4h"})
+    decision = resolve_authoring_intent(prompt="MACDもショートも不要。RSIのロングだけ", asset_kind="cta_strategy", llm=llm)
+    assert len(llm.calls) == 1
+    assert decision["strategy_spec"] == {
+        "direction_mode": "long_only", "capabilities": ["crypto_swap"], "factor_ids": ["rsi"]
+    }
+    assert not decision.get("single_timeframe_edit")
+
+
+def test_only_modify_can_propose_a_timeframe_edit():
+    for intent in ("modify", "discussion"):
+        llm = FakeLLM({"intent": intent, "single_timeframe_edit": "4h"})
+        decision = resolve_authoring_intent(prompt="Nur das Intervall auf vier Stunden ändern",
+                                            asset_kind="cta_strategy", llm=llm)
+        assert decision.get("single_timeframe_edit") == ("4h" if intent == "modify" else None)
+
+
+def test_excluded_requirements_are_not_mandatory_or_single_edits():
+    llm = FakeLLM({"intent": "modify", "strategy_spec": {
+        "factor_ids": ["MACD"], "excluded_factor_ids": ["macd", None],
+        "capabilities": ["protection"], "excluded_capabilities": ["protection", "unknown"],
+    }, "single_timeframe_edit": "4h"})
+    result = resolve_authoring_intent(prompt="Remove MACD, stops and targets. Also switch to 4h.",
+                                      asset_kind="cta_strategy", llm=llm)
+    assert not result.get("single_timeframe_edit")
+    spec = result["strategy_spec"]
+    assert spec["capabilities"] == [] and spec["factor_ids"] == []
+    assert spec["excluded_capabilities"] == ["protection"]
+    assert spec["excluded_factor_ids"] == ["macd"]
+    data = json.loads(llm.calls[0]["messages"][1]["content"])
+    assert "4h" in data["available_frequencies"]

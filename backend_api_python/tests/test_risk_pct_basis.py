@@ -101,6 +101,21 @@ def test_legacy_margin_field_is_ignored(monkeypatch):
     assert sig is None
 
 
+def test_disabled_server_exits_do_not_create_signals(monkeypatch):
+    executor = _make_executor()
+    config = _code_risk_cfg(stop_loss=0.02, take_profit=0.02)
+    config.update(enable_server_side_stop_loss="false", enable_server_side_take_profit="off")
+    monkeypatch.setattr(executor, "_get_current_positions", lambda *args: pytest.fail("exit check disabled"))
+    args = dict(strategy_id=1, symbol="BTC/USDT", trading_config=config, timeframe_seconds=60)
+    assert executor._server_side_stop_loss_signal(current_price=90, **args) is None
+    assert executor._server_side_take_profit_or_trailing_signal(current_price=110, **args) is None
+
+
+def test_fixed_grid_bounds_are_not_reanchored():
+    config = {"bot_params": {"dynamicAnchor": "false", "lowerPrice": 90, "upperPrice": 110}}
+    assert TradingExecutor._materialize_grid_anchor(config, 150) == config
+
+
 def test_take_profit_threshold_uses_price_move(monkeypatch):
     ex = _make_executor()
 

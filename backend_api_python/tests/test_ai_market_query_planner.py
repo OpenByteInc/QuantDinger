@@ -27,10 +27,19 @@ def _instrument(symbol="BTC/USDT", market="Crypto"):
         ("BTC当前价是多少", "quote", "price"),
     ],
 )
-def test_paraphrases_normalize_to_stable_market_tasks(message, expected_task, expected_metric):
-    plan = build_market_query_plan(message, {}, [_instrument()])
+def test_semantic_market_tasks_do_not_depend_on_wording(message, expected_task, expected_metric):
+    plan = build_market_query_plan(message, {}, [_instrument()], {
+        "market_task": expected_task, "metrics": [expected_metric],
+    })
     assert plan["task"] == expected_task
     assert expected_metric in plan["metrics"]
+
+
+def test_only_complete_ascii_identifiers_match_market_codes():
+    message = "prefix_4H 1D_suffix RSI_14 other_MACD " + "0" * 20000 + "_ 观察1h，查看EMA20。"
+    assert extract_timeframes(message) == ["1H"]
+    plan = build_market_query_plan(message, {}, [_instrument()])
+    assert plan["metrics"] == ["ema20"]
 
 
 def test_comparison_and_multi_timeframe_plan_is_deterministic():
@@ -38,6 +47,7 @@ def test_comparison_and_multi_timeframe_plan_is_deterministic():
         "比较 BTC 和 ETH 的15分钟与4小时趋势、RSI和成交量",
         {"exchange_id": "gate", "market_type": "spot"},
         [_instrument("BTC/USDT"), _instrument("ETH/USDT")],
+        {"metrics": ["trend", "rsi14", "volume_ratio"], "analysis_timeframes": ["15m", "4H"]},
     )
     assert plan["task"] == "comparison"
     assert plan["timeframes"] == ["15m", "4H"]
@@ -63,7 +73,7 @@ def test_a_share_technical_plan_preserves_cn_stock_identity():
 
 
 def test_quote_plan_skips_klines_but_ema200_allocates_history():
-    quote = build_market_query_plan("BTC现在多少钱", {}, [_instrument()])
+    quote = build_market_query_plan("BTC现在多少钱", {}, [_instrument()], {"market_task": "quote"})
     assert quote["timeframes"] == []
     assert snapshot_options_from_plan(quote)["skip_klines"] is True
 
@@ -77,6 +87,7 @@ def test_explicit_return_horizon_is_carried_into_the_execution_contract():
         "比较 BTC 和 ETH 最近 7 个交易日收益",
         {},
         [_instrument("BTC/USDT"), _instrument("ETH/USDT")],
+        {"metrics": ["returns"], "return_horizons": [7]},
     )
     assert plan["parameters"]["return_horizons"] == [7]
     assert plan["metrics"] == ["returns"]
@@ -101,7 +112,7 @@ def test_semantic_hints_are_validated_and_do_not_invent_metric_ids():
 
 
 def test_timeframe_extraction_handles_languages_and_order():
-    assert extract_timeframes("先看15分钟，再看1小时和日线") == ["15m", "1H", "1D"]
+    assert extract_timeframes("先看15m，再看1H和1D") == ["15m", "1H", "1D"]
     assert extract_timeframes("Review 4h and 1d MACD") == ["4H", "1D"]
 
 
@@ -194,7 +205,9 @@ def test_missing_signal_candle_volume_cannot_reuse_a_previous_bars_volume():
 
 
 def test_completeness_reports_missing_instrument_timeframe_and_metrics():
-    plan = build_market_query_plan("BTC 4小时RSI和MACD", {}, [_instrument()])
+    plan = build_market_query_plan("BTC 4小时RSI和MACD", {}, [_instrument()], {
+        "metrics": ["rsi14", "macd"], "analysis_timeframes": ["4H"],
+    })
     snapshot = {
         "market": "Crypto",
         "symbol": "BTC/USDT",

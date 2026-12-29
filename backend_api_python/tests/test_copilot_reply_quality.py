@@ -8,24 +8,39 @@ from app.routes import ai_chat as chat
 from app.services import ai_market_query as market, copilot_watchlist as watchlist, market_schedule
 
 
-@pytest.mark.parametrize(("question", "source"), [
-    ("什么是最大回撤？", "direct_definition"),
-    ("Explain the Sharpe ratio.", "direct_definition"),
-    ("BTC/USDT 现在多少钱？", "direct_quote"),
-    ("current price of eth/usdt", "direct_quote"),
-    ("current price of OTHER/USDT", ""),
-    ("BTC/USDT" + " " * 140 + "price", ""),
-    ("写个 RSI 策略", ""),
-    ("ETH/USDT 现在多少钱？买入 1 个", ""),
-    ("What is the price of BTC/USDT and SOL/USDT?", ""),
+@pytest.mark.parametrize(("question", "kind", "mentions", "domains", "expected"), [
+    ("什么是最大回撤？", "definition", [], [], "definition"),
+    ("Explain the Sharpe ratio.", "definition", [], [], "definition"),
+    ("BTC/USDT 现在多少钱？", "quote", ["BTC/USDT"], ["price"], "quote"),
+    ("current price of eth/usdt", "quote", ["eth/usdt"], ["price"], "quote"),
+    ("current price of OTHER/USDT", "quote", ["BTC/USDT"], ["price"], ""),
+    ("BTC/USDT price and news", "quote", ["BTC/USDT"], ["price", "news"], ""),
+    ("写个 RSI 策略", "", [], [], ""),
+    ("ETH/USDT 现在多少钱？买入 1 个", "", ["ETH/USDT"], ["price"], ""),
+    ("Price of BTC/USDT and SOL/USDT?", "quote", ["BTC/USDT", "SOL/USDT"], ["price"], ""),
 ])
-def test_read_only_shortcuts_are_narrow(monkeypatch, question, source):
-    monkeypatch.setattr(chat, "_classify_agent_intent", lambda *args: {"source": ""})
+def test_read_only_shortcuts_are_narrow(monkeypatch, question, kind, mentions, domains, expected):
+    calls = []
+
+    def route(message, attachments, context, language):
+        calls.append(message)
+        raw = {
+            "intent": "market_analysis" if domains else "general",
+            "workflow": "research" if domains else "chat",
+            "simple_read": kind,
+            "research_request": {"answer_mode": "research" if domains else "knowledge"},
+            "entities": {"target_mentions": mentions, "market_task": "quote" if domains else "",
+                         "research_domains": domains},
+        }
+        return chat._normalize_agent_intent(raw, message, bool(attachments), context, language)
+
+    monkeypatch.setattr(chat, "_classify_agent_intent", route)
     result = chat._resolve_agent_intent(question, [], {}, "en-US")
-    assert result["source"] == source
-    assert not result.get("should_execute")
-    assert not chat._resolve_agent_intent(question, [{}], {}, "en-US")["source"]
-    assert not chat._resolve_agent_intent(question, [], {"_routing_history": ["previous"]}, "en-US")["source"]
+    assert result["simple_read"] == expected
+    assert not result["should_execute"]
+    assert not chat._resolve_agent_intent(question, [{}], {}, "en-US")["simple_read"]
+    assert not chat._resolve_agent_intent(question, [], {"_routing_history": ["previous"]}, "en-US")["simple_read"]
+    assert calls == [question] * 3
 
 
 @pytest.mark.parametrize(("extra", "expected"), [
@@ -86,15 +101,22 @@ def test_provider_errors_are_categorized_without_sending_secrets_to_the_model(mo
     assert snapshot["timeframes"]["1D"]["reason"] == "rate_limited"
 
 
-@pytest.mark.parametrize("message", [
-    "latest price of eth/usdt", "eth / usdt 现在多少钱？", "ETH / USDT price now?",
+@pytest.mark.parametrize(("message", "mention"), [
+    ("latest price of eth/usdt", "eth/usdt"),
+    ("eth / usdt 现在多少钱？", "eth / usdt"),
+    ("ETH / USDT price now?", "ETH / USDT"),
 ])
-def test_missing_quote_is_not_refetched_or_confused_with_selected_chart(monkeypatch, message):
+def test_missing_quote_is_not_refetched_or_confused_with_selected_chart(monkeypatch, message, mention):
     calls = []
     monkeypatch.setattr(chat, "_snapshot_for_candidate", lambda target, opts: calls.append((target, opts)))
     monkeypatch.setattr(chat, "_search_intelligence", lambda *args: pytest.fail("Unexpected news search"))
     ctx = {"symbol": "BTC/USDT", "market": "Crypto", "instrument_id": "BTC-USDT", "timeframe": "1H"}
-    plan = chat._resolve_agent_intent(message, [], ctx, "en-US")
+    plan = chat._normalize_agent_intent({
+        "intent": "market_analysis", "workflow": "research", "simple_read": "quote",
+        "entities": {"symbol": "ETH/USDT", "market": "Crypto", "market_task": "quote",
+                     "metrics": ["price"], "research_domains": ["price"],
+                     "target_mentions": [mention]},
+    }, message, False, ctx, "en-US")
     result = chat._enrich_context(dict(ctx, agent_intent=plan, intent=plan["intent"], user_message=message))
     assert len(calls) == 1
     assert calls[0][0]["symbol"] == "ETH/USDT"
@@ -127,7 +149,7 @@ def test_watchlist_limits_and_exclusions(monkeypatch):
 
     monkeypatch.setattr(watchlist, "get_user_watchlist_pairs", pairs)
     monkeypatch.setattr(watchlist, "get_price_map", quotes)
-    result = watchlist.screen_watchlist(7, "scan my crypto watchlist")
+    result = watchlist.screen_watchlist(7, ["Crypto"])
     assert result["size"] == 42 and result["sampled"] == 30 and result["eligible"] == 28
     assert result["excluded"] == {"missing": 1, "stale": 1}
     assert [r["symbol"] for r in result["shortlist"]] == ["27", "26", "25", "24"]
@@ -135,15 +157,14 @@ def test_watchlist_limits_and_exclusions(monkeypatch):
 
 
 def test_empty_watchlist_never_scans_an_unrelated_selected_asset(monkeypatch):
-    assert not watchlist.wants_watchlist_scan("不要扫描自选股")
-    assert not watchlist.wants_watchlist_scan("How do I scan a watchlist?")
-    assert not watchlist.wants_watchlist_scan("Do not read my watchlist or scan for opportunities")
-    assert watchlist.wants_watchlist_scan("Scan my watchlist, do not trade")
+    assert watchlist.watchlist_scope({"watchlist_scan": "false"}) is None
+    assert watchlist.watchlist_scope({"watchlist_scan": True, "watchlist_markets": ["unknown"]}) is None
     monkeypatch.setattr(watchlist, "get_user_watchlist_pairs", lambda uid: [] if uid == 7 else pytest.fail())
     monkeypatch.setattr(chat, "_snapshot_for_candidate", lambda *a: pytest.fail("Unrelated instrument"))
     with Flask(__name__).test_request_context("/"):
         g.user_id = 7
         result = chat._enrich_context({"intent": "opportunity_radar", "user_message": "扫描我的自选股",
+                                       "agent_intent": {"entities": {"watchlist_scan": True}},
                                        "market": "USStock", "symbol": "AAPL", "user_id": 8})
     research = result["research_context"]
     assert research["market_data"]["watchlist_scan"]["status"] == "empty"
@@ -157,12 +178,15 @@ def test_empty_watchlist_never_scans_an_unrelated_selected_asset(monkeypatch):
     "Scan my crypto watchlist for the top 3 biggest movers.",
 ])
 def test_percentage_ranking_needs_only_the_authenticated_watchlist(monkeypatch, question):
-    def scan(uid, text):
-        assert uid == 9 and text == question
+    def scan(uid, markets):
+        assert uid == 9 and markets == ["Crypto"]
         return {"status": "complete", "shortlist": [{"symbol": "DEMO", "change_percent": -3}]}
 
     monkeypatch.setattr(chat, "screen_watchlist", scan)
-    monkeypatch.setattr(chat, "_classify_agent_intent", lambda *a: pytest.fail("No classifier expected"))
+    monkeypatch.setattr(chat, "_classify_agent_intent", lambda *a: chat._normalize_agent_intent({
+        "intent": "opportunity_radar", "workflow": "research", "simple_read": "movers",
+        "entities": {"watchlist_scan": True, "watchlist_markets": ["Crypto"]},
+    }, question, False, {}, "en-US"))
     monkeypatch.setattr(chat, "_snapshot_for_candidate", lambda *a: pytest.fail("No duplicate quote"))
     plan = chat._resolve_agent_intent(question, [], {}, "en-US")
     with Flask(__name__).test_request_context("/"):

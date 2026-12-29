@@ -20,7 +20,6 @@ from app.services.indicator_ai_workspace import (
     _latest_candidate,
     _load_messages,
     _row,
-    classify_indicator_ai_intent,
     code_hash,
     ensure_tables,
 )
@@ -37,10 +36,6 @@ def normalize_asset_type(value: Any) -> str:
     if normalized not in SUPPORTED_ASSET_TYPES:
         raise ValueError("strategy.invalidAssetType")
     return normalized
-
-
-def classify_strategy_ai_intent(prompt: str, requested_mode: str = "auto") -> str:
-    return classify_indicator_ai_intent(prompt, requested_mode)
 
 
 def _metadata_dict(value: Any) -> dict:

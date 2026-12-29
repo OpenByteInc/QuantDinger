@@ -14,6 +14,7 @@ from typing import Dict, Any, Optional, List, Tuple
 import os
 from pathlib import Path
 
+from app.utils.flags import parse_flag
 from app.utils.logger import get_logger
 
 logger = get_logger(__name__)
@@ -261,7 +262,7 @@ def _convert_config_value(value: str, value_type: str) -> Any:
         elif value_type == 'float':
             return float(value)
         elif value_type == 'bool':
-            return bool(value) or value == '1' or value == 'true' or value == 'True'
+            return parse_flag(value)
         elif value_type == 'json':
             import json
             try:

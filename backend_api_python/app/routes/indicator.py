@@ -15,6 +15,7 @@ import re
 import time
 from typing import Any, Dict, List
 from flask import Response, g, jsonify, request, send_from_directory
+from app.utils.flags import read_flag
 from app.openapi.blueprint import HumanBlueprint as Blueprint
 
 from app.utils.db import get_db_connection
@@ -28,7 +29,6 @@ from app.services.ai_authoring_intent import resolve_authoring_intent
 from app.services.indicator_ai_generation import generate_indicator_code_candidate
 from app.services.indicator_ai_workspace import (
     begin_turn as begin_indicator_ai_turn,
-    classify_indicator_ai_intent,
     clear_workspace as clear_indicator_ai_workspace,
     complete_discussion_turn as complete_indicator_ai_discussion_turn,
     complete_turn as complete_indicator_ai_turn,
@@ -398,7 +398,12 @@ def save_indicator():
         code = data.get("code") or ""
         name = (data.get("name") or "").strip()
         description = (data.get("description") or "").strip()
-        publish_to_community = 1 if data.get("publishToCommunity") or data.get("publish_to_community") else 0
+        try:
+            publish_to_community = int(read_flag(data, "publishToCommunity", "publish_to_community"))
+            vip_free = read_flag(data, "vipFree", "vip_free")
+            code_hidden = read_flag(data, "hideCode", "hide_code", "codeHidden", "code_hidden")
+        except ValueError:
+            return jsonify({"code": 0, "msg": "Invalid or conflicting boolean publication settings.", "data": None}), 400
         if publish_to_community:
             from app.services.settings.capabilities import is_marketplace_enabled
             if not is_marketplace_enabled():
@@ -408,8 +413,6 @@ def save_indicator():
             or data.get("allow_empty_draft") is True
         )
         pricing_type = (data.get("pricingType") or data.get("pricing_type") or "free").strip() or "free"
-        vip_free = bool(data.get("vipFree") or data.get("vip_free"))
-        code_hidden = bool(data.get("hideCode") or data.get("hide_code") or data.get("codeHidden") or data.get("code_hidden"))
         try:
             price = float(data.get("price") or 0)
         except Exception:
@@ -940,7 +943,6 @@ def ai_generate():
             asset_kind="chart_indicator",
             existing_code=existing,
             recent_messages=intent_messages,
-            fallback_classifier=classify_indicator_ai_intent,
         )
         resolved_interaction_mode = str(intent_decision["intent"])
         logger.info(

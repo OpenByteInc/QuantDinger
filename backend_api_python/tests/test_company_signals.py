@@ -34,7 +34,10 @@ def test_issuer_relationships_preserve_terms_and_local_date():
 
 @pytest.mark.parametrize("word", ["供應\u93c8", "產業\u93c8", "供应链", "产业链"])
 def test_chain_terminology_routes_chat_and_filing_text(word):
-    assert "supply_chain" in ai_chat._heuristic_research_domains(word, "general")
+    plan = ai_chat._normalize_agent_intent({
+        "intent": "general", "research_request": {"requirements": [{"domain": "supply_chain"}]},
+    }, word, False, {}, "zh-TW")
+    assert plan["entities"]["research_domains"] == ["supply_chain"]
     paragraph = f"本報告期內，{word}運作情況及運輸成本的變動對公司的業務造成影響。"
     assert supply_chain.filing_passages(paragraph) == [paragraph]
 
@@ -112,7 +115,9 @@ def test_real_entry_points_use_company_evidence(market, symbol, monkeypatch):
         assert inspect.unwrap(fast_analysis.analyze)()[1] == 429
         assert entries == ["stock", "stock"]
         message = "供应链、高管回购和招聘情况"
-        domains = ai_chat._heuristic_research_domains(message, "general")
+        domains = ai_chat._normalize_agent_intent({
+            "intent": "general", "entities": {"research_domains": list(COMPANY_SIGNALS)},
+        }, message, False, {}, "zh-CN")["entities"]["research_domains"]
         assert set(COMPANY_SIGNALS) <= set(domains)
         run = execute_research(entity, message, domains, equity=equity, planner=lambda _: {}, lookup=pytest.fail)
         assert len(run["tool_executions"]) == 3

@@ -12,6 +12,7 @@ cannot accidentally place orders through someone else's Alpaca account.
 import json
 
 from flask import g, jsonify, request
+from app.utils.flags import parse_flag
 from app.utils.manual_order_idempotency import manual_order_idempotency
 from app.services.trade_service import trade_service
 from app.services.account_service import account_service
@@ -521,7 +522,7 @@ def place_order():
                     return jsonify({"success": False, "error": "notional is too small for the limit price"}), 400
             result = client.place_limit_order(
                 symbol=symbol, side=side, quantity=quantity, price=price,
-                market_type=market_type, extended_hours=bool(data.get('extendedHours', False)),
+                market_type=market_type, extended_hours=parse_flag(data.get('extendedHours')),
                 take_profit_price=take_profit_price, stop_loss_price=stop_loss_price,
             )
         else:

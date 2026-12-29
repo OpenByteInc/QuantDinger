@@ -2,6 +2,7 @@
 
 from flask import g, jsonify, request
 
+from app.utils.flags import read_flag
 from app.routes.strategy_blueprint import strategy_blp
 from app.services.backtest_limits import backtest_range_policy_metadata
 from app.services.script_source import AI_INVESTMENT_TEMPLATE, ReservedTemplateError, get_script_source_service
@@ -319,6 +320,11 @@ def publish_script_source():
         source_id = int(payload.get("sourceId") or 0)
         if not source_id:
             return jsonify({"code": 0, "msg": "source id is required", "data": None}), 400
+        try:
+            vip_free = read_flag(payload, "vipFree", "vip_free")
+            code_hidden = read_flag(payload, "codeHidden", "code_hidden", "hideCode", "hide_code")
+        except ValueError:
+            return jsonify({"code": 0, "msg": "Invalid or conflicting boolean publication settings.", "data": None}), 400
         source = get_script_source_service().get_source(source_id, user_id=g.user_id)
         if not source:
             return jsonify({"code": 0, "msg": "script source not found", "data": None}), 404
@@ -351,8 +357,8 @@ def publish_script_source():
             description=(payload.get("description") or source.get("description") or "").strip(),
             pricing_type=(payload.get("pricingType") or "free").strip() or "free",
             price=payload.get("price") or 0,
-            vip_free=bool(payload.get("vipFree") or False),
-            code_hidden=bool(payload.get("codeHidden") or False),
+            vip_free=vip_free,
+            code_hidden=code_hidden,
             is_admin=is_admin,
             existing_indicator_id=int(payload.get("indicatorId") or 0),
             source_id=source_id,

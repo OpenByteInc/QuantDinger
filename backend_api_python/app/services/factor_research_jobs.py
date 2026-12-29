@@ -4,6 +4,7 @@ from copy import deepcopy
 from datetime import datetime
 from uuid import uuid4
 
+from app.utils.flags import parse_flag
 from app.services.backtest_execution import default_commission_if_missing, default_slippage_if_missing, parse_rate
 from app.services.strategy_v2 import StrategyV2BacktestService, FactorResearchRepository
 
@@ -27,7 +28,7 @@ def run_factor_research_job(payload: dict[str, Any], on_progress=None, *, servic
     holding_period = max(1, int(payload.get("holdingPeriod") or 5))
     commission = parse_rate(payload.get("commission"), default=default_commission_if_missing(None))
     slippage = parse_rate(payload.get("slippage"), default=default_slippage_if_missing(None))
-    neutralize_industry = bool(payload.get("neutralizeIndustry", False))
+    neutralize_industry = parse_flag(payload.get("neutralizeIndustry"))
     universe_id = _positive_int(payload.get("universeId"))
     source_id = _positive_int(payload.get("sourceId"))
     source_name = str(payload.get("sourceName") or "")
@@ -105,7 +106,7 @@ def run_factor_benchmark_job(payload: dict[str, Any], on_progress=None, *, servi
     holding_period = max(1, int(payload.get("holdingPeriod") or 5))
     commission = parse_rate(payload.get("commission"), default=default_commission_if_missing(None))
     slippage = parse_rate(payload.get("slippage"), default=default_slippage_if_missing(None))
-    neutralize_industry = bool(payload.get("neutralizeIndustry", False))
+    neutralize_industry = parse_flag(payload.get("neutralizeIndustry"))
     if on_progress:
         on_progress({"phase": "factor_benchmark"})
     result = service.benchmark_universe_factors(

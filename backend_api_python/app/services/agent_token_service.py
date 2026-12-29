@@ -150,10 +150,11 @@ def _parse_issue_body(
 
     markets = parse_csv_list(body.get("markets"), default="*")
     instruments = parse_csv_list(body.get("instruments"), default="*")
-    paper_only = bool(body.get("paper_only", True))
+    paper_only = body.get("paper_only", True)
+    if not isinstance(paper_only, bool):
+        raise TokenIssueError("paper_only must be a boolean.", code=400)
     if "T" in scopes and not paper_only:
-        paper_only = False
-        if not body.get("ack_live_trading_risk"):
+        if body.get("ack_live_trading_risk") is not True:
             raise TokenIssueError(
                 "Issuing a live-eligible T-scope token requires "
                 "ack_live_trading_risk=true after reviewing the risk disclosure.",
@@ -253,11 +254,11 @@ def issue_agent_token(
         cur.close()
 
     logger.info(
-        "agent token issued user_id=%s name=%s scopes=%s paper_only=%s saas=%s",
-        user_id,
-        parsed["name"],
-        sorted(parsed["scopes"]),
-        parsed["paper_only"],
+        "agent token issued user_id=%s token_id=%s scopes=%s paper_only=%s saas=%s",
+        int(user_id),
+        int(row["id"]),
+        [scope for scope in sorted(ALL_SCOPES) if scope in parsed["scopes"]],
+        parsed["paper_only"] is True,
         is_saas_mode(),
     )
 

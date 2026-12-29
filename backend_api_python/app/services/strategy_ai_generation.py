@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import ast
 import json
-import re
 from typing import Any, Callable
 
 from app.services.ai_generation_contracts import (
@@ -19,23 +18,9 @@ from app.services.strategy_ai_capabilities import (
 )
 from app.services.strategy_ai_workspace import normalize_asset_type
 from app.services.strategy_v2 import StrategyV2ContractError, inspect_strategy_v2
+from app.services.strategy_v2.frequencies import SUPPORTED_SUBSCRIPTION_FREQUENCIES
 from app.services.strategy_v2.instruments import normalize_frequency, parse_instrument
 
-
-_TIMEFRAME_TOKEN_RE = re.compile(
-    r"(?<![a-z0-9])(1m|3m|5m|15m|30m|1h|2h|4h|6h|8h|12h|1d|1w)(?![a-z0-9])",
-    re.IGNORECASE,
-)
-_TIMEFRAME_CHANGE_RE = re.compile(
-    r"(?:周期|频率|timeframe|frequency|订阅).{0,24}(?:改|调整|切换|设为|change|switch|set)"
-    r"|(?:改成|改为|调整为|切换到|change\s+to|switch\s+to|set\s+to).{0,12}"
-    r"(?:1m|3m|5m|15m|30m|1h|2h|4h|6h|8h|12h|1d|1w)",
-    re.IGNORECASE,
-)
-_REFERENTIAL_EDIT_RE = re.compile(
-    r"(?:我让你|按(?:上面|刚才)|不要(?:再)?.{0,8}解释|直接).{0,24}(?:改|修改|写入|应用|执行)",
-    re.IGNORECASE,
-)
 
 _SOURCE_PRESERVATION_CAPABILITIES = {
     "crypto_swap",
@@ -44,18 +29,16 @@ _SOURCE_PRESERVATION_CAPABILITIES = {
     "supertrend",
     "technical_factors",
 }
-_OTHER_EDIT_RE = re.compile(
-    r"(?:止损|止盈|仓位|杠杆|标的|多空|做多|做空|long|short|indicator|指标|信号|参数)",
-    re.IGNORECASE,
-)
 
 
-def _timeframe_change_target(text: str) -> str:
-    value = str(text or "")
-    if not _TIMEFRAME_CHANGE_RE.search(value) or _OTHER_EDIT_RE.search(value):
-        return ""
-    matches = _TIMEFRAME_TOKEN_RE.findall(value)
-    return normalize_frequency(matches[-1]) if matches else ""
+def strategy_authoring_request(prompt: str, context: dict) -> str:
+    """Separate the conversion request from the legacy IDE template and indicator code."""
+    if context.get("source") != "indicator_ide_conversion":
+        return prompt
+    if context.get("conversionRequest") is not None:
+        return str(context["conversionRequest"]).strip()
+    _, _, tail = prompt.replace("\r\n", "\n").partition("User conversion request:")
+    return tail.partition("\nIndicator source code:")[0].strip()
 
 
 def _line_char_offset(line: str, byte_offset: int) -> int:
@@ -66,35 +49,16 @@ def apply_deterministic_strategy_edit(
     existing_code: str,
     prompt: str,
     *,
-    summary: dict | None = None,
-    recent_messages: list[dict] | None = None,
+    single_timeframe_edit: str | None = None,
 ) -> tuple[str, dict[str, Any]] | None:
-    """Apply safe, narrow source edits before asking a model to rewrite a file.
-
-    Only a single-frequency literal subscription is handled here. Broader or
-    ambiguous requests deliberately fall through to normal model generation.
-    """
+    """Apply only the single-interval edit selected by the authoring router."""
     source = str(existing_code or "")
-    if not source.strip():
+    if not source.strip() or not isinstance(single_timeframe_edit, str):
         return None
-    target = _timeframe_change_target(prompt)
+    if single_timeframe_edit == "1M" or single_timeframe_edit.lower() not in SUPPORTED_SUBSCRIPTION_FREQUENCIES:
+        return None
+    target = normalize_frequency(single_timeframe_edit)
     source_request = str(prompt or "")
-    if not target and _REFERENTIAL_EDIT_RE.search(source_request):
-        for item in reversed(list(recent_messages or [])):
-            if str(item.get("role") or "") != "user":
-                continue
-            prior = str(item.get("content") or "")
-            target = _timeframe_change_target(prior)
-            if target:
-                source_request = prior
-                break
-        if not target:
-            summary_timeframe = str((summary or {}).get("timeframe") or "")
-            if _TIMEFRAME_TOKEN_RE.fullmatch(summary_timeframe):
-                target = normalize_frequency(summary_timeframe)
-                source_request = "workspace_summary"
-    if not target:
-        return None
 
     try:
         tree = ast.parse(source)

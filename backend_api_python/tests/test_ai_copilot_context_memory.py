@@ -135,7 +135,7 @@ def test_long_conversation_is_bounded_and_keeps_latest_turns():
 
 def test_summary_keeps_constraints_but_masks_stale_numbers():
     summary = merge_session_summary(
-        {},
+        {"stable_constraints": ["我只做日线，不要追高"]},
         [{"role": "user", "content": "我只做日线，不要追高；MSFT 现在价格 500.25"}],
         "继续按这个风险偏好分析",
         {"market": "USStock", "symbol": "MSFT", "research_mode": "diagnosis"},
@@ -309,6 +309,7 @@ def test_single_explicit_symbol_fetches_message_target_not_stale_ui_selection(mo
         "market": "USStock",
         "symbol": "TSLA",
         "user_message": "MSFT 4小时 MACD 金叉了吗？",
+        "agent_intent": {"entities": {"metrics": ["macd"], "analysis_timeframes": ["4H"]}},
         "intent": "market_analysis",
         "language": "zh-CN",
     })
@@ -389,6 +390,7 @@ def test_shareholder_chart_question_loads_reported_ownership_without_market_snap
 
     research = _build_research_context({
         "user_message": "给我画个 tsla 十大股东的饼图",
+        "agent_intent": {"entities": {"research_domains": ["ownership"], "visualization_requested": True}},
         "intent": "market_analysis",
         "language": "zh-CN",
     })
@@ -420,6 +422,7 @@ def test_shareholder_followup_uses_selected_us_stock_context(monkeypatch):
         "market": "USStock",
         "symbol": "TSLA",
         "user_message": "公司披露的实盘股东",
+        "agent_intent": {"entities": {"research_domains": ["ownership"], "visualization_requested": True}},
         "intent": "market_analysis",
         "language": "zh-CN",
     })
@@ -430,7 +433,7 @@ def test_shareholder_followup_uses_selected_us_stock_context(monkeypatch):
 
 def test_retry_followup_inherits_ownership_domain_and_chart_request():
     plan = ai_chat._normalize_agent_intent(
-        {"intent": "general", "entities": {}},
+        {"intent": "general", "entities": {"research_domains": ["ownership"], "visualization_requested": True}},
         "重新查询",
         False,
         {
@@ -621,7 +624,9 @@ def test_incomplete_comparison_is_explicit_and_blocks_ranking(monkeypatch):
 def test_daily_comparison_uses_minimal_snapshot_profile():
     options = _comparison_snapshot_options(
         "比较 BTC/USDT、ETH/USDT、SOL/USDT 最近 5 天收益和波动率",
-        {"exchange_id": "gate", "market_type": "spot"},
+        {"exchange_id": "gate", "market_type": "spot", "agent_intent": {
+            "entities": {"metrics": ["returns", "realized_volatility"], "analysis_timeframes": ["1D"]},
+        }},
     )
     assert options["snapshot_timeframes"] == ["1D"]
     assert options["snapshot_limit"] == 31

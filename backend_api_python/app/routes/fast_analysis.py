@@ -6,6 +6,7 @@ New high-performance analysis endpoints that replace the slow multi-agent system
 import os
 
 from flask import g, jsonify, request
+from app.utils.flags import parse_flag
 from app.openapi.blueprint import HumanBlueprint as Blueprint
 
 from app.research import equity_client
@@ -114,7 +115,7 @@ def analyze():
         model = data.get('model')
         timeframe = data.get('timeframe', '1D')
         research_mode = str(data.get('research_mode') or 'research').strip().lower()
-        async_submit = bool(data.get('async_submit', False))
+        async_submit = parse_flag(data.get('async_submit'))
         response_contract = str(data.get('response_contract') or 'legacy').strip().lower()
         # Older servers ignore this preference and still return the synchronous envelope.
         background_report = response_contract == "professional_report_v1" and data.get("prefer_background") is True
