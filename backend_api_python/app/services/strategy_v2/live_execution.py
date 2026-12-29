@@ -264,7 +264,8 @@ class StrategyV2OrderGateway:
             price_hint=request.reference_price,
             reason=request.reason,
             source="strategy_v2",
-            metadata={"market_category": request.market_category},
+            metadata={"market_category": request.market_category, "order_type": request.order_type,
+                      "execution_algo": request.execution_algo, "limit_price": request.limit_price},
             rebalance_group_id=request.rebalance_group_id,
         )
         intent = service.create_intent(
