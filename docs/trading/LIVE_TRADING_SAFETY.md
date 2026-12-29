@@ -1,5 +1,15 @@
 # Live-trading safety guide
 
+## Deleting a stopped strategy
+
+The Run page uses the same deletion preview for scripts, portfolios, grids and AI investments. Stop the strategy first. A running worker, an unfinished command, a resting order or a fill awaiting accounting blocks deletion. Resolve outstanding orders and refresh the preview. The preview reads the local ledger. Check the broker separately for orders or protections placed outside QuantDinger.
+
+- For a flat strategy, confirm deletion once. Deleting a run removes its local position, trade and log records.
+- For a connected account, the owner can keep the listed positions and manage them directly in the account, or request a close of only the listed quantities. Keeping positions submits no orders. After a close, verify the fills and confirm deletion separately.
+- For a signal strategy, settle the virtual positions first. This sends no broker orders.
+
+Changes to the account or holdings invalidate the confirmation. Administrators and batch deletion cannot choose on behalf of the owner or automatically stop a strategy. Upgrade the API and trading workers together before updating clients.
+
 ## Partial market-data throttling in fixed universes
 
 When some fixed-universe instruments or subscribed timeframes are unavailable because of throttling, the live loader preserves the structured rate-limit failure. Startup uses the existing deferred-start cooldown; running sessions wait before retrying without consuming the repeated-runtime-failure budget. Signal evaluation resumes only after the complete bundle passes the existing readiness checks. Dynamic-universe member exclusion and fixed-universe contract/warm-up failures retain their existing behavior.

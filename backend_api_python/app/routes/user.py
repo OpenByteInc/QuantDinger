@@ -1824,14 +1824,12 @@ def admin_delete_system_strategy():
             return jsonify({'code': 0, 'msg': 'Strategy not found', 'data': None}), 404
 
         executor = get_trading_executor()
-        if str(st.get('status') or '').strip().lower() == 'running' or executor.is_running(strategy_id):
-            stop_result = executor.stop_strategy_with_policy(strategy_id, close_positions=False)
-            if str(stop_result.get('status') or '') != 'stopped':
-                return jsonify({
-                    'code': 0,
-                    'msg': 'strategyV2.stopBeforeDelete',
-                    'data': {'id': strategy_id, **stop_result},
-                }), 409
+        if st.get('status') != 'stopped' or executor.is_running(strategy_id):
+            return jsonify({
+                'code': 0,
+                'msg': 'strategyV2.stopBeforeDelete',
+                'data': {'id': strategy_id},
+            }), 409
 
         try:
             ok = svc.delete_strategy(strategy_id)
