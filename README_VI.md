@@ -1,4 +1,4 @@
-<!-- README source: sha256:01ea9f9ed634c43eb560b91544c99355da2a0483092a2d08bf1dac17109b8901 -->
+<!-- README source: sha256:14b7369e78ccd7c9f408e0b458089c2ac3c0d33da6ea1584bdff32ee92187176 -->
 
 <div align="center">
   <a id="top"></a>
@@ -27,12 +27,7 @@
     <a href="https://sonarcloud.io/summary/new_code?id=OpenByteInc_QuantDinger"><img src="https://sonarcloud.io/api/project_badges/measure?project=OpenByteInc_QuantDinger&metric=alert_status" alt="SonarQube Cloud Quality Gate"></a>
     <a href="https://codecov.io/gh/OpenByteInc/QuantDinger"><img src="https://codecov.io/gh/OpenByteInc/QuantDinger/branch/main/graph/badge.svg" alt="Codecov"></a>
     <a href="https://glama.ai/mcp/servers/OpenByteInc/QuantDinger"><img src="https://glama.ai/mcp/servers/OpenByteInc/QuantDinger/badges/score.svg" alt="QuantDinger MCP · Glama"></a>
-    <a href="https://doi.org/10.5281/zenodo.25245206">
-      <picture>
-        <source srcset="docs/badges/zenodo.25245206.svg">
-        <img src="https://zenodo.org/badge/DOI/10.5281/zenodo.25245206.svg" alt="DOI: 10.5281/zenodo.25245206">
-      </picture>
-    </a>
+    <a href="https://doi.org/10.2139/ssrn.7829718"><img src="docs/badges/ssrn.7829718.svg" alt="SSRN DOI: 10.2139/ssrn.7829718"></a>
   </p>
   <p><a href="https://github.com/OpenByteInc/QuantDinger-Vue">Mã nguồn giao diện máy tính</a> &nbsp;·&nbsp; <a href="https://github.com/OpenByteInc/QuantDinger-Mobile">Mã nguồn giao diện di động</a> &nbsp;·&nbsp; <a href="https://github.com/OpenByteInc/QuantDinger_Codex_Plugin">Mã nguồn plugin Codex</a></p>
   <a id="watch-quantdinger-in-action"></a>
@@ -225,13 +220,13 @@ Chọn [chỉ báo Python](library/indicators/) hoặc [chiến lược API V2](
 
 ## Nghiên cứu và công bố
 
-**[Auditing Directional Forecasts in a Financial LLM Agent: Evidence from Three Markets and a Protocol for Testing Outcome Memory](https://doi.org/10.5281/zenodo.25245206)**
+**[Auditing Directional Forecasts in a Financial LLM Agent: Evidence from Three Markets and a Protocol for Testing Outcome Memory](https://doi.org/10.2139/ssrn.7829718)**
 
-Henry Xu · Felix Xu · OPEN BYTE INC · Bản thảo tiền xuất bản · Zenodo · 2026-12-15
+Henry Xu · Felix Xu · OPEN BYTE INC · Bản thảo tiền xuất bản · SSRN · 2026-12-28
 
 Trên ba thị trường, 146 trong số 224 báo cáo của QuantDinger dự đoán đúng chiều biến động (65,18%). Khi dùng chiều biến động phổ biến nhất sau khi biết kết quả làm mốc, tỷ lệ đúng là 59,38% nếu tính chung và 70,54% nếu tính riêng từng thị trường.
 
-[DOI 10.5281/zenodo.25245206](https://doi.org/10.5281/zenodo.25245206) · [Tải mã kiểm tra (Python)](https://zenodo.org/records/25245206/files/audit.py?download=1)
+[DOI 10.2139/ssrn.7829718](https://doi.org/10.2139/ssrn.7829718) · [Tải mã kiểm tra (Python)](https://zenodo.org/records/25245206/files/audit.py?download=1)
 
 <a id="architecture"></a>
 

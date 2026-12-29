@@ -75,6 +75,50 @@ def runtime_db(monkeypatch):
         admin.close()
 
 
+def test_restore_stop_is_fenced_by_epoch_and_live_lease(runtime_db, monkeypatch):
+    from app.services import strategy_lifecycle as lifecycle
+
+    query, repo, _ = runtime_db
+    monkeypatch.setattr(lifecycle, "append_strategy_log", lambda *args: None)
+
+    def fail(epoch):
+        return lifecycle.maybe_auto_stop_on_exchange_error(
+            1324, "Code execution timed out", source="strategy_restore",
+            consecutive_failures=5, expected_epoch=epoch,
+        )
+
+    assert not fail(5)
+    assert repo.acquire_strategy_lease(strategy_id=1324, owner_id="replacement", lease_seconds=30)
+    assert not fail(6)
+    assert query("SELECT status FROM qd_strategies_trading WHERE id=1324")[0]["status"] == "running"
+    assert not query("SELECT id FROM qd_strategy_commands")
+    repo.release_strategy_lease(strategy_id=1324, owner_id="replacement")
+    assert fail(6)
+    assert not fail(6)
+    assert query("SELECT status FROM qd_strategies_trading WHERE id=1324")[0]["status"] == "stopped"
+    cleanup = query("SELECT command_type, payload_json FROM qd_strategy_commands")
+    assert len(cleanup) == 1 and cleanup[0]["command_type"] == "stop"
+    assert cleanup[0]["payload_json"]["runtime_epoch"] == 6
+    assert cleanup[0]["payload_json"]["close_positions"] is False
+
+
+def test_auto_stop_can_fire_again_after_user_restart(runtime_db, monkeypatch):
+    from unittest.mock import Mock
+    from app.services import strategy_lifecycle as lifecycle
+
+    query, _, _ = runtime_db
+    executor = Mock()
+    monkeypatch.setattr("app.get_trading_executor", lambda: executor)
+    monkeypatch.setattr(lifecycle, "append_strategy_log", lambda *args: None)
+    for epoch in (6, 7):
+        query("UPDATE qd_strategies_trading SET status='running', desired_runtime_epoch=%s WHERE id=1324", (epoch,))
+        for _ in range(2):
+            assert lifecycle.auto_stop_live_strategy(1324, "Exchange unavailable")
+        assert query("SELECT status FROM qd_strategies_trading WHERE id=1324")[0]["status"] == "stopped"
+        assert not lifecycle.should_skip_position_sync(1324)
+    assert executor.stop_strategy.call_count == 2
+
+
 def test_old_virtual_grid_cannot_lock_a_new_risk_exit(runtime_db):
     from dataclasses import replace
     from app.services.strategy_v2.live_execution import LiveOrderRequest, StrategyV2OrderGateway

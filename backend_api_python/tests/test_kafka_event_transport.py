@@ -225,3 +225,25 @@ def test_topic_defaults_fit_single_node_and_can_scale_up(monkeypatch):
     assert specs["qd.strategy.evaluate.v1"].partitions == 12
     assert specs["qd.order.intent.v1"].partitions == 12
     assert specs["qd.runtime.dlq.v1"].partitions == 3
+
+
+def test_pending_order_wakeup_inherits_kafka_publish_flag(monkeypatch):
+    from app.services.pending_orders import wakeup
+
+    cases = [
+        (None, None, True),
+        (None, "false", False),
+        (None, "true", True),
+        ("true", "false", True),
+        ("false", "true", False),
+    ]
+    for wakeup_flag, kafka_flag, expected in cases:
+        if wakeup_flag is None:
+            monkeypatch.delenv("PENDING_ORDER_EVENTS_ENABLED", raising=False)
+        else:
+            monkeypatch.setenv("PENDING_ORDER_EVENTS_ENABLED", wakeup_flag)
+        if kafka_flag is None:
+            monkeypatch.delenv("KAFKA_EVENT_PUBLISH_ENABLED", raising=False)
+        else:
+            monkeypatch.setenv("KAFKA_EVENT_PUBLISH_ENABLED", kafka_flag)
+        assert wakeup.enabled() is expected, (wakeup_flag, kafka_flag)

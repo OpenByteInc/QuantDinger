@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="190" height="20" role="img" aria-label="SSRN DOI: 10.2139/ssrn.7829718">
+  <title>SSRN DOI: 10.2139/ssrn.7829718</title>
+  <clipPath id="r"><rect width="190" height="20" rx="3"/></clipPath>
+  <g clip-path="url(#r)">
+    <rect width="46" height="20" fill="#555"/>
+    <rect x="46" width="144" height="20" fill="#003b73"/>
+  </g>
+  <g fill="#fff" text-anchor="middle" font-family="Verdana,Geneva,DejaVu Sans,sans-serif" font-size="11">
+    <text x="23" y="14">SSRN</text>
+    <text x="118" y="14">10.2139/ssrn.7829718</text>
+  </g>
+</svg>

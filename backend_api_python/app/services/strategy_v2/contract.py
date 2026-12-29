@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import ast
 import hashlib
+import math
 import os
+import threading
+from collections import OrderedDict, namedtuple
 from copy import deepcopy
 from dataclasses import dataclass
 from datetime import date, datetime
-from functools import lru_cache
 from types import SimpleNamespace
 from typing import Any, Callable, Iterable, Mapping
 
@@ -57,7 +59,32 @@ V2_HANDLER_NAMES = (
     "on_rebalance",
 )
 
-STRATEGY_COMPILE_TIMEOUT_SECONDS = 10
+def _parse_compile_timeout_seconds(default: float = 10.0) -> float:
+    raw = os.getenv("STRATEGY_COMPILE_TIMEOUT_SECONDS")
+    if raw is None or not str(raw).strip():
+        return default
+    try:
+        value = float(str(raw).strip())
+    except ValueError:
+        return default
+    if not math.isfinite(value):
+        return default
+    return max(10.0, value)
+
+
+def _parse_discovery_max_concurrency(default: int = 2) -> int:
+    raw = os.getenv("STRATEGY_DISCOVERY_MAX_CONCURRENCY")
+    if raw is None or not str(raw).strip():
+        return default
+    try:
+        value = int(str(raw).strip())
+    except ValueError:
+        return default
+    return max(1, value)
+
+
+STRATEGY_COMPILE_TIMEOUT_SECONDS = _parse_compile_timeout_seconds()
+STRATEGY_DISCOVERY_MAX_CONCURRENCY = _parse_discovery_max_concurrency()
 STRATEGY_COMPILE_MEMORY_MB = 512
 MAX_STRATEGY_SOURCE_BYTES = 512 * 1024
 
@@ -499,21 +526,105 @@ def _bind_static_target(
                 _bind_static_target(item, item_value, values)
 
 
-@lru_cache(maxsize=64)
-def _discover_strategy_isolated_cached(
-    code: str,
-    timeout: float,
-    max_memory_mb: int,
-) -> dict[str, Any]:
-    """Reuse successful immutable discovery snapshots for repeated backtests."""
-    result = safe_discover_strategy_isolated(
-        code,
-        timeout=timeout,
-        max_memory_mb=max_memory_mb,
-    )
-    if not result.get("success"):
-        raise _IsolatedDiscoveryFailure(result)
-    return result
+_CacheInfo = namedtuple("_CacheInfo", ["hits", "misses", "maxsize", "currsize"])
+
+
+class _InFlightDiscovery:
+    def __init__(self) -> None:
+        self.done = threading.Event()
+        self.result: dict[str, Any] | None = None
+        self.error: BaseException | None = None
+
+
+class _DiscoveryCoordinator:
+    """Lock-free-on-hit LRU cache with per-source singleflight and bounded cold starts."""
+
+    def __init__(self, *, maxsize: int = 64, max_concurrency: int = 2) -> None:
+        self.maxsize = max(1, int(maxsize))
+        self.max_concurrency = max(1, int(max_concurrency))
+        self._lock = threading.Lock()
+        self._semaphore = threading.Semaphore(self.max_concurrency)
+        self._cache: OrderedDict[tuple[str, float, int], dict[str, Any]] = OrderedDict()
+        self._in_flight: dict[tuple[str, float, int], _InFlightDiscovery] = {}
+        self._generation = 0
+        self._hits = 0
+        self._misses = 0
+
+    def __call__(
+        self,
+        code: str,
+        timeout: float,
+        max_memory_mb: int,
+    ) -> dict[str, Any]:
+        """Reuse successful immutable discovery snapshots for repeated backtests."""
+        key = (code, timeout, max_memory_mb)
+        with self._lock:
+            cached = self._cache.get(key)
+            if cached is not None:
+                self._cache.move_to_end(key)
+                self._hits += 1
+                return cached
+            flight = self._in_flight.get(key)
+            if flight is not None:
+                self._hits += 1
+                is_owner = False
+            else:
+                self._misses += 1
+                flight = _InFlightDiscovery()
+                self._in_flight[key] = flight
+                generation = self._generation
+                is_owner = True
+
+        if not is_owner:
+            flight.done.wait()
+            if flight.error is not None:
+                raise flight.error
+            return flight.result or {}
+
+        try:
+            with self._semaphore:
+                result = safe_discover_strategy_isolated(
+                    code,
+                    timeout=timeout,
+                    max_memory_mb=max_memory_mb,
+                )
+            if not result.get("success"):
+                raise _IsolatedDiscoveryFailure(result)
+            flight.result = result
+            with self._lock:
+                if self._generation == generation:
+                    self._cache[key] = result
+                    self._cache.move_to_end(key)
+                    while len(self._cache) > self.maxsize:
+                        self._cache.popitem(last=False)
+                if self._in_flight.get(key) is flight:
+                    self._in_flight.pop(key, None)
+            return result
+        except BaseException as exc:
+            flight.error = exc
+            with self._lock:
+                if self._in_flight.get(key) is flight:
+                    self._in_flight.pop(key, None)
+            raise
+        finally:
+            flight.done.set()
+
+    def cache_clear(self) -> None:
+        with self._lock:
+            self._generation += 1
+            self._cache.clear()
+            self._hits = 0
+            self._misses = 0
+
+    def cache_info(self) -> _CacheInfo:
+        with self._lock:
+            return _CacheInfo(self._hits, self._misses, self.maxsize, len(self._cache))
+
+
+_discover_strategy_isolated_cached = _DiscoveryCoordinator(
+    maxsize=64,
+    max_concurrency=STRATEGY_DISCOVERY_MAX_CONCURRENCY,
+)
 
 
 def _validate_safe_module_top_level(code: str) -> None:

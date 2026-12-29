@@ -673,3 +673,243 @@ def rebalance(context, data):
 
     assert manifest.factor_dependencies == ()
     assert manifest.fundamental_dependencies == ("MARKET_CAP",)
+
+
+def test_parse_compile_timeout_seconds_env_bounds_and_fallback(monkeypatch):
+    monkeypatch.delenv("STRATEGY_COMPILE_TIMEOUT_SECONDS", raising=False)
+    assert strategy_contract._parse_compile_timeout_seconds() == 10.0
+
+    monkeypatch.setenv("STRATEGY_COMPILE_TIMEOUT_SECONDS", "30")
+    assert strategy_contract._parse_compile_timeout_seconds() == 30.0
+
+    monkeypatch.setenv("STRATEGY_COMPILE_TIMEOUT_SECONDS", "3")
+    assert strategy_contract._parse_compile_timeout_seconds() == 10.0
+
+    for invalid in ("bad", "nan", "inf", ""):
+        monkeypatch.setenv("STRATEGY_COMPILE_TIMEOUT_SECONDS", invalid)
+        assert strategy_contract._parse_compile_timeout_seconds() == 10.0
+
+
+def test_concurrent_inspect_strategy_v2_serializes_discovery_and_reuses_cache(monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    import threading
+
+    code = """
+def initialize(context):
+    context.set_universe(["USStock:AAPL"])
+    context.subscribe(frequency="1d")
+
+def handle_data(context, data):
+    pass
+"""
+    calls = 0
+    in_flight = 0
+    max_in_flight = 0
+    counter_lock = threading.Lock()
+
+    def fake_discover(_source, *, timeout, max_memory_mb):
+        nonlocal calls, in_flight, max_in_flight
+        del timeout, max_memory_mb
+        with counter_lock:
+            calls += 1
+            in_flight += 1
+            max_in_flight = max(max_in_flight, in_flight)
+        try:
+            time.sleep(0.05)
+            return {
+                "success": True,
+                "result": {
+                    "state": {},
+                    "handlers": ["initialize", "handle_data"],
+                    "calls": [
+                        {"name": "set_universe", "args": [["USStock:AAPL"]], "kwargs": {}},
+                        {"name": "subscribe", "args": [], "kwargs": {"frequency": "1d"}},
+                    ],
+                },
+            }
+        finally:
+            with counter_lock:
+                in_flight -= 1
+
+    strategy_contract._discover_strategy_isolated_cached.cache_clear()
+    monkeypatch.setattr(strategy_contract, "safe_discover_strategy_isolated", fake_discover)
+
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        futures = [pool.submit(strategy_contract.inspect_strategy_v2, code) for _ in range(3)]
+        frequencies = [future.result(timeout=5).manifest.primary_frequency for future in futures]
+
+    assert frequencies == ["1d", "1d", "1d"]
+    assert calls == 1
+    assert max_in_flight == 1
+    strategy_contract._discover_strategy_isolated_cached.cache_clear()
+
+
+def test_parse_discovery_max_concurrency_defaults_and_clamps(monkeypatch):
+    monkeypatch.delenv("STRATEGY_DISCOVERY_MAX_CONCURRENCY", raising=False)
+    assert strategy_contract._parse_discovery_max_concurrency() == 2
+
+    monkeypatch.setenv("STRATEGY_DISCOVERY_MAX_CONCURRENCY", "4")
+    assert strategy_contract._parse_discovery_max_concurrency() == 4
+
+    monkeypatch.setenv("STRATEGY_DISCOVERY_MAX_CONCURRENCY", "0")
+    assert strategy_contract._parse_discovery_max_concurrency() == 1
+
+    monkeypatch.setenv("STRATEGY_DISCOVERY_MAX_CONCURRENCY", "invalid")
+    assert strategy_contract._parse_discovery_max_concurrency() == 2
+
+
+def test_cached_source_does_not_wait_on_blocked_discovery_of_another_source(monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    import threading
+
+    def _source(symbol: str, frequency: str) -> str:
+        return f"""
+def initialize(context):
+    context.set_universe(["{symbol}"])
+    context.subscribe(frequency="{frequency}")
+
+def handle_data(context, data):
+    pass
+"""
+
+    code_a = _source("USStock:AAPL", "1d")
+    code_b = _source("USStock:MSFT", "1h")
+    b_started = threading.Event()
+    release_b = threading.Event()
+    calls = []
+    calls_lock = threading.Lock()
+
+    def fake_discover(source, *, timeout, max_memory_mb):
+        del timeout, max_memory_mb
+        with calls_lock:
+            calls.append(source)
+        if "MSFT" in source:
+            b_started.set()
+            if not release_b.wait(timeout=5):
+                return {"success": False, "error": "test.timeout"}
+            symbol, frequency = "USStock:MSFT", "1h"
+        else:
+            symbol, frequency = "USStock:AAPL", "1d"
+        return {
+            "success": True,
+            "result": {
+                "state": {},
+                "handlers": ["initialize", "handle_data"],
+                "calls": [
+                    {"name": "set_universe", "args": [[symbol]], "kwargs": {}},
+                    {"name": "subscribe", "args": [], "kwargs": {"frequency": frequency}},
+                ],
+            },
+        }
+
+    strategy_contract._discover_strategy_isolated_cached.cache_clear()
+    monkeypatch.setattr(strategy_contract, "safe_discover_strategy_isolated", fake_discover)
+    try:
+        assert strategy_contract.inspect_strategy_v2(code_a).manifest.primary_frequency == "1d"
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            future_b = pool.submit(strategy_contract.inspect_strategy_v2, code_b)
+            assert b_started.wait(timeout=5)
+            # Cache hit for A must return immediately while B is blocked in discovery.
+            cached_a = strategy_contract.inspect_strategy_v2(code_a)
+            assert cached_a.manifest.primary_frequency == "1d"
+            assert not future_b.done()
+            release_b.set()
+            assert future_b.result(timeout=5).manifest.primary_frequency == "1h"
+        assert len(calls) == 2
+    finally:
+        release_b.set()
+        strategy_contract._discover_strategy_isolated_cached.cache_clear()
+
+
+def test_cold_discovery_concurrency_is_bounded_and_cache_hits_bypass_limit(monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    import threading
+
+    coordinator = strategy_contract._DiscoveryCoordinator(maxsize=64, max_concurrency=2)
+    monkeypatch.setattr(strategy_contract, "_discover_strategy_isolated_cached", coordinator)
+    two_active = threading.Event()
+    release_cold = threading.Event()
+    counter_lock = threading.Lock()
+    in_flight = 0
+    max_in_flight = 0
+
+    def fake_discover(source, *, timeout, max_memory_mb):
+        nonlocal in_flight, max_in_flight
+        del timeout, max_memory_mb
+        if "warm" in source:
+            return {"success": True, "result": {"source": source}}
+        with counter_lock:
+            in_flight += 1
+            max_in_flight = max(max_in_flight, in_flight)
+            if in_flight == 2:
+                two_active.set()
+        try:
+            if not release_cold.wait(timeout=5):
+                return {"success": False, "error": "test.timeout"}
+            return {"success": True, "result": {"source": source}}
+        finally:
+            with counter_lock:
+                in_flight -= 1
+
+    monkeypatch.setattr(strategy_contract, "safe_discover_strategy_isolated", fake_discover)
+    try:
+        assert coordinator("warm", 10.0, 512)["success"] is True
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            futures = [pool.submit(coordinator, f"cold-{i}", 10.0, 512) for i in range(4)]
+            assert two_active.wait(timeout=5)
+            # Both semaphore slots are occupied, yet cached hits still return immediately.
+            assert coordinator("warm", 10.0, 512)["result"]["source"] == "warm"
+            release_cold.set()
+            results = [future.result(timeout=5) for future in futures]
+        assert len(results) == 4
+        assert max_in_flight == 2
+    finally:
+        release_cold.set()
+        coordinator.cache_clear()
+
+
+def test_failed_coalesced_discovery_wakes_waiters_and_is_not_cached(monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    import threading
+
+    coordinator = strategy_contract._DiscoveryCoordinator(maxsize=64, max_concurrency=2)
+    calls = 0
+    counter_lock = threading.Lock()
+    started = threading.Event()
+    release = threading.Event()
+
+    def fake_discover(_source, *, timeout, max_memory_mb):
+        nonlocal calls
+        del timeout, max_memory_mb
+        with counter_lock:
+            calls += 1
+            attempt = calls
+        if attempt == 1:
+            started.set()
+            if not release.wait(timeout=5):
+                return {"success": False, "error": "test.timeout"}
+            return {"success": False, "error": "strategyV2.compileFailed"}
+        return {"success": True, "result": {"attempt": attempt}}
+
+    monkeypatch.setattr(strategy_contract, "safe_discover_strategy_isolated", fake_discover)
+    try:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            first = pool.submit(coordinator, "flaky", 10.0, 512)
+            assert started.wait(timeout=5)
+            second = pool.submit(coordinator, "flaky", 10.0, 512)
+            # Wait deterministically until the second caller registers on the in-flight entry.
+            deadline = time.monotonic() + 5.0
+            while coordinator.cache_info().hits < 1 and time.monotonic() < deadline:
+                time.sleep(0.005)
+            assert coordinator.cache_info().hits >= 1
+            release.set()
+            with pytest.raises(strategy_contract._IsolatedDiscoveryFailure, match="compileFailed"):
+                first.result(timeout=5)
+            with pytest.raises(strategy_contract._IsolatedDiscoveryFailure, match="compileFailed"):
+                second.result(timeout=5)
+        assert calls == 1
+        assert coordinator("flaky", 10.0, 512)["result"]["attempt"] == 2
+        assert calls == 2
+    finally:
+        release.set()
+        coordinator.cache_clear()

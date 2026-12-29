@@ -17,6 +17,7 @@ from app.services.live_trading.fill_accounting import lock_strategy_fills
 from app.services.live_trading.records import (
     _fetch_position,
     apply_fill_to_local_position,
+    has_recorded_exchange_fill,
     normalize_strategy_symbol,
     record_trade,
 )
@@ -141,23 +142,22 @@ def _last_open_trade(
     return dict(row) if isinstance(row, dict) else {}
 
 
-def _already_recorded_fill(strategy_id: int, exchange_fill_id: str) -> bool:
-    fill_id = str(exchange_fill_id or "").strip()
-    if not fill_id:
-        return False
-    with get_db_connection() as db:
-        cur = db.cursor()
-        cur.execute(
-            """
-            SELECT 1 FROM qd_strategy_trades
-            WHERE strategy_id = %s AND exchange_fill_id = %s
-            LIMIT 1
-            """,
-            (int(strategy_id), fill_id),
-        )
-        exists = cur.fetchone() is not None
-        cur.close()
-    return bool(exists)
+def _already_recorded_fill(
+    strategy_id: int,
+    exchange_fill_id: str,
+    credential_id: Optional[int] = None,
+    market_type: str = "",
+    symbol: str = "",
+    inst_id: str = "",
+) -> bool:
+    return has_recorded_exchange_fill(
+        strategy_id=int(strategy_id),
+        exchange_fill_id=str(exchange_fill_id or ""),
+        credential_id=credential_id,
+        market_type=str(market_type or ""),
+        symbol=str(symbol or ""),
+        inst_id=str(inst_id or ""),
+    )
 
 
 def _leg_owner_count(
@@ -448,52 +448,58 @@ def record_external_flat_close(
     px = _as_float(close_price)
     if sid <= 0 or not sym or side_l not in ("long", "short") or qty <= _EPS or px <= 0:
         return 0
-    if exchange_fill_id and _already_recorded_fill(sid, exchange_fill_id):
-        return 0
 
     trade_type = "close_long" if side_l == "long" else "close_short"
     reason = str(close_reason or EXCHANGE_FLAT_RECONCILE).strip() or EXCHANGE_FLAT_RECONCILE
     entry = _as_float(entry_price)
     profit = _gross_close_profit(side=side_l, entry_price=entry, close_price=px, amount=qty)
     fee = abs(_as_float(commission))
+    cred = int(credential_id or 0)
+    mt = str(market_type or "swap")
+    iid = str(inst_id or "")
 
-    trade_id = record_trade(
-        strategy_id=sid,
-        symbol=sym,
-        trade_type=trade_type,
-        price=px,
-        amount=qty,
-        commission=fee,
-        commission_ccy=str(commission_ccy or "USDT"),
-        commission_quote=fee if str(commission_ccy or "USDT").upper() in (
-            ("HKD",) if sym.endswith(".HK") else ("", "USDT", "USD")
-        ) else None,
-        profit=profit,
-        close_reason=reason,
-        matched_entry_price=entry if entry > 0 else None,
-        fill_source=str(fill_source or "position_sync"),
-        exchange_fill_id=str(exchange_fill_id or ""),
-        exchange_order_id=str(exchange_order_id or ""),
-        credential_id=int(credential_id or 0),
-        inst_id=str(inst_id or ""),
-        market_type=str(market_type or "swap"),
-        strategy_run_id=int(strategy_run_id or 0),
-        fee_status="actual" if fee > 0 else "pending",
-        fee_source="rest" if fee > 0 else "",
-        created_at=created_at,
-    )
-    if trade_id > 0 and clear_local_position:
-        local = _fetch_position(sid, sym, side_l)
-        local_size = _as_float(local.get("size"))
-        if local_size > _EPS:
-            apply_fill_to_local_position(
-                strategy_id=sid,
-                symbol=sym,
-                signal_type=trade_type,
-                filled=min(local_size, qty),
-                avg_price=px,
-                strategy_run_id=int(strategy_run_id or 0),
-            )
+    with get_db_transaction():
+        lock_strategy_fills(sid)
+        if exchange_fill_id and _already_recorded_fill(sid, exchange_fill_id, cred, mt, sym, iid):
+            return 0
+
+        trade_id = record_trade(
+            strategy_id=sid,
+            symbol=sym,
+            trade_type=trade_type,
+            price=px,
+            amount=qty,
+            commission=fee,
+            commission_ccy=str(commission_ccy or "USDT"),
+            commission_quote=fee if str(commission_ccy or "USDT").upper() in (
+                ("HKD",) if sym.endswith(".HK") else ("", "USDT", "USD")
+            ) else None,
+            profit=profit,
+            close_reason=reason,
+            matched_entry_price=entry if entry > 0 else None,
+            fill_source=str(fill_source or "position_sync"),
+            exchange_fill_id=str(exchange_fill_id or ""),
+            exchange_order_id=str(exchange_order_id or ""),
+            credential_id=cred,
+            inst_id=iid,
+            market_type=mt,
+            strategy_run_id=int(strategy_run_id or 0),
+            fee_status="actual" if fee > 0 else "pending",
+            fee_source="rest" if fee > 0 else "",
+            created_at=created_at,
+        )
+        if trade_id > 0 and clear_local_position:
+            local = _fetch_position(sid, sym, side_l)
+            local_size = _as_float(local.get("size"))
+            if local_size > _EPS:
+                apply_fill_to_local_position(
+                    strategy_id=sid,
+                    symbol=sym,
+                    signal_type=trade_type,
+                    filled=min(local_size, qty),
+                    avg_price=px,
+                    strategy_run_id=int(strategy_run_id or 0),
+                )
     if trade_id > 0:
         try:
             append_strategy_log(
@@ -592,7 +598,7 @@ def reconcile_external_flat_closes(
         target_qty=residual,
         opened_after=opened_after if isinstance(opened_after, datetime) else None,
         market_type=mt,
-        is_recorded=lambda fill_id: _already_recorded_fill(sid, fill_id),
+        is_recorded=lambda fill_id: _already_recorded_fill(sid, fill_id, cred, mt, sym, iid),
         is_managed_order=lambda component: _has_managed_close(managed_orders, [component]),
     ) or {}
     components = snapshot.get("components") if isinstance(snapshot, dict) else None
@@ -612,7 +618,7 @@ def reconcile_external_flat_closes(
         lock_strategy_fills(sid)
         if _has_managed_close(_pending_close_orders(**order_scope), components):
             return 0
-        if any(_already_recorded_fill(sid, str(row.get("exchange_fill_id") or "")) for row in components):
+        if any(_already_recorded_fill(sid, str(row.get("exchange_fill_id") or ""), cred, mt, sym, iid) for row in components):
             return 0
         last_trade_id = 0
         for component in components:

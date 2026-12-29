@@ -12,7 +12,7 @@ import json
 import threading
 from typing import Set
 
-from app.utils.db import get_db_connection
+from app.utils.db import get_db_connection, get_db_transaction
 from app.utils.logger import get_logger
 from app.utils.strategy_runtime_logs import append_strategy_log
 
@@ -375,6 +375,7 @@ def maybe_auto_stop_on_exchange_error(
     consecutive_failures: int = 0,
     consecutive_threshold: int = 5,
     perform_stop: bool = True,
+    expected_epoch: int | None = None,
 ) -> bool:
     """
     Stop a live strategy after a fatal exchange/auth error or repeated failures.
@@ -390,29 +391,53 @@ def maybe_auto_stop_on_exchange_error(
 
     if exchange_cooldown_seconds(reason):
         return False
-    if is_fatal_exchange_error(reason):
-        if perform_stop:
-            auto_stop_live_strategy(sid, reason, source=source)
+    if not is_fatal_exchange_error(reason):
+        if is_recoverable_position_error(reason) or consecutive_failures < max(1, int(consecutive_threshold or 5)):
+            return False
+        reason = f"Repeated exchange errors ({consecutive_failures}): {reason}"
+    if not perform_stop:
         return True
-    if is_recoverable_position_error(reason):
-        # Reject the individual entry/undersized order while keeping position
-        # monitoring and reduce-only protection alive.
-        return False
-    if consecutive_failures >= max(1, int(consecutive_threshold or 5)):
-        if perform_stop:
-            auto_stop_live_strategy(
-                sid,
-                f"Repeated exchange errors ({consecutive_failures}): {reason}",
-                source=source,
-            )
-        return True
-    return False
+    if expected_epoch is not None:
+        return auto_stop_live_strategy(sid, reason, source=source, expected_epoch=expected_epoch)
+    return auto_stop_live_strategy(sid, reason, source=source)
 
 
 def should_skip_position_sync(strategy_id: int) -> bool:
-    """In-process guard: skip sync for strategies already auto-stopped this run."""
+    """Suppress concurrent sync only while this process is stopping the strategy."""
     with _quiet_lock:
         return int(strategy_id) in _quiet_sids
+
+
+def _stop_failed_restore(sid: int, epoch: int, reason: str) -> bool:
+    """Stop only an unowned, failed generation and fence cleanup against a later start."""
+    from app.services.strategy_command_repository import StrategyCommandRepository
+    from app.services.strategy_runtime.identity import finish_active_strategy_runs
+
+    with get_db_transaction() as db:
+        cur = db.cursor()
+        cur.execute(
+            """UPDATE qd_strategies_trading SET status = 'stopped', updated_at = NOW()
+               WHERE id = %s AND status = 'running' AND desired_runtime_epoch = %s
+                 AND NOT EXISTS (
+                     SELECT 1 FROM qd_strategy_runtime_leases
+                     WHERE strategy_id = %s AND lease_expires_at >= NOW()
+                 )
+               RETURNING user_id""",
+            (sid, epoch, sid),
+        )
+        strategy = cur.fetchone()
+        cur.close()
+        if not strategy:
+            return False
+        finish_active_strategy_runs(sid, reason=reason)
+        StrategyCommandRepository().enqueue(
+            strategy_id=sid,
+            user_id=int(strategy["user_id"]),
+            command_type="stop",
+            payload={"runtime_epoch": epoch, "close_positions": False},
+            idempotency_key=f"restore-stop:{sid}:{epoch}",
+        )
+    return True
 
 
 def auto_stop_live_strategy(
@@ -420,6 +445,7 @@ def auto_stop_live_strategy(
     reason: str,
     *,
     source: str = "position_sync",
+    expected_epoch: int | None = None,
 ) -> bool:
     """
     Mark strategy stopped in DB, stop executor thread if running, append runtime log.
@@ -430,30 +456,46 @@ def auto_stop_live_strategy(
         return False
 
     reason = (reason or "").strip() or "fatal exchange error"
-    with _quiet_lock:
-        already = sid in _quiet_sids
-        _quiet_sids.add(sid)
-    if already:
+    log_msg = f"Auto-stopped ({source}): {reason}"
+    if expected_epoch is not None:
+        if not _stop_failed_restore(sid, expected_epoch, log_msg):
+            return False
+        append_strategy_log(sid, "error", log_msg)
         return True
 
-    log_msg = f"Auto-stopped ({source}): {reason}"
+    with _quiet_lock:
+        if sid in _quiet_sids:
+            return True
+        _quiet_sids.add(sid)
+    try:
+        return _stop_live_runtime(sid, log_msg)
+    finally:
+        with _quiet_lock:
+            _quiet_sids.discard(sid)
+
+
+def _stop_live_runtime(sid: int, log_msg: str) -> bool:
+    try:
+        with get_db_connection() as db:
+            cur = db.cursor()
+            cur.execute(
+                """UPDATE qd_strategies_trading SET status = 'stopped', updated_at = NOW()
+                   WHERE id = %s AND status = 'running' RETURNING id""",
+                (sid,),
+            )
+            stopped = cur.fetchone()
+            db.commit()
+            cur.close()
+            if not stopped:
+                return True
+    except Exception as e:
+        logger.warning("auto_stop: DB update failed for strategy %s: %s", sid, e)
+
     logger.error("[Strategy %s] %s", sid, log_msg)
     try:
         append_strategy_log(sid, "error", log_msg)
     except Exception:
         pass
-
-    try:
-        with get_db_connection() as db:
-            cur = db.cursor()
-            cur.execute(
-                "UPDATE qd_strategies_trading SET status = 'stopped' WHERE id = %s",
-                (sid,),
-            )
-            db.commit()
-            cur.close()
-    except Exception as e:
-        logger.warning("auto_stop: DB update failed for strategy %s: %s", sid, e)
 
     try:
         from app.services.strategy_runtime.identity import finish_active_strategy_runs
