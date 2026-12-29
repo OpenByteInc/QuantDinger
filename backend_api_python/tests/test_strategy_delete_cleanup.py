@@ -24,7 +24,8 @@ class _Cursor:
         self.statements.append((normalized, params))
         self.rowcount = 0
         if normalized.startswith("SELECT id, user_id, source_version_id"):
-            self.current_row = {"id": 42} if self.strategy_exists else None
+            self.current_row = dict(id=42, user_id=7, status="stopped", desired_runtime_epoch=1,
+                                    execution_mode="live", market_category="Crypto", account_ref="4") if self.strategy_exists else None
         elif "FROM qd_strategy_runtime_leases" in normalized and normalized.startswith("SELECT"):
             self.current_row = {"present": 1} if self.active_lease else None
         elif "FROM qd_strategy_commands" in normalized and normalized.startswith("SELECT"):
@@ -36,6 +37,9 @@ class _Cursor:
 
     def fetchone(self):
         return self.current_row
+
+    def fetchall(self):
+        return []
 
     def close(self):
         pass
@@ -91,7 +95,9 @@ def test_delete_strategy_removes_all_runtime_references_in_one_transaction(monke
     assert "UPDATE qd_execution_events AS event" in sql
     assert "NULLIF(payload_json, '')::jsonb" in sql
     assert (42, "42") in [params for _statement, params in cursor.statements]
-    assert "UPDATE qd_strategy_commands SET status = 'cancelled'" in sql
+    assert "SELECT 1 FROM qd_strategy_commands" in sql
+    assert "FROM qd_grid_resting_orders" in sql
+    assert "FROM qd_strategy_virtual_positions" in sql
     assert "UPDATE qd_backtest_runs SET strategy_id = NULL" in sql
     assert "UPDATE qd_backtest_trades SET strategy_id = NULL" in sql
     assert "UPDATE qd_indicator_codes SET source_strategy_id = NULL" in sql
@@ -178,11 +184,27 @@ def deletion_database(monkeypatch):
                     completed_at timestamptz, updated_at timestamptz, error_message text DEFAULT '');
                 CREATE TEMP TABLE qd_live_order_bindings (
                     strategy_id integer, credential_id integer, exchange_id text,
-                    exchange_order_id text, client_order_id text);
+                    exchange_order_id text, client_order_id text, id serial);
+                CREATE TEMP TABLE qd_live_order_binding_identifiers (
+                    binding_id integer, identifier_type text, identifier_value text);
                 CREATE TEMP TABLE qd_execution_events (
                     credential_id integer, exchange_id text, exchange_order_id text, client_order_id text,
                     processed_at timestamptz, process_error text, next_attempt_at timestamptz);
-                CREATE TEMP TABLE pending_orders (strategy_id integer, payload_json text);
+                CREATE TEMP TABLE pending_orders (strategy_id integer, payload_json text, id serial, status text,
+                    order_intent_id integer, execution_mode text DEFAULT 'live', filled numeric DEFAULT 0,
+                    exchange_order_id text, client_order_id text);
+                CREATE TEMP TABLE strategy_order_intents (strategy_id integer, id serial, status text);
+                CREATE TEMP TABLE qd_strategy_trades (pending_order_id integer, amount numeric);
+                CREATE TEMP TABLE qd_grid_resting_orders (strategy_id integer, status text,
+                    filled_quantity numeric DEFAULT 0, processed_fill_qty numeric DEFAULT 0);
+                CREATE TEMP TABLE qd_strategy_virtual_orders (strategy_id integer, status text);
+                CREATE TEMP TABLE qd_strategy_positions (strategy_id integer REFERENCES qd_strategies_trading(id)
+                    ON DELETE CASCADE, position_state text, size numeric, id serial, symbol text DEFAULT '02313.HK',
+                    side text DEFAULT 'long', credential_id integer DEFAULT 4, strategy_run_id integer DEFAULT 81,
+                    market_type text DEFAULT 'spot');
+                CREATE TEMP TABLE qd_strategy_virtual_positions (strategy_id integer REFERENCES qd_strategies_trading(id)
+                    ON DELETE CASCADE, size numeric, id serial, symbol text DEFAULT 'BTC/USDT',
+                    side text DEFAULT 'long', strategy_run_id integer DEFAULT 81, market_type text DEFAULT 'spot');
                 CREATE TEMP TABLE strategy_runs (
                     id integer, strategy_id integer, runtime_epoch integer, runtime_status text);
                 CREATE TEMP TABLE strategy_runtime_state (
@@ -193,7 +215,7 @@ def deletion_database(monkeypatch):
                 INSERT INTO qd_strategy_runtime_leases VALUES
                     (42, 'worker', 3, NOW() + INTERVAL '30 seconds', NOW(), NOW());
             """)
-            for table in ("strategy_order_fills", "strategy_order_intents",
+            for table in ("strategy_order_fills",
                           "strategy_runtime_events", "qd_backtest_runs", "qd_backtest_trades"):
                 cur.execute(f"CREATE TEMP TABLE {table} (strategy_id integer)")
         conn.commit()
@@ -207,6 +229,7 @@ def deletion_database(monkeypatch):
 
         for module in (strategy_service_module, strategy_command_repository, health):
             monkeypatch.setattr(module, "get_db_connection", connection)
+        monkeypatch.setattr("app.utils.db.get_db_transaction", connection)
         yield conn
     finally:
         conn.close()
@@ -217,12 +240,8 @@ def investment_database(deletion_database):
     with deletion_database.cursor() as cur:
         cur.execute("""
             DELETE FROM qd_strategy_runtime_leases WHERE strategy_id = 42;
-            ALTER TABLE pending_orders ADD COLUMN status text;
             ALTER TABLE qd_indicator_codes ADD COLUMN source_script_source_id integer;
             ALTER TABLE qd_backtest_runs ADD COLUMN source_id integer;
-            CREATE TEMP TABLE qd_strategy_positions (strategy_id integer REFERENCES qd_strategies_trading(id)
-                ON DELETE CASCADE, position_state text, size numeric, id serial, symbol text DEFAULT '02313.HK',
-                side text DEFAULT 'long', credential_id integer DEFAULT 4);
             CREATE TEMP TABLE qd_script_sources (
                 id integer PRIMARY KEY, user_id integer, template_key text, visibility text,
                 name text, code text, source_script_source_id integer);
@@ -232,7 +251,7 @@ def investment_database(deletion_database):
             INSERT INTO qd_script_sources VALUES (10, 7, 'ai_investment', 'private', 'AI', 'code', NULL);
             INSERT INTO qd_script_source_versions VALUES (11, 10, 7, 1, 'ai_investment', 'AI', 'code');
             UPDATE qd_strategies_trading
-            SET source_version_id = 11, trading_config = '{"ai_investment":{"enabled":true}}'
+            SET source_version_id = 11, execution_mode = 'live', trading_config = '{"ai_investment":{"enabled":true}}'
             WHERE id = 42;
         """)
     deletion_database.commit()
@@ -290,7 +309,97 @@ def _retained_shares(db):
     return StrategyService()
 
 
-def test_keep_requires_current_confirmed_owner_and_does_not_touch_shared_position(investment_database):
+@pytest.fixture
+def ordinary_database(deletion_database):
+    with deletion_database.cursor() as cur:
+        cur.execute("ALTER TABLE qd_strategies_trading ALTER COLUMN exchange_config TYPE text USING exchange_config::text")
+        cur.execute("DELETE FROM qd_strategy_runtime_leases WHERE strategy_id = 42")
+        cur.execute("UPDATE qd_strategies_trading SET execution_mode='live', market_category='Crypto' WHERE id=42")
+    deletion_database.commit()
+    return deletion_database
+
+
+@pytest.mark.parametrize("mode", ["live", "signal"])
+def test_preview_preserves_tiny_quantities_as_plain_decimals(ordinary_database, mode):
+    with ordinary_database.cursor() as cur:
+        cur.execute("UPDATE qd_strategies_trading SET execution_mode=%s WHERE id=42", (mode,))
+        table = "qd_strategy_positions" if mode == "live" else "qd_strategy_virtual_positions"
+        cur.execute(f"INSERT INTO {table}(strategy_id, symbol, size) VALUES (42, 'BTC/USDT', 0.000000009780000001)")
+    ordinary_database.commit()
+    service = StrategyService()
+    state = service.deletion_preview(42, 7)
+    assert state["positions"][0]["size"] == "0.000000009780000001"
+    service.verify_deletion_close(42, 7, state["snapshot"])
+
+
+@pytest.mark.parametrize("setup", [
+    "INSERT INTO pending_orders(strategy_id,status) VALUES(42,'sent')",
+    """INSERT INTO pending_orders(payload_json,status) VALUES('{"strategy_id":42}','syncing')""",
+    "INSERT INTO pending_orders(strategy_id,status,filled) VALUES(42,'cancelled',2)",
+    "INSERT INTO pending_orders(strategy_id,status,exchange_order_id) VALUES(42,'filled','venue-1')",
+    "INSERT INTO pending_orders(strategy_id,status,execution_mode,exchange_order_id) VALUES(42,'sent','signal','venue-2')",
+    "INSERT INTO qd_grid_resting_orders VALUES(42,'open',0,0)",
+    "INSERT INTO qd_grid_resting_orders VALUES(42,'filled',3,2)",
+    "INSERT INTO qd_strategy_virtual_orders VALUES(42,'open')",
+    "INSERT INTO strategy_order_intents(strategy_id,status) VALUES(42,'submitting')",
+    """INSERT INTO qd_live_order_bindings VALUES(42,4,'test','a','b');
+       INSERT INTO qd_live_order_binding_identifiers VALUES(1,'client_order_id','child');
+       INSERT INTO qd_execution_events VALUES(4,'test','','child',NULL,NULL,NULL)""",
+])
+def test_ordinary_unsettled_activity_blocks_all_paths(ordinary_database, setup):
+    service = _retained_shares(ordinary_database)
+    snapshot = service.deletion_preview(42, 7)["snapshot"]
+    with ordinary_database.cursor() as cur:
+        cur.execute(setup)
+    ordinary_database.commit()
+    for check in (lambda: service.deletion_preview(42, 7), lambda: service.verify_deletion_close(42, 7, snapshot),
+                  lambda: service.delete_strategy(42), lambda: service.delete_strategy(42, 7, keep_positions=True, snapshot=snapshot)):
+        with pytest.raises(StrategyDeleteBlocked, match="deletePendingOrders"):
+            check()
+    assert service.batch_delete_strategies([42], 7)["deleted_ids"] == []
+
+
+def test_fully_posted_fills_and_other_strategies_do_not_block_deletion(ordinary_database):
+    with ordinary_database.cursor() as cur:
+        cur.execute("""
+            INSERT INTO pending_orders(strategy_id,status,filled) VALUES(42,'filled',3),(43,'sent',0);
+            INSERT INTO qd_strategy_trades VALUES(1,1),(1,2);
+            INSERT INTO qd_grid_resting_orders VALUES(42,'cancelled',1,1),(43,'open',0,0);
+        """)
+    ordinary_database.commit()
+    service = StrategyService()
+    assert service.deletion_preview(42, 7)["positions"] == []
+    assert service.delete_strategy(42, 7)
+    with ordinary_database.cursor() as cur:
+        cur.execute("SELECT strategy_id FROM pending_orders")
+        assert [r["strategy_id"] for r in cur.fetchall()] == [43]
+
+
+def test_ordinary_signal_notifications_are_not_resting_orders(ordinary_database):
+    with ordinary_database.cursor() as cur:
+        cur.execute("""
+            UPDATE qd_strategies_trading SET execution_mode='signal' WHERE id=42;
+            INSERT INTO pending_orders(strategy_id,status,execution_mode) VALUES(42,'sent','signal');
+            INSERT INTO qd_strategy_virtual_positions(strategy_id,size) VALUES(42,1);
+        """)
+    ordinary_database.commit()
+    service = StrategyService()
+    preview = service.deletion_preview(42, 7)
+    assert not preview["can_keep"] and preview["execution_mode"] == "signal"
+    with pytest.raises(StrategyDeleteBlocked, match="deleteOpenPositions"):
+        service.delete_strategy(42, 7)
+    service.verify_deletion_close(42, 7, preview["snapshot"])
+    with ordinary_database.cursor() as cur:
+        cur.execute("DELETE FROM qd_strategy_virtual_positions WHERE strategy_id=42")
+    ordinary_database.commit()
+    with pytest.raises(StrategyDeleteBlocked, match="deleteStateChanged"):
+        service.delete_strategy(42, 7, snapshot=preview["snapshot"])
+    assert service.delete_strategy(42, 7, snapshot=service.deletion_preview(42, 7)["snapshot"])
+
+
+@pytest.mark.parametrize("database", ["investment_database", "ordinary_database"])
+def test_keep_requires_current_confirmed_owner_and_does_not_touch_shared_position(request, database):
+    investment_database = request.getfixturevalue(database)
     service = _retained_shares(investment_database)
     assert service.deletion_preview(42, 999) is None
     state = service.deletion_preview(42, 7)
@@ -312,6 +421,7 @@ def test_keep_requires_current_confirmed_owner_and_does_not_touch_shared_positio
 @pytest.mark.parametrize("change,reason", [
     ("UPDATE qd_strategy_positions SET size=300 WHERE strategy_id=42", "deleteStateChanged"),
     ("UPDATE qd_strategies_trading SET desired_runtime_epoch=3 WHERE id=42", "deleteStateChanged"),
+    ("""UPDATE qd_strategies_trading SET exchange_config='{"credential_id":9}' WHERE id=42""", "deleteStateChanged"),
     ("UPDATE qd_strategies_trading SET status='running' WHERE id=42", "stopBeforeDelete"),
     ("INSERT INTO qd_strategy_commands(id,strategy_id,status) VALUES (7,42,'pending')", "stopBeforeDelete"),
     ("""INSERT INTO qd_strategy_commands(id,strategy_id,status,lease_expires_at)
@@ -337,12 +447,19 @@ def test_signal_cannot_detach_and_flat_requires_settled_orders(investment_databa
     with investment_database.cursor() as cur:
         cur.execute("UPDATE qd_strategies_trading SET execution_mode='signal' WHERE id=42")
     investment_database.commit()
+    with pytest.raises(StrategyDeleteBlocked, match="deleteStateChanged"):
+        service.deletion_preview(42, 7)
+    with investment_database.cursor() as cur:
+        cur.execute("DELETE FROM qd_strategy_positions WHERE strategy_id=42")
+        cur.execute("INSERT INTO qd_strategy_virtual_positions(strategy_id,size) VALUES(42,0.2)")
+    investment_database.commit()
     state = service.deletion_preview(42, 7)
+    assert state["positions"] == [{"symbol": "BTC/USDT", "size": "0.2", "side": "long"}]
     assert not state["can_keep"]
     with pytest.raises(StrategyDeleteBlocked, match="deleteStateChanged"):
         service.delete_strategy(42, 7, keep_positions=True, snapshot=state["snapshot"])
     with investment_database.cursor() as cur:
-        cur.execute("DELETE FROM qd_strategy_positions WHERE strategy_id=42")
+        cur.execute("DELETE FROM qd_strategy_virtual_positions WHERE strategy_id=42")
         cur.execute("INSERT INTO pending_orders(strategy_id,status) VALUES(42,'submitted')")
     investment_database.commit()
     with pytest.raises(StrategyDeleteBlocked, match="deletePendingOrders"):
@@ -355,14 +472,16 @@ def test_signal_cannot_detach_and_flat_requires_settled_orders(investment_databa
     assert service.delete_strategy(42, 7, snapshot=state["snapshot"])
 
 
-def test_close_orders_match_preview_even_with_shared_account_and_symbol(monkeypatch, investment_database):
+@pytest.mark.parametrize("database", ["investment_database", "ordinary_database"])
+def test_close_orders_match_preview_even_with_shared_account_and_symbol(monkeypatch, request, database):
+    investment_database = request.getfixturevalue(database)
     from app.services import trading_executor
 
     service = _retained_shares(investment_database)
     with investment_database.cursor() as cur:
         cur.execute("""
             ALTER TABLE qd_strategy_positions ADD COLUMN entry_price numeric DEFAULT 12,
-                ADD COLUMN current_price numeric DEFAULT 13, ADD COLUMN market_type text DEFAULT 'spot';
+                ADD COLUMN current_price numeric DEFAULT 13;
             INSERT INTO strategy_runs VALUES (81, 42, 2, 'stopped'), (82, 43, 1, 'running');
         """)
     investment_database.commit()
@@ -455,7 +574,9 @@ def test_polling_an_old_deletion_close_does_not_stop_a_new_run(monkeypatch):
     service.update_strategy_status.assert_not_called()
 
 
-def test_investment_deletion_api_uses_authenticated_owner(monkeypatch, investment_database):
+@pytest.mark.parametrize("database", ["investment_database", "ordinary_database"])
+def test_deletion_api_uses_authenticated_owner(monkeypatch, request, database):
+    investment_database = request.getfixturevalue(database)
     import inspect
     from flask import Flask, g
     from app.routes import strategy as routes
@@ -574,6 +695,11 @@ def test_postgres_stop_command_health_and_delete_guard(deletion_database):
     with deletion_database.cursor() as cur:
         cur.execute("UPDATE qd_strategy_commands SET lease_expires_at=NOW() - INTERVAL '1 second'")
     deletion_database.commit()
+    with pytest.raises(StrategyDeleteBlocked):
+        StrategyService().delete_strategy(42, user_id=7)
+    with deletion_database.cursor() as cur:
+        cur.execute("UPDATE qd_strategy_commands SET status='completed'")
+    deletion_database.commit()
     assert StrategyService().delete_strategy(42, user_id=7)
 
 
@@ -590,12 +716,9 @@ def test_postgres_old_pending_stop_does_not_hide_new_run(deletion_database):
     assert not snapshot[42]["stop_pending"] and not snapshot[42]["runtime_command_active"]
 
 
-@pytest.mark.parametrize("admin,stop_status,expected_status,deleted", [
-    (False, "stopped", 409, False),
-    (True, "stopped", 200, True),
-    (True, "stopping", 409, False),
-])
-def test_user_and_admin_delete_preserve_stop_confirmation(monkeypatch, admin, stop_status, expected_status, deleted):
+@pytest.mark.parametrize("admin", [True, False])
+@pytest.mark.parametrize("active", [True, False])
+def test_user_and_admin_delete_never_auto_stop(monkeypatch, admin, active):
     import inspect
     import app as app_module
     from flask import Flask, g
@@ -603,18 +726,14 @@ def test_user_and_admin_delete_preserve_stop_confirmation(monkeypatch, admin, st
 
     calls = []
 
-    def stop(sid, *, close_positions):
-        assert not close_positions
-        calls.append("stop")
-        return {"status": stop_status, "success": True}
-
     def delete(sid, **kwargs):
         calls.append("delete")
         return True
 
     service = SimpleNamespace(get_strategy=lambda *a, **kw: {"id": 42, "user_id": 7, "status": "stopped"},
                               delete_strategy=delete)
-    executor = SimpleNamespace(is_running=lambda sid: True, stop_strategy_with_policy=stop)
+    executor = SimpleNamespace(is_running=lambda sid: active,
+                               stop_strategy_with_policy=lambda *a, **k: pytest.fail("unexpected auto-stop"))
     monkeypatch.setattr(routes, "get_strategy_service", lambda: service)
     monkeypatch.setattr(routes, "get_trading_executor", lambda: executor)
     monkeypatch.setattr(app_module, "get_trading_executor", lambda: executor)
@@ -624,6 +743,5 @@ def test_user_and_admin_delete_preserve_stop_confirmation(monkeypatch, admin, st
         handler = user_routes.admin_delete_system_strategy if admin else routes.delete_strategy
         response = inspect.unwrap(handler)(**({} if admin else {"strategy_id": 42}))
         response = application.make_response(response)
-        assert response.status_code == expected_status
-        assert ("delete" in calls) is deleted
-        assert ("stop" in calls) is admin
+        assert response.status_code == (409 if active else 200)
+        assert calls == ([] if active else ["delete"])

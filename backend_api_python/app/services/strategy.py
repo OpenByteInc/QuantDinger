@@ -8,7 +8,7 @@ from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
 from app.services.strategy_deletion import (
-    StrategyDeleteBlocked, check_snapshot, check_stopped, investment_state, lock_deletion,
+    StrategyDeleteBlocked, check_snapshot, deletion_state, load_stopped_strategy,
 )
 from app.utils.db import get_db_connection
 from app.utils.logger import get_logger
@@ -349,19 +349,10 @@ class StrategyService:
         with get_db_connection() as db:
             cur = db.cursor()
             try:
-                if lock:
-                    lock_deletion(cur, strategy_id)
-                cur.execute(
-                    """SELECT id, user_id, status, execution_mode, desired_runtime_epoch, market_category,
-                              trading_config->'ai_investment' AS investment
-                       FROM qd_strategies_trading WHERE id = %s AND user_id = %s"""
-                    + (" FOR UPDATE" if lock else ""), (strategy_id, user_id),
+                strategy = load_stopped_strategy(
+                    cur, strategy_id, int(user_id), lock=lock, executing_command=executing_command,
                 )
-                strategy = cur.fetchone()
-                if not strategy or not strategy.get("investment"):
-                    return None
-                check_stopped(cur, strategy, executing_command=executing_command)
-                return investment_state(cur, strategy)
+                return deletion_state(cur, strategy) if strategy else None
             finally:
                 cur.close()
 
@@ -393,48 +384,19 @@ class StrategyService:
         with get_db_connection() as db:
             cur = db.cursor()
             try:
-                lock_deletion(cur, int(strategy_id))
-                cur.execute(
-                    f"""SELECT id, user_id, source_version_id, status, desired_runtime_epoch,
-                               execution_mode, market_category, trading_config->'ai_investment' AS investment
-                        FROM qd_strategies_trading WHERE {where} FOR UPDATE""",
-                    tuple(values),
-                )
-                strategy = cur.fetchone()
+                strategy = load_stopped_strategy(cur, int(strategy_id), user_id, lock=True)
                 if not strategy:
                     db.rollback()
                     return False
 
-                check_stopped(cur, strategy)
-                if strategy.get("investment"):
-                    state = investment_state(cur, strategy)
-                    if keep_positions or snapshot is not None:
-                        check_snapshot(state, snapshot)
-                    if keep_positions and (keep_positions is not True or not user_id or not state["can_keep"]):
-                        raise StrategyDeleteBlocked("strategyV2.deleteStateChanged")
-                    if state["positions"] and not keep_positions:
-                        raise StrategyDeleteBlocked("strategyV2.deleteOpenPositions")
-                elif keep_positions or snapshot is not None:
+                state = deletion_state(cur, strategy)
+                if keep_positions or snapshot is not None:
+                    check_snapshot(state, snapshot)
+                if keep_positions and (keep_positions is not True or not user_id or not state["can_keep"]):
                     raise StrategyDeleteBlocked("strategyV2.deleteStateChanged")
+                if state["positions"] and not keep_positions:
+                    raise StrategyDeleteBlocked("strategyV2.deleteOpenPositions")
 
-                cur.execute(
-                    """
-                    UPDATE qd_strategy_commands
-                    SET status = 'cancelled',
-                        completed_at = COALESCE(completed_at, NOW()),
-                        updated_at = NOW(),
-                        error_message = CASE
-                            WHEN error_message = '' THEN 'strategy_deleted'
-                            ELSE error_message
-                        END
-                    WHERE strategy_id = ?
-                      AND (
-                        status = 'pending'
-                        OR (status = 'processing' AND lease_expires_at < NOW())
-                      )
-                    """,
-                    (int(strategy_id),),
-                )
                 self._cleanup_strategy_references(cur, int(strategy_id))
                 cur.execute(f"DELETE FROM qd_strategies_trading WHERE {where}", tuple(values))
                 changed = int(cur.rowcount or 0)
