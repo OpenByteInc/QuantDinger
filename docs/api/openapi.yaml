@@ -6472,6 +6472,39 @@ paths:
         schema:
           type: integer
       x-visibility: internal
+  /api/strategies/{strategy_id}/delete-preview:
+    get:
+      responses:
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HumanErrorEnvelope'
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HumanSuccessEnvelope'
+      tags:
+      - Strategy
+      operationId: getApiStrategiesStrategyIdDeletePreview
+      summary: Get Api Strategies Strategy Id Delete Preview
+      parameters:
+      - name: strategy_id
+        in: path
+        required: true
+        schema:
+          type: integer
+      x-visibility: internal
+    parameters:
+    - in: path
+      name: strategy_id
+      required: true
+      schema:
+        type: integer
+        minimum: 0
   /api/strategies/{strategy_id}/start:
     post:
       responses:
