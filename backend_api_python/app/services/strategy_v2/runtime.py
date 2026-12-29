@@ -2127,6 +2127,8 @@ class StrategyV2BacktestRunner:
         )
         self.instrument_rules = instrument_rules
         runtime_params = dict(params or {})
+        # Use the effective run leverage, independent of visual template defaults.
+        runtime_params["_execution_leverage"] = self.broker.leverage
         runtime_params.setdefault("commission", self.broker.commission)
         runtime_params.setdefault("slippage", self.broker.slippage)
         self.context = StrategyRuntimeContext(

@@ -452,3 +452,17 @@ def handle_data(context, data):
 
     assert trading_config["symbol"] == "SPY"
     assert trading_config["market_type"] == "spot"
+
+
+def test_layered_amount_rejects_underfunded_deployment(monkeypatch):
+    class Sources(_Sources):
+        @staticmethod
+        def get_source(_source_id, user_id=None):
+            return {**_Sources.get_source(_source_id), "metadata": {"last_run_config": {
+                "executor_type": "layered_martingale",
+                "executor_config": {"first_order_amount": 10, "planned_capital": 302},
+            }}}
+
+    monkeypatch.setattr(deployment, "get_script_source_service", lambda: Sources())
+    with pytest.raises(StrategyV2ContractError, match="strategyV2.invalidInitialCapital"):
+        StrategyV2DeploymentService().save(user_id=7, payload=dict(_payload("both"), initialCapital=301))

@@ -248,6 +248,10 @@ class StrategyV2DeploymentService:
                     },
                 })
             source_runtime = {**legacy_runtime, **source_runtime}
+        if source_runtime.get("executor_type") == "layered_martingale":
+            plan = self._object(source_runtime.get("executor_config"))
+            if "first_order_amount" in plan and initial_capital < float(plan.get("planned_capital") or 0):
+                raise StrategyV2ContractError("strategyV2.invalidInitialCapital")
         generated_runtime = payload.get("strategyRuntimeConfig") or payload.get("strategy_runtime_config") or {}
         if not isinstance(generated_runtime, dict):
             raise StrategyV2ContractError("strategyV2.runtimeConfigInvalid")
