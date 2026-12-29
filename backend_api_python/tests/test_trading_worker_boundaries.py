@@ -408,6 +408,26 @@ def test_stop_timeout_retains_runtime_lease(monkeypatch, close_positions):
     assert 55 in executor.running_strategies
 
 
+def test_handoff_wakes_all_before_join_and_ignores_reacquired_lease(monkeypatch):
+    repository = FakeRepository()
+    executor = FakeExecutor()
+    executor.running_strategies.update({55: object(), 56: object()})
+    worker = TradingWorker(executor, repository)
+    monkeypatch.setattr("app.workers.trading.append_strategy_log", lambda *_args, **_kwargs: None)
+    wakes = []
+    executor.request_runtime_handoff = lambda sid: wakes.append((sid, len(executor.stopped)))
+    worker._lease_lost("strategy", 55)
+    worker._lease_lost("strategy", 56)
+    worker._lease_heartbeat.watch_strategy(56)
+    worker._renew_runtime_leases()
+    assert wakes == [(55, 0)]
+    assert not repository.released
+    wakes.clear()
+    worker._shutdown_local_runtimes()
+    assert wakes == [(55, 0), (56, 0)]
+    assert executor.handoffs == [55, 56]
+
+
 def test_worker_shutdown_retains_lease_when_runtime_does_not_stop(monkeypatch):
     repository = FakeRepository()
     executor = FakeExecutor(stop_result=False)
