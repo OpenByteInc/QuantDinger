@@ -227,10 +227,11 @@ class _InMemoryFillLedger:
         return profit, dict(pos), pos["entry_price"]
 
     def record_trade(self, **kwargs) -> int:
-        self.events.append(("record_trade", int(kwargs["strategy_id"]), kwargs["fill_source"]))
+        leg = kwargs.get("leg")
+        fill_source = str(kwargs.get("fill_source") or (leg.fill_source if leg else ""))
+        self.events.append(("record_trade", int(kwargs["strategy_id"]), fill_source))
         trade_id = self._next_trade_id
         self._next_trade_id += 1
-        leg = kwargs.get("leg")
         self.trades.append(
             {
                 "id": trade_id,
@@ -239,7 +240,7 @@ class _InMemoryFillLedger:
                 "market_type": str(kwargs.get("market_type") or (leg.normalized_market_type() if leg else "swap")),
                 "credential_id": int(kwargs.get("credential_id") or (leg.credential_id if leg else 0)),
                 "inst_id": str(kwargs.get("inst_id") or (leg.inst_id if leg else "")),
-                "fill_source": str(kwargs.get("fill_source") or (leg.fill_source if leg else "")),
+                "fill_source": fill_source,
                 "execution_event_id": int(kwargs.get("execution_event_id") or 0),
                 "exchange_fill_id": str(kwargs.get("exchange_fill_id") or ""),
                 "amount": float(kwargs["amount"]),

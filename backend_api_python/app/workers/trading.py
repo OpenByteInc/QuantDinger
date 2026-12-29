@@ -211,7 +211,7 @@ class TradingWorker:
     def _record_restore_failure(
         self,
         strategy_id: int,
-        reason: str,
+        reason: Exception | str,
         *,
         apply_backoff: bool,
         failed_at: float | None = None,
@@ -223,11 +223,12 @@ class TradingWorker:
         if exchange_cooldown_seconds(reason):
             self._clear_restore_retry_state(sid)
             return False
+        reason_text = str(reason)
         failures = self._restore_failure_counts.get(sid, 0) + 1
         self._restore_failure_counts[sid] = failures
         stopped = maybe_auto_stop_on_exchange_error(
             sid,
-            str(reason),
+            reason_text,
             source="strategy_restore",
             consecutive_failures=failures,
             consecutive_threshold=self.restore_max_attempts,
@@ -238,7 +239,7 @@ class TradingWorker:
                 "Strategy restore stopped after failure: strategy=%s attempts=%s reason=%s",
                 sid,
                 failures,
-                reason,
+                reason_text,
                 exc_info=exc_info,
             )
             return True
@@ -256,7 +257,7 @@ class TradingWorker:
             sid,
             failures,
             self.restore_max_attempts,
-            reason,
+            reason_text,
             exc_info=exc_info,
         )
         return False
@@ -366,7 +367,7 @@ class TradingWorker:
                 )
                 self._record_restore_failure(
                     strategy_id,
-                    str(exc),
+                    exc,
                     apply_backoff=is_compile_timeout,
                     exc_info=True,
                 )
