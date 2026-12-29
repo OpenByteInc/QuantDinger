@@ -402,8 +402,8 @@ def save_indicator():
             publish_to_community = int(read_flag(data, "publishToCommunity", "publish_to_community"))
             vip_free = read_flag(data, "vipFree", "vip_free")
             code_hidden = read_flag(data, "hideCode", "hide_code", "codeHidden", "code_hidden")
-        except ValueError as exc:
-            return jsonify({"code": 0, "msg": str(exc), "data": None}), 400
+        except ValueError:
+            return jsonify({"code": 0, "msg": "Invalid or conflicting boolean publication settings.", "data": None}), 400
         if publish_to_community:
             from app.services.settings.capabilities import is_marketplace_enabled
             if not is_marketplace_enabled():

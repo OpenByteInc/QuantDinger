@@ -254,11 +254,11 @@ def issue_agent_token(
         cur.close()
 
     logger.info(
-        "agent token issued user_id=%s name=%s scopes=%s paper_only=%s saas=%s",
-        user_id,
-        parsed["name"],
-        sorted(parsed["scopes"]),
-        parsed["paper_only"],
+        "agent token issued user_id=%s token_id=%s scopes=%s paper_only=%s saas=%s",
+        int(user_id),
+        int(row["id"]),
+        [scope for scope in sorted(ALL_SCOPES) if scope in parsed["scopes"]],
+        parsed["paper_only"] is True,
         is_saas_mode(),
     )
 

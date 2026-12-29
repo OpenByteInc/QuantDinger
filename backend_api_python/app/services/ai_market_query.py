@@ -77,7 +77,7 @@ _METRIC_CODES = {
     "boll": "bollinger20", "bollinger20": "bollinger20", "atr": "atr14", "atr14": "atr14",
     "ema20": "ema20", "ema60": "ema60", "ema200": "ema200",
 }
-_CODE_TOKEN = re.compile(r"(?<![a-z0-9_])[a-z0-9]+(?![a-z0-9_])", re.I | re.ASCII)
+_CODE_TOKEN = re.compile(r"[A-Za-z0-9_]+")
 
 
 def _unique(values: Iterable[str]) -> list[str]:

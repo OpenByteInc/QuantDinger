@@ -35,6 +35,13 @@ def test_semantic_market_tasks_do_not_depend_on_wording(message, expected_task, 
     assert expected_metric in plan["metrics"]
 
 
+def test_only_complete_ascii_identifiers_match_market_codes():
+    message = "prefix_4H 1D_suffix RSI_14 other_MACD " + "0" * 20000 + "_ 观察1h，查看EMA20。"
+    assert extract_timeframes(message) == ["1H"]
+    plan = build_market_query_plan(message, {}, [_instrument()])
+    assert plan["metrics"] == ["ema20"]
+
+
 def test_comparison_and_multi_timeframe_plan_is_deterministic():
     plan = build_market_query_plan(
         "比较 BTC 和 ETH 的15分钟与4小时趋势、RSI和成交量",

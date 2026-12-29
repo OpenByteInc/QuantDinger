@@ -323,8 +323,8 @@ def publish_script_source():
         try:
             vip_free = read_flag(payload, "vipFree", "vip_free")
             code_hidden = read_flag(payload, "codeHidden", "code_hidden", "hideCode", "hide_code")
-        except ValueError as exc:
-            return jsonify({"code": 0, "msg": str(exc), "data": None}), 400
+        except ValueError:
+            return jsonify({"code": 0, "msg": "Invalid or conflicting boolean publication settings.", "data": None}), 400
         source = get_script_source_service().get_source(source_id, user_id=g.user_id)
         if not source:
             return jsonify({"code": 0, "msg": "script source not found", "data": None}), 404

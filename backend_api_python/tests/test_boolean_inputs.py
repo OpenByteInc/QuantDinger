@@ -49,7 +49,7 @@ def test_publication_rejects_ambiguous_flags_before_saving(monkeypatch, data):
     for handler in (indicator.save_indicator, script_source_routes.publish_script_source):
         response, status = invoke(handler, {"sourceId": 1, **data})
         assert status == 400
-        assert "boolean" in response.json["msg"]
+        assert response.json["msg"] == "Invalid or conflicting boolean publication settings."
 
 
 @pytest.mark.parametrize("value,expected", [("false", False), ("0", False), ("yes", True)])
@@ -201,6 +201,26 @@ def test_factor_research_and_stored_result_use_same_flag():
     )
     for method in (service.research_factor, repository.persist_run):
         assert method.call_args.kwargs["neutralize_industry"] is False
+
+
+def test_issuance_log_uses_token_id_without_disclosing_name_or_token(monkeypatch):
+    connection = MagicMock()
+    cursor = connection.__enter__.return_value.cursor.return_value
+    cursor.fetchone.return_value = {"id": 42}
+    log = Mock()
+    monkeypatch.setattr(agent_token_service, "ensure_agent_gateway_schema", lambda: None)
+    monkeypatch.setattr(agent_token_service, "get_db_connection", lambda: connection)
+    monkeypatch.setattr(agent_token_service, "is_saas_mode", lambda: True)
+    monkeypatch.setattr(agent_token_service.logger, "info", log)
+    body = {"name": "private display name\nforged log line", "scopes": ["R"]}
+    issued = agent_token_service.issue_agent_token(7, body, allow_c_scope=True)
+    assert issued["name"] == body["name"]
+    template, *args = log.call_args.args
+    message = template % tuple(args)
+    assert "user_id=7 token_id=42" in message
+    assert "private display name" not in message
+    assert "\n" not in message
+    assert issued["token"] not in message
 
 
 def trading_token(**fields):
