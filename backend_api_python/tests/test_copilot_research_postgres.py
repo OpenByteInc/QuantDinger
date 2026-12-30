@@ -1,5 +1,7 @@
 """Real checkpoint/idempotency tests confined to a disposable PostgreSQL schema."""
+import json
 import os
+import time
 from contextlib import contextmanager, nullcontext
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -201,3 +203,137 @@ def test_conversation_message_checkpoint_and_exact_approval(database):
         store.approve(row['id'], 1, 'specific-plan')
     state.update(status='completed', answer='late success')
     assert not store.save(state)
+
+def _chat_session(database, user_id=1, title='expiry conversation'):
+    from app.services.ai_copilot_store import ensure_tables, create_session
+    with database() as db:
+        cur = db.cursor()
+        ensure_tables(cur)
+        sid = create_session(cur, user_id, title, {})
+        db.commit()
+    return sid
+
+
+def _paused_approval(database, key, sid, *, user_id=1, token='plan-token', period=30, offset=3600):
+    call = {'tool': 'backtest.experiment',
+            'arguments': {'run_id': 118, 'report_id': 3, 'proposal_id': f'p-{period}'}}
+    request = {'mode': 'conversation', 'session_id': sid, 'language': 'en-US',
+               'goal': f'Test period {period}', 'model': 'fixture', 'channel_id': 'fixture', 'budget': '20'}
+    row = store.create(user_id, key, request)
+    state = row['state']
+    state.update(status='approval', phase='tool', answer=f'Test period {period}?', call=call,
+                 approved_call=None, approval_token=token, rounds=1, deadline=time.time() + offset)
+    store.save(state)
+    return row['id'], call
+
+
+def _use_chat_entry(database, monkeypatch):
+    from app.services.copilot_agent import chat_bridge
+    from app.services import ai_token_meter
+    monkeypatch.setenv('CELERY_TASKS_ENABLED', 'true')
+    monkeypatch.setattr(chat_bridge, 'resolve', lambda model, reasoning=None: {
+        'model': 'fixture', 'channel': {'id': 'fixture'}})
+    monkeypatch.setattr(ai_token_meter, 'current_receipt', lambda: {})
+    monkeypatch.setattr(service, 'dispatch', Mock())
+    monkeypatch.setattr(chat_bridge, 'get_db_connection', database)
+
+
+def test_expired_approval_rejected_and_chat_slot_released(database, monkeypatch):
+    from app.services.copilot_agent.chat_bridge import start as chat_start
+    sid = _chat_session(database)
+    _use_chat_entry(database, monkeypatch)
+    t1, _ = _paused_approval(database, 'chat-turn-101', sid, token='tok-one', period=30, offset=-10)
+    t2, _ = _paused_approval(database, 'chat-turn-102', sid, token='tok-two', period=60, offset=-10)
+
+    with pytest.raises(ValueError, match='conflict'):
+        store.approve(t1, 1, 'tok-one')
+    expired_one = store.get(t1, 1)
+    assert expired_one['status'] == 'failed'
+    assert expired_one['state']['error'] == 'researchTask.timeout'
+
+    with pytest.raises(ValueError, match='conflict'):
+        store.approve(t2, 1, 'tok-two')
+    assert store.get(t2, 1)['status'] == 'failed'
+
+    started = chat_start(1, sid, 103, 'Compare period 15 instead', 'en-US')
+    assert started['actions'][0]['type'] == 'agent_task'
+    assert store.get(t1, 1)['status'] == 'failed' and store.get(t2, 1)['status'] == 'failed'
+def test_abandoned_expired_approvals_do_not_block_new_sessions(database, monkeypatch):
+    _use_chat_entry(database, monkeypatch)
+    from app.services.copilot_agent.chat_bridge import start as chat_start
+    from app.tasks.copilot_agent import recover_research
+    sid_old = _chat_session(database, 1, 'old session')
+    sid_new = _chat_session(database, 1, 'new session')
+    t1, _ = _paused_approval(database, 'chat-turn-201', sid_old, token='tok-a', period=30, offset=-3600)
+    t2, _ = _paused_approval(database, 'chat-turn-202', sid_old, token='tok-b', period=60, offset=-3600)
+
+    # Beat recovery drives expired approvals through real worker ticks.
+    monkeypatch.setattr(service, 'dispatch', lambda task_id, user_id: service.advance(task_id, user_id))
+    recover_research.run()
+
+    for task_id in (t1, t2):
+        row = store.get(task_id, 1)
+        assert row['status'] == 'failed' and row['state']['error'] == 'researchTask.timeout'
+
+    # A brand-new chat session for the same user is no longer blocked by old proposals.
+    result = chat_start(1, sid_new, 203, 'Try a 20-day period on my saved strategy', 'en-US')
+    assert result['session_id'] == sid_new
+
+
+def test_two_unexpired_approvals_still_enforce_two_active_limit(database, monkeypatch):
+    _use_chat_entry(database, monkeypatch)
+    from app.services.copilot_agent.chat_bridge import start as chat_start
+    sid = _chat_session(database)
+    _paused_approval(database, 'chat-turn-limit-1', sid, token='tok-l1', period=30, offset=1800)
+    _paused_approval(database, 'chat-turn-limit-2', sid, token='tok-l2', period=60, offset=1800)
+    with pytest.raises(ValueError, match='researchTask.limit'):
+        chat_start(1, sid, 500, 'Third concurrent proposal', 'en-US')
+
+
+def test_unexpired_pending_approval_survives_followup_and_binds_exact_proposal(database, monkeypatch):
+    _use_chat_entry(database, monkeypatch)
+    from app.services.copilot_agent.chat_bridge import start as chat_start
+    sid = _chat_session(database)
+    t1, call1 = _paused_approval(database, 'chat-turn-301', sid, token='tok-exact', period=30, offset=1800)
+
+    # Ordinary follow-up / new proposal in the same session does NOT invalidate the first card.
+    chat_start(1, sid, 302, 'Also compare period 20 with 30', 'en-US')
+    assert store.get(t1, 1)['status'] == 'approval'
+    assert t1 not in {r['id'] for r in store.pending()}
+
+    with pytest.raises(ValueError, match='conflict'):
+        store.approve(t1, 1, 'tok-wrong')
+    approved = store.approve(t1, 1, 'tok-exact')
+    assert approved['status'] == 'running' and approved['state']['approved_call'] == call1
+    again = store.approve(t1, 1, 'tok-exact')
+    assert again['state'] == approved['state']
+
+
+def test_expired_approval_worker_tick_uses_no_model_or_experiment_and_updates_card(database, monkeypatch):
+    from app.services.copilot_agent import conversation_graph, conversation_tools
+    sid = _chat_session(database)
+    tid, call = _paused_approval(database, 'chat-turn-401', sid, token='tok-exp', period=45, offset=-5)
+    planner = Mock()
+    monkeypatch.setattr(conversation_graph, 'decide', planner)
+    submit = Mock()
+    monkeypatch.setattr(conversation_tools.backtest_research, 'submit_experiment', submit)
+    find_exp = Mock(return_value={'jobId': 'should-not-exist'})
+    monkeypatch.setattr(conversation_tools.backtest_research, 'find_experiment', find_exp)
+    dispatch = Mock()
+    monkeypatch.setattr(service, 'dispatch', dispatch)
+
+    service.advance(tid, 1)
+    row = store.get(tid, 1)
+    assert row['status'] == 'failed' and row['state']['error'] == 'researchTask.timeout'
+    planner.assert_not_called()
+    submit.assert_not_called()
+    find_exp.assert_not_called()
+    dispatch.assert_not_called()
+
+    with database() as db:
+        cur = db.cursor()
+        cur.execute('SELECT actions_json FROM qd_ai_copilot_messages WHERE session_id=?', (sid,))
+        rows = cur.fetchall()
+        assert len(rows) == 1
+        actions = json.loads(rows[0]['actions_json']) if isinstance(rows[0]['actions_json'], str) else rows[0]['actions_json']
+        assert actions[0]['payload']['task_id'] == tid

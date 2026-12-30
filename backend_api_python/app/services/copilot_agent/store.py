@@ -83,6 +83,8 @@ def pending():
         cur = db.cursor()
         cur.execute("SELECT id,user_id FROM qd_copilot_research_tasks WHERE "
                     "status IN ('queued','running','waiting') OR "
+                    "(status='approval' AND NOT cancelled AND "
+                    "COALESCE((state->>'deadline')::double precision, 0) <= EXTRACT(EPOCH FROM NOW())) OR "
                     "(cancelled AND NOT (state @> '{\"cancel_cleaned\":true}'::jsonb)) "
                     "ORDER BY updated_at LIMIT 100")
         return cur.fetchall()
@@ -97,6 +99,7 @@ def cancel_cleaned(task_id, user_id):
 
 
 def approve(task_id, user_id, approval_token):
+    expired = False
     with get_db_connection() as db:
         cur = db.cursor()
         cur.execute('SELECT * FROM qd_copilot_research_tasks WHERE id=? AND user_id=? FOR UPDATE', (task_id, user_id))
@@ -108,14 +111,26 @@ def approve(task_id, user_id, approval_token):
         if row['status'] != 'approval':
             return row
         state = row['state']
-        if state['request'].get('mode') != 'conversation' or state['call']['tool'] != 'backtest.experiment':
+        if time.time() >= state.get('deadline', 0):
+            expired = True
+            state.update(status='failed', error='researchTask.timeout')
+            cur.execute("UPDATE qd_copilot_research_tasks SET state=?::jsonb, status='failed', updated_at=NOW() WHERE id=? RETURNING *",
+                        (json.dumps(state, ensure_ascii=False), task_id))
+            row = cur.fetchone()
+            if state['request'].get('mode') == 'conversation' and state.get('assistant_message_id'):
+                from app.services.copilot_agent.chat_bridge import publish
+                publish(cur, state)
+        elif state['request'].get('mode') != 'conversation' or state['call']['tool'] != 'backtest.experiment':
             raise ValueError('researchTask.invalid')
-        state.update(approved_call=state['call'], status='running', deadline=time.time() + 3600)
-        cur.execute("UPDATE qd_copilot_research_tasks SET state=?::jsonb, status='running', updated_at=NOW() WHERE id=? RETURNING *",
-                    (json.dumps(state, ensure_ascii=False), task_id))
-        row = cur.fetchone()
+        else:
+            state.update(approved_call=state['call'], status='running', deadline=time.time() + 3600)
+            cur.execute("UPDATE qd_copilot_research_tasks SET state=?::jsonb, status='running', updated_at=NOW() WHERE id=? RETURNING *",
+                        (json.dumps(state, ensure_ascii=False), task_id))
+            row = cur.fetchone()
         db.commit()
-        return row
+    if expired:
+        raise ValueError('researchTask.conflict')
+    return row
 
 
 @contextmanager

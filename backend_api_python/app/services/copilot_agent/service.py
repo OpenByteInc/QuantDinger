@@ -1,6 +1,7 @@
 """Research task lifecycle and worker boundary."""
 import os
 import re
+import time
 from contextlib import nullcontext
 from decimal import Decimal, InvalidOperation
 
@@ -102,12 +103,17 @@ def advance(task_id, user_id):
             skills.cancel(state)
             store.cancel_cleaned(task_id, user_id)
             return
-        if row['status'] in store.TERMINAL or row['status'] == 'approval':
+        if row['status'] in store.TERMINAL:
+            return
+        expired_approval = row['status'] == 'approval' and time.time() >= state.get('deadline', 0)
+        if row['status'] == 'approval' and not expired_approval:
             return
         request = state['request']
         graph = graph_class(skills, store.save, lambda: bool(store.get(task_id, user_id)['cancelled']))
         try:
-            if state['phase'] in ('analyze', 'compare', 'decide', 'tool'):
+            if expired_approval:
+                graph.run(state)
+            elif state['phase'] in ('analyze', 'compare', 'decide', 'tool'):
                 routing_usage = request.get('routing_usage') or {}
                 remaining_budget = max(Decimal(0), Decimal(request['budget']) - Decimal(str(routing_usage.get('charged_credits') or 0)))
                 with model_context(request['model'], request['channel_id'], request.get('reasoning')):
