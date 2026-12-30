@@ -337,3 +337,66 @@ def test_expired_approval_worker_tick_uses_no_model_or_experiment_and_updates_ca
         assert len(rows) == 1
         actions = json.loads(rows[0]['actions_json']) if isinstance(rows[0]['actions_json'], str) else rows[0]['actions_json']
         assert actions[0]['payload']['task_id'] == tid
+
+
+def test_recovery_does_not_overwrite_approval_committed_after_worker_read(database, monkeypatch):
+    tid, call = _paused_approval(database, 'deadline-race', _chat_session(database), offset=-5)
+    deadline = store.get(tid, 1)['state']['deadline']
+    monkeypatch.setattr(service, 'dispatch', Mock())
+
+    # Keep the real approval transaction open across the deadline, without sleeping.
+    with database() as tx:
+        with monkeypatch.context() as before:
+            before.setattr(store, 'time', SimpleNamespace(time=lambda: deadline - 1))
+            before.setattr(store, 'get_db_connection', lambda: nullcontext(tx))
+            before.setattr(tx, 'commit', lambda: None)
+            approved = store.approve(tid, 1, 'plan-token')
+
+        # Recovery reads on a separate connection before the approval commits.
+        read = store.get
+
+        def read_then_commit(task_id, user_id):
+            snapshot = read(task_id, user_id)
+            assert snapshot['status'] == 'approval'
+            tx.commit()
+            monkeypatch.setattr(store, 'get', read)
+            return snapshot
+
+        monkeypatch.setattr(store, 'get', read_then_commit)
+        service.advance(tid, 1)
+
+    current = store.get(tid, 1)
+    assert current['status'] == 'running'
+    assert current['state'] == approved['state']
+    assert current['state']['approved_call'] == call
+    assert current['state']['deadline'] > deadline
+
+
+@pytest.mark.parametrize('background', [False, True], ids=['retry', 'after-recovery'])
+def test_expired_approval_never_dispatches(database, monkeypatch, background):
+    from flask import Flask
+    from flask_smorest import Api
+    from app.routes import copilot_research
+    from app.utils import auth
+
+    tid, _ = _paused_approval(database, 'expired-click', _chat_session(database), offset=-5)
+    app = Flask(__name__)
+    app.config.update(API_TITLE='test', API_VERSION='1', OPENAPI_VERSION='3.0.3')
+    Api(app).register_blueprint(copilot_research.blp, url_prefix='/api/ai')
+    monkeypatch.setattr(auth, 'verify_token', lambda _: {
+        'user_id': 1, '_verified_user_role': 'user', '_verified_username': 'test'})
+    dispatch = Mock()
+    monkeypatch.setattr(service, 'dispatch', dispatch)
+    if background:
+        service.advance(tid, 1)
+
+    client = app.test_client()
+    for _ in range(1 if background else 2):
+        response = client.post(f'/api/ai/research-tasks/{tid}/approve',
+                               json={'approval_token': 'plan-token'}, headers={'Authorization': 'Bearer fixture'})
+        dispatch.assert_not_called()
+        assert response.status_code == 404
+        assert response.get_json()['msg'] == 'researchTask.conflict'
+    row = store.get(tid, 1)
+    assert row['status'] == 'failed'
+    assert row['state']['error'] == 'researchTask.timeout'
