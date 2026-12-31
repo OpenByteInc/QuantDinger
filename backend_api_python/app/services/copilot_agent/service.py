@@ -1,6 +1,7 @@
 """Research task lifecycle and worker boundary."""
 import os
 import re
+import time
 from contextlib import nullcontext
 from decimal import Decimal, InvalidOperation
 
@@ -102,7 +103,11 @@ def advance(task_id, user_id):
             skills.cancel(state)
             store.cancel_cleaned(task_id, user_id)
             return
-        if row['status'] in store.TERMINAL or row['status'] == 'approval':
+        if row['status'] in store.TERMINAL:
+            return
+        if row['status'] == 'approval':
+            if time.time() >= state.get('deadline', 0):
+                store.expire_approval(task_id, user_id)
             return
         request = state['request']
         graph = graph_class(skills, store.save, lambda: bool(store.get(task_id, user_id)['cancelled']))

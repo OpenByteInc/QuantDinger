@@ -13,7 +13,7 @@ from app.services.copilot_agent.conversation_tools import TOOLS, normalize, json
 from app.services.llm import LLMService, LLMAPIError
 from app.services.ai_token_meter import agent_balance_depleted, agent_wrap_up, validate_output
 from app.services.ai_token_pricing import MeteringError
-from app.services.copilot_agent.presentation import present_answer
+from app.services.copilot_agent.presentation import present_answer, present_experiment
 from app.utils.model_text import json_object_text, strip_code_fence
 
 
@@ -278,12 +278,14 @@ class ConversationGraph(ResearchGraph):
         if any(o.get('call') == call for o in state.get('observations', [])):
             return self.persist(state, status='attention', error='researchTask.repeatedTool', inference_started=None)
         changes = {'call': call, 'rounds': state.get('rounds', 0) + 1, 'inference_started': None,
-                   'answer': present_answer(str(decision.get('message') or ''), state)[:1000], 'phase': 'tool', 'approved_call': None, 'approval_token': None,
+                   'phase': 'tool', 'approved_call': None, 'approval_token': None,
                    'events': state['events'] + [{'skill': call['tool'], 'status': 'pending', 'at': time.time()}]}
         if call['tool'] == 'backtest.experiment':
             proposal = self.skills.proposal(state, call)
+            changes['answer'] = present_experiment(proposal)
             changes['approval_token'] = hashlib.sha256((state['task_id'] + str(changes['rounds']) + json.dumps(call, sort_keys=True)).encode()).hexdigest()
             return self.persist(state, **changes, status='approval', proposal=proposal)
+        changes['answer'] = present_answer(str(decision.get('message') or ''), state)[:1000]
         return self.persist(state, **changes, status='running')
 
     def tool(self, envelope):

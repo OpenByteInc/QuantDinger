@@ -168,6 +168,39 @@ def test_specialist_low_balance_leaves_evidence_for_final_answer():
     tools.execute.assert_called_once()
 
 
+@pytest.mark.parametrize('message', ['Test period 25.', ''])
+def test_experiment_summary_uses_saved_changes_instead_of_planner_text(message):
+    call = {'tool': 'backtest.experiment', 'arguments': {'run_id': 118, 'report_id': 5, 'proposal_id': 'p1'}}
+    current, tools, _, graph = harness([{'call': call, 'message': message}])
+    proposal = {'id': 'p1', 'title': 'Longer trend', 'current': {'period': 20, 'allocation': 0.5},
+                'changes': {'period': 30, 'allocation': 0.4}}
+    tools.proposal.return_value = copy.deepcopy(proposal)
+
+    graph.run(current.copy())
+
+    assert current['answer'] == 'Longer trend\n`period`: 20 → 30\n`allocation`: 0.5 → 0.4'
+    assert current['proposal'] == proposal
+    assert current['status'] == 'approval'
+    tools.execute.assert_not_called()
+
+
+def test_experiment_summary_keeps_complete_values_when_title_is_long():
+    call = {'tool': 'backtest.experiment', 'arguments': {'run_id': 118, 'report_id': 5, 'proposal_id': 'p1'}}
+    current, tools, _, graph = harness([{'call': call}])
+    tools.proposal.return_value = {'id': 'p1', 'title': 'x' * 995, 'current': {'filter': False, 'offset': 0},
+                                   'changes': {'filter': True, 'offset': 2, 'period': 30}}
+    graph.run(current.copy())
+    assert current['answer'] == '`filter`: false → true\n`offset`: 0 → 2\n`period`: 30'
+
+
+def test_other_tools_keep_their_progress_message():
+    call = {'tool': 'backtest.read', 'arguments': {'run_id': 118}}
+    current, tools, _, graph = harness([{'call': call, 'message': 'Reading backtest #118.'}])
+    graph.run(current.copy())
+    assert current['answer'] == 'Reading backtest #118.'
+    tools.execute.assert_not_called()
+
+
 def test_experiment_requires_exact_approval_then_returns_result_to_model():
     call = {'tool': 'backtest.experiment', 'arguments': {'run_id': 118, 'report_id': 5, 'proposal_id': 'p1'}}
     current, tools, planner, graph = harness([{'call': call, 'message': 'Test ATR 2'}, {'answer': 'Reject this adjustment: drawdown increased.'}])
