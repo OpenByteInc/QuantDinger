@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from datetime import datetime, timezone
 from typing import Any
 
@@ -25,6 +26,31 @@ from app.utils.db import get_db_connection
 from app.utils.trading_venue_visibility import is_trading_venue_enabled
 
 from .contract import PLATFORM_MAX_LEVERAGE, StrategyV2ContractError, inspect_strategy_v2
+
+
+class StrategyDeploymentError(StrategyV2ContractError):
+    """Carry only bounded instrument identifiers from the deployment, never provider details."""
+
+    def __init__(self, code: str, *, exchange_id="", symbol="", market_type="", universe=""):
+        super().__init__(code)
+        self.context = {}
+        if isinstance(exchange_id, str) and re.fullmatch(r"[a-z0-9_-]{1,32}", exchange_id):
+            self.context["exchange_id"] = exchange_id
+        if market_type in ("spot", "swap"):
+            self.context["market_type"] = market_type
+        if isinstance(symbol, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9./:_-]{0,63}", symbol):
+            self.context["symbol"] = symbol
+        if isinstance(universe, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9.:_-]{0,95}", universe):
+            self.context["universe"] = universe
+
+    @classmethod
+    def forthright(cls, exc, *, symbol=""):
+        key = str(exc)
+        if key == "Forthright API error 429":
+            key = "brokerAccounts.forthright.serviceUnavailable"
+        elif not key.startswith("brokerAccounts."):
+            key = "brokerAccounts.snapshotConnectionFailed"
+        return cls(key, exchange_id="forthright", symbol=symbol)
 
 
 class StrategyV2DeploymentService:
@@ -96,15 +122,17 @@ class StrategyV2DeploymentService:
             user_id=user_id,
             manifest=manifest,
             execution_mode=execution_mode,
+            exchange_id=exchange_id,
         )
         instrument_products = self._validate_manifest_products(
             manifest.metadata(), exchange_id, execution_mode,
             instruments=live_instruments,
         )
-        if execution_mode == "live" and any(
-            item.get("exchange_id") == "gate" and item.get("api_family") == "stock"
-            for item in instrument_products
-        ):
+        gate_stock = next((
+            item for item in instrument_products
+            if item.get("exchange_id") == "gate" and item.get("api_family") == "stock"
+        ), None)
+        if execution_mode == "live" and gate_stock:
             from app.services.exchange_execution import resolve_exchange_config
             from app.services.market.product_catalog import validate_product_account_environment
 
@@ -115,7 +143,9 @@ class StrategyV2DeploymentService:
             try:
                 validate_product_account_environment(instrument_products, account_config)
             except ValueError as exc:
-                raise StrategyV2ContractError(str(exc)) from exc
+                raise StrategyDeploymentError(
+                    str(exc), exchange_id=exchange_id, symbol=gate_stock["symbol"], market_type=gate_stock["market_type"],
+                ) from exc
         quote_currency = self._validate_live_quote_currency(
             markets=manifest.markets,
             instruments=live_instruments or (
@@ -142,6 +172,8 @@ class StrategyV2DeploymentService:
                 unavailable_lot_symbols = self._validate_broker_instruments(client, instruments)
                 if manifest.markets == ("Futures",):
                     quote_currency = account_config.get("currency", "USD")
+            except StrategyDeploymentError:
+                raise
             except (ValueError, RuntimeError, ConnectionError) as exc:
                 if not str(exc).startswith("brokerAccounts."):
                     stage = "instruments" if client is not None else "membership"
@@ -149,10 +181,7 @@ class StrategyV2DeploymentService:
                         "Forthright deployment preflight failed: stage=%s error=%s",
                         stage, type(exc).__name__,
                     )
-                key = str(exc) if str(exc).startswith("brokerAccounts.") else "brokerAccounts.snapshotConnectionFailed"
-                if str(exc) == "Forthright API error 429":
-                    key = "brokerAccounts.forthright.serviceUnavailable"
-                raise StrategyV2ContractError(key) from exc
+                raise StrategyDeploymentError.forthright(exc) from exc
             finally:
                 if client is not None:
                     client.disconnect()
@@ -441,13 +470,16 @@ class StrategyV2DeploymentService:
         for instrument in instruments:
             try:
                 client.validate_instrument(instrument["symbol"], instrument["market"])
-            except ValueError as exc:
-                if (len(instruments) <= 1 or instrument["market"] != "HKStock"
-                        or str(exc) != "brokerAccounts.forthright.lotUnavailable"):
-                    raise
-                unavailable.append(instrument["symbol"])
+            except (ValueError, RuntimeError, ConnectionError) as exc:
+                if (isinstance(exc, ValueError) and len(instruments) > 1 and instrument["market"] == "HKStock"
+                        and str(exc) == "brokerAccounts.forthright.lotUnavailable"):
+                    unavailable.append(instrument["symbol"])
+                    continue
+                raise StrategyDeploymentError.forthright(exc, symbol=instrument["symbol"]) from exc
         if unavailable and len(unavailable) == len(instruments):
-            raise ValueError("brokerAccounts.forthright.lotUnavailable")
+            raise StrategyDeploymentError(
+                "brokerAccounts.forthright.lotUnavailable", exchange_id="forthright", symbol=unavailable[0],
+            )
         return unavailable
 
     @staticmethod
@@ -525,18 +557,18 @@ class StrategyV2DeploymentService:
             return
         market_set = set(markets)
         if len(market_set) != 1:
-            raise StrategyV2ContractError("strategyV2.mixedMarketLiveUnsupported")
+            raise StrategyDeploymentError("strategyV2.mixedMarketLiveUnsupported", exchange_id=exchange_id)
         market = next(iter(market_set), "")
         if market == "Crypto" and exchange_id not in supported_crypto_exchange_ids():
-            raise StrategyV2ContractError("strategyV2.cryptoCredentialRequired")
+            raise StrategyDeploymentError("strategyV2.cryptoCredentialRequired", exchange_id=exchange_id)
         if market == "USStock" and exchange_id not in {"alpaca", "ibkr", "tiger", "webull", "forthright"}:
-            raise StrategyV2ContractError("strategyV2.stockCredentialRequired")
+            raise StrategyDeploymentError("strategyV2.stockCredentialRequired", exchange_id=exchange_id)
         if market == "HKStock" and exchange_id not in {"tiger", "forthright"}:
-            raise StrategyV2ContractError("strategyV2.stockCredentialRequired")
+            raise StrategyDeploymentError("strategyV2.stockCredentialRequired", exchange_id=exchange_id)
         if market not in {"Crypto", "USStock", "HKStock"}:
-            raise StrategyV2ContractError("strategyV2.liveMarketUnsupported")
+            raise StrategyDeploymentError("strategyV2.liveMarketUnsupported", exchange_id=exchange_id)
         if not is_trading_venue_enabled(exchange_id):
-            raise StrategyV2ContractError("strategyV2.tradingVenueDisabled")
+            raise StrategyDeploymentError("strategyV2.tradingVenueDisabled", exchange_id=exchange_id)
 
     @staticmethod
     def _validate_manifest_products(
@@ -564,7 +596,9 @@ class StrategyV2DeploymentService:
                     product_type=str(item.get("product_type") or ""),
                 )
             except AssetResolutionError as exc:
-                raise StrategyV2ContractError(str(exc)) from exc
+                raise StrategyDeploymentError(
+                    str(exc), exchange_id=exchange_id, symbol=symbol, market_type=market_type,
+                ) from exc
             product_type = str(product.get("product_type") or PRODUCT_CRYPTO).strip().lower()
             if product_type != PRODUCT_CRYPTO:
                 if not supports_equity_product(
@@ -573,7 +607,10 @@ class StrategyV2DeploymentService:
                     market_type,
                     str(product.get("api_family") or market_type),
                 ):
-                    raise StrategyV2ContractError("strategyV2.equityProductUnsupported")
+                    raise StrategyDeploymentError(
+                        "strategyV2.equityProductUnsupported", exchange_id=exchange_id,
+                        symbol=symbol, market_type=market_type,
+                    )
             products.append({
                 "market": "Crypto",
                 "asset_id": int(product.get("asset_id") or 0),
@@ -600,19 +637,28 @@ class StrategyV2DeploymentService:
 
     @staticmethod
     def _resolve_live_instruments(
-        *, user_id: int, manifest: Any, execution_mode: str,
+        *, user_id: int, manifest: Any, execution_mode: str, exchange_id: str = "",
     ) -> list[dict[str, Any]] | None:
         if execution_mode != "live" or getattr(manifest.universe, "kind", "static") == "static":
             return None
         from app.services.strategy_v2.service import StrategyV2BacktestService
 
         now = datetime.now(timezone.utc)
-        candidates, _ = StrategyV2BacktestService().resolve_candidates(
-            user_id=int(user_id),
-            manifest=manifest,
-            start_date=now,
-            end_date=now,
-        )
+        try:
+            candidates, _ = StrategyV2BacktestService().resolve_candidates(
+                user_id=int(user_id),
+                manifest=manifest,
+                start_date=now,
+                end_date=now,
+            )
+        except StrategyV2ContractError as exc:
+            code = exc.code.partition(":")[0]
+            if code not in {"strategyV2.universeNotFound", "strategyV2.universeTooLarge",
+                            "strategyV2.universeHistoryUnavailable"}:
+                raise
+            raise StrategyDeploymentError(
+                code, exchange_id=exchange_id, universe=str(manifest.universe.reference or ""),
+            ) from exc
         return candidates
 
     @staticmethod
