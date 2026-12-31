@@ -30,6 +30,26 @@ STRATEGY_ERROR_CODES = frozenset({
 })
 
 
+DEPLOYMENT_ERROR_CODES = STRATEGY_ERROR_CODES | frozenset({
+    'market.assetAmbiguous', 'market.assetNotFound', 'market.assetHasNoProducts',
+    'strategyV2.instrumentVenueRequired', 'strategyV2.instrumentMarketTypeRequired',
+    'strategyV2.instrumentUnavailableForAccount', 'strategyV2.instrumentResolutionAmbiguous',
+    'strategyV2.universeNotFound', 'strategyV2.universeTooLarge', 'strategyV2.universeHistoryUnavailable',
+    'strategyV2.gateStockTestnetUnsupported',
+    'brokerAccounts.snapshotConnectionFailed', 'brokerAccounts.brokerAccountUnavailable',
+    'brokerAccounts.credentialsRequired', 'brokerAccounts.noAuthorizedAccounts',
+    'brokerAccounts.forthright.lotUnavailable', 'brokerAccounts.forthright.canonicalSymbolRequired',
+    'brokerAccounts.forthright.unsupportedMarket', 'brokerAccounts.forthright.serviceUnavailable',
+    'brokerAccounts.forthright.gatewayRequired', 'brokerAccounts.forthright.invalidAccountType',
+    'brokerAccounts.forthright.invalidEnvironment', 'brokerAccounts.forthright.invalidPrivateKey',
+    'brokerAccounts.forthright.secondAuthRequired', 'brokerAccounts.forthright.unlockRequired',
+    'brokerAccounts.forthright.ipForbidden', 'brokerAccounts.forthright.queryDenied',
+    'brokerAccounts.forthright.tradeDenied', 'brokerAccounts.forthright.quoteDenied',
+    'brokerAccounts.forthright.passwordRejected', 'brokerAccounts.forthright.unlockLimited',
+    'brokerAccounts.forthright.invalidSnapshot', 'brokerAccounts.forthright.smsRejected',
+})
+
+
 def public_error_message(error, allowed, fallback):
     message = str(error)
     return next((code for code in allowed if code == message), fallback)
@@ -37,3 +57,7 @@ def public_error_message(error, allowed, fallback):
 
 def public_strategy_error(error, fallback='strategyV2.generationInvalid'):
     return public_error_message(error, STRATEGY_ERROR_CODES, fallback)
+
+
+def public_deployment_error(error):
+    return public_error_message(error, DEPLOYMENT_ERROR_CODES, 'strategyV2.saveFailed')

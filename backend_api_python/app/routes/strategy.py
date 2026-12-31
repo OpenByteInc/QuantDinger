@@ -52,9 +52,10 @@ from app.services.settings.capabilities import is_live_trading_enabled
 from app.services.strategy_runtime.bot_type import resolve_bot_type
 from app.services.strategy_runtime.health import load_runtime_health
 from app.services.strategy_v2 import inspect_strategy_v2
+from app.services.strategy_v2.deployment import StrategyDeploymentError
 from app.utils.auth import login_required
 from app.utils.logger import get_logger
-from app.utils.public_errors import public_strategy_error
+from app.utils.public_errors import public_deployment_error, public_strategy_error
 
 
 logger = get_logger(__name__)
@@ -204,6 +205,13 @@ def get_strategy(strategy_id: int):
     )[0]))
 
 
+def _deployment_error(exc: Exception, operation: str):
+    code = public_deployment_error(exc)
+    context = exc.context if isinstance(exc, StrategyDeploymentError) else None
+    logger.warning("strategy %s failed: %s (%s) %s", operation, code, type(exc).__name__, context or "")
+    return _error(code, data={"deployment": context} if context else None)
+
+
 @strategy_blp.route("/strategies", methods=["POST"])
 @login_required
 def create_strategy():
@@ -213,8 +221,7 @@ def create_strategy():
         strategy_id = get_strategy_service().create_strategy(payload)
         return _ok({"id": strategy_id}, "strategyV2.created")
     except Exception as exc:
-        logger.warning("strategy create failed: %s", exc)
-        return _error(public_strategy_error(exc))
+        return _deployment_error(exc, "create")
 
 
 @strategy_blp.route("/strategies/<int:strategy_id>", methods=["PUT"])
@@ -230,8 +237,7 @@ def update_strategy(strategy_id: int):
             return _error("strategyV2.strategyNotFound", 404)
         return _ok({"id": strategy_id}, "strategyV2.updated")
     except Exception as exc:
-        logger.warning("strategy update failed: %s", exc)
-        return _error(public_strategy_error(exc))
+        return _deployment_error(exc, "update")
 
 
 @strategy_blp.route("/strategies/<int:strategy_id>/delete-preview", methods=["GET"])
