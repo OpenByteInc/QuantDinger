@@ -188,22 +188,39 @@ class WebullClient(_HttpClient):
         fees = raw.get("fees") or raw.get("fee_list") or commission.get("fees") or commission.get("fee_list") or []
         fee_breakdown = {}
         for fee in fees if isinstance(fees, list) else []:
-            currency = str(fee.get("currency") or fee.get("fee_currency") or "USD").upper()
+            if not isinstance(fee, dict):
+                continue
+            currency = str(fee.get("currency") or fee.get("fee_currency") or "USD").strip().upper() or "USD"
             amount = fee.get("actual_value")
             if amount is None:
                 amount = fee.get("receivable_value")
             if amount is None:
-                amount = fee.get("amount") or fee.get("fee")
+                amount = fee.get("amount")
+            if amount is None:
+                amount = fee.get("fee")
             fee_breakdown[currency] = fee_breakdown.get(currency, 0.0) + _number(amount)
         actual = commission.get("actual_commission")
-        if actual is not None and not fee_breakdown:
+        has_actual = (
+            actual is not None
+            and not isinstance(actual, bool)
+            and not (isinstance(actual, str) and not actual.strip())
+        )
+        if has_actual and not fee_breakdown:
             fee_breakdown["USD"] = _number(actual)
+        if fee_breakdown:
+            if len(fee_breakdown) == 1:
+                commission_ccy, commission_amount = next(iter(fee_breakdown.items()))
+            else:
+                commission_ccy, commission_amount = "MIXED", 0.0
+            fee_status = "actual"
+        else:
+            commission_ccy, commission_amount, fee_status = "", 0.0, "pending"
         raw = {
             **raw,
-            "commission": _number(actual),
-            "commission_ccy": "USD" if actual is not None else "",
+            "commission": commission_amount,
+            "commission_ccy": commission_ccy,
             "fee_breakdown": fee_breakdown,
-            "fee_status": "actual" if actual is not None else "pending",
+            "fee_status": fee_status,
         }
         return BrokerOrderResult(
             True, order_id=str(raw.get("order_id") or order_id or client_order_id),
