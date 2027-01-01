@@ -116,3 +116,56 @@ def test_quote_commission_is_used_instead_of_raw_fee_asset_amount():
 
     assert trades[1]["open_commission_allocated"] == 60.0
     assert trades[1]["profit"] == 30.0
+
+
+def test_enrich_trades_net_pnl_is_idempotent_across_repeated_calls():
+    trades = [
+        {"id": 1, "symbol": "BTC/USDT", "type": "open_long", "amount": 0.1, "commission": 5.0, "profit": None, "created_at": 100},
+        {
+            "id": 2,
+            "symbol": "BTC/USDT",
+            "type": "close_long",
+            "amount": 0.1,
+            "commission": 3.0,
+            "profit": 100.0,
+            "grid_matched_profit": 100.0,
+            "created_at": 200,
+        },
+    ]
+
+    enrich_trades_net_pnl(trades)
+    first_pass = dict(trades[1])
+    enrich_trades_net_pnl(trades)
+
+    assert trades[1] == first_pass
+    assert trades[1]["profit_gross"] == 100.0
+    assert trades[1]["profit"] == 92.0
+    assert trades[1]["net_pnl"] == 92.0
+    assert trades[1]["grid_matched_profit"] == 92.0
+    assert sum(net_pnl_for_equity_step(trade) for trade in trades) == 92.0
+
+
+def test_enrich_trades_net_pnl_preserves_zero_gross_profit_and_close_commission():
+    trades = [
+        {"id": 1, "symbol": "ETH/USDT", "type": "open_long", "amount": 1.0, "commission": 2.0, "profit": None, "created_at": 1},
+        {
+            "id": 2,
+            "symbol": "ETH/USDT",
+            "type": "close_long",
+            "amount": 1.0,
+            "commission": 0.0,
+            "close_commission": 1.5,
+            "profit_gross": 0.0,
+            "profit": -3.5,
+            "created_at": 2,
+        },
+    ]
+
+    enrich_trades_net_pnl(trades)
+
+    assert trades[1]["profit_gross"] == 0.0
+    assert trades[1]["close_commission"] == 1.5
+    assert trades[1]["open_commission_allocated"] == 2.0
+    assert trades[1]["total_commission"] == 3.5
+    assert trades[1]["net_pnl"] == -3.5
+    assert trades[1]["profit"] == -3.5
