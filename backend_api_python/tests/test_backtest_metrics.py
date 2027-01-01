@@ -1112,3 +1112,51 @@ def test_calculate_tail_risk_with_series_and_list():
     assert res_list["tailRatio"] == pytest.approx(res_series["tailRatio"])
     assert res_list["skewness"] == pytest.approx(res_series["skewness"])
     assert res_list["kurtosis"] == pytest.approx(res_series["kurtosis"])
+
+
+def test_capture_ratio_handles_negative_growth_base_without_complex_type_error():
+    from app.services.backtest.metrics import _calculate_capture_metrics
+
+    # A single return below -100% (e.g. leveraged/short loss) makes (1 + r) negative.
+    # Geometric mean is undefined over the reals and must return None instead of complex/TypeError.
+    negative_portfolio = pd.DataFrame({"benchmark": [0.05, 0.02], "portfolio": [-1.25, 0.05]})
+    assert _calculate_capture_metrics(negative_portfolio)["upCapture"] is None
+
+    negative_benchmark = pd.DataFrame({"benchmark": [-1.25, 0.05], "portfolio": [0.05, 0.02]})
+    negative_benchmark_res = _calculate_capture_metrics(negative_benchmark)
+    assert negative_benchmark_res["downCapture"] is None
+    assert negative_benchmark_res["upCapture"] == pytest.approx(0.4)
+    assert negative_benchmark_res["captureRatio"] is None
+
+    double_negative = pd.DataFrame({"benchmark": [-1.25, -1.25], "portfolio": [0.05, 0.02]})
+    assert _calculate_capture_metrics(double_negative)["upCapture"] is None
+
+    total_wipeout = pd.DataFrame({"benchmark": [-1.0, 0.0], "portfolio": [-1.0, 0.0]})
+    assert _calculate_capture_metrics(total_wipeout)["downCapture"] == pytest.approx(1.0)
+
+
+def test_capture_ratio_avoids_intermediate_product_and_ratio_overflow():
+    from app.services.backtest.metrics import _calculate_capture_metrics
+
+    # 15,000 periods of +5% overflows naive (1 + r).prod() to inf even though the true
+    # geometric mean return is exactly 5% for both benchmark and portfolio (ratio = 1.0).
+    long_rally = pd.DataFrame({
+        "benchmark": [0.05] * 15_000,
+        "portfolio": [0.05] * 15_000,
+    })
+    long_res = _calculate_capture_metrics(long_rally)
+    assert long_res["upCapture"] == pytest.approx(1.0)
+
+    # Extreme portfolio return relative to a small non-zero benchmark return overflows
+    # the final division; capture must return None rather than non-finite inf.
+    extreme_div = pd.DataFrame({"benchmark": [1e-10], "portfolio": [1e308]})
+    assert _calculate_capture_metrics(extreme_div)["upCapture"] is None
+
+    extreme_capture_ratio = pd.DataFrame({
+        "benchmark": [1e-10, -1e-10],
+        "portfolio": [1e308, -1e-10],
+    })
+    ratio_res = _calculate_capture_metrics(extreme_capture_ratio)
+    assert ratio_res["upCapture"] is None
+    assert ratio_res["downCapture"] == pytest.approx(1.0)
+    assert ratio_res["captureRatio"] is None
