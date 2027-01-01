@@ -257,7 +257,54 @@ def test_webull_order_detail_exposes_actual_commission(monkeypatch):
     assert result.filled == 2
     assert result.avg_price == 101.5
     assert result.raw["fee_breakdown"] == {"USD": 0.35}
+    assert result.raw["commission"] == 0.35
+    assert result.raw["commission_ccy"] == "USD"
     assert result.raw["fee_status"] == "actual"
+
+
+def test_webull_order_detail_derives_commission_from_fees_without_actual_commission(monkeypatch):
+    client = WebullClient(WebullConfig(app_key="key", app_secret="secret", account_id="A-1"))
+    monkeypatch.setattr(client, "_request", lambda *args, **kwargs: {
+        "client_order_id": "client-2", "order_id": "server-2", "status": "FILLED",
+        "filled_quantity": "2", "filled_price": "101.5",
+        "fees": [{"currency": "USD", "actual_value": "0.35"}, None],
+    })
+    result = client.get_order_status_by_client_id("client-2")
+    assert result.raw["fee_breakdown"] == {"USD": 0.35}
+    assert result.raw["commission"] == 0.35
+    assert result.raw["commission_ccy"] == "USD"
+    assert result.raw["fee_status"] == "actual"
+
+
+def test_webull_order_detail_marks_multi_currency_fee_breakdown_as_mixed(monkeypatch):
+    client = WebullClient(WebullConfig(app_key="key", app_secret="secret", account_id="A-1"))
+    monkeypatch.setattr(client, "_request", lambda *args, **kwargs: {
+        "client_order_id": "client-3", "order_id": "server-3", "status": "FILLED",
+        "filled_quantity": "1", "filled_price": "50.0",
+        "fees": [
+            {"currency": "USD", "actual_value": "0.10"},
+            {"currency": "HKD", "actual_value": "1.25"},
+        ],
+    })
+    result = client.get_order_status_by_client_id("client-3")
+    assert result.raw["fee_breakdown"] == {"USD": 0.1, "HKD": 1.25}
+    assert result.raw["commission"] == 0.0
+    assert result.raw["commission_ccy"] == "MIXED"
+    assert result.raw["fee_status"] == "actual"
+
+
+def test_webull_order_detail_keeps_empty_actual_commission_pending(monkeypatch):
+    client = WebullClient(WebullConfig(app_key="key", app_secret="secret", account_id="A-1"))
+    monkeypatch.setattr(client, "_request", lambda *args, **kwargs: {
+        "client_order_id": "client-4", "order_id": "server-4", "status": "FILLED",
+        "filled_quantity": "1", "filled_price": "50.0",
+        "commission": {"actual_commission": ""},
+    })
+    result = client.get_order_status_by_client_id("client-4")
+    assert result.raw["fee_breakdown"] == {}
+    assert result.raw["commission"] == 0.0
+    assert result.raw["commission_ccy"] == ""
+    assert result.raw["fee_status"] == "pending"
 
 
 def test_webull_filled_orders_filter_symbol_and_status(monkeypatch):
