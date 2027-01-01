@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from typing import Any, Dict
 
 from app.services.grid.resting_orders_repo import GridRestingOrder
@@ -22,6 +23,37 @@ _PURPOSE_TO_SIGNAL = {
     "short_entry": "open_short",
     "short_exit": "close_short",
 }
+
+
+def _finite_float(value: Any) -> float | None:
+    if isinstance(value, bool):
+        return None
+    try:
+        numeric = float(value or 0.0)
+    except (TypeError, ValueError):
+        return None
+    return numeric if math.isfinite(numeric) else None
+
+
+def resolve_grid_fill_fees(
+    fees_by_ccy: Dict[str, float] | None,
+    commission: float = 0.0,
+    commission_ccy: str = "",
+) -> Dict[str, float]:
+    """Normalize per-currency fill fees, falling back to scalar commission."""
+    if isinstance(fees_by_ccy, dict) and fees_by_ccy:
+        resolved: Dict[str, float] = {}
+        for currency, amount in fees_by_ccy.items():
+            key = str(currency or "").strip().upper()
+            value = _finite_float(amount)
+            if key and value is not None:
+                resolved[key] = resolved.get(key, 0.0) + value
+        return resolved
+    ccy = str(commission_ccy or "").strip().upper()
+    value = _finite_float(commission)
+    if not ccy or ccy == "MIXED" or value is None:
+        return {}
+    return {ccy: value}
 
 
 def apply_grid_fill_to_local_state(
@@ -59,13 +91,27 @@ def apply_grid_fill_to_local_state(
         market_type=str(tc.get("market_type") or "swap"),
         fill_source="grid_poller",
     )
+    effective_fees = resolve_grid_fill_fees(
+        fees_by_ccy=fees_by_ccy,
+        commission=commission,
+        commission_ccy=commission_ccy,
+    )
+    market_type = (
+        leg.normalized_market_type()
+        if leg is not None
+        else str(tc.get("market_type") or "swap")
+    )
     profit, _pos, matched_entry = apply_fill_to_local_position(
         strategy_id=int(strategy_id),
         symbol=sym,
         signal_type=signal_type,
         filled=spot_position_fill_quantity(
-            market_type=str(tc.get('market_type') or 'swap'), symbol=sym, signal_type=signal_type,
-            gross_quantity=qty, fees_by_ccy=fees_by_ccy or {}),
+            market_type=market_type,
+            symbol=sym,
+            signal_type=signal_type,
+            gross_quantity=qty,
+            fees_by_ccy=effective_fees,
+        ),
         avg_price=px,
         leg=leg,
         strategy_run_id=int(strategy_run_id or order.extra.get("strategy_run_id") or 0),
@@ -89,7 +135,7 @@ def apply_grid_fill_to_local_state(
         grid_order_id=int(order.id or 0),
         fee_status=str(fee_status or "pending"),
         fee_source=str(fee_source or ""),
-        fees_by_ccy=fees_by_ccy,
+        fees_by_ccy=effective_fees,
         exchange_order_id=order.exchange_order_id,
     )
 
@@ -139,12 +185,22 @@ def _record_grid_market_fill(
         fill_source="grid_market",
     )
     from app.services.pending_orders.fill_records import spot_position_fill_quantity
-    fees_by_ccy = fees_by_ccy or ({commission_ccy: commission} if commission_ccy and commission_ccy != 'MIXED' else {})
+    effective_fees = resolve_grid_fill_fees(
+        fees_by_ccy=fees_by_ccy,
+        commission=commission,
+        commission_ccy=commission_ccy,
+    )
     profit, _pos, matched_entry = apply_fill_to_local_position(
         strategy_id=int(strategy_id),
         symbol=sym,
         signal_type=sig,
-        filled=spot_position_fill_quantity(market_type=leg.normalized_market_type(), symbol=sym, signal_type=sig, gross_quantity=qty, fees_by_ccy=fees_by_ccy),
+        filled=spot_position_fill_quantity(
+            market_type=leg.normalized_market_type(),
+            symbol=sym,
+            signal_type=sig,
+            gross_quantity=qty,
+            fees_by_ccy=effective_fees,
+        ),
         avg_price=px,
         leg=leg,
         strategy_run_id=int(strategy_run_id or 0),
@@ -165,7 +221,7 @@ def _record_grid_market_fill(
         strategy_run_id=int(strategy_run_id or 0),
         fee_status=str(fee_status or "pending"),
         fee_source=str(fee_source or "rest"),
-        fees_by_ccy=fees_by_ccy,
+        fees_by_ccy=effective_fees,
         exchange_order_id=exchange_order_id,
     )
     if trade_id and (exchange_order_id or client_order_id):
