@@ -392,11 +392,12 @@ class DataSourceFactory:
             return {'last': 0, 'symbol': symbol}
 
     @staticmethod
-    def _scheduled_ticker(market, symbol, source, venue, product):
+    def _scheduled_ticker(market, symbol, source, venue, product, *, provider_scope=None):
         return market_scheduler.read(
             market, "ticker", symbol,
             lambda: market_read(venue or market, "ticker", lambda: source.get_ticker(symbol)),
             venue=venue, product=product,
+            **({"provider_scope": provider_scope} if provider_scope else {}),
         )
 
     @classmethod
@@ -408,6 +409,7 @@ class DataSourceFactory:
         market_type: Optional[str] = None,
         *,
         prices_only: bool = False,
+        execution_account: Optional[dict] = None,
     ) -> Dict[str, Dict[str, Any]]:
         """Fetch a quote batch through the market's shared coordinator."""
         normalized_symbols = list(dict.fromkeys(
@@ -420,7 +422,13 @@ class DataSourceFactory:
         m = cls.normalize_market(market or "")
         try:
             assert_fd_available(f"market-data batch {m}")
-            source = cls._resolve_source(m, exchange_id=exchange_id, market_type=market_type)
+            scope = None
+            if execution_account and m in {"USStock", "HKStock", "CNStock"}:
+                from app.services.market.execution_quotes import execution_source
+
+                source, scope = execution_source(m, exchange_id, market_type, execution_account, cls._native_source)
+            else:
+                source = cls._resolve_source(m, exchange_id=exchange_id, market_type=market_type)
             batch_fetch = getattr(source, "get_tickers", None)
             if callable(batch_fetch):
                 try:
@@ -443,6 +451,7 @@ class DataSourceFactory:
                             expected=len(normalized_symbols),
                         ),
                         venue=exchange_id, product=market_type, timeout=timeout,
+                        **({"provider_scope": scope} if scope else {}),
                     )
                 except NotImplementedError:
                     pass
@@ -455,7 +464,7 @@ class DataSourceFactory:
         for symbol in normalized_symbols:
             try:
                 assert_fd_available(f"market-data ticker {m}:{symbol}")
-                quotes[symbol] = cls._scheduled_ticker(m, symbol, source, exchange_id, market_type)
+                quotes[symbol] = cls._scheduled_ticker(m, symbol, source, exchange_id, market_type, provider_scope=scope)
             except Exception as exc:
                 if cls._report_batch_error(m, exc):
                     break

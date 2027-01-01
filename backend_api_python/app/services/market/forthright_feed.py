@@ -49,9 +49,22 @@ class Session:
         self.lock = threading.Lock()
         self.position_lock = threading.Lock()
         self.token_lock = threading.Lock()
+        self.refresh_lock = threading.Lock()
+        self.stale_pushes = {}
         self.until = self.retry = self.next_history = 0
         self.codes = {}
         self.token = self.app = None
+
+    def refresh_due(self, market, symbol, stamp):
+        with self.refresh_lock:
+            previous, until = self.stale_pushes.get((market, symbol), (None, 0))
+            return previous != stamp or time.monotonic() >= until
+
+    def defer_refresh(self, market, symbol, stamp):
+        with self.refresh_lock:
+            if len(self.stale_pushes) >= 2048:
+                self.stale_pushes.pop(next(iter(self.stale_pushes)))
+            self.stale_pushes[market, symbol] = stamp, time.monotonic() + 5
 
     @contextmanager
     def connect(self, binding, history=False):
@@ -240,13 +253,27 @@ class ForthrightFeed:
         self.connection = session(binding.prefix)
 
     def get_tickers(self, symbols, *, regular=False):
-        result = {}
         symbols = list(dict.fromkeys(symbols))
         if self.market == "Futures":
             from .dated_futures import expired_contract
             symbols = [s for s in symbols if not expired_contract(s)]
         if not symbols:
             return {}
+        result = self.snapshots(symbols, regular=regular)
+        missing = [s for s in symbols if s not in result]
+        if missing:
+            try:
+                fallback = self._missing_quotes(missing, regular)
+                result.update({k: fallback[k] for k in missing if k in fallback})
+            except Exception as exc:
+                if not result:
+                    raise
+                logger.debug("Forthright %s fallback unavailable (%s)", self.market, type(exc).__name__)
+        return result
+
+    def snapshots(self, symbols, *, regular=False, refresh_if=None):
+        """Read broker packets only. Execution can request a direct refresh of old pushes."""
+        result = {}
         shared = shared_quotes(self.binding, self.market, symbols)
         for symbol, (packet, received) in shared.items():
             try:
@@ -256,7 +283,11 @@ class ForthrightFeed:
                     result[symbol] = tick
             except (QuoteError, ValueError, OverflowError):
                 continue
-        symbols = [s for s in symbols if s not in result]
+        refresh = {
+            s: tick["quote_time"] for s, tick in result.items()
+            if refresh_if and refresh_if(s, tick) and self.connection.refresh_due(self.market, s, tick["quote_time"])
+        }
+        symbols = [s for s in symbols if s not in result or s in refresh]
         if not symbols:
             return result
         try:
@@ -275,15 +306,10 @@ class ForthrightFeed:
                             result[symbol] = tick
         except Exception as exc:
             logger.debug("Forthright %s batch incomplete (%s)", self.market, type(exc).__name__)
-        missing = [s for s in symbols if s not in result]
-        if missing:
-            try:
-                fallback = self._missing_quotes(missing, regular)
-                result.update({k: fallback[k] for k in missing if k in fallback})
-            except Exception as exc:
-                if not result:
-                    raise
-                logger.debug("Forthright %s fallback unavailable (%s)", self.market, type(exc).__name__)
+        # A fresh push or a new observation bypasses the failed snapshot cooldown.
+        for symbol, stamp in refresh.items():
+            if refresh_if(symbol, result[symbol]):
+                self.connection.defer_refresh(self.market, symbol, stamp)
         return result
 
     def _missing_quotes(self, missing, regular):

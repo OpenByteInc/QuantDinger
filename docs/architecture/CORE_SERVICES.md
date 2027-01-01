@@ -47,6 +47,16 @@ Business services request data through the public quote or candle services. `Mar
 
 Use `quantdinger_market_dispatch_total` grouped by operation and decision to separate joined requests, local saturation, caller deadlines and provider cooldown. Explicit rate limits and access denial pause display batches for 30 s, timeouts for 5 s. HTTP timeouts and the number of network calls inside a batch remain adapter responsibilities. The scheduler does not place orders or refresh private balances.
 
+## Strategy stock prices
+
+Live and broker-paper runs use the strategy's trading account to select execution quotes. An Alpaca US equity run requests [latest trades](https://docs.alpaca.markets/us/reference/stocklatesttrades-1) in batches. The data subscription determines coverage. Forthright runs use the linked credential for that run and recheck outdated pushes directly with the broker. A separate Forthright connection on the same user profile does not take over another broker's strategy prices.
+
+Only missing or unusable members pass to the configured market provider or the built-in feed. The trading worker checks the instrument, session and original observation time before accepting a price. A complete failure leaves those members unavailable. Their orders wait or are excluded, and portfolio risk checks requiring complete marks must wait. Quote routing does not change the order destination, chart data, or historical bars.
+
+If a Forthright snapshot still yields no usable price, a repeat of the same outdated push waits five seconds before another direct check. A new observation can be checked immediately. A secondary provider that supports only single-symbol requests rotates through at most four symbols per poll. Prices kept between polls retain their original timestamps and must pass the same checks again.
+
+The daily evaluation log reports the usable count in `priced` and the number using the secondary feed in `fallback`. A fallback notice is informational. `Live price is stale` indicates that execution prices are still missing.
+
 ## Caching and freshness
 
 - Public market data and trading use separate HTTP pools. The built-in US equity batch loader limits follow-up reads to four symbols per batch. Missing prices take priority. Stale prices rotate through remaining slots during trading sessions. Execution freshness checks still apply.

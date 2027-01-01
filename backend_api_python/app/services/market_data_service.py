@@ -114,12 +114,16 @@ class MarketDataService:
 
     def resolve(self, market, venue, product, native):
         route = FeedRoute.of(market, venue, product)
-        binding = self._providers.get(route)
         from app.services.market.entitlements import binding as entitlement
         linked = entitlement(market)
         if linked:
             from app.services.market.forthright_feed import ForthrightFeed
-            return ForthrightFeed(linked, market, lambda: binding.factory() if binding else native(route))
+            return ForthrightFeed(linked, market, lambda: self.base_source(route, native))
+        return self.base_source(route, native)
+
+    def base_source(self, route, native):
+        """Resolve a configured or native feed without applying an account overlay."""
+        binding = self._providers.get(route)
         return binding.factory() if binding else native(route)
 
     def prefix(self, market, venue="", product=""):

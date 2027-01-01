@@ -41,7 +41,7 @@ from app.services.strategy_runtime.price_freshness import (
     daily_signal_wait_reason, execution_quote_details,
 )
 from app.services.strategy_runtime.prices import RuntimePrices, acquire_runtime_feed
-from app.services.strategy_runtime.quote_notices import EquityQuoteNotices
+from app.services.strategy_runtime.quote_notices import EquityQuoteNotices, quote_summary
 from app.services.strategy_runtime.identity import (
     ensure_strategy_run,
     finish_active_strategy_runs,
@@ -1699,7 +1699,7 @@ class TradingExecutor:
                     return self._live_prices(members), {}
                 observations = {}
                 batch = self._execution_account_prices(
-                    members, exchange_config, {}, equity_quotes=observations,
+                    members, exchange_config if execution_mode == "live" else {}, {}, equity_quotes=observations,
                 ) if members else {}
                 if split_live:
                     delay = batch_quote_delay(observations, time.time())
@@ -2083,7 +2083,8 @@ class TradingExecutor:
                                     append_strategy_log(strategy_id, "info",
                                         f"Daily signal evaluated: session={signal_session.date()}, "
                                         f"instruments={len(daily_members)}, intents={len(intents)}, "
-                                        f"broker={account_exchange or 'none'}")
+                                        f"broker={account_exchange or 'none'}, "
+                                        + quote_summary((m["key"] for m in daily_members), active_prices, daily_quotes))
                                 for message in messages:
                                     append_strategy_log(strategy_id, "info", message)
                                 with ExitStack() as batch_contexts:
@@ -3801,7 +3802,7 @@ class TradingExecutor:
 
     @staticmethod
     @request_priority(Priority.LIVE_DATA)
-    def _live_prices(candidates: list[dict[str, Any]], *, equity_quotes=None) -> dict[str, float]:
+    def _live_prices(candidates: list[dict[str, Any]], *, equity_quotes=None, execution_account=None) -> dict[str, float]:
         prices: dict[str, float] = {}
         groups: dict[tuple[str, str, str], list[dict[str, Any]]] = {}
         for member in candidates:
@@ -3819,6 +3820,7 @@ class TradingExecutor:
                     symbols,
                     exchange_id=exchange_id or None,
                     market_type=market_type or None,
+                    **({"execution_account": execution_account} if execution_account and market != "Crypto" else {}),
                     **({"prices_only": True} if market == "Crypto" and exchange_id == "binance" else {}),
                 )
                 for member in members:
@@ -3850,7 +3852,7 @@ class TradingExecutor:
         *,
         equity_quotes=None,
     ) -> dict[str, float]:
-        exchange_id = str(exchange_config.get("exchange_id") or "").strip().lower()
+        exchange_id = str(exchange_config.get("exchange_id") or exchange_config.get("exchangeId") or "").strip().lower()
         quote_options = {"equity_quotes": equity_quotes} if equity_quotes is not None else {}
         prices: dict[str, float] = {}
         missing = []
@@ -3915,6 +3917,8 @@ class TradingExecutor:
             elif price == 0:
                 missing.append(member)
         if missing:
+            if exchange_id and any(m.get("market") in {"USStock", "HKStock", "CNStock", "AStock"} for m in missing):
+                quote_options["execution_account"] = exchange_config
             prices.update(cls._live_prices(missing, **quote_options))
         return prices
 

@@ -146,6 +146,10 @@ def _owner():
     return g._market_scope
 
 
+def owner_id():
+    return (_owner() or {}).get("uid")
+
+
 def binding(market, *, credential_id=None):
     if market not in _MARKETS:
         return None

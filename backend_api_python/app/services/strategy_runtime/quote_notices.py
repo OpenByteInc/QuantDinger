@@ -1,5 +1,6 @@
 """Coalesce held-position and equity quote notices without changing executable prices."""
 
+import re
 from datetime import timedelta
 
 from app.data_sources.quote_time import observation_time
@@ -8,6 +9,13 @@ from app.services.strategy_runtime.live_portfolio import pricing_members
 from app.services.strategy_runtime.price_freshness import (
     EQUITY_TICK_BUFFER_SECONDS, equity_quote_max_age_seconds, quote_lead,
 )
+
+
+def quote_summary(keys, prices, quotes):
+    selected = set(keys)
+    available = selected.intersection(prices)
+    fallback = sum(bool((quotes.get(k) or {}).get("fallback_from")) for k in available)
+    return f"priced={len(available)}/{len(selected)}, fallback={fallback}"
 
 
 class EquityQuoteNotices:
@@ -19,6 +27,31 @@ class EquityQuoteNotices:
         self.recovered_since = None
         self.tick_deadlines = {}
         self.batch_deadline = None
+        self.backup_active = False
+        self.primary_since = None
+
+    def _source_notice(self, required, quotes, clock):
+        backups = sorted(k for k in required if (quotes.get(k) or {}).get("fallback_from"))
+        if backups:
+            self.primary_since = None
+            if not self.backup_active:
+                self.backup_active = True
+                details = []
+                for key in backups[:5]:
+                    q = quotes[key]
+                    source = str(q.get("quote_source") or q.get("source") or "secondary")
+                    if not re.fullmatch(r"[A-Za-z0-9:._-]{1,48}", source):
+                        source = "secondary"
+                    details.append(f"{key}[{q['fallback_from']}->{source},reason={q.get('fallback_reason')}]")
+                return "info", f"Live quote fallback active: {len(backups)}/{len(required)}; " + ", ".join(details)
+        elif self.backup_active:
+            if self.primary_since is None:
+                self.primary_since = clock
+            if clock - self.primary_since >= self.recovery_seconds:
+                self.backup_active = False
+                self.primary_since = None
+                return "info", "Primary live quote source restored"
+        return None
 
     def update(self, *, candidates, positions, prices, quotes, daily, market_closed, clock, now, max_age=None):
         held = set()
@@ -30,6 +63,8 @@ class EquityQuoteNotices:
         # Daily entry readiness has its own full-universe check and diagnostics.
         required = held or (set() if daily else {str(item["key"]) for item in pricing_members(candidates, positions)})
         if market_closed or not required:
+            self.backup_active = False
+            self.primary_since = None
             self.warning_at = self.recovered_since = None
             self.tick_deadlines.clear()
             self.batch_deadline = None
@@ -46,6 +81,7 @@ class EquityQuoteNotices:
             for key in missing if (lead := quote_lead(quotes.get(key), now.timestamp(), key))
         }
         if missing:
+            self.primary_since = None
             self.recovered_since = None
             if clock < self.batch_deadline and all(clock < self.tick_deadlines.get(k, clock) for k in missing):
                 return False, None
@@ -84,4 +120,4 @@ class EquityQuoteNotices:
             if clock - self.recovered_since >= self.recovery_seconds:
                 self.warning_at = self.recovered_since = None
                 return True, ("info", "Live price feed recovered")
-        return True, None
+        return True, self._source_notice(required, quotes, clock)
