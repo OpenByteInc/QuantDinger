@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import contextvars
 import os
 import threading
 import time
 import weakref
+from concurrent.futures import Future, ThreadPoolExecutor, TimeoutError as FuturesTimeoutError
 from dataclasses import dataclass, field
-from typing import Any, Callable, Dict, Iterable, Mapping
+from typing import Any, Callable, Dict, Iterable, Mapping, Optional
 
 from app.services.market_price_stream import PriceFeedSnapshot, PublicMarketPriceFeed, RestPrices, SignalTickerFeed
 
@@ -47,18 +49,108 @@ def public_feed_key(
     )
 
 
+_FALLBACK_EXECUTOR_LOCK = threading.Lock()
+_FALLBACK_EXECUTOR: Optional[ThreadPoolExecutor] = None
+
+
+def _read_positive_float_env(name: str, default: float) -> float:
+    raw = os.getenv(name)
+    if raw is None or not str(raw).strip():
+        return default
+    try:
+        value = float(raw)
+        return value if value > 0 else default
+    except (TypeError, ValueError):
+        return default
+
+
+def _read_positive_int_env(name: str, default: int) -> int:
+    raw = os.getenv(name)
+    if raw is None or not str(raw).strip():
+        return default
+    try:
+        value = int(raw)
+        return value if value > 0 else default
+    except (TypeError, ValueError):
+        return default
+
+
+def _get_fallback_executor() -> ThreadPoolExecutor:
+    global _FALLBACK_EXECUTOR
+    if _FALLBACK_EXECUTOR is None:
+        with _FALLBACK_EXECUTOR_LOCK:
+            if _FALLBACK_EXECUTOR is None:
+                max_workers = _read_positive_int_env("QD_REST_FALLBACK_MAX_WORKERS", 8)
+                _FALLBACK_EXECUTOR = ThreadPoolExecutor(
+                    max_workers=max_workers,
+                    thread_name_prefix="qd-rest-fallback",
+                )
+    return _FALLBACK_EXECUTOR
+
+
 @dataclass
 class _FallbackState:
     fallback_lock: threading.Lock = field(default_factory=threading.Lock)
     fallback_prices: Dict[str, float] = field(default_factory=dict)
     fallback_at: float = 0.0
+    _inflight_future: Optional[Future] = field(default=None, repr=False)
+    _cooldown_until: float = 0.0
+
+    def _reap_inflight_locked(self, retry_seconds: float) -> None:
+        fut = self._inflight_future
+        if fut is None or not fut.done():
+            return
+        self._inflight_future = None
+        try:
+            prices = fut.result()
+        except Exception:
+            self._cooldown_until = time.monotonic() + retry_seconds
+            return
+        self.fallback_prices = dict(prices or {})
+        self.fallback_at = time.monotonic()
+        self._cooldown_until = 0.0
 
     def load_fallback(self, loader: RestFallback, ttl_seconds: float) -> RestPrices:
+        timeout_seconds = _read_positive_float_env("QD_REST_FALLBACK_TIMEOUT_SEC", 1.5)
+        retry_seconds = _read_positive_float_env("QD_REST_FALLBACK_RETRY_SEC", 3.0)
+
+        fut: Optional[Future] = None
         with self.fallback_lock:
+            self._reap_inflight_locked(retry_seconds)
             now = time.monotonic()
-            if self.fallback_at <= 0 or now - self.fallback_at > ttl_seconds:
-                self.fallback_prices = dict(loader() or {})
-                self.fallback_at = now
+            if self.fallback_at > 0 and now - self.fallback_at <= ttl_seconds:
+                return RestPrices(dict(self.fallback_prices), self.fallback_at)
+            if self._inflight_future is not None or now < self._cooldown_until:
+                return RestPrices(dict(self.fallback_prices), self.fallback_at)
+            ctx = contextvars.copy_context()
+            try:
+                fut = _get_fallback_executor().submit(ctx.run, loader)
+            except RuntimeError:
+                self._cooldown_until = now + retry_seconds
+                return RestPrices(dict(self.fallback_prices), self.fallback_at)
+            self._inflight_future = fut
+
+        try:
+            prices = fut.result(timeout=timeout_seconds)
+        except FuturesTimeoutError:
+            with self.fallback_lock:
+                self._reap_inflight_locked(retry_seconds)
+                if self._inflight_future is fut:
+                    self._cooldown_until = time.monotonic() + retry_seconds
+                return RestPrices(dict(self.fallback_prices), self.fallback_at)
+        except Exception:
+            with self.fallback_lock:
+                if self._inflight_future is fut:
+                    self._inflight_future = None
+                    self._cooldown_until = time.monotonic() + retry_seconds
+                return RestPrices(dict(self.fallback_prices), self.fallback_at)
+
+        with self.fallback_lock:
+            if self._inflight_future is fut:
+                self._inflight_future = None
+                self.fallback_prices = dict(prices or {})
+                self.fallback_at = time.monotonic()
+                self._cooldown_until = 0.0
             return RestPrices(dict(self.fallback_prices), self.fallback_at)
 
 
