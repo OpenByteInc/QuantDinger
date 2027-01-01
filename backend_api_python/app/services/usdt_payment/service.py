@@ -38,6 +38,7 @@ from .chains import (
     list_enabled_chains,
 )
 from .watchers import get_watcher
+from .fulfillment import fulfill_order, purchased_product, transfer_claimed
 
 logger = get_logger(__name__)
 
@@ -515,17 +516,7 @@ class UsdtPaymentService:
             try:
                 with get_db_connection() as db:
                     cur = db.cursor()
-                    # Serialize claims of one chain transfer across orders and workers.
-                    receipt_hash = tx_hash if chain == "SOL" else tx_hash.lower()
-                    cur.execute("SELECT pg_advisory_xact_lock(hashtextextended(?, 0))",
-                                (f"crypto-receipt:{chain}:{currency}:{receipt_hash}",))
-                    hash_column = "tx_hash" if chain == "SOL" else "LOWER(tx_hash)"
-                    cur.execute(
-                        f"SELECT id FROM qd_usdt_orders WHERE currency=? AND chain=? AND {hash_column}=? "
-                        "AND amount_usdt=? AND id<>? LIMIT 1",
-                        (currency, chain, receipt_hash, amount, order_id),
-                    )
-                    if cur.fetchone():
+                    if transfer_claimed(cur, order_id, chain, currency, tx_hash, amount):
                         db.rollback()
                         cur.close()
                         logger.warning("Crypto transfer already claimed: chain=%s order=%s tx=%s", chain, order_id, tx_hash)
@@ -581,16 +572,8 @@ class UsdtPaymentService:
             if (current.get("status") or "").lower() != "paid":
                 return
             currency = (current.get("currency") or "USDT").lower()
-            fulfillment_options = {}
-            if current.get("purchase_snapshot"):
-                fulfillment_options["plan_snapshot"] = decode_snapshot(current["purchase_snapshot"])
-            ok, msg, _ = self.billing.purchase_membership(
-                int(user_id),
-                str(plan),
-                record_membership_order=False,
-                fulfillment_ref=f"{currency}_order:{order_id}",
-                **fulfillment_options,
-            )
+            product = purchased_product(plan, current.get("purchase_snapshot"))
+            ok, msg, _ = fulfill_order(self.billing, order_id, user_id, plan, currency, product)
             if not ok:
                 logger.error("%s activate membership failed: order=%s user=%s plan=%s msg=%s", currency, order_id, user_id, plan, msg)
                 return
