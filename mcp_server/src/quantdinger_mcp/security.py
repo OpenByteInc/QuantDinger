@@ -21,9 +21,6 @@ _SECRET_KEYS = frozenset({
 })
 _SECRET_CONTAINER_KEYS = frozenset({"webhookheaders"})
 
-_SSE_EVENT_RE = re.compile(r"^event:\s*(\S+)\s*$", re.MULTILINE)
-_SSE_DATA_RE = re.compile(r"^data:\s*(.+)$", re.MULTILINE)
-
 
 def assert_code_size(code: str, *, label: str = "Code") -> None:
     if len((code or "").encode("utf-8")) > MAX_INDICATOR_CODE_BYTES:
@@ -85,22 +82,32 @@ def redact_secrets(value: Any, *, depth: int = 0, max_depth: int = 6) -> Any:
 
 def parse_sse_chunk(text: str) -> list[tuple[str, Any]]:
     """Parse one or more SSE frames from a text chunk."""
-    import json
-
+    normalized = text.replace("\r\n", "\n").replace("\r", "\n")
     frames: list[tuple[str, Any]] = []
-    for block in text.split("\n\n"):
-        block = block.strip()
-        if not block:
+    for block in normalized.split("\n\n"):
+        if not block.strip():
             continue
-        event_m = _SSE_EVENT_RE.search(block)
-        data_m = _SSE_DATA_RE.search(block)
-        if not event_m or not data_m:
+        event_name: str | None = None
+        data_lines: list[str] = []
+        for line in block.split("\n"):
+            if not line or line.startswith(":"):
+                continue
+            field, sep, value = line.partition(":")
+            if not sep:
+                continue
+            value = value.removeprefix(" ")
+            if field == "event":
+                event_name = value.strip() or event_name
+            elif field == "data":
+                data_lines.append(value)
+        if not data_lines:
             continue
-        event = event_m.group(1)
+        event = event_name or "message"
+        raw_data = "\n".join(data_lines)
         try:
-            payload = json.loads(data_m.group(1))
+            payload = json.loads(raw_data)
         except Exception:
-            payload = data_m.group(1)
+            payload = raw_data
         frames.append((event, payload))
     return frames
 
@@ -134,24 +141,46 @@ def consume_job_stream(
             }
 
         buffer = ""
+        pending_cr = ""
+
+        def _consume_frames(frames: list[tuple[str, Any]]) -> bool:
+            nonlocal result, truncated
+            for event, payload in frames:
+                events.append({"event": event, "data": payload})
+                if event == "result":
+                    result = payload if isinstance(payload, dict) else {"value": payload}
+                if len(events) >= max_events and result is None:
+                    truncated = True
+                    return True
+                if result is not None:
+                    return True
+            return False
+
         for chunk in resp.iter_text():
             if time.monotonic() - started > max_seconds:
                 truncated = True
                 break
-            buffer += chunk.replace("\r\n", "\n").replace("\r", "\n")
+            if not chunk:
+                continue
+            combined = pending_cr + chunk
+            if combined.endswith("\r"):
+                pending_cr = "\r"
+                combined = combined[:-1]
+            else:
+                pending_cr = ""
+            buffer += combined.replace("\r\n", "\n").replace("\r", "\n")
             while "\n\n" in buffer:
                 part, buffer = buffer.split("\n\n", 1)
-                for event, payload in parse_sse_chunk(part + "\n\n"):
-                    events.append({"event": event, "data": payload})
-                    if event == "result":
-                        result = payload if isinstance(payload, dict) else {"value": payload}
-                    if len(events) >= max_events and result is None:
-                        truncated = True
-                        break
-                if truncated or result is not None:
+                if _consume_frames(parse_sse_chunk(part)):
                     break
             if truncated or result is not None:
                 break
+
+        if not truncated and result is None:
+            if pending_cr:
+                buffer += "\n"
+            if buffer.strip():
+                _consume_frames(parse_sse_chunk(buffer))
 
     return {
         "events": events,
