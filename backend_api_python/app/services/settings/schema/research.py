@@ -358,6 +358,14 @@ SCHEMA = {
                 'description': 'Google Programmable Search Engine ID'
             },
             {
+                'key': 'SEARCH_GOOGLE_BASE_URL',
+                'label': 'Google Search Base URL',
+                'type': 'text',
+                'required': False,
+                'default': 'https://www.googleapis.com/customsearch/v1',
+                'description': 'Optional override for the Google Custom Search endpoint URL.'
+            },
+            {
                 'key': 'SEARCH_SEARXNG_ENGINES',
                 'label': 'SearXNG Engines',
                 'type': 'text',
