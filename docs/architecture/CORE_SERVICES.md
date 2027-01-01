@@ -2,6 +2,8 @@
 
 For backend developers and operators. Use a staging deployment with a trusted Python package and permission to serve its data to **all users of the deployment**. Leave the configuration empty to keep the existing providers. No new container, queue or database migration is required.
 
+Signed-in users with a bound Forthright or Tiger Brokers credential read US and Hong Kong history through that account entitlement. Forthright stays ahead of Tiger when both exist. Tiger backtests use unadjusted bars plus split and dividend events, and fall back to the public feed if Tiger quotes fail. Unbound requests keep the original public providers.
+
 ## Where a price goes
 
 | Service | Responsibility | Boundary |

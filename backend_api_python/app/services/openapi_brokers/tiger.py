@@ -64,6 +64,33 @@ class TigerConfig:
     timeout: int = 15
 
 
+def build_tiger_open_config(config: TigerConfig):
+    """Build a signed Tiger OpenAPI config shared by trade and quote clients."""
+    try:
+        from tigeropen.tiger_open_config import TigerOpenClientConfig
+    except ImportError as exc:
+        raise BrokerApiError("brokerAccounts.tiger.sdkUnavailable") from exc
+    environment = config.environment.strip().lower()
+    if environment not in ("live", "paper"):
+        raise ValueError("brokerAccounts.tiger.invalidEnvironment")
+    client_config = TigerOpenClientConfig(
+        sandbox_debug=False,
+        enable_dynamic_domain=False,
+    )
+    client_config.tiger_id = config.tiger_id.strip()
+    client_config.account = config.account_id.strip()
+    client_config.private_key = normalize_tiger_private_key(config.private_key)
+    client_config.is_paper = environment == "paper"
+    if config.license.strip():
+        client_config.license = config.license.strip()
+    client_config.timeout = max(3, min(int(config.timeout or 15), 60))
+    if hasattr(client_config, "query_domains") and hasattr(client_config, "refresh_server_info"):
+        client_config.enable_dynamic_domain = True
+        client_config.domain_conf = client_config.query_domains()
+        client_config.refresh_server_info()
+    return client_config
+
+
 class TigerClient:
     def __init__(self, config: TigerConfig):
         if not config.tiger_id.strip() or not config.account_id.strip() or not config.private_key.strip():
