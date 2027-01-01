@@ -285,6 +285,13 @@ worker and frontend images; do not delete or replay pending orders or fill ledge
   tickers for homogeneous Binance or OKX USDT spot or swap pairs. Custom routes, changing pools
   and large portfolios retain their existing loaders. Live feeds remain separate. Missing or
   stale ticks fall back to REST. Disable sharing with `SHARED_PUBLIC_MARKET_FEED_ENABLED=0`.
+- Stream fallback uses a separate pool per process (`QD_REST_FALLBACK_WORKERS=8`, range 1–64).
+  Each loader can have one read in flight. At most half the configured evaluator threads can
+  wait for a first result, for up to `QD_REST_FALLBACK_TIMEOUT_SEC=1.5` seconds (range 0–1.5).
+  A full pool skips the read. Other callers immediately reuse available prices within the
+  existing age limit. Late results retain the original request time. A timeout, empty response
+  or error delays retries (`QD_REST_FALLBACK_RETRY_SEC=3`, range 0.1–60). Waiting less does
+  not cancel the provider request. Restart trading and evaluator workers to change these values.
 - Dynamic live portfolios fetch prices through the account client for the current set of
   instruments. Mixed products and special API families also use the account client. A removed
   instrument loses its cached mark. For a stream with a REST fallback, the runtime checks the

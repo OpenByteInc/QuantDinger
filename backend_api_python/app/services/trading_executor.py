@@ -8,7 +8,7 @@ import os
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import ExitStack
+from contextlib import ExitStack, nullcontext
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Mapping, Optional, Tuple
 
@@ -1197,25 +1197,26 @@ class TradingExecutor:
             fetch_runtime_frames = market_owner(user_id)(universe.load)
 
             runtime_price_client: Dict[str, Any] = {}
+            stream_clients: Dict[str, Any] = {}
+            stream_members = []
             equity_quotes: dict[str, dict[str, Any]] = {}
             previous_position_quotes = {}
 
             positions = {}
 
             @market_owner(user_id)
-            def load_rest_prices() -> dict[str, float]:
+            def load_rest_prices(*, stream=False) -> dict[str, float]:
+                held = positions
                 priced = pricing_members(
-                    candidates, positions, held_only=bool(positions) and execution_mode == "live",
+                    stream_members if stream else candidates, held, held_only=bool(held) and execution_mode == "live",
                 )
                 if execution_mode != "live":
                     return self._live_prices(priced)
-                if not positions:
+                # A stream fallback can outlive the risk tick. Keep its clients and results private.
+                with position_quotes() if held else nullcontext():
                     return self._execution_account_prices(
-                        priced, exchange_config, runtime_price_client, equity_quotes=equity_quotes,
-                    )
-                with position_quotes():
-                    return self._execution_account_prices(
-                        priced, exchange_config, runtime_price_client, equity_quotes=equity_quotes,
+                        priced, exchange_config, stream_clients if stream else runtime_price_client,
+                        equity_quotes=None if stream else equity_quotes,
                     )
 
             initial_capital = float(
@@ -1250,8 +1251,10 @@ class TradingExecutor:
             static_universe = program.manifest.universe.kind == "static"
             market_price_feed = acquire_runtime_feed(
                 mode=execution_mode, venue=account_exchange, static=static_universe,
-                instruments=candidates, rest_fallback=load_rest_prices,
+                instruments=candidates, rest_fallback=lambda: load_rest_prices(stream=True),
             )
+            if market_price_feed:
+                stream_members = [dict(member) for member in candidates]
             state_store, restored_state = _load_runtime_session(strategy_id, run_id, bot_type, code, primary)
             continuity = ProtectionContinuity(strategy_id, run_id, execution_mode, restored_state)
             managed_risk = None
@@ -2934,6 +2937,7 @@ class TradingExecutor:
         grid_exit_reason = "grid strategy stopped"
         from app.services.shared_market_price_feed import acquire_public_market_price_feed
 
+        grid_quote_clients = {}
         grid_price_feed = acquire_public_market_price_feed(
             exchange_id=exchange_id,
             market_type=market_type,
@@ -2941,7 +2945,7 @@ class TradingExecutor:
             rest_fallback=lambda: self._execution_account_prices(
                 candidates,
                 bound_exchange_config,
-                client_holder,
+                grid_quote_clients,
             ),
         )
         try:

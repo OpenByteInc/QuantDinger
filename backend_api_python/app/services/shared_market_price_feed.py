@@ -2,16 +2,21 @@
 
 from __future__ import annotations
 
+import math
 import os
 import threading
 import time
 import weakref
+from concurrent.futures import Future, ThreadPoolExecutor, wait
+from contextvars import copy_context
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, Iterable, Mapping
 
 from app.services.market_price_stream import PriceFeedSnapshot, PublicMarketPriceFeed, RestPrices, SignalTickerFeed
+from app.utils.logger import get_logger
 
 
+logger = get_logger(__name__)
 RestFallback = Callable[[], Dict[str, float]]
 
 
@@ -47,19 +52,106 @@ def public_feed_key(
     )
 
 
+class _RestPool:
+    """Bound outstanding REST reads and leave evaluator capacity for unrelated strategies."""
+
+    def __init__(self):
+        workers = int(_setting("QD_REST_FALLBACK_WORKERS", 8, 1, 64))
+        evaluators = int(_setting("STRATEGY_EVALUATOR_THREADS", 16, 1, 1024))
+        self.timeout = _setting("QD_REST_FALLBACK_TIMEOUT_SEC", 1.5, 0, 1.5)
+        self.retry = _setting("QD_REST_FALLBACK_RETRY_SEC", 3, 0.1, 60)
+        self.executor = ThreadPoolExecutor(max_workers=workers, thread_name_prefix="PriceFallback")
+        self._slots = threading.BoundedSemaphore(workers)
+        self._waiters = threading.BoundedSemaphore(min(workers, evaluators // 2))
+
+    def submit(self, loader: RestFallback) -> Future | None:
+        if not self._slots.acquire(blocking=False):
+            return None
+        try:
+            future = self.executor.submit(copy_context().run, loader)
+        except RuntimeError:
+            self._slots.release()
+            return None
+        future.add_done_callback(lambda _: self._slots.release())
+        return future
+
+    def wait_timed_out(self, future: Future, deadline: float) -> bool:
+        if future.done() or self.timeout == 0 or not self._waiters.acquire(blocking=False):
+            return False
+        try:
+            remaining = max(0.0, deadline - time.monotonic())
+            # Leave time for the scheduler to resume the caller on coarse system clocks.
+            budget = remaining - min(0.02, remaining * 0.05)
+            return bool(wait((future,), timeout=budget).not_done)
+        finally:
+            self._waiters.release()
+
+
+def _setting(key: str, default: float, low: float, high: float) -> float:
+    try:
+        value = float(os.getenv(key, ""))
+    except ValueError:
+        return default
+    return min(high, max(low, value)) if math.isfinite(value) else default
+
+
+_rest_pool = _RestPool()
+
+
 @dataclass
 class _FallbackState:
     fallback_lock: threading.Lock = field(default_factory=threading.Lock)
     fallback_prices: Dict[str, float] = field(default_factory=dict)
     fallback_at: float = 0.0
+    pending: Future | None = None
+    requested_at: float = 0.0
+    retry_at: float = 0.0
 
-    def load_fallback(self, loader: RestFallback, ttl_seconds: float) -> RestPrices:
+    def _cached(self) -> RestPrices:
+        return RestPrices(dict(self.fallback_prices), self.fallback_at)
+
+    def _collect(self, now: float) -> None:
+        # Only called for a completed read, under the per-loader lock.
+        future, self.pending = self.pending, None
+        try:
+            prices = dict(future.result() or {})
+        except Exception as exc:
+            logger.debug("Market price fallback failed (%s)", type(exc).__name__)
+            prices = {}
+        if prices:
+            self.fallback_prices = prices
+            # A slow read must not make an old quote look new at completion.
+            self.fallback_at = self.requested_at
+        else:
+            self.retry_at = now + _rest_pool.retry
+
+    def load_fallback(self, loader: RestFallback, ttl_seconds: float, max_age: float = 10.0) -> RestPrices:
         with self.fallback_lock:
             now = time.monotonic()
-            if self.fallback_at <= 0 or now - self.fallback_at > ttl_seconds:
-                self.fallback_prices = dict(loader() or {})
-                self.fallback_at = now
-            return RestPrices(dict(self.fallback_prices), self.fallback_at)
+            if self.pending is not None:
+                if not self.pending.done():
+                    return self._cached()
+                self._collect(now)
+                if now - self.fallback_at <= max_age:
+                    return self._cached()
+            if now < self.retry_at or (self.fallback_at > 0 and now - self.fallback_at <= ttl_seconds):
+                return self._cached()
+            future = _rest_pool.submit(loader)
+            if future is None:
+                return self._cached()
+            self.pending = future
+            self.requested_at = now
+
+        deadline = now + min(_rest_pool.timeout, max_age)
+        timed_out = _rest_pool.wait_timed_out(future, deadline)
+        with self.fallback_lock:
+            if self.pending is future:
+                now = time.monotonic()
+                if timed_out:
+                    self.retry_at = now + _rest_pool.retry
+                if future.done():
+                    self._collect(now)
+            return self._cached()
 
 
 @dataclass
@@ -106,6 +198,7 @@ class PublicMarketPriceFeedHandle:
             rest_fallback=lambda: self._fallback.load_fallback(
                 self._rest_fallback,
                 min(self._fallback_ttl_seconds, max(0.5, max_age_seconds)),
+                max_age=max(0.5, max_age_seconds),
             ),
         )
 
