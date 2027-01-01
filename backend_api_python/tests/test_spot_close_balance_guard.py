@@ -111,6 +111,71 @@ def test_bybit_spot_balance_prefers_unified_account():
     assert holding["available"] == 1.2
 
 
+@pytest.mark.parametrize(
+    "exchange,response",
+    [
+        ("binance", {"balances": [{"asset": "BTC", "free": "0.5"}]}),
+        ("binance", {"balances": [{"asset": "BTC", "free": "0.5", "locked": None}]}),
+        ("binance", {"balances": [{"asset": "BTC", "free": "0.5", "locked": ""}]}),
+        ("gate", [{"currency": "BTC", "available": "0.5"}]),
+        ("gate", [{"currency": "BTC", "available_balance": "0.5"}]),
+        ("gate", [{"currency": "BTC", "available": "0.5", "locked": None}]),
+        ("gate", [{"currency": "BTC", "available": "0.5", "locked": ""}]),
+        ("bybit", {"result": {"list": [{"coin": [{"coin": "BTC", "walletBalance": "0.5"}]}]}}),
+        ("bybit", {"result": {"list": [{"coin": [{"coin": "BTC", "walletBalance": "0.5", "locked": None}]}]}}),
+    ],
+)
+def test_spot_close_allows_absent_or_empty_optional_locked_balance(exchange, response):
+    client, fetch = spot_client(exchange, "0.5")
+    fetch.return_value = response
+    holding = get_spot_base_holding(client, symbol="BTC/USDT", strict=True, require_available=True)
+    assert holding == {"total": 0.5, "available": 0.5, "avg_cost": 0.0}
+    quantity, meta = clamp_spot_close_quantity(client, symbol="BTC/USDT", requested_qty=1.0)
+    assert quantity == 0.5
+    assert meta["exchange_free"] == 0.5
+
+
+@pytest.mark.parametrize(
+    "exchange,response",
+    [
+        ("binance", {"balances": [{"asset": "BTC", "free": "0.5", "locked": "bad"}]}),
+        ("binance", {"balances": [{"asset": "BTC", "free": "0.5", "locked": "-1"}]}),
+        ("binance", {"balances": [{"asset": "BTC", "free": "0.5", "locked": "Infinity"}]}),
+        ("binance", {"balances": [{"asset": "BTC", "free": "0.5", "locked": True}]}),
+        ("gate", [{"currency": "BTC", "available": "0.5", "locked": "bad"}]),
+        ("gate", [{"currency": "BTC", "available": "0.5", "locked": "NaN"}]),
+        ("gate", [{"currency": "BTC", "available": "0.5", "locked": "Infinity"}]),
+        ("bybit", {"result": {"list": [{"coin": [{"coin": "BTC", "walletBalance": "0.5", "locked": "Infinity"}]}]}}),
+    ],
+)
+def test_spot_close_rejects_invalid_explicit_locked_balance(exchange, response):
+    client, fetch = spot_client(exchange, "0.5")
+    fetch.return_value = response
+    with pytest.raises(LiveTradingError, match="strategyRuntime.spotBalanceUnavailable"):
+        get_spot_base_holding(client, symbol="BTC/USDT", strict=True, require_available=True)
+
+
+def test_spot_balance_ignores_non_finite_totals_and_costs():
+    client, fetch = spot_client("okx", "0.5")
+    fetch.return_value = {
+        "data": [
+            {
+                "details": [
+                    {
+                        "ccy": "BTC",
+                        "availBal": "0.5",
+                        "eq": "Infinity",
+                        "openAvgPx": "Infinity",
+                        "accAvgPx": "65000",
+                    }
+                ]
+            }
+        ]
+    }
+    holding = get_spot_base_holding(client, symbol="BTC/USDT", strict=True, require_available=True)
+    assert holding == {"total": 0.5, "available": 0.5, "avg_cost": 65000.0}
+
+
 def test_spot_close_unsupported_client_is_not_treated_as_a_valid_snapshot():
     with pytest.raises(LiveTradingError, match="strategyRuntime.spotBalanceUnavailable"):
         clamp_spot_close_quantity(object(), symbol="BTC/USDT", requested_qty=1)
