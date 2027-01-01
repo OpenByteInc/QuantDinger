@@ -1,3 +1,6 @@
+from types import SimpleNamespace
+from unittest.mock import MagicMock
+
 import pytest
 
 from app.routes import script_source_routes
@@ -5,6 +8,7 @@ from app.services.strategy_v2 import deployment
 from app.services.strategy_v2 import storage
 from app.services.strategy_v2.contract import StrategyV2ContractError
 from app.services.strategy_v2.deployment import StrategyV2DeploymentService
+from app.services.strategy_v2.models import InstrumentSpec, StrategyManifest, SubscriptionSpec, UniverseSpec
 from app.services.strategy_v2.storage import StrategyBacktestRepository
 
 
@@ -18,46 +22,81 @@ def handle_data(context, data):
 '''
 
 
-class _AdaptedSources:
-    @staticmethod
-    def get_source(_source_id, user_id=None):
-        return {
-            'id': 31,
-            'name': 'Adapted MSFT strategy',
-            'code': SOURCE,
-            'metadata': {
-                'marketplace_adaptation': {
-                    'indicator_id': 8,
-                    'target_instrument': 'USStock:MSFT',
-                    'requires_backtest': True,
-                },
-            },
-        }
-
-    @staticmethod
-    def get_latest_version(_source_id, user_id=None):
-        source = _AdaptedSources.get_source(_source_id, user_id=user_id)
-        return {**source, 'id': 131, 'source_id': 31}
-
-
-def test_adapted_strategy_deployment_is_blocked_without_current_backtest(monkeypatch):
-    monkeypatch.setattr(deployment, 'get_script_source_service', lambda: _AdaptedSources())
-    monkeypatch.setattr(
-        StrategyV2DeploymentService,
-        '_has_current_version_backtest',
-        staticmethod(lambda **_kwargs: False),
+@pytest.fixture
+def owned_source(monkeypatch):
+    instrument = InstrumentSpec('USStock', 'MSFT')
+    manifest = StrategyManifest(
+        2, 'version-hash', 'cta', UniverseSpec('static', instruments=(instrument,)),
+        (SubscriptionSpec(instruments=(instrument,)),), (),
     )
+    source = {'id': 31, 'name': 'MSFT', 'code': SOURCE, 'metadata': {}}
+    service = MagicMock()
+    service.get_source.return_value = source
+    service.get_latest_version.side_effect = lambda *a, **kw: {**source, 'id': 131, 'source_id': 31}
+    monkeypatch.setattr(deployment, 'get_script_source_service', lambda: service)
+    monkeypatch.setattr(deployment, 'inspect_strategy_v2', lambda code: SimpleNamespace(manifest=manifest))
+    monkeypatch.setattr(deployment, 'is_live_trading_enabled', lambda: True)
+    monkeypatch.setattr(deployment, 'is_trading_venue_enabled', lambda _: True)
+    monkeypatch.setattr(
+        StrategyV2DeploymentService, '_credential_exchange',
+        staticmethod(lambda uid, cid: 'alpaca' if (uid, cid) == (7, 9) else ''),
+    )
+    db = MagicMock()
+    cursor = db.__enter__.return_value.cursor.return_value
+    cursor.lastrowid = 55
+    monkeypatch.setattr(deployment, 'get_db_connection', lambda: db)
+    return service, source, cursor
 
-    with pytest.raises(StrategyV2ContractError, match='strategyV2.backtestRequiredForAdaptedStrategy'):
+
+@pytest.mark.parametrize('mode', ['signal', 'live'])
+@pytest.mark.parametrize('origin', ['authored', 'purchased', 'adapted', 'legacy_adapted'])
+@pytest.mark.parametrize('strategy_id', [None, 55])
+def test_configure_owned_sources_without_a_backtest(owned_source, mode, origin, strategy_id):
+    service, source, cursor = owned_source
+    cursor.fetchone.return_value = {'execution_mode': mode, 'exchange_config': {'credential_id': 9}}
+    if origin != 'authored':
+        source['metadata']['from_marketplace'] = True
+    if origin in ('adapted', 'legacy_adapted'):
+        source['metadata'].update(code_hidden=True, marketplace_adaptation={
+            'indicator_id': 8, 'target_instrument': 'USStock:MSFT', 'requires_backtest': origin == 'legacy_adapted',
+        })
+    saved = StrategyV2DeploymentService().save(
+        user_id=7, strategy_id=strategy_id,
+        payload={'sourceId': 31, 'initialCapital': 10000, 'executionMode': mode,
+                 'credentialId': 9 if mode == 'live' else 0},
+    )
+    assert saved == 55
+    service.get_source.assert_called_once_with(31, user_id=7)
+    service.get_latest_version.assert_called_once_with(31, user_id=7)
+    queries = [call.args[0] for call in cursor.execute.call_args_list]
+    assert all('qd_backtest_runs' not in sql for sql in queries)
+    assert ('UPDATE qd_strategies_trading' if strategy_id else 'INSERT INTO qd_strategies_trading') in queries[-1]
+    if not strategy_id:
+        assert "'stopped'" in queries[-1]
+    assert mode in cursor.execute.call_args.args[1]
+
+
+@pytest.mark.parametrize('failure, expected', [
+    ('disabled', 'liveTradingDisabled'), ('foreign', 'sourceNotFound'),
+    ('credential', 'credentialRequired'), ('capital', 'invalidInitialCapital'),
+    ('venue', 'tradingVenueDisabled'),
+])
+@pytest.mark.parametrize('origin', ['authored', 'legacy_adapted'])
+def test_owned_sources_still_enforce_deployment_checks(owned_source, monkeypatch, failure, expected, origin):
+    service, source, cursor = owned_source
+    if origin == 'legacy_adapted':
+        source['metadata'].update(from_marketplace=True, marketplace_adaptation={'requires_backtest': True})
+    if failure == 'foreign':
+        service.get_source.return_value = None
+    monkeypatch.setattr(deployment, 'is_live_trading_enabled', lambda: failure != 'disabled')
+    monkeypatch.setattr(deployment, 'is_trading_venue_enabled', lambda _: failure != 'venue')
+    with pytest.raises(StrategyV2ContractError, match=expected):
         StrategyV2DeploymentService().save(
-            user_id=7,
-            payload={
-                'sourceId': 31,
-                'name': 'Adapted MSFT strategy',
-                'initialCapital': 10_000,
-                'executionMode': 'signal',
-            },
+            user_id=7, payload={'sourceId': 31, 'executionMode': 'live',
+                                'initialCapital': 0 if failure == 'capital' else 10000,
+                                'credentialId': 10 if failure == 'credential' else 9},
         )
+    cursor.execute.assert_not_called()
 
 
 class _BacktestCursor:
@@ -87,21 +126,6 @@ class _Db:
 
     def cursor(self):
         return self._cursor
-
-
-@pytest.mark.parametrize('found, expected', [(False, False), (True, True)])
-def test_current_source_version_backtest_lookup(monkeypatch, found, expected):
-    cursor = _BacktestCursor(found)
-    monkeypatch.setattr(deployment, 'get_db_connection', lambda: _Db(cursor))
-
-    result = StrategyV2DeploymentService._has_current_version_backtest(
-        user_id=7,
-        source_id=31,
-        code_hash='abc123',
-    )
-
-    assert result is expected
-    assert cursor.params == (7, 31, 'abc123')
 
 
 @pytest.mark.parametrize('found, expected', [(False, False), (True, True)])

@@ -165,6 +165,9 @@ def test_strategy_authoring_contract_is_source_owned(client, monkeypatch):
     assert "initial_capital" in data["ownership"]["run_panel"]
     assert "get_current_data" in " ".join(data["forbidden"])
     assert "context.set_universe" in data["starter_template"]
+    workflow = " ".join(data["workflow"])
+    assert "backtest is optional" in workflow
+    assert "stopped deployment" in workflow
 
 
 def test_strategy_authoring_starter_compiles_with_strategy_v2():

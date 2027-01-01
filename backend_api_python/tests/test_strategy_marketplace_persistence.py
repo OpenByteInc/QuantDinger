@@ -1,4 +1,7 @@
 import json
+from unittest.mock import Mock
+
+import pytest
 
 from app.services import community_service
 from app.services.community_service import CommunityService
@@ -51,6 +54,42 @@ class _Db:
 
     def commit(self):
         self.committed = True
+
+
+@pytest.mark.parametrize('purchased,compatible', [(False, True), (True, False), (True, True)])
+def test_changing_instruments_requires_purchase_and_compatibility_only(monkeypatch, purchased, compatible):
+    from app.services import script_source, strategy_v2
+
+    cursor = _Cursor()
+    cursor._fetch_results = [
+        {'id': 8, 'user_id': 2, 'name': 'SPY', 'code': SOURCE, 'is_encrypted': 1,
+         'marketplace_contract': {'binding_mode': 'parameterized', 'contract_hash': 'source-hash',
+                                  'supported_markets': ['USStock']}},
+        {'id': 91} if purchased else None,
+    ]
+    monkeypatch.setattr(community_service, 'get_db_connection', lambda: _Db(cursor))
+    monkeypatch.setattr(community_service, 'adapt_parameterized_source', lambda *args: 'adapted')
+    monkeypatch.setattr(community_service, 'derive_marketplace_contract', lambda *a, **kw: {})
+    monkeypatch.setattr(strategy_v2, 'canonical_source_metadata', lambda code, metadata: (metadata, {}))
+    sources = Mock()
+    sources.create_source.return_value = 44
+    monkeypatch.setattr(script_source, 'get_script_source_service', lambda: sources)
+    ok, msg, data = CommunityService().adapt_marketplace_strategy(
+        7, 8, target_instrument='USStock:MSFT' if compatible else 'HKStock:00700.HK',
+    )
+    assert cursor.executions[1][1] == (8, 7)
+    if not purchased or not compatible:
+        assert not ok
+        assert msg == ('purchase_required' if not purchased else 'strategy_incompatible')
+        sources.create_source.assert_not_called()
+        return
+    assert ok and data['script_source_id'] == 44
+    assert data['requires_backtest'] is False and data['requires_rebacktest'] is False
+    copy = sources.create_source.call_args.args[0]
+    assert copy['user_id'] == 7 and copy['visibility'] == 'private' and copy['metadata']['code_hidden']
+    adaptation = copy['metadata']['marketplace_adaptation']
+    assert adaptation['target_instrument'] == 'USStock:MSFT'
+    assert adaptation['requires_backtest'] is False
 
 
 def test_publish_persists_derived_contract_and_search_indexes(monkeypatch):

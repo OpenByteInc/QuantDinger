@@ -275,7 +275,7 @@ def compatibility_for_target(
             contract.get("execution_frequency") or contract.get("primary_frequency") or ""
         ),
         "confirmation_frequencies": list(contract.get("confirmation_frequencies") or []),
-        "requires_rebacktest": mode == "parameterized" and not reasons,
+        "requires_rebacktest": False,
         "reason_codes": reasons,
         "bound_instruments": list(contract.get("bound_instruments") or []),
     }

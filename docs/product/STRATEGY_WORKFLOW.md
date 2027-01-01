@@ -1,6 +1,6 @@
 # From strategy idea to operation
 
-The QuantDinger strategy lifecycle covers hypothesis, code, validation, backtest, versioning, deployment, and monitoring. Each stage is a separate checkpoint so that “it runs” is never treated as “it is ready for live trading.”
+After saving and validating your strategy, you can configure a signal or live deployment directly. Backtesting is optional for personal use. Publishing to the marketplace requires a successful backtest of the current code.
 
 ## 1. Define the contract
 
@@ -18,7 +18,7 @@ See the [Strategy API V2 development guide](../trading/STRATEGY_DEV_GUIDE.md) fo
 
 Run source validation and resolve every error and warning. Record the strategy purpose and important parameters when saving. Create a new version when universe, frequency, sizing, or exit behavior changes so results remain comparable and reversible.
 
-## 4. Backtest
+## 4. Backtest (optional for personal use)
 
 Choose a range that includes warmup and multiple market regimes. Check coverage, benchmark, costs, slippage, funding, and liquidity constraints. Use the [Backtest Center guide](BACKTEST_CENTER.md) to review results.
 
@@ -35,7 +35,7 @@ Complete the [live-trading safety checklist](../trading/LIVE_TRADING_SAFETY.md).
 ## Release checklist
 
 - Source and manifest validation pass.
-- Backtest history and warmup are complete.
+- If you ran a backtest, check data coverage and warmup.
 - Costs, slippage, funding, and minimum-order rules are understood.
 - The credential matches the strategy market.
 - Signal mode has been observed for an adequate period.

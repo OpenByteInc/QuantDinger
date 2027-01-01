@@ -33,7 +33,7 @@ def test_parameterized_binding_is_structurally_detected_and_adapted():
 
     compatibility = compatibility_for_target(contract, target_instrument="USStock:MSFT")
     assert compatibility["compatible"] is True
-    assert compatibility["requires_rebacktest"] is True
+    assert compatibility["requires_rebacktest"] is False
 
     adapted = adapt_parameterized_source(PARAMETERIZED, contract, "USStock:MSFT")
     assert 'INSTRUMENT = \'USStock:MSFT\'' in adapted
