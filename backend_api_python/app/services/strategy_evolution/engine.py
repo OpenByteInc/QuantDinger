@@ -807,18 +807,63 @@ class StrategyEvolutionEngine:
         }
 
     @staticmethod
+    def _bounded_unit_probability(value: Any) -> float | None:
+        try:
+            numeric = float(0.0 if value is None else value)
+        except (TypeError, ValueError):
+            return None
+        if not math.isfinite(numeric):
+            return None
+        return max(0.0, min(1.0, numeric))
+
+    @staticmethod
+    def _parse_stressed_return(cost_stress: Any) -> float:
+        raw = cost_stress[-1].get("return", -100.0) if cost_stress else -100.0
+        if raw is None:
+            return -100.0
+        try:
+            return float(raw)
+        except (TypeError, ValueError):
+            return float("nan")
+
+    @staticmethod
+    def _cost_stress_sigmoid(stressed: float, *, scale: float = 10.0) -> float:
+        if math.isnan(stressed):
+            return 0.0
+        if stressed == math.inf:
+            return 1.0
+        if stressed == -math.inf:
+            return 0.0
+        exponent = -stressed / scale
+        if exponent >= 700.0:
+            return 0.0
+        if exponent <= -700.0:
+            return 1.0
+        if exponent >= 0.0:
+            decay = math.exp(-exponent)
+            return decay / (1.0 + decay)
+        return 1.0 / (1.0 + math.exp(exponent))
+
+    @staticmethod
     def _robustness_grade(pbo, dsr, monte_carlo, cost_stress) -> dict[str, Any]:
-        checks = []
-        if pbo.get("available"):
-            checks.append(1.0 - float(pbo.get("probability") or 0.0))
-        if dsr.get("available"):
-            checks.append(float(dsr.get("probability") or 0.0))
-        if monte_carlo.get("available"):
-            checks.append(1.0 - float(monte_carlo.get("lossProbability") or 0.0))
-        stressed = cost_stress[-1]["return"] if cost_stress else -100.0
-        cost_available = bool(cost_stress and any(row.get("activity", 0) > 0 for row in cost_stress))
+        raw_checks = (
+            StrategyEvolutionEngine._bounded_unit_probability(pbo.get("probability"))
+            if pbo.get("available") else None,
+            StrategyEvolutionEngine._bounded_unit_probability(dsr.get("probability"))
+            if dsr.get("available") else None,
+            StrategyEvolutionEngine._bounded_unit_probability(monte_carlo.get("lossProbability"))
+            if monte_carlo.get("available") else None,
+        )
+        checks = [
+            1.0 - value if index != 1 else value
+            for index, value in enumerate(raw_checks)
+            if value is not None
+        ]
+        cost_available = bool(cost_stress and any(float(row.get("activity") or 0) > 0 for row in cost_stress))
         if cost_available:
-            checks.append(1.0 / (1.0 + pow(2.718281828, -stressed / 10.0)))
+            stressed = StrategyEvolutionEngine._parse_stressed_return(cost_stress)
+            if not math.isnan(stressed):
+                checks.append(StrategyEvolutionEngine._cost_stress_sigmoid(stressed))
         score = round(100.0 * mean(checks), 2) if checks else 0.0
         grade = "A" if score >= 80 else "B" if score >= 65 else "C" if score >= 50 else "D"
         return {

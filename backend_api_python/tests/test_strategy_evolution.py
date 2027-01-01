@@ -1538,3 +1538,41 @@ def test_history_detects_only_running_jobs_past_the_worker_time_limit(monkeypatc
     assert evolution_routes._is_stale_running_job({"status": "running", "started_at": stale}) is True
     assert evolution_routes._is_stale_running_job({"status": "running", "started_at": recent}) is False
     assert evolution_routes._is_stale_running_job({"status": "succeeded", "started_at": stale}) is False
+
+
+@pytest.mark.parametrize(
+    ("stressed_return", "expected_low", "expected_high"),
+    [
+        (-10_000.0, 0.0, 0.0),
+        (-1e100, 0.0, 0.0),
+        (10_000.0, 100.0, 100.0),
+        (float("-inf"), 0.0, 0.0),
+        (float("inf"), 100.0, 100.0),
+    ],
+)
+def test_robustness_grade_handles_extreme_cost_stress_without_overflow(stressed_return, expected_low, expected_high):
+    import math
+
+    result = StrategyEvolutionEngine._robustness_grade(
+        {},
+        {},
+        {},
+        [{"return": stressed_return, "activity": 12}],
+    )
+    assert math.isfinite(result["score"])
+    assert expected_low <= result["score"] <= expected_high
+
+
+def test_robustness_grade_ignores_non_finite_metrics():
+    import math
+
+    result = StrategyEvolutionEngine._robustness_grade(
+        {"available": True, "probability": float("nan")},
+        {"available": True, "probability": 0.8},
+        {"available": True, "lossProbability": 0.2},
+        [{"return": float("nan"), "activity": 10}],
+    )
+    assert math.isfinite(result["score"])
+    assert result["score"] == pytest.approx(80.0)
+    assert result["grade"] == "A"
+    assert result["availableChecks"] == 2
