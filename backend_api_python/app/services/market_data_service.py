@@ -117,8 +117,12 @@ class MarketDataService:
         from app.services.market.entitlements import binding as entitlement
         linked = entitlement(market)
         if linked:
+            fallback = lambda: self.base_source(route, native)
+            if getattr(linked, "provider", "forthright") == "tiger":
+                from app.services.market.tiger_feed import TigerFeed
+                return TigerFeed(linked, market, fallback)
             from app.services.market.forthright_feed import ForthrightFeed
-            return ForthrightFeed(linked, market, lambda: self.base_source(route, native))
+            return ForthrightFeed(linked, market, fallback)
         return self.base_source(route, native)
 
     def base_source(self, route, native):
