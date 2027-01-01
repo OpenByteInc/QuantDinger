@@ -1,4 +1,5 @@
 from datetime import UTC, datetime
+from unittest.mock import patch
 
 import pandas as pd
 
@@ -72,12 +73,27 @@ class FakeYFinance:
         return FakeTicker(symbol)
 
 
+def _gold_curve_as_of(as_of):
+    with patch("app.data_providers.cross_asset_research.datetime", wraps=datetime) as clock:
+        clock.now.return_value = as_of
+        return fetch_futures_curve("GC", yf_client=FakeYFinance())
+
+
 def test_futures_curve_identifies_curve_state_from_distinct_expiries():
-    result = fetch_futures_curve("GC", yf_client=FakeYFinance())
+    result = _gold_curve_as_of(datetime(2026, 10, 21, tzinfo=UTC))
 
     assert result["scope"] == "nearby_expiry_settlement_proxy"
     assert result["curve_state"] == "contango"
     assert len(result["contracts"]) == 2
+    assert [point["contract"] for point in result["contracts"]] == ["GCZ26.CMX", "GCF27.CMX"]
+
+
+def test_futures_curve_falls_back_when_december_contract_rolls_out():
+    result = _gold_curve_as_of(datetime(2027, 1, 4, tzinfo=UTC))
+
+    assert result["scope"] == "continuous_front_contract_history_not_expiry_term_structure"
+    assert result["continuous_symbol"] == "GC=F"
+    assert "curve_state" not in result
 
 
 def test_research_intelligence_exposes_calculation_audit_and_gaps():
