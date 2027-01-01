@@ -26,9 +26,12 @@ def scale_spot_open_notional(usdt_notional: float) -> float:
 def _pick_free_from_row(row: Dict[str, Any], *keys: str) -> float:
     for k in keys:
         if k in row and row.get(k) is not None:
+            raw = row.get(k)
+            if isinstance(raw, bool):
+                continue
             try:
-                v = float(row.get(k) or 0.0)
-                if v >= 0:
+                v = float(raw or 0.0)
+                if math.isfinite(v) and v >= 0:
                     return v
             except Exception:
                 continue
@@ -38,9 +41,12 @@ def _pick_free_from_row(row: Dict[str, Any], *keys: str) -> float:
 def _pick_cost_from_row(row: Dict[str, Any], *keys: str) -> float:
     for k in keys:
         if k in row and row.get(k) is not None:
+            raw = row.get(k)
+            if isinstance(raw, bool):
+                continue
             try:
-                v = float(row.get(k) or 0.0)
-                if v > 0:
+                v = float(raw or 0.0)
+                if math.isfinite(v) and v > 0:
                     return v
             except Exception:
                 continue
@@ -89,20 +95,31 @@ def get_spot_base_holding(
             raise LiveTradingError("strategyRuntime.spotBalanceUnavailable")
         return value or []
 
-    def available(row, *keys):
+    def parse_available(row, *keys, required):
         if not require_available:
             return _pick_free_from_row(row, *keys)
         for key in keys:
             value = row.get(key)
             if value is None or value == "":
                 continue
+            if isinstance(value, bool):
+                raise LiveTradingError("strategyRuntime.spotBalanceUnavailable")
             try:
                 result = float(value)
             except (TypeError, ValueError):
-                continue
+                raise LiveTradingError("strategyRuntime.spotBalanceUnavailable") from None
             if math.isfinite(result) and result >= 0:
                 return result
-        raise LiveTradingError("strategyRuntime.spotBalanceUnavailable")
+            raise LiveTradingError("strategyRuntime.spotBalanceUnavailable")
+        if required:
+            raise LiveTradingError("strategyRuntime.spotBalanceUnavailable")
+        return 0.0
+
+    def available(row, *keys):
+        return parse_available(row, *keys, required=True)
+
+    def optional_available(row, *keys):
+        return parse_available(row, *keys, required=False)
 
     base, _ = _split_base_quote(str(symbol or ""))
     if not base:
@@ -141,7 +158,7 @@ def get_spot_base_holding(
                     continue
                 if str(b.get("asset") or "").upper() == base_u:
                     free = available(b, "free")
-                    locked = available(b, "locked") if "locked" in b else 0.0
+                    locked = optional_available(b, "locked")
                     return _spot_holding(free + locked, free)
     except Exception as e:
         if strict:
@@ -190,7 +207,7 @@ def get_spot_base_holding(
                     continue
                 if str(row.get("currency") or "").upper() == base_u:
                     avail = available(row, "available", "available_balance")
-                    locked = available(row, "locked", "freeze", "locked_amount")
+                    locked = optional_available(row, "locked", "freeze", "locked_amount")
                     return _spot_holding(avail + locked, avail)
     except Exception as e:
         if strict:
@@ -209,7 +226,7 @@ def get_spot_base_holding(
                     continue
                 if str(row.get("coin") or row.get("currency") or "").upper() == base_u:
                     avail = available(row, "available", "avail", "free")
-                    frozen = _pick_free_from_row(row, "frozen", "lock")
+                    frozen = optional_available(row, "frozen", "lock")
                     total = _pick_free_from_row(row, "total", "balance")
                     if total <= 0:
                         total = avail + frozen
@@ -261,7 +278,7 @@ def get_spot_base_holding(
                                 ) or coin.get("availableToWithdraw") not in (None, "")
                                 if account_type != "UNIFIED" or total <= 0 or explicit_available:
                                     raise
-                                locked = _pick_free_from_row(coin, "locked", "frozen")
+                                locked = optional_available(coin, "locked", "frozen")
                                 avail = max(0.0, total - locked)
                             avg_cost = _pick_cost_from_row(
                                 coin, "avgPrice", "sessionAvgPrice", "accAvgPx", "avgCost"
