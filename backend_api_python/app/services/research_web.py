@@ -14,15 +14,49 @@ from bs4 import BeautifulSoup
 from app.data_providers.asset_events import extract_disclosure_text, is_disclosure_url
 
 
+def _is_public_unicast_address(address: str) -> bool:
+    if not address or "%" in address:
+        return False
+    try:
+        ip = ipaddress.ip_address(address)
+    except ValueError:
+        return False
+    if (
+        not ip.is_global
+        or ip.is_multicast
+        or ip.is_private
+        or ip.is_reserved
+        or ip.is_loopback
+        or ip.is_link_local
+        or ip.is_unspecified
+    ):
+        return False
+    if isinstance(ip, ipaddress.IPv6Address):
+        if ip.ipv4_mapped is not None and not _is_public_unicast_address(str(ip.ipv4_mapped)):
+            return False
+        if ip.sixtofour is not None and not _is_public_unicast_address(str(ip.sixtofour)):
+            return False
+        if ip.teredo is not None and any(not _is_public_unicast_address(str(addr)) for addr in ip.teredo):
+            return False
+    return True
+
+
 def public_target(url: str) -> tuple[str, str]:
+    if not url or "\\" in url or any(ord(ch) <= 32 or ord(ch) == 127 for ch in url):
+        raise ValueError("Only public HTTPS documents are permitted")
     parsed = urlsplit(url)
-    if parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password:
+    if (
+        parsed.scheme != "https"
+        or not parsed.hostname
+        or parsed.username is not None
+        or parsed.password is not None
+    ):
         raise ValueError("Only public HTTPS documents are permitted")
     if parsed.port not in (None, 443):
         raise ValueError("Nonstandard document port")
     host = parsed.hostname.encode("idna").decode("ascii")
     addresses = {item[4][0] for item in socket.getaddrinfo(host, 443, type=socket.SOCK_STREAM)}
-    if not addresses or any(not ipaddress.ip_address(address).is_global for address in addresses):
+    if not addresses or any(not _is_public_unicast_address(address) for address in addresses):
         raise ValueError("Document host must resolve only to public addresses")
     return host, sorted(addresses)[0]
 
@@ -59,7 +93,10 @@ def read_public_document(url: str, *, timeout: float = 8.0, max_bytes: int = 5_0
                 "User-Agent": "QuantDinger Research support@quantdinger.com"},
                 redirect=False, retries=False, preload_content=False)
             if response.status in {301, 302, 303, 307, 308}:
-                url = urljoin(url, response.headers.get("Location", ""))
+                location = str(response.headers.get("Location") or "").strip()
+                if not location:
+                    raise ValueError("Document redirect missing location")
+                url = urljoin(url, location)
                 continue
             if response.status != 200:
                 raise ValueError(f"Document HTTP {response.status}")
