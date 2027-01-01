@@ -1,4 +1,5 @@
 from contextlib import contextmanager
+from datetime import datetime
 from decimal import Decimal
 import sqlite3
 import json
@@ -81,7 +82,8 @@ def ledger(monkeypatch):
         def execute(self, sql, params=()):
             if sql.startswith("LOCK TABLE qd_billing_plans "):
                 return
-            self.cur.execute(sql.replace(" FOR UPDATE", ""), tuple(str(p) if isinstance(p, Decimal) else p for p in params))
+            self.cur.execute(sql.replace(" FOR UPDATE", ""),
+                             tuple(str(p) if isinstance(p, (Decimal, datetime)) else p for p in params))
 
         def fetchone(self):
             row = self.cur.fetchone()
@@ -162,7 +164,7 @@ def test_fixed_credit_pack_uses_purchased_credits_only(ledger):
 
 
 def test_vip_purchase_still_extends_membership_and_awards_bonus(ledger):
-    from datetime import datetime, timedelta
+    from datetime import timedelta
     snapshot = {"code": "yearly", "product_type": "membership", "credits_once": 60000,
                 "price_usd": 200, "duration_days": 365, "is_lifetime": False, "referral_eligible": False}
     assert BillingService().purchase_membership(2, "yearly", record_membership_order=False,
@@ -200,6 +202,201 @@ def payment_orders(ledger, monkeypatch):
     monkeypatch.setattr(stripe.StripePaymentService, "_ensure_schema", lambda *_: None)
     monkeypatch.setattr(crypto.UsdtPaymentService, "_ensure_schema_best_effort", lambda *_: None)
     return ledger
+
+
+@pytest.fixture
+def manual_orders(payment_orders, monkeypatch):
+    from flask import Flask
+
+    from app.routes import user
+    from app.utils import auth, db_postgres
+    from app.utils.db import get_db_connection
+
+    db = payment_orders
+    db.executescript("""
+        ALTER TABLE qd_usdt_orders ADD COLUMN admin_note TEXT;
+        ALTER TABLE qd_usdt_orders ADD COLUMN manual_confirmed_by INTEGER;
+        ALTER TABLE qd_users ADD COLUMN username TEXT;
+        ALTER TABLE qd_users ADD COLUMN nickname TEXT;
+        ALTER TABLE qd_users ADD COLUMN email TEXT;
+        CREATE TABLE qd_billing_plans (code TEXT, name TEXT, product_type TEXT);
+    """)
+    # Use the real transaction context and nested billing connection on the SQLite ledger.
+    database = billing_module.get_db_connection
+    monkeypatch.setattr(db_postgres, "get_pg_connection", database)
+    monkeypatch.setattr(billing_module, "get_db_connection", get_db_connection)
+    monkeypatch.setattr(user, "get_db_connection", database)
+    monkeypatch.setattr(user, "_ensure_usdt_admin_columns", lambda: None)
+    cte = user._ADMIN_ORDERS_CTE
+    for cast in ("::TEXT", "::INTEGER", "::TIMESTAMP"):
+        cte = cte.replace(cast, "")
+    monkeypatch.setattr(user, "_ADMIN_ORDERS_CTE", cte)
+    billing = BillingService()
+    monkeypatch.setattr(billing, "is_billing_enabled", lambda: True)
+    monkeypatch.setattr(billing_module, "get_billing_service", lambda: billing)
+    monkeypatch.setattr(auth, "verify_token", lambda token: {
+        "_verified_user_role": "admin" if token != "1" else "user", "user_id": int(token),
+    })
+    app = Flask(__name__)
+    app.add_url_rule("/orders", view_func=user.get_admin_orders)
+    app.add_url_rule("/orders/<int:order_id>", view_func=user.manual_confirm_order, methods=["POST"])
+    client = app.test_client()
+
+    def create(order_id=1, *, currency="USDT", plan="credits_custom", status="pending", snapshot="default",
+               matched_via="amount_suffix", tx_hash="", chain="ERC20"):
+        if snapshot == "default":
+            snapshot = quote_purchase(None, "credits_custom", "20")
+        db.execute("""INSERT INTO qd_usdt_orders
+                   (id, user_id, plan, chain, currency, amount_usdt, status, purchase_snapshot, matched_via, tx_hash)
+                   VALUES (?, 2, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                   (order_id, plan, chain, currency, 20 + order_id / 10000, status,
+                    json.dumps(snapshot) if snapshot is not None else None, matched_via, tx_hash))
+        db.commit()
+
+    def confirm(order_id=1, tx_hash="0xReceipt", admin=7, **extra):
+        return client.post(f"/orders/{order_id}", headers={"Authorization": f"Bearer {admin}"},
+                           json={"tx_hash": tx_hash, "note": "verified", **extra})
+
+    def orders():
+        response = client.get("/orders", headers={"Authorization": "Bearer 7"})
+        assert response.status_code == 200, response.json
+        return {row["order_no"]: row for row in response.json["data"]["items"]}
+
+    return SimpleNamespace(db=db, create=create, confirm=confirm, orders=orders, billing=billing)
+
+
+@pytest.mark.parametrize("currency,status", [("USDT", "pending"), ("USDC", "paid"), ("USDT", "expired")])
+def test_manual_topup_uses_snapshot_and_one_receipt_across_admins(manual_orders, monkeypatch, currency, status):
+    m = manual_orders
+    m.create(currency=currency, status=status)
+    monkeypatch.setenv("CREDITS_TOPUP_PER_USD", "1")
+    monkeypatch.setattr(m.billing, "get_membership_plans", lambda: pytest.fail("must use checkout snapshot"))
+    row = m.orders()[f"{currency}-1"]
+    assert row["product_type"] == "credits" and row["credits_once"] == 10000
+    assert "purchase_snapshot" not in row and not row["can_retry_fulfillment"]
+    first = m.confirm(credits_once=999999, user_id=3, plan="yearly", purchase_snapshot={"credits_once": 1})
+    assert first.status_code == 200 and first.json["code"] == 1, first.json
+    assert m.confirm(admin=8).json["data"]["already_confirmed"]
+    assert not m.orders()[f"{currency}-1"]["can_retry_fulfillment"]
+    assert tuple(m.db.execute("SELECT credits, vip_plan, vip_expires_at, vip_is_lifetime FROM qd_users WHERE id=2")
+                 .fetchone()) == (10050, "yearly", "2027-12-01", 0)
+    assert tuple(m.db.execute("SELECT status, admin_note, manual_confirmed_by, matched_via FROM qd_usdt_orders")
+                 .fetchone()) == ("confirmed", "verified", 7, "manual_admin")
+    assert [tuple(r) for r in m.db.execute("SELECT action, amount, reference_id FROM qd_credits_log")] == [
+        ("credits_topup", 10000, f"{currency.lower()}_order:1")]
+
+
+@pytest.mark.parametrize("source", ["ledger", "audit"])
+def test_manual_confirm_is_atomic_and_retryable(manual_orders, source):
+    m = manual_orders
+    m.create()
+    target = "UPDATE ON qd_usdt_orders" if source == "audit" else "INSERT ON qd_credits_log"
+    m.db.executescript(f"""CREATE TRIGGER fail BEFORE {target}
+                           BEGIN SELECT RAISE(ABORT, 'private database failure'); END;""")
+    response = m.confirm()
+    assert response.status_code == 500 and response.json["msg"] == "order_fulfillment_failed"
+    assert tuple(m.db.execute("SELECT status, tx_hash, manual_confirmed_by FROM qd_usdt_orders").fetchone()) == (
+        "pending", "", None)
+    assert m.db.execute("SELECT credits FROM qd_users WHERE id=2").fetchone()[0] == 50
+    assert m.db.execute("SELECT COUNT(*) FROM qd_credits_log").fetchone()[0] == 0
+    assert m.db.execute("SELECT COUNT(*) FROM qd_membership_fulfillments").fetchone()[0] == 0
+    m.db.execute("DROP TRIGGER fail")
+    assert m.confirm().json["code"] == 1
+    assert m.db.execute("SELECT credits FROM qd_users WHERE id=2").fetchone()[0] == 10050
+
+
+@pytest.mark.parametrize("receipt", [None, "manual_usdt:1:by_4", "usdc_order:1"])
+def test_recover_only_unfulfilled_manual_credit_purchases(manual_orders, receipt):
+    m = manual_orders
+    m.create(currency="USDC", status="confirmed", matched_via="manual_admin", tx_hash="0xReceipt",
+             plan="pack", snapshot={"code": "pack", "product_type": "credits", "credits_once": 2500.5})
+    if receipt:
+        m.db.execute("INSERT INTO qd_membership_fulfillments VALUES (?, 2, 'pack', NOW())", (receipt,))
+        m.db.commit()
+    assert m.orders()["USDC-1"]["can_retry_fulfillment"] is (receipt is None)
+    assert m.confirm(tx_hash="0xWrong").status_code == 409
+    assert m.confirm().json["code"] == m.confirm(admin=8).json["code"] == 1
+    assert not m.orders()["USDC-1"]["can_retry_fulfillment"]
+    assert m.db.execute("SELECT credits FROM qd_users WHERE id=2").fetchone()[0] == (50 if receipt else 2550.5)
+
+
+@pytest.mark.parametrize("snapshot", [None, {}, {"product_type": "membership"},
+                                     {"product_type": "credits", "credits_once": "NaN"},
+                                     {"code": "other", "product_type": "credits", "credits_once": 1}])
+def test_invalid_custom_topup_snapshot_fails_closed(manual_orders, snapshot):
+    m = manual_orders
+    m.create(snapshot=snapshot)
+    assert not m.orders()["USDT-1"]["can_retry_fulfillment"]
+    assert m.confirm().json["msg"] == "invalid_purchase_snapshot"
+    assert m.db.execute("SELECT status FROM qd_usdt_orders").fetchone()[0] == "pending"
+    assert m.db.execute("SELECT COUNT(*) FROM qd_membership_fulfillments").fetchone()[0] == 0
+
+
+def test_manual_admin_guards_and_duplicate_transaction(manual_orders):
+    m = manual_orders
+    m.create()
+    m.create(2, status="cancelled")
+    m.create(3)
+    assert m.confirm(admin=1).status_code == 403
+    assert m.confirm(tx_hash="   ").status_code == 400
+    assert m.confirm(2).json["msg"] == "order_cancelled"
+    assert m.confirm(4).status_code == 404
+    assert m.confirm().json["code"] == 1
+    assert m.confirm(3, tx_hash="0xRECEIPT").json["msg"] == "tx_hash_already_used"
+    assert m.db.execute("SELECT COUNT(*) FROM qd_credits_log").fetchone()[0] == 1
+
+
+def test_manual_receipt_blocks_watcher_reuse_even_with_a_different_suffix(manual_orders):
+    from app.services.usdt_payment.fulfillment import transfer_claimed
+
+    m = manual_orders
+    m.create()
+    m.create(2)
+    assert m.confirm().json["code"] == 1
+    assert transfer_claimed(m.db.cursor(), 2, "ERC20", "USDT", "0xRECEIPT", 20.0002)
+
+
+def test_solana_receipts_are_case_sensitive(manual_orders):
+    m = manual_orders
+    m.create(chain="SOL")
+    m.create(2, chain="SOL")
+    assert m.confirm(tx_hash="Abc").json["code"] == 1
+    assert m.confirm(2, tx_hash="Abc").json["msg"] == "tx_hash_already_used"
+    assert m.confirm(2, tx_hash="abc").json["code"] == 1
+
+
+def test_confirmed_membership_and_automatic_topup_are_not_reopened(manual_orders):
+    m = manual_orders
+    m.create(status="confirmed", tx_hash="0xAuto")
+    m.create(2, plan="yearly", status="confirmed", matched_via="manual_admin", tx_hash="0xVIP",
+             snapshot={"product_type": "membership", "credits_once": 500, "duration_days": 365})
+    assert not any(row["can_retry_fulfillment"] for row in m.orders().values())
+    assert m.confirm(tx_hash="0xAuto").json["data"]["already_confirmed"]
+    assert m.confirm(2, tx_hash="0xVIP").json["data"]["already_confirmed"]
+    assert m.db.execute("SELECT COUNT(*) FROM qd_membership_fulfillments").fetchone()[0] == 0
+
+
+def test_manual_confirm_after_watcher_grant_updates_status_only(manual_orders):
+    m = manual_orders
+    m.create(status="paid", tx_hash="0xReceipt")
+    m.db.execute("INSERT INTO qd_membership_fulfillments VALUES ('usdt_order:1', 2, 'credits_custom', NOW())")
+    m.db.commit()
+    assert m.confirm().json["code"] == 1
+    assert m.db.execute("SELECT status FROM qd_usdt_orders").fetchone()[0] == "confirmed"
+    assert m.db.execute("SELECT COUNT(*) FROM qd_credits_log").fetchone()[0] == 0
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_manual_membership_fulfillment_still_works(manual_orders, monkeypatch, legacy):
+    m = manual_orders
+    product = {"code": "yearly", "product_type": "membership", "duration_days": 365,
+               "credits_once": 500, "referral_eligible": False}
+    monkeypatch.setattr(m.billing, "get_membership_plans", lambda: {"yearly": product})
+    m.create(plan="yearly", snapshot=None if legacy else product)
+    assert m.confirm().json["code"] == 1
+    assert m.confirm(admin=8).json["code"] == 1
+    row = m.db.execute("SELECT credits, vip_expires_at FROM qd_users WHERE id=2").fetchone()
+    assert row["credits"] == 550 and row["vip_expires_at"] != "2027-12-01"
 
 
 @pytest.mark.parametrize("currency", ["USDT", "USDC"])

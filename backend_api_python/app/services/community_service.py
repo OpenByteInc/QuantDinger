@@ -1031,15 +1031,7 @@ class CommunityService:
                             your_purchase_time = purchase_row['created_at'].isoformat()
                         asset_type = str(row.get('asset_type') or 'indicator').strip().lower()
                         if asset_type == 'script_template':
-                            cur.execute(
-                                """
-                                SELECT id, code, metadata FROM qd_script_sources
-                                WHERE user_id = ? AND source_marketplace_indicator_id = ?
-                                ORDER BY id DESC LIMIT 1
-                                """,
-                                (user_id, indicator_id),
-                            )
-                            source = cur.fetchone()
+                            source = self._find_purchased_script(cur, user_id, indicator_id, with_code=True)
                             if source:
                                 purchased_script_source_id = source['id']
                                 cur.execute(
@@ -1249,7 +1241,7 @@ class CommunityService:
                     'indicator_id': int(indicator_id),
                     'target_instrument': compatibility['target_instrument'],
                     'source_contract_hash': str(contract.get('contract_hash') or ''),
-                    'requires_backtest': True,
+                    'requires_backtest': False,
                 },
             })
             source_id = get_script_source_service().create_source({
@@ -1269,7 +1261,7 @@ class CommunityService:
             return True, 'success', {
                 **compatibility,
                 'script_source_id': source_id,
-                'requires_backtest': True,
+                'requires_backtest': False,
                 'marketplace_contract': adapted_contract,
                 'strategy_contract': adapted_contract,
             }
@@ -1473,6 +1465,26 @@ class CommunityService:
     # Local copy lookup / sync helpers
     # ------------------------------------------------------------------
 
+    @staticmethod
+    def _find_purchased_script(cur, buyer_id: int, indicator_id: int, *, with_code: bool = False):
+        # Older editors could discard the adaptation marker on save. Check the immutable first version too.
+        columns = "id, code, metadata" if with_code else "id"
+        cur.execute(
+            f"""
+            SELECT {columns} FROM qd_script_sources s
+            WHERE user_id = ? AND source_marketplace_indicator_id = ?
+              AND metadata->>'marketplace_adaptation' IS NULL
+              AND NOT EXISTS (
+                  SELECT 1 FROM qd_script_source_versions v
+                  WHERE v.source_id = s.id AND v.user_id = s.user_id AND v.version_no = 1
+                    AND v.metadata->>'marketplace_adaptation' IS NOT NULL
+              )
+            ORDER BY id DESC LIMIT 1
+            """,
+            (buyer_id, indicator_id),
+        )
+        return cur.fetchone()
+
     def _find_buyer_local_copy(self, cur, buyer_id: int, indicator_id: int) -> Optional[Dict[str, Any]]:
         """Find a buyer's local copy by its canonical marketplace source ID."""
         cur.execute(
@@ -1629,16 +1641,7 @@ class CommunityService:
                         return False, 'indicator_not_found', {}
                     asset_type = str(snapshot.get('asset_type') or 'indicator').strip().lower()
                     if asset_type == 'script_template':
-                        cur.execute(
-                            """
-                            SELECT id
-                            FROM qd_script_sources
-                            WHERE user_id = ? AND source_marketplace_indicator_id = ?
-                            ORDER BY id DESC LIMIT 1
-                            """,
-                            (buyer_id, indicator_id),
-                        )
-                        local_source = cur.fetchone()
+                        local_source = self._find_purchased_script(cur, buyer_id, indicator_id)
                         if local_source:
                             cur.close()
                             return True, 'listing_deleted_no_update', {
@@ -1665,16 +1668,7 @@ class CommunityService:
                     snapshot = self._asset_from_purchase_snapshot(indicator_id, purchase_row)
                     asset_type = str((snapshot or original).get('asset_type') or 'indicator').strip().lower()
                     if asset_type == 'script_template':
-                        cur.execute(
-                            """
-                            SELECT id
-                            FROM qd_script_sources
-                            WHERE user_id = ? AND source_marketplace_indicator_id = ?
-                            ORDER BY id DESC LIMIT 1
-                            """,
-                            (buyer_id, indicator_id),
-                        )
-                        local_source = cur.fetchone()
+                        local_source = self._find_purchased_script(cur, buyer_id, indicator_id)
                         if local_source:
                             cur.close()
                             return True, 'listing_unpublished_no_update', {
@@ -1716,16 +1710,7 @@ class CommunityService:
 
                 asset_type = str(original.get('asset_type') or 'indicator').strip().lower()
                 if asset_type == 'script_template':
-                    cur.execute(
-                        """
-                        SELECT id, code, metadata
-                        FROM qd_script_sources
-                        WHERE user_id = ? AND source_marketplace_indicator_id = ?
-                        ORDER BY id DESC LIMIT 1
-                        """,
-                        (buyer_id, indicator_id),
-                    )
-                    local_source = cur.fetchone()
+                    local_source = self._find_purchased_script(cur, buyer_id, indicator_id, with_code=True)
                     if not local_source:
                         data = self._restore_script_template_copy(buyer_id, original)
                         cur.close()
@@ -1901,16 +1886,7 @@ class CommunityService:
                     local_copy_exists = False
                     marketplace_id = int(row.get('indicator_id') or row.get('live_indicator_id') or 0)
                     if asset_type == 'script_template' and marketplace_id:
-                        cur.execute(
-                            """
-                            SELECT id
-                            FROM qd_script_sources
-                            WHERE user_id = ? AND source_marketplace_indicator_id = ?
-                            ORDER BY id DESC LIMIT 1
-                            """,
-                            (user_id, marketplace_id),
-                        )
-                        source = cur.fetchone()
+                        source = self._find_purchased_script(cur, user_id, marketplace_id)
                         if source:
                             purchased_script_source_id = source['id']
                             local_copy_exists = True

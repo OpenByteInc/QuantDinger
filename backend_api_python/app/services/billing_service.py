@@ -365,7 +365,7 @@ class BillingService:
                         (fulfillment_ref, user_id, plan),
                     )
                     if not cur.fetchone():
-                        db.rollback()
+                    # ON CONFLICT wrote nothing. A nested rollback would abort the payment audit.
                         cur.close()
                         return True, "already_fulfilled", {"plan": plan, "already_fulfilled": True}
 

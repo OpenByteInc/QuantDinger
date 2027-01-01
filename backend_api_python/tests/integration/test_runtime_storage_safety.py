@@ -64,6 +64,37 @@ def ledger(monkeypatch):
         admin.close()
 
 
+def test_marketplace_launch_and_sync_use_the_purchase_not_an_instrument_copy(ledger):
+    from app.services.community_service import CommunityService
+
+    for table in ("qd_script_sources", "qd_script_source_versions"):
+        ledger(f"CREATE TABLE {table} (LIKE public.{table} INCLUDING DEFAULTS INCLUDING INDEXES)")
+    legacy = json.dumps({"marketplace_adaptation": {"requires_backtest": True}})
+    ledger(
+        """INSERT INTO qd_script_sources (id, user_id, source_marketplace_indicator_id, name, code, metadata)
+           VALUES (41, 7, 8, 'Purchase', 'original', '{}'),
+                  (42, 7, 8, 'Copy', 'adapted', ?),
+                  (43, 7, 8, 'Edited copy', 'edited', '{}'),
+                  (44, 9, 8, 'Other buyer', 'other', '{}'),
+                  (45, 7, 9, 'Other listing', 'other', NULL)""",
+        (json.dumps({"marketplace_adaptation": {"requires_backtest": False}}),),
+    )
+    ledger(
+        """INSERT INTO qd_script_source_versions (source_id, user_id, version_no, metadata)
+           VALUES (43, 7, 1, ?), (43, 7, 2, '{}')""",
+        (legacy,),
+    )
+    find = CommunityService._find_purchased_script
+    with pg.get_pg_connection() as db:
+        cur = db.cursor()
+        assert find(cur, 7, 8) == {"id": 41}
+        assert find(cur, 7, 8, with_code=True) == {"id": 41, "code": "original", "metadata": {}}
+        assert find(cur, 7, 9) == {"id": 45}
+        cur.execute("DELETE FROM qd_script_sources WHERE id = 41")
+        assert find(cur, 7, 8) is None
+        cur.close()
+
+
 @pytest.mark.parametrize("market,symbol", [("USStock", "AAPL"), ("Crypto", "BTC/USDT")])
 def test_managed_sources_are_private_to_their_run(ledger, monkeypatch, market, symbol):
     from app.routes.backtest_center import _source

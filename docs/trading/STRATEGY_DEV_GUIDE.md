@@ -73,9 +73,8 @@ Workflow:
 1. Create a script in the Strategy IDE and paste the source.
 2. Save the source.
 3. Verify it and inspect the compiled manifest.
-4. Choose dates, capital, commission, slippage, and parameters.
-5. Inspect executions, closed trades, the order ledger, equity, and holdings.
-6. Create a deployment only after the backtest behaves as intended. New deployments start stopped.
+4. To backtest first, choose dates, capital, commission, slippage, and parameters. Review executions, closed trades, the order ledger, equity, and holdings.
+5. You can configure a personal deployment directly from the saved strategy without a backtest. New deployments start stopped. Publishing to the marketplace still requires a successful backtest of the current code.
 
 Backtest metrics use the full simulation. New saved results and chart responses group intraday equity and benchmark data by hour, with up to 512 points per series across the whole period. The equity series retains the endpoints, extremes, maximum drawdown pair and first insolvency boundary. Aligned benchmarks use the same timestamps. Use the reported metrics for analysis because chart samples omit intermediate moves.
 

@@ -40,13 +40,14 @@ class MarketScheduler:
         self._symbols = {}
         self._cooldown = {}
 
-    def read(self, market, operation, identity, load, *, venue="", product="", timeout=15):
+    def read(self, market, operation, identity, load, *, venue="", product="", timeout=15, provider_scope=None):
         from app.services.market_data_service import FeedRoute, market_data, scope_key
 
         route = FeedRoute.of(market, venue, product)
         priority = current_priority()
         family = "quotes" if operation in {"ticker", "batch", "regular"} else operation
-        lane = (route, market_data.prefix(market, venue, product), family, priority, reading_positions())
+        scope = provider_scope if provider_scope is not None else market_data.prefix(market, venue, product)
+        lane = (route, scope, family, priority, reading_positions())
         key = (lane, operation, identity)
         deadline = time.monotonic() + timeout
         with self._condition:

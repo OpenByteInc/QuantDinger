@@ -6,7 +6,7 @@ STRATEGY_ERROR_CODES = frozenset({
     'runTools.accountInUse', 'runTools.rebindAccount',
     'invalid_change_status', 'strategy.invalidAssetType', 'strategy_source_not_found',
     'strategy_source_asset_type_mismatch', 'strategy_source_hidden',
-    'strategyV2.backtestRequiredForAdaptedStrategy', 'strategyV2.codeRequired',
+    'strategyV2.codeRequired',
     'strategyV2.compileFailed', 'strategyV2.credentialRequired', 'strategyV2.cryptoCredentialRequired',
     'strategyV2.dataframeTruthAmbiguous', 'strategyV2.directionModeInvalid',
     'strategyV2.directionModeMismatch', 'strategyV2.directionModeRequired',

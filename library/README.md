@@ -12,7 +12,7 @@ Both folders intentionally use a flat layout so files remain easy to browse, sea
 1. Open the `.py` file you want to use and copy its complete source.
 2. Create an indicator or strategy in the corresponding QuantDinger editor.
 3. Paste the source and review its parameters, instrument, product, and timeframe.
-4. Compile and preview indicators on a chart. Compile and backtest strategies before considering paper or live deployment.
+4. Compile and preview indicators on a chart. For strategies, compile the source, then choose whether to backtest or go directly to paper or live configuration.
 
 This directory is a source library. It is not imported into the database or marketplace automatically.
 

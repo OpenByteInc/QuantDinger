@@ -201,7 +201,8 @@ def get_strategy_authoring_contract() -> dict[str, Any]:
             "2. Generate complete Python source; never send natural language as code.",
             "3. Compile with /api/agent/v1/strategy-sources/compile and repair every validation error.",
             "4. Save the validated draft with /api/agent/v1/strategy-sources.",
-            "5. Backtest the saved or validated source before creating a stopped deployment.",
+            "5. A backtest is optional for personal use. If requested, create a stopped deployment "
+            "directly from the saved source. Starting it requires separate authorization.",
         ],
         "ownership": {
             "source": [

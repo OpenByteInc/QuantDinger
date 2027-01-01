@@ -8,7 +8,7 @@ import os
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import ExitStack
+from contextlib import ExitStack, nullcontext
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Mapping, Optional, Tuple
 
@@ -41,7 +41,7 @@ from app.services.strategy_runtime.price_freshness import (
     daily_signal_wait_reason, execution_quote_details,
 )
 from app.services.strategy_runtime.prices import RuntimePrices, acquire_runtime_feed
-from app.services.strategy_runtime.quote_notices import EquityQuoteNotices
+from app.services.strategy_runtime.quote_notices import EquityQuoteNotices, quote_summary
 from app.services.strategy_runtime.identity import (
     ensure_strategy_run,
     finish_active_strategy_runs,
@@ -1197,25 +1197,26 @@ class TradingExecutor:
             fetch_runtime_frames = market_owner(user_id)(universe.load)
 
             runtime_price_client: Dict[str, Any] = {}
+            stream_clients: Dict[str, Any] = {}
+            stream_members = []
             equity_quotes: dict[str, dict[str, Any]] = {}
             previous_position_quotes = {}
 
             positions = {}
 
             @market_owner(user_id)
-            def load_rest_prices() -> dict[str, float]:
+            def load_rest_prices(*, stream=False) -> dict[str, float]:
+                held = positions
                 priced = pricing_members(
-                    candidates, positions, held_only=bool(positions) and execution_mode == "live",
+                    stream_members if stream else candidates, held, held_only=bool(held) and execution_mode == "live",
                 )
                 if execution_mode != "live":
                     return self._live_prices(priced)
-                if not positions:
+                # A stream fallback can outlive the risk tick. Keep its clients and results private.
+                with position_quotes() if held else nullcontext():
                     return self._execution_account_prices(
-                        priced, exchange_config, runtime_price_client, equity_quotes=equity_quotes,
-                    )
-                with position_quotes():
-                    return self._execution_account_prices(
-                        priced, exchange_config, runtime_price_client, equity_quotes=equity_quotes,
+                        priced, exchange_config, stream_clients if stream else runtime_price_client,
+                        equity_quotes=None if stream else equity_quotes,
                     )
 
             initial_capital = float(
@@ -1250,8 +1251,10 @@ class TradingExecutor:
             static_universe = program.manifest.universe.kind == "static"
             market_price_feed = acquire_runtime_feed(
                 mode=execution_mode, venue=account_exchange, static=static_universe,
-                instruments=candidates, rest_fallback=load_rest_prices,
+                instruments=candidates, rest_fallback=lambda: load_rest_prices(stream=True),
             )
+            if market_price_feed:
+                stream_members = [dict(member) for member in candidates]
             state_store, restored_state = _load_runtime_session(strategy_id, run_id, bot_type, code, primary)
             continuity = ProtectionContinuity(strategy_id, run_id, execution_mode, restored_state)
             managed_risk = None
@@ -1699,7 +1702,7 @@ class TradingExecutor:
                     return self._live_prices(members), {}
                 observations = {}
                 batch = self._execution_account_prices(
-                    members, exchange_config, {}, equity_quotes=observations,
+                    members, exchange_config if execution_mode == "live" else {}, {}, equity_quotes=observations,
                 ) if members else {}
                 if split_live:
                     delay = batch_quote_delay(observations, time.time())
@@ -2083,7 +2086,8 @@ class TradingExecutor:
                                     append_strategy_log(strategy_id, "info",
                                         f"Daily signal evaluated: session={signal_session.date()}, "
                                         f"instruments={len(daily_members)}, intents={len(intents)}, "
-                                        f"broker={account_exchange or 'none'}")
+                                        f"broker={account_exchange or 'none'}, "
+                                        + quote_summary((m["key"] for m in daily_members), active_prices, daily_quotes))
                                 for message in messages:
                                     append_strategy_log(strategy_id, "info", message)
                                 with ExitStack() as batch_contexts:
@@ -2933,6 +2937,7 @@ class TradingExecutor:
         grid_exit_reason = "grid strategy stopped"
         from app.services.shared_market_price_feed import acquire_public_market_price_feed
 
+        grid_quote_clients = {}
         grid_price_feed = acquire_public_market_price_feed(
             exchange_id=exchange_id,
             market_type=market_type,
@@ -2940,7 +2945,7 @@ class TradingExecutor:
             rest_fallback=lambda: self._execution_account_prices(
                 candidates,
                 bound_exchange_config,
-                client_holder,
+                grid_quote_clients,
             ),
         )
         try:
@@ -3801,7 +3806,7 @@ class TradingExecutor:
 
     @staticmethod
     @request_priority(Priority.LIVE_DATA)
-    def _live_prices(candidates: list[dict[str, Any]], *, equity_quotes=None) -> dict[str, float]:
+    def _live_prices(candidates: list[dict[str, Any]], *, equity_quotes=None, execution_account=None) -> dict[str, float]:
         prices: dict[str, float] = {}
         groups: dict[tuple[str, str, str], list[dict[str, Any]]] = {}
         for member in candidates:
@@ -3819,6 +3824,7 @@ class TradingExecutor:
                     symbols,
                     exchange_id=exchange_id or None,
                     market_type=market_type or None,
+                    **({"execution_account": execution_account} if execution_account and market != "Crypto" else {}),
                     **({"prices_only": True} if market == "Crypto" and exchange_id == "binance" else {}),
                 )
                 for member in members:
@@ -3850,7 +3856,7 @@ class TradingExecutor:
         *,
         equity_quotes=None,
     ) -> dict[str, float]:
-        exchange_id = str(exchange_config.get("exchange_id") or "").strip().lower()
+        exchange_id = str(exchange_config.get("exchange_id") or exchange_config.get("exchangeId") or "").strip().lower()
         quote_options = {"equity_quotes": equity_quotes} if equity_quotes is not None else {}
         prices: dict[str, float] = {}
         missing = []
@@ -3915,6 +3921,8 @@ class TradingExecutor:
             elif price == 0:
                 missing.append(member)
         if missing:
+            if exchange_id and any(m.get("market") in {"USStock", "HKStock", "CNStock", "AStock"} for m in missing):
+                quote_options["execution_account"] = exchange_config
             prices.update(cls._live_prices(missing, **quote_options))
         return prices
 
