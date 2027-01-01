@@ -57,6 +57,131 @@ def is_masked_secret(value: Any) -> bool:
     return isinstance(value, str) and value.strip() in {MASKED_SECRET, "<redacted>"}
 
 
+def _try_parse_json_container(raw: str) -> tuple[bool, Any]:
+    try:
+        return True, json.loads(raw)
+    except (TypeError, ValueError, json.JSONDecodeError):
+        return False, None
+
+
+def _split_header_pair(entry: Any) -> tuple[str, Any] | None:
+    if isinstance(entry, (list, tuple)) and len(entry) == 2 and isinstance(entry[0], str):
+        return entry[0], entry[1]
+    return None
+
+
+def _split_header_line(entry: str) -> tuple[str, str, str] | None:
+    name, sep, val = entry.partition(":")
+    if sep and name.strip():
+        return name, sep, val
+    return None
+
+
+def _redact_container_entry(
+    entry: Any,
+    *,
+    depth: int,
+    max_depth: int,
+    mask: str,
+    extra_keys: Collection[str],
+) -> Any:
+    pair = _split_header_pair(entry)
+    if pair is not None:
+        key, val = pair
+        if is_sensitive_key(key, extra_keys=extra_keys) and val not in (None, "", False):
+            return (key, mask)
+        return (
+            key,
+            redact_structured_secrets(
+                val,
+                depth=depth + 1,
+                max_depth=max_depth,
+                mask=mask,
+                extra_keys=extra_keys,
+            ),
+        )
+    if isinstance(entry, str):
+        if not entry.strip():
+            return entry
+        line = _split_header_line(entry)
+        if line is None:
+            return mask
+        name, sep, val = line
+        if is_sensitive_key(name, extra_keys=extra_keys):
+            return f"{name}{sep} {mask}" if val.strip() else entry
+        return entry
+    return redact_structured_secrets(
+        entry,
+        depth=depth + 1,
+        max_depth=max_depth,
+        mask=mask,
+        extra_keys=extra_keys,
+    )
+
+
+def _redact_container_sequence(
+    item: list | tuple,
+    *,
+    depth: int,
+    max_depth: int,
+    mask: str,
+    extra_keys: Collection[str],
+) -> list | tuple:
+    entries = [
+        _redact_container_entry(
+            entry,
+            depth=depth,
+            max_depth=max_depth,
+            mask=mask,
+            extra_keys=extra_keys,
+        )
+        for entry in item
+    ]
+    return tuple(entries) if isinstance(item, tuple) else entries
+
+
+def _redact_mapping_entry(
+    key: Any,
+    item: Any,
+    *,
+    depth: int,
+    max_depth: int,
+    mask: str,
+    extra_keys: Collection[str],
+) -> Any:
+    if is_sensitive_key(key, extra_keys=extra_keys):
+        return mask if item not in (None, "", False) else item
+    normalized_key = normalize_sensitive_key(key)
+    if normalized_key in SENSITIVE_CONTAINER_KEY_NAMES:
+        if isinstance(item, str):
+            ok, parsed = _try_parse_json_container(item)
+            if ok and isinstance(parsed, Mapping):
+                redacted = redact_structured_secrets(
+                    parsed,
+                    depth=depth + 1,
+                    max_depth=max_depth,
+                    mask=mask,
+                    extra_keys=extra_keys,
+                )
+                return json.dumps(redacted, ensure_ascii=False, separators=(",", ":"))
+            return mask if item.strip() else item
+        if isinstance(item, (list, tuple)):
+            return _redact_container_sequence(
+                item,
+                depth=depth,
+                max_depth=max_depth,
+                mask=mask,
+                extra_keys=extra_keys,
+            )
+    return redact_structured_secrets(
+        item,
+        depth=depth + 1,
+        max_depth=max_depth,
+        mask=mask,
+        extra_keys=extra_keys,
+    )
+
+
 def redact_structured_secrets(
     value: Any,
     *,
@@ -69,37 +194,17 @@ def redact_structured_secrets(
     if depth > max_depth:
         return mask if isinstance(value, (Mapping, list, tuple)) else value
     if isinstance(value, Mapping):
-        output: dict[Any, Any] = {}
-        for key, item in value.items():
-            normalized_key = normalize_sensitive_key(key)
-            if is_sensitive_key(key, extra_keys=extra_keys) and item not in (None, "", False):
-                output[key] = mask
-            elif normalized_key in SENSITIVE_CONTAINER_KEY_NAMES and isinstance(item, str):
-                try:
-                    parsed = json.loads(item)
-                except (TypeError, ValueError, json.JSONDecodeError):
-                    output[key] = mask if item.strip() else item
-                else:
-                    if isinstance(parsed, Mapping):
-                        redacted = redact_structured_secrets(
-                            parsed,
-                            depth=depth + 1,
-                            max_depth=max_depth,
-                            mask=mask,
-                            extra_keys=extra_keys,
-                        )
-                        output[key] = json.dumps(redacted, ensure_ascii=False, separators=(",", ":"))
-                    else:
-                        output[key] = mask
-            else:
-                output[key] = redact_structured_secrets(
-                    item,
-                    depth=depth + 1,
-                    max_depth=max_depth,
-                    mask=mask,
-                    extra_keys=extra_keys,
-                )
-        return output
+        return {
+            key: _redact_mapping_entry(
+                key,
+                item,
+                depth=depth,
+                max_depth=max_depth,
+                mask=mask,
+                extra_keys=extra_keys,
+            )
+            for key, item in value.items()
+        }
     if isinstance(value, list):
         return [
             redact_structured_secrets(
@@ -125,29 +230,239 @@ def redact_structured_secrets(
     return value
 
 
-def contains_structured_secret(value: Any, *, extra_keys: Collection[str] = ()) -> bool:
-    if isinstance(value, Mapping):
+def _container_entry_contains_secret(
+    entry: Any,
+    *,
+    extra_keys: Collection[str],
+    depth: int,
+    max_depth: int,
+) -> bool:
+    pair = _split_header_pair(entry)
+    if pair is not None:
+        key, val = pair
+        if is_sensitive_key(key, extra_keys=extra_keys):
+            return val not in (None, "", False)
+        return contains_structured_secret(val, extra_keys=extra_keys, depth=depth + 1, max_depth=max_depth)
+    if isinstance(entry, str):
+        if not entry.strip():
+            return False
+        line = _split_header_line(entry)
+        if line is None:
+            return True
+        name, _sep, val = line
+        return is_sensitive_key(name, extra_keys=extra_keys) and bool(val.strip())
+    return contains_structured_secret(entry, extra_keys=extra_keys, depth=depth + 1, max_depth=max_depth)
+
+
+def _container_contains_secret(
+    item: Any,
+    *,
+    extra_keys: Collection[str],
+    depth: int,
+    max_depth: int,
+) -> bool:
+    if isinstance(item, str):
+        if not item.strip():
+            return False
+        ok, parsed = _try_parse_json_container(item)
+        if not ok:
+            return True
+        if isinstance(parsed, Mapping):
+            return contains_structured_secret(parsed, extra_keys=extra_keys, depth=depth, max_depth=max_depth)
+        return True
+    if isinstance(item, (list, tuple)):
         return any(
-            (is_sensitive_key(key, extra_keys=extra_keys) and item not in (None, "", False))
-            or contains_structured_secret(item, extra_keys=extra_keys)
-            for key, item in value.items()
+            _container_entry_contains_secret(
+                entry,
+                extra_keys=extra_keys,
+                depth=depth,
+                max_depth=max_depth,
+            )
+            for entry in item
         )
+    return contains_structured_secret(item, extra_keys=extra_keys, depth=depth, max_depth=max_depth)
+
+
+def contains_structured_secret(
+    value: Any,
+    *,
+    extra_keys: Collection[str] = (),
+    depth: int = 0,
+    max_depth: int = 8,
+) -> bool:
+    if depth > max_depth:
+        return isinstance(value, (Mapping, list, tuple)) and bool(value)
+    if isinstance(value, Mapping):
+        for key, item in value.items():
+            normalized_key = normalize_sensitive_key(key)
+            if is_sensitive_key(key, extra_keys=extra_keys):
+                if item not in (None, "", False):
+                    return True
+            elif normalized_key in SENSITIVE_CONTAINER_KEY_NAMES:
+                if _container_contains_secret(
+                    item,
+                    extra_keys=extra_keys,
+                    depth=depth + 1,
+                    max_depth=max_depth,
+                ):
+                    return True
+            elif contains_structured_secret(item, extra_keys=extra_keys, depth=depth + 1, max_depth=max_depth):
+                return True
+        return False
     if isinstance(value, (list, tuple)):
-        return any(contains_structured_secret(item, extra_keys=extra_keys) for item in value)
+        return any(
+            contains_structured_secret(item, extra_keys=extra_keys, depth=depth + 1, max_depth=max_depth)
+            for item in value
+        )
     return False
 
 
-def strip_structured_secrets(value: Any, *, extra_keys: Collection[str] = ()) -> Any:
+def _strip_container_entry(
+    entry: Any,
+    *,
+    depth: int,
+    max_depth: int,
+    extra_keys: Collection[str],
+) -> tuple[bool, Any]:
+    pair = _split_header_pair(entry)
+    if pair is not None:
+        key, val = pair
+        if is_sensitive_key(key, extra_keys=extra_keys):
+            return False, None
+        return True, (
+            key,
+            strip_structured_secrets(
+                val,
+                extra_keys=extra_keys,
+                depth=depth + 1,
+                max_depth=max_depth,
+            ),
+        )
+    if isinstance(entry, str):
+        if not entry.strip():
+            return True, entry
+        line = _split_header_line(entry)
+        if line is None or is_sensitive_key(line[0], extra_keys=extra_keys):
+            return False, None
+        return True, entry
+    return True, strip_structured_secrets(
+        entry,
+        extra_keys=extra_keys,
+        depth=depth + 1,
+        max_depth=max_depth,
+    )
+
+
+def _strip_container_sequence(
+    item: list | tuple,
+    *,
+    depth: int,
+    max_depth: int,
+    extra_keys: Collection[str],
+) -> list | tuple:
+    kept = []
+    for entry in item:
+        keep, cleaned = _strip_container_entry(
+            entry,
+            depth=depth,
+            max_depth=max_depth,
+            extra_keys=extra_keys,
+        )
+        if keep:
+            kept.append(cleaned)
+    return tuple(kept) if isinstance(item, tuple) else kept
+
+
+def _strip_sensitive_container(
+    item: Any,
+    *,
+    depth: int,
+    max_depth: int,
+    extra_keys: Collection[str],
+) -> tuple[bool, Any]:
+    if isinstance(item, str):
+        if not item.strip():
+            return True, item
+        ok, parsed = _try_parse_json_container(item)
+        if ok and isinstance(parsed, Mapping):
+            stripped = strip_structured_secrets(
+                parsed,
+                extra_keys=extra_keys,
+                depth=depth,
+                max_depth=max_depth,
+            )
+            return True, json.dumps(stripped, ensure_ascii=False, separators=(",", ":"))
+        return False, None
+    if isinstance(item, (list, tuple)):
+        return True, _strip_container_sequence(
+            item,
+            depth=depth,
+            max_depth=max_depth,
+            extra_keys=extra_keys,
+        )
+    return True, strip_structured_secrets(
+        item,
+        extra_keys=extra_keys,
+        depth=depth + 1,
+        max_depth=max_depth,
+    )
+
+
+def _strip_mapping_entry(
+    key: Any,
+    item: Any,
+    *,
+    depth: int,
+    max_depth: int,
+    extra_keys: Collection[str],
+) -> tuple[bool, Any]:
+    if is_sensitive_key(key, extra_keys=extra_keys):
+        return False, None
+    if normalize_sensitive_key(key) in SENSITIVE_CONTAINER_KEY_NAMES:
+        return _strip_sensitive_container(
+            item,
+            depth=depth + 1,
+            max_depth=max_depth,
+            extra_keys=extra_keys,
+        )
+    return True, strip_structured_secrets(
+        item,
+        extra_keys=extra_keys,
+        depth=depth + 1,
+        max_depth=max_depth,
+    )
+
+
+def strip_structured_secrets(
+    value: Any,
+    *,
+    extra_keys: Collection[str] = (),
+    depth: int = 0,
+    max_depth: int = 8,
+) -> Any:
     if isinstance(value, Mapping):
-        return {
-            key: strip_structured_secrets(item, extra_keys=extra_keys)
-            for key, item in value.items()
-            if not is_sensitive_key(key, extra_keys=extra_keys)
-        }
+        output: dict[Any, Any] = {}
+        for key, item in value.items():
+            keep, cleaned = _strip_mapping_entry(
+                key,
+                item,
+                depth=depth,
+                max_depth=max_depth,
+                extra_keys=extra_keys,
+            )
+            if keep:
+                output[key] = cleaned
+        return output
     if isinstance(value, list):
-        return [strip_structured_secrets(item, extra_keys=extra_keys) for item in value]
+        return [
+            strip_structured_secrets(item, extra_keys=extra_keys, depth=depth + 1, max_depth=max_depth)
+            for item in value
+        ]
     if isinstance(value, tuple):
-        return tuple(strip_structured_secrets(item, extra_keys=extra_keys) for item in value)
+        return tuple(
+            strip_structured_secrets(item, extra_keys=extra_keys, depth=depth + 1, max_depth=max_depth)
+            for item in value
+        )
     return value
 
 
