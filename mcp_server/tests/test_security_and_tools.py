@@ -29,7 +29,9 @@ def fresh_module(monkeypatch):
     return importlib.import_module("quantdinger_mcp.server")
 
 
+@pytest.mark.filterwarnings("error:Field 'lifespan' has an incomplete definition")
 def test_mcp_tool_registry_complete(fresh_module):
+    assert fresh_module.mcp.settings.lifespan is None
     assert len(fresh_module.MCP_TOOL_NAMES) == 80
     # Every exported name should correspond to a registered @mcp.tool function.
     for name in fresh_module.MCP_TOOL_NAMES:
@@ -487,6 +489,95 @@ def test_parse_sse_chunk():
     assert frames[0][0] == "snapshot"
     assert frames[1][0] == "result"
     assert frames[1][1]["status"] == "succeeded"
+
+
+def test_parse_sse_chunk_joins_multiline_data_and_defaults_event_name():
+    from quantdinger_mcp.security import parse_sse_chunk
+
+    text = (
+        ': keep-alive\n'
+        'event: result\n'
+        'data: {"status":"succeeded",\n'
+        'data: "value":42}\n\n'
+        'data: plain line 1\n'
+        'data: plain line 2\n\n'
+    )
+    frames = parse_sse_chunk(text)
+    assert frames == [
+        ("result", {"status": "succeeded", "value": 42}),
+        ("message", "plain line 1\nplain line 2"),
+    ]
+
+
+def test_consume_job_stream_flushes_trailing_frame_and_preserves_split_crlf():
+    from quantdinger_mcp.security import consume_job_stream
+
+    class _ChunkStream(httpx.SyncByteStream):
+        def __init__(self, chunks):
+            self._chunks = chunks
+
+        def __iter__(self):
+            yield from self._chunks
+
+    chunks = [
+        b'event: snapshot\r',
+        b'\ndata: {"step":1}\r\n\r\n'
+        + b'event: result\n'
+        + b'data: {"status":"succeeded",\n'
+        + b'data: "answer":99}\n',
+    ]
+    transport = httpx.MockTransport(
+        lambda request: httpx.Response(200, stream=_ChunkStream(chunks), headers={"content-type": "text/event-stream"})
+    )
+    with httpx.Client(base_url="https://example.test", transport=transport) as client:
+        out = consume_job_stream(client, "/api/agent/v1/jobs/job-1/stream")
+
+    assert out["truncated"] is False
+    assert out["event_count"] == 2
+    assert out["events"][0] == {"event": "snapshot", "data": {"step": 1}}
+    assert out["result"] == {"status": "succeeded", "answer": 99}
+
+    truncated_chunks = [b'event: progress\ndata: {"step":1}\n']
+    truncated_transport = httpx.MockTransport(
+        lambda request: httpx.Response(
+            200, stream=_ChunkStream(truncated_chunks), headers={"content-type": "text/event-stream"}
+        )
+    )
+    with httpx.Client(base_url="https://example.test", transport=truncated_transport) as client:
+        truncated_out = consume_job_stream(client, "/api/agent/v1/jobs/job-1/stream", max_events=1)
+
+    assert truncated_out["truncated"] is True
+    assert truncated_out["result"] is None
+    assert truncated_out["event_count"] == 1
+
+
+@pytest.mark.parametrize("field", ["tradePassword", "api_secret", "app-secret", "encryptedConfig", "sms_code"])
+def test_broker_credentials_masked_in_stream_and_result(fresh_module, monkeypatch, field):
+    payload = {field: "private", "webhook_headers": [["Authorization", "private"]], "id": 1}
+    stream = {"events": [{"event": "result", "data": payload}], "result": payload}
+    monkeypatch.setattr(fresh_module, "consume_job_stream", lambda *a, **kw: stream)
+    out = fresh_module.stream_job_until_done("job-1")
+    assert "private" not in repr(out)
+    assert out["result"]["id"] == out["events"][0]["data"]["id"] == 1
+
+
+@pytest.mark.parametrize("content", [
+    b'{"code":403,"api_secret":"private"}',
+    b"private",
+    b'{"detail":"' + b"private" * 3000 + b'"}',
+])
+def test_stream_error_body_is_bounded_and_redacted(fresh_module, monkeypatch, content):
+    transport = httpx.MockTransport(
+        lambda request: httpx.Response(403, stream=httpx.ByteStream(content))
+    )
+    with httpx.Client(base_url="https://example.test", transport=transport) as client:
+        monkeypatch.setattr(fresh_module, "_client", client)
+        out = fresh_module.stream_job_until_done("job-1")
+    assert out["status"] == 403
+    assert out["error"] is True
+    assert "private" not in repr(out)
+    if b'"code"' in content:
+        assert out["body"]["code"] == 403
 
 
 def test_redaction_handles_camel_case_and_deep_values():

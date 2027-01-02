@@ -4,8 +4,12 @@ from __future__ import annotations
 
 import math
 import random
+import sys
 from statistics import NormalDist, mean, median, pstdev
 from typing import Any, Iterable
+
+import numpy as np
+from numpy.lib.stride_tricks import sliding_window_view
 
 
 def metric_snapshot(result: dict[str, Any]) -> dict[str, float]:
@@ -142,29 +146,65 @@ def probability_of_backtest_overfitting(score_matrix: list[list[float]], *, max_
     periods = min(len(row) for row in matrix)
     if periods < 4:
         return {"available": False, "reason": "insufficientFolds", "probability": 0.0, "samples": 0, "logits": []}
+    if max_combinations <= 0:
+        return {"available": False, "reason": "insufficientCombinations", "probability": 0.0, "samples": 0, "logits": []}
+
+    arr = np.asarray([row[:periods] for row in matrix], dtype=np.float64)
+    n_candidates = arr.shape[0]
     half = periods // 2
-    combinations = list(_combinations(range(periods), half))
-    if len(combinations) > max_combinations:
-        rng = random.Random(1776)
-        combinations = rng.sample(combinations, max_combinations)
-    logits: list[float] = []
-    for train_indexes in combinations:
-        train_set = set(train_indexes)
-        test_indexes = [index for index in range(periods) if index not in train_set]
-        train_scores = [mean(row[index] for index in train_indexes) for row in matrix]
-        winner = max(range(len(matrix)), key=lambda index: train_scores[index])
-        test_scores = [mean(row[index] for index in test_indexes) for row in matrix]
-        ordered = sorted(test_scores)
-        rank = ordered.index(test_scores[winner]) + 1
-        percentile = min(1.0 - 1e-9, max(1e-9, rank / (len(matrix) + 1.0)))
-        logits.append(math.log(percentile / (1.0 - percentile)))
-    probability = sum(1 for value in logits if value <= 0.0) / len(logits) if logits else 0.0
+    total_combinations = math.comb(periods, half)
+    exact = total_combinations <= max_combinations
+    comb_table = _build_comb_table(periods, half)
+    if exact:
+        ranks: Iterable[int] = range(total_combinations)
+        n_samples = total_combinations
+    else:
+        ranks = _sample_combination_ranks(total_combinations, max_combinations, seed=1776)
+        n_samples = len(ranks)
+
+    # Keep per-chunk score working set around ~512 KiB to stay L2-resident across candidate counts.
+    chunk_k = max(32, min(512, (64 * 1024) // max(1, n_candidates)))
+    w_buf = np.zeros((min(chunk_k, n_samples), periods), dtype=np.float64)
+    x_t = np.ascontiguousarray(arr.T)
+    all_finite = bool(np.isfinite(arr).all())
+    total_sum = arr.sum(axis=1) if all_finite else None
+
+    # Precompute exact logit lookup table for ranks 1..n_candidates.
+    logit_lut = np.array(
+        [
+            math.log(percentile / (1.0 - percentile))
+            for rank_idx in range(1, n_candidates + 1)
+            for percentile in (min(1.0 - 1e-9, max(1e-9, rank_idx / (n_candidates + 1.0))),)
+        ],
+        dtype=np.float64,
+    )
+    logits = np.empty(n_samples, dtype=np.float64)
+
+    rank_list = list(ranks)
+    for start in range(0, n_samples, chunk_k):
+        end = min(start + chunk_k, n_samples)
+        m = end - start
+        w = w_buf[:m]
+        _unrank_lex_chunk(periods, half, rank_list[start:end], comb_table, w)
+        if all_finite:
+            train_sums = w @ x_t
+            test_sums = total_sum - train_sums
+        else:
+            with np.errstate(invalid="ignore"):
+                train_sums = w @ x_t
+                test_sums = (1.0 - w) @ x_t
+        winners = np.argmax(train_sums, axis=1)
+        winner_test = test_sums[np.arange(m), winners]
+        ranks_1 = 1 + np.sum(test_sums < winner_test[:, None], axis=1)
+        logits[start:end] = logit_lut[ranks_1 - 1]
+
+    probability = float(np.mean(logits <= 0.0)) if n_samples else 0.0
     return {
-        "available": bool(logits),
+        "available": bool(n_samples),
         "probability": round(probability, 6),
-        "samples": len(logits),
-        "medianLogit": round(median(logits), 6) if logits else 0.0,
-        "logits": [round(value, 5) for value in logits[:200]],
+        "samples": n_samples,
+        "medianLogit": round(float(np.median(logits)), 6) if n_samples else 0.0,
+        "logits": [round(float(value), 5) for value in logits[:200]],
     }
 
 
@@ -172,39 +212,38 @@ def monte_carlo_bootstrap(returns: list[float], *, paths: int, block_size: int, 
     samples = [float(value) for value in returns if math.isfinite(float(value))]
     if len(samples) < 2:
         return {"available": False, "reason": "insufficientObservations", "paths": 0, "terminalReturns": [], "percentiles": {}, "drawdownPercentiles": {}, "lossProbability": 0.0}
+    if paths <= 0:
+        return {"available": False, "reason": "insufficientPaths", "paths": 0, "terminalReturns": [], "percentiles": {}, "drawdownPercentiles": {}, "lossProbability": 0.0}
     if pstdev(samples) <= 1e-12:
         return {"available": False, "reason": "insufficientVariation", "paths": 0, "terminalReturns": [], "percentiles": {}, "drawdownPercentiles": {}, "lossProbability": 0.0}
-    rng = random.Random(seed)
-    terminal: list[float] = []
-    drawdowns: list[float] = []
-    length = len(samples)
+
+    arr = np.asarray(samples, dtype=np.float64)
+    length = len(arr)
     adaptive_block = max(1, int(round(length ** (1.0 / 3.0))))
     block = max(1, min(block_size, adaptive_block, length - 1))
-    for _ in range(paths):
-        path: list[float] = []
-        while len(path) < length:
-            start = rng.randrange(length)
-            path.extend(samples[(start + offset) % length] for offset in range(block))
-        equity = 1.0
-        peak = 1.0
-        worst = 0.0
-        for value in path[:length]:
-            equity *= 1.0 + value
-            peak = max(peak, equity)
-            worst = min(worst, (equity / peak - 1.0) * 100.0)
-        terminal.append((equity - 1.0) * 100.0)
-        drawdowns.append(worst)
+    terminal_arr, drawdowns_arr = _run_monte_carlo_paths(arr, paths=paths, block=block, seed=seed)
+
+    if np.isnan(terminal_arr).any() or not np.isfinite(drawdowns_arr).all():
+        return {"available": False, "reason": "nonFiniteSimulation", "paths": 0, "terminalReturns": [],
+                "percentiles": {}, "drawdownPercentiles": {}, "lossProbability": 0.0}
+    finite = np.isfinite(terminal_arr)
+    overflow = int((~finite).sum())
+    histogram = _histogram_array(terminal_arr[finite], bins=24) if finite.any() else []
+    if overflow:
+        histogram.append({"value": None, "count": overflow})
+    terminal_list = terminal_arr.tolist()
     return {
         "available": True,
         "paths": paths,
         "observations": length,
         "requestedBlockSize": block_size,
         "effectiveBlockSize": block,
-        "uniqueTerminalReturns": len({round(value, 10) for value in terminal}),
-        "terminalReturns": _histogram(terminal, bins=24),
-        "percentiles": _percentiles(terminal),
-        "drawdownPercentiles": _percentiles(drawdowns),
-        "lossProbability": round(sum(1 for value in terminal if value < 0) / paths, 6),
+        "uniqueTerminalReturns": len({round(value, 10) for value in terminal_list}),
+        "terminalReturns": histogram,
+        **({"overflowPaths": overflow} if overflow else {}),
+        "percentiles": {} if overflow else _percentiles_array(terminal_arr),
+        "drawdownPercentiles": _percentiles_array(drawdowns_arr),
+        "lossProbability": round(float(np.mean(terminal_arr < 0.0)), 6),
     }
 
 
@@ -260,42 +299,212 @@ def equity_returns(curve: Iterable[dict[str, Any]]) -> list[float]:
     return output
 
 
-def _histogram(values: list[float], *, bins: int) -> list[dict[str, float | int]]:
-    low, high = min(values), max(values)
-    if math.isclose(low, high):
-        return [{"value": round(low, 4), "count": len(values)}]
-    width = (high - low) / bins
-    counts = [0] * bins
-    for value in values:
-        index = min(bins - 1, int((value - low) / width))
-        counts[index] += 1
-    return [{"value": round(low + (index + 0.5) * width, 4), "count": count} for index, count in enumerate(counts)]
+def _build_comb_table(n: int, k: int) -> list[list[int]]:
+    table = [[0] * (k + 1) for _ in range(n + 1)]
+    for i in range(n + 1):
+        table[i][0] = 1
+        for j in range(1, min(i, k) + 1):
+            table[i][j] = table[i - 1][j - 1] + table[i - 1][j]
+    return table
 
 
-def _percentiles(values: list[float]) -> dict[str, float]:
-    ordered = sorted(values)
-    return {str(item): round(_quantile(ordered, item / 100.0), 4) for item in (1, 5, 25, 50, 75, 95, 99)}
+def _sample_combination_ranks(total: int, count: int, *, seed: int) -> list[int]:
+    rng = random.Random(seed)
+    if count >= total:
+        ranks = list(range(total))
+        rng.shuffle(ranks)
+        return ranks
+    if total <= sys.maxsize:
+        return rng.sample(range(total), count)
+    seen: set[int] = set()
+    ranks: list[int] = []
+    while len(ranks) < count:
+        rank = rng.randrange(total)
+        if rank not in seen:
+            seen.add(rank)
+            ranks.append(rank)
+    return ranks
 
 
-def _quantile(values: list[float], probability: float) -> float:
-    if not values:
-        return 0.0
-    position = (len(values) - 1) * probability
-    lower = int(math.floor(position))
-    upper = int(math.ceil(position))
-    if lower == upper:
-        return values[lower]
-    return values[lower] * (upper - position) + values[upper] * (position - lower)
+def _unrank_lex_chunk(
+    periods: int,
+    half: int,
+    ranks: list[int],
+    comb_table: list[list[int]],
+    w: np.ndarray,
+) -> None:
+    w.fill(0.0)
+    for i, r in enumerate(ranks):
+        x = 0
+        rem_k = half
+        row = w[i]
+        while rem_k > 0:
+            c = comb_table[periods - 1 - x][rem_k - 1]
+            if r < c:
+                row[x] = 1.0
+                x += 1
+                rem_k -= 1
+            else:
+                r -= c
+                x += 1
 
 
-def _combinations(values: Iterable[int], size: int):
-    values = tuple(values)
-    if size == 0:
-        yield ()
-        return
-    for index in range(len(values)):
-        for tail in _combinations(values[index + 1 :], size - 1):
-            yield (values[index],) + tail
+def _run_monte_carlo_paths(
+    arr: np.ndarray,
+    *,
+    paths: int,
+    block: int,
+    seed: int,
+) -> tuple[np.ndarray, np.ndarray]:
+    length = len(arr)
+    n_blocks = (length + block - 1) // block
+    rem = length - (n_blocks - 1) * block
+    full_blocks = n_blocks if rem == block else n_blocks - 1
+
+    # Log-space domain avoids intermediate equity overflow while remaining mathematically
+    # equivalent to multiplicative drawdown whenever every step satisfies 1 + r > 0.
+    use_log = bool(arr.min() > -1.0)
+    if use_log:
+        with np.errstate(over="ignore"):
+            log_r = np.log1p(arr)
+        use_log = bool(np.isfinite(log_r).all())
+
+    buf = np.empty(length + block - 1, dtype=np.float64)
+    if use_log:
+        buf[:length] = log_r
+        buf[length:] = log_r[: block - 1]
+    else:
+        buf[:length] = arr
+        buf[length:] = arr[: block - 1]
+
+    windows = sliding_window_view(buf, block)
+    # Preserve the original path-major random sequence regardless of chunk size.
+    rng = random.Random(seed)
+
+    def sample_starts(m):
+        size = m * n_blocks
+        return np.fromiter((rng.randrange(length) for _ in range(size)), dtype=np.intp, count=size).reshape(m, n_blocks)
+
+    terminal = np.empty(paths, dtype=np.float64)
+    drawdowns = np.empty(paths, dtype=np.float64)
+
+    if not use_log:
+        chunk_p = max(16, min(256, (256 * 1024) // max(1, length)))
+        with np.errstate(over="ignore", divide="ignore", invalid="ignore"):
+            for start in range(0, paths, chunk_p):
+                m = min(chunk_p, paths - start)
+                starts = sample_starts(m)
+                path_returns = windows[starts].reshape(m, n_blocks * block)[:, :length]
+                equity = np.cumprod(1.0 + path_returns, axis=1)
+                peaks = np.maximum(1.0, np.maximum.accumulate(equity, axis=1))
+                worst = np.minimum(0.0, ((equity / peaks) - 1.0).min(axis=1) * 100.0)
+                terminal[start : start + m] = (equity[:, -1] - 1.0) * 100.0
+                drawdowns[start : start + m] = worst
+        return terminal, drawdowns
+
+    # Exact block-prefix decomposition in log-space:
+    # For block b with prefix sum S_b, prior global peak P_b, intra-block cumsum c_k,
+    # intra-block peak p_k = max(0, max_{j<=k} c_j), and intra-block drawdown d_b = min_k(c_k - p_k):
+    #   min_k (L_{b,k} - M_{b,k}) = min(S_b + min_k(c_k) - P_b, d_b)
+    #   P_{b+1} = max(P_b, S_b + max_k(c_k)).
+    # This reduces work from O(paths * length) to O(length * block + paths * ceil(length / block)).
+    block_cumsum = windows.cumsum(axis=1)
+    block_total = np.ascontiguousarray(block_cumsum[:, -1])
+    block_cmax = np.ascontiguousarray(block_cumsum.max(axis=1))
+    block_cmin = np.ascontiguousarray(block_cumsum.min(axis=1))
+    block_peaks = np.maximum(0.0, np.maximum.accumulate(block_cumsum, axis=1))
+    block_dintra = np.ascontiguousarray((block_cumsum - block_peaks).min(axis=1))
+
+    # Keep transposed (n_blocks, m) scratch buffers L1/L2-resident and unit-stride across m paths
+    # so cumsum, maximum.accumulate, and min vectorize across independent paths simultaneously.
+    chunk_p = max(32, min(256, (24 * 1024) // max(1, n_blocks)))
+    m_max = min(chunk_p, paths)
+    ends_flat = np.empty((n_blocks + 1) * m_max, dtype=np.float64)
+    tmp_flat = np.empty(full_blocks * m_max, dtype=np.float64)
+    peaks_flat = np.empty(full_blocks * m_max, dtype=np.float64)
+    bd_flat = np.empty(full_blocks * m_max, dtype=np.float64)
+
+    with np.errstate(over="ignore"):
+        for start in range(0, paths, chunk_p):
+            m = min(chunk_p, paths - start)
+            starts = sample_starts(m).T
+
+            ends = ends_flat[: (n_blocks + 1) * m].reshape(n_blocks + 1, m)
+            ends[0].fill(0.0)
+            np.take(block_total, starts, out=ends[1:])
+            np.cumsum(ends[1:], axis=0, out=ends[1:])
+
+            tmp = tmp_flat[: full_blocks * m].reshape(full_blocks, m)
+            peaks = peaks_flat[: full_blocks * m].reshape(full_blocks, m)
+            np.take(block_cmax, starts[:full_blocks], out=tmp)
+            tmp += ends[:full_blocks]
+            np.maximum(tmp, 0.0, out=tmp)
+            np.maximum.accumulate(tmp, axis=0, out=peaks)
+
+            np.take(block_cmin, starts[:full_blocks], out=tmp)
+            tmp += ends[:full_blocks]
+            if full_blocks > 1:
+                tmp[1:] -= peaks[:-1]
+            bd_buf = bd_flat[: full_blocks * m].reshape(full_blocks, m)
+            np.take(block_dintra, starts[:full_blocks], out=bd_buf)
+            np.minimum(tmp, bd_buf, out=tmp)
+            dd = tmp.min(axis=0)
+
+            if rem < block:
+                last_c = block_cumsum[starts[full_blocks], :rem].T
+                lv = last_c + ends[full_blocks : full_blocks + 1]
+                lp = np.maximum(peaks[full_blocks - 1 : full_blocks], np.maximum.accumulate(lv, axis=0))
+                dd = np.minimum(0.0, np.minimum(dd, (lv - lp).min(axis=0)))
+                term_log = lv[-1]
+            else:
+                dd = np.minimum(0.0, dd)
+                term_log = ends[full_blocks]
+
+            terminal[start : start + m] = np.expm1(term_log) * 100.0
+            drawdowns[start : start + m] = np.expm1(dd) * 100.0
+    return terminal, drawdowns
+
+
+def _histogram_array(values: np.ndarray, *, bins: int) -> list[dict[str, float | int]]:
+    finite_mask = np.isfinite(values)
+    if not finite_mask.any():
+        low = float(values.min())
+        return [{"value": round(low, 4), "count": int(values.size)}]
+    finite_vals = values[finite_mask]
+    low = float(finite_vals.min())
+    high = float(finite_vals.max())
+    if math.isclose(low, high) and finite_mask.all():
+        return [{"value": round(low, 4), "count": int(values.size)}]
+    width = (high - low) / bins if not math.isclose(low, high) else 1.0
+    counts = np.zeros(bins, dtype=np.intp)
+    if finite_vals.size:
+        indices = np.clip(((finite_vals - low) / width).astype(np.intp), 0, bins - 1)
+        counts += np.bincount(indices, minlength=bins)
+    if not finite_mask.all():
+        counts[0] += int(np.sum(np.isneginf(values)))
+        counts[bins - 1] += int(np.sum(np.isposinf(values)))
+    return [
+        {"value": round(low + (index + 0.5) * width, 4), "count": int(count)}
+        for index, count in enumerate(counts.tolist())
+    ]
+
+
+def _percentiles_array(values: np.ndarray) -> dict[str, float]:
+    if values.size == 0:
+        return {}
+    ordered = np.sort(values)
+    n = ordered.size
+    result: dict[str, float] = {}
+    for item in (1, 5, 25, 50, 75, 95, 99):
+        position = (n - 1) * (item / 100.0)
+        lower = int(math.floor(position))
+        upper = int(math.ceil(position))
+        if lower == upper:
+            quantile = float(ordered[lower])
+        else:
+            quantile = float(ordered[lower]) * (upper - position) + float(ordered[upper]) * (position - lower)
+        result[str(item)] = round(quantile, 4)
+    return result
 
 
 def _number(value: Any) -> float:

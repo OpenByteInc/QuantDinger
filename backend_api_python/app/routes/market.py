@@ -465,6 +465,13 @@ def get_watchlist_prices():
         return jsonify({'code': 0, 'msg': f'Failed: {str(e)}', 'data': []}), 500
 
 @market_blp.route('/price', methods=['GET'])
+@market_blp.doc(parameters=[
+    {"name": "exchange_id", "in": "query", "schema": {"type": "string"},
+     "description": "Selected venue. Must match the supplied equity credential."},
+    {"name": "credential_id", "in": "query", "schema": {"type": "integer", "minimum": 1},
+     "description": "Owned equity account for a quick-trade quote. Requires authentication. "
+                    "A usable result echoes the credential ID. An unavailable quote has price 0 and stale true."},
+], responses={403: {"description": "Invalid or inaccessible trading account."}})
 def get_price():
     """
     Get realtime price for a single symbol.
@@ -491,8 +498,15 @@ def get_price():
         if validation_err:
             return jsonify({'code': 0, 'msg': validation_err, 'data': None}), 400
         
-        # The shared quote reader already coalesces REST misses and labels stale results.
-        result = get_single_price(market, symbol, exchange_id, market_type, instrument_id)
+        credential_id = request.args.get("credential_id")
+        if market in {"USStock", "HKStock", "CNStock"} and credential_id is not None:
+            from app.services.market.execution_quotes import selected_price
+
+            result = selected_price(market, symbol, credential_id, exchange_id)
+            if result is None:
+                return jsonify({"code": 0, "msg": "strategyV2.credentialRequired", "data": None}), 403
+        else:
+            result = get_single_price(market, symbol, exchange_id, market_type, instrument_id)
         
         return jsonify({
             'code': 1,

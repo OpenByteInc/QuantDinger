@@ -17,7 +17,6 @@ from mcp.server.auth.settings import AuthSettings
 from mcp.server.fastmcp import FastMCP
 
 from . import __version__
-from .tool_contract import register_tool
 from .security import (
     assert_code_size,
     assert_indicator_code_size,
@@ -26,7 +25,7 @@ from .security import (
     poll_job_until_terminal,
     redact_secrets,
 )
-
+from .tool_contract import register_tool
 
 # Registered tool names (for tests / docs drift checks).
 MCP_TOOL_NAMES = (

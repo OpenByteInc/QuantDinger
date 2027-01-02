@@ -114,6 +114,11 @@ def allocate_open_commissions_fifo(trades: List[Dict[str, Any]]) -> Dict[int, fl
                 idx += 1
         lots[key] = [lot for lot in queue if lot[0] > 1e-12]
         if trade_id > 0:
+            if close_qty > 1e-12 and row.get("open_commission_allocated") is not None:
+                try:
+                    open_comm = float(row["open_commission_allocated"])
+                except (TypeError, ValueError):
+                    pass
             out[trade_id] = float(open_comm)
     return out
 
@@ -159,11 +164,18 @@ def enrich_trades_net_pnl(trades: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
         except Exception:
             trade_id = 0
         open_comm = float(open_map.get(trade_id, 0.0) if trade_id > 0 else 0.0)
+        already_enriched = row.get("profit_gross") is not None
         try:
-            gross = float(row.get("profit") or 0.0)
+            gross = float(row.get("profit_gross") if already_enriched else row.get("profit") or 0.0)
         except Exception:
             gross = 0.0
-        close_comm = _quote_commission(row)
+        if row.get("close_commission") is not None:
+            try:
+                close_comm = float(row.get("close_commission") or 0.0)
+            except Exception:
+                close_comm = 0.0
+        else:
+            close_comm = _quote_commission(row)
         net = gross - close_comm - open_comm
         row["profit_gross"] = gross
         row["open_commission_allocated"] = round(open_comm, 8)
@@ -173,8 +185,12 @@ def enrich_trades_net_pnl(trades: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
         row["profit"] = round(net, 8)
         try:
             gmp = row.get("grid_matched_profit")
-            if gmp is not None and abs(float(gmp) - gross) <= max(1e-8, abs(gross) * 1e-6):
-                row["grid_matched_profit"] = round(net, 8)
+            if gmp is not None:
+                gmp_val = float(gmp)
+                gross_tol = max(1e-8, abs(gross) * 1e-6)
+                net_tol = max(1e-8, abs(net) * 1e-6)
+                if abs(gmp_val - gross) <= gross_tol or (already_enriched and abs(gmp_val - net) <= net_tol):
+                    row["grid_matched_profit"] = round(net, 8)
         except Exception:
             pass
     return trades

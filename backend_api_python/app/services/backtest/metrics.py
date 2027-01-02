@@ -472,7 +472,9 @@ def _calculate_capture_metrics(returns: pd.DataFrame) -> dict[str, Any]:
     down_capture = _capture_ratio(down_returns)
     capture_ratio = None
     if up_capture is not None and down_capture is not None and abs(down_capture) > 1e-15:
-        capture_ratio = up_capture / down_capture
+        candidate = up_capture / down_capture
+        if math.isfinite(candidate):
+            capture_ratio = candidate
 
     if up_capture is not None and down_capture is not None:
         status = "available"
@@ -489,15 +491,33 @@ def _calculate_capture_metrics(returns: pd.DataFrame) -> dict[str, Any]:
     return result
 
 
+def _geometric_mean_return(series: pd.Series) -> float | None:
+    values = [float(raw) for raw in series]
+    if not values or any(not math.isfinite(v) or v < -1.0 for v in values):
+        return None
+    if any(v == -1.0 for v in values):
+        return -1.0
+    mean_log = math.fsum(math.log1p(v) for v in values) / len(values)
+    if not math.isfinite(mean_log):
+        return None
+    try:
+        geo_return = math.expm1(mean_log)
+    except OverflowError:
+        return None
+    return geo_return if math.isfinite(geo_return) else None
+
+
 def _capture_ratio(regime_returns: pd.DataFrame) -> float | None:
     if regime_returns.empty:
         return None
-    observations = len(regime_returns.index)
-    benchmark_return = float((1.0 + regime_returns["benchmark"]).prod()) ** (1.0 / observations) - 1.0
-    if abs(benchmark_return) <= 1e-15:
+    benchmark_return = _geometric_mean_return(regime_returns["benchmark"])
+    if benchmark_return is None or abs(benchmark_return) <= 1e-15:
         return None
-    portfolio_return = float((1.0 + regime_returns["portfolio"]).prod()) ** (1.0 / observations) - 1.0
-    return portfolio_return / benchmark_return
+    portfolio_return = _geometric_mean_return(regime_returns["portfolio"])
+    if portfolio_return is None:
+        return None
+    ratio = portfolio_return / benchmark_return
+    return ratio if math.isfinite(ratio) else None
 
 
 def benchmark_level_curve(frame: pd.DataFrame | None) -> list[dict[str, Any]]:

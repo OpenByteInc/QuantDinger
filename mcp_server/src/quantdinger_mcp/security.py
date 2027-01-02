@@ -11,18 +11,17 @@ import httpx
 
 # Keep in sync with backend `agent_v1/_security.py`.
 MAX_INDICATOR_CODE_BYTES = 512 * 1024
+_MAX_STREAM_ERROR_BYTES = 8192
 
 _SECRET_KEYS = frozenset({
     "apikey", "secretkey", "passphrase", "secret", "password", "privatekey",
+    "tradepassword", "apisecret", "appsecret", "encryptedconfig", "smscode",
     "accesstoken", "refreshtoken", "bottoken", "webhooksecret",
     "signingsecret", "clientsecret", "telegrambottoken", "telegramtoken",
     "webhooktoken", "webhooksigningsecret", "authorization",
     "proxyauthorization", "xapikey", "xauthtoken",
 })
 _SECRET_CONTAINER_KEYS = frozenset({"webhookheaders"})
-
-_SSE_EVENT_RE = re.compile(r"^event:\s*(\S+)\s*$", re.MULTILINE)
-_SSE_DATA_RE = re.compile(r"^data:\s*(.+)$", re.MULTILINE)
 
 
 def assert_code_size(code: str, *, label: str = "Code") -> None:
@@ -57,7 +56,7 @@ def redact_secrets(value: Any, *, depth: int = 0, max_depth: int = 6) -> Any:
             elif normalized_key in _SECRET_CONTAINER_KEYS and isinstance(v, str):
                 try:
                     parsed = json.loads(v)
-                except (TypeError, ValueError, json.JSONDecodeError):
+                except (ValueError, RecursionError):
                     out[key] = "***" if v.strip() else v
                 else:
                     if isinstance(parsed, Mapping):
@@ -68,6 +67,8 @@ def redact_secrets(value: Any, *, depth: int = 0, max_depth: int = 6) -> Any:
                         )
                     else:
                         out[key] = "***"
+            elif normalized_key in _SECRET_CONTAINER_KEYS and v is not None and not isinstance(v, Mapping):
+                out[key] = "***"
             elif isinstance(v, Mapping):
                 out[key] = redact_secrets(v, depth=depth + 1, max_depth=max_depth)
             elif isinstance(v, list):
@@ -85,24 +86,46 @@ def redact_secrets(value: Any, *, depth: int = 0, max_depth: int = 6) -> Any:
 
 def parse_sse_chunk(text: str) -> list[tuple[str, Any]]:
     """Parse one or more SSE frames from a text chunk."""
-    import json
-
+    normalized = text.replace("\r\n", "\n").replace("\r", "\n")
     frames: list[tuple[str, Any]] = []
-    for block in text.split("\n\n"):
-        block = block.strip()
-        if not block:
+    for block in normalized.split("\n\n"):
+        if not block.strip():
             continue
-        event_m = _SSE_EVENT_RE.search(block)
-        data_m = _SSE_DATA_RE.search(block)
-        if not event_m or not data_m:
+        event_name: str | None = None
+        data_lines: list[str] = []
+        for line in block.split("\n"):
+            if not line or line.startswith(":"):
+                continue
+            field, sep, value = line.partition(":")
+            if not sep:
+                continue
+            value = value.removeprefix(" ")
+            if field == "event":
+                event_name = value.strip() or event_name
+            elif field == "data":
+                data_lines.append(value)
+        if not data_lines:
             continue
-        event = event_m.group(1)
+        event = event_name or "message"
+        raw_data = "\n".join(data_lines)
         try:
-            payload = json.loads(data_m.group(1))
+            payload = json.loads(raw_data)
         except Exception:
-            payload = data_m.group(1)
+            payload = raw_data
         frames.append((event, payload))
     return frames
+
+
+def _stream_error_body(resp: httpx.Response) -> Any:
+    # Only return complete structured errors that can be redacted.
+    data = next(resp.iter_bytes(chunk_size=_MAX_STREAM_ERROR_BYTES + 1), b"")
+    if len(data) > _MAX_STREAM_ERROR_BYTES:
+        return "***"
+    try:
+        body = json.loads(data)
+    except (ValueError, RecursionError):
+        return "***"
+    return redact_secrets(body) if isinstance(body, (dict, list)) else "***"
 
 
 def consume_job_stream(
@@ -122,36 +145,54 @@ def consume_job_stream(
 
     with client.stream("GET", path, params=params) as resp:
         if resp.status_code >= 400:
-            try:
-                body = resp.json()
-            except Exception:
-                body = resp.text[:2000]
             return {
                 "error": True,
                 "status": resp.status_code,
-                "body": body,
+                "body": _stream_error_body(resp),
                 "events": events,
             }
 
         buffer = ""
+        pending_cr = ""
+
+        def _consume_frames(frames: list[tuple[str, Any]]) -> bool:
+            nonlocal result, truncated
+            for event, payload in frames:
+                events.append({"event": event, "data": payload})
+                if event == "result":
+                    result = payload if isinstance(payload, dict) else {"value": payload}
+                if len(events) >= max_events and result is None:
+                    truncated = True
+                    return True
+                if result is not None:
+                    return True
+            return False
+
         for chunk in resp.iter_text():
             if time.monotonic() - started > max_seconds:
                 truncated = True
                 break
-            buffer += chunk.replace("\r\n", "\n").replace("\r", "\n")
+            if not chunk:
+                continue
+            combined = pending_cr + chunk
+            if combined.endswith("\r"):
+                pending_cr = "\r"
+                combined = combined[:-1]
+            else:
+                pending_cr = ""
+            buffer += combined.replace("\r\n", "\n").replace("\r", "\n")
             while "\n\n" in buffer:
                 part, buffer = buffer.split("\n\n", 1)
-                for event, payload in parse_sse_chunk(part + "\n\n"):
-                    events.append({"event": event, "data": payload})
-                    if event == "result":
-                        result = payload if isinstance(payload, dict) else {"value": payload}
-                    if len(events) >= max_events and result is None:
-                        truncated = True
-                        break
-                if truncated or result is not None:
+                if _consume_frames(parse_sse_chunk(part)):
                     break
             if truncated or result is not None:
                 break
+
+        if not truncated and result is None:
+            if pending_cr:
+                buffer += "\n"
+            if buffer.strip():
+                _consume_frames(parse_sse_chunk(buffer))
 
     return {
         "events": events,

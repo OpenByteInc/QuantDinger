@@ -1,4 +1,4 @@
-"""Request/job-scoped broker data entitlement, independent of the execution venue."""
+"""Request/job-scoped market data, optionally pinned to one execution account."""
 import hashlib
 import json
 import logging
@@ -27,6 +27,7 @@ class Binding:
     uid: int = 0
     credential_id: int = 0
     version: str = field(default="", repr=False)
+    provider: str = "forthright"
 
 
 @lru_cache(maxsize=1)
@@ -55,7 +56,7 @@ def invalidate_bindings(uid):
 
 def _bindings(uid):
     from app.utils.trading_venue_visibility import is_trading_venue_enabled
-    if not is_trading_venue_enabled("forthright"):
+    if not (is_trading_venue_enabled("forthright") or is_trading_venue_enabled("tiger")):
         return {}
     key = version_key(uid)
     try:
@@ -76,21 +77,27 @@ def _cached_bindings(uid, version, window):
     return _read_bindings(uid, version)
 
 
-def _read_bindings(uid, version=""):
-    from app.utils.credential_crypto import decrypt_credential_blob
-    from app.services.openapi_brokers.forthright import GATEWAYS, gateway_url
-
+def _credential_rows(uid, exchange_id):
     with get_db_connection() as db:
         cursor = db.cursor()
         try:
             cursor.execute("""SELECT id, encrypted_config FROM qd_exchange_credentials
-                              WHERE user_id = %s AND exchange_id = 'forthright'
-                              ORDER BY updated_at DESC NULLS LAST, id DESC""", (uid,))
-            rows = cursor.fetchall()
+                              WHERE user_id = %s AND exchange_id = %s
+                              ORDER BY updated_at DESC NULLS LAST, id DESC""", (uid, exchange_id))
+            return cursor.fetchall()
         finally:
             cursor.close()
+
+
+def _read_forthright_bindings(uid, version=""):
+    from app.utils.credential_crypto import decrypt_credential_blob
+    from app.services.openapi_brokers.forthright import GATEWAYS, gateway_url
+    from app.utils.trading_venue_visibility import is_trading_venue_enabled
+
+    if not is_trading_venue_enabled("forthright"):
+        return {}
     found = {}
-    for row in rows:
+    for row in _credential_rows(uid, "forthright"):
         try:
             encrypted = row["encrypted_config"]
             cfg = json.loads(decrypt_credential_blob(encrypted))
@@ -115,6 +122,49 @@ def _read_bindings(uid, version=""):
             found[kind, int(row["id"])] = entry
         except (ValueError, TypeError, KeyError):
             continue
+    return found
+
+
+def _read_tiger_bindings(uid, version=""):
+    from app.utils.credential_crypto import decrypt_credential_blob
+    from app.utils.trading_venue_visibility import is_trading_venue_enabled
+
+    if not is_trading_venue_enabled("tiger"):
+        return {}
+    found = {}
+    for row in _credential_rows(uid, "tiger"):
+        try:
+            encrypted = row["encrypted_config"]
+            cfg = json.loads(decrypt_credential_blob(encrypted))
+            tiger_id = str(cfg.get("tiger_id") or "").strip()
+            account_id = str(cfg.get("account_id") or "").strip()
+            private_key = str(cfg.get("private_key") or "").strip()
+            environment = str(cfg.get("environment") or "live").strip().lower()
+            if not (tiger_id and account_id and private_key and environment in {"live", "paper"}):
+                continue
+            digest = hashlib.sha256(
+                f"{uid}:{row['id']}:{encrypted}:tiger:{tiger_id}:{account_id}:{environment}".encode()
+            ).hexdigest()
+            entry = Binding(
+                f"tg:{digest[:32]}:", (), encrypted, uid, int(row["id"]), version, "tiger",
+            )
+            found.setdefault("tiger", entry)
+            found["tiger", int(row["id"])] = entry
+        except (ValueError, TypeError, KeyError):
+            continue
+    return found
+
+
+def _read_bindings(uid, version=""):
+    found = _read_forthright_bindings(uid, version)
+    tiger = _read_tiger_bindings(uid, version)
+    if "tiger" in tiger:
+        found.setdefault("securities", tiger["tiger"])
+    for key, entry in tiger.items():
+        if isinstance(key, tuple) and key[0] == "tiger":
+            found["securities", key[1]] = entry
+    for key, entry in tiger.items():
+        found.setdefault(key, entry)
     return found
 
 
@@ -156,6 +206,13 @@ def binding(market, *, credential_id=None):
     context = _owner()
     if not context or not context["uid"]:
         return None
+    if "account" in context:
+        broker, selected = context["account"]
+        if broker not in {"forthright", "tiger"} or not selected:
+            return None
+        if credential_id is not None and credential_id != selected:
+            return None
+        credential_id = selected
     if "bindings" not in context:
         with context["lock"]:
             if "bindings" not in context:
@@ -165,12 +222,22 @@ def binding(market, *, credential_id=None):
                     context["bindings"] = {}
     available = context["bindings"]
     kind = "futures" if market == "Futures" else "securities"
-    return available.get((kind, credential_id) if credential_id is not None else kind)
+    linked = available.get((kind, credential_id) if credential_id is not None else kind)
+    if linked and "account" in context and linked.provider != broker:
+        return None
+    if linked and getattr(linked, "provider", "forthright") == "tiger" and market not in {"USStock", "HKStock"}:
+        return None
+    return linked
 
 
 @contextmanager
-def market_owner(uid):
-    token = _scope.set({"uid": uid, "lock": threading.Lock()})
+def market_owner(uid, *, account=None):
+    context = {"uid": uid, "lock": threading.Lock()}
+    if account is not None:
+        broker = str(account.get("exchange_id") or account.get("exchangeId") or "").strip().lower()
+        selected = account.get("credential_id") or account.get("credentials_id")
+        context["account"] = (broker, int(selected or 0))
+    token = _scope.set(context)
     try:
         yield
     finally:

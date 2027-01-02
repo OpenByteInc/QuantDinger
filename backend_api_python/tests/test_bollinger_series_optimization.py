@@ -56,3 +56,11 @@ def test_empty_indicator_keeps_existing_series_contract():
     assert isinstance(result, pd.Series)
     assert result.empty
     assert result.name == "bollinger_bands"
+
+
+def test_invalid_closes_keep_row_order_with_duplicate_and_unsorted_timestamps():
+    index = pd.to_datetime(["2026-01-02", "2026-01-02", "2026-01-01", "2026-01-01", "2026-01-03"])
+    frame = pd.DataFrame({"close": [np.nan, 2.0, 4.0, np.inf, 6.0]}, index=index)
+    result = compute_bollinger_series(frame, {"period": 2, "output": "middle"})
+    assert result.index.equals(index)
+    np.testing.assert_allclose(result, [np.nan, np.nan, 3.0, 3.0, 5.0], equal_nan=True)

@@ -38,6 +38,11 @@ jobs:
         working-directory: ./backend_api_python
         run: python scripts/audit_locked_dependencies.py
 
+      - name: Audit MCP runtime dependencies
+        env:
+          PIP_ONLY_BINARY: ":all:"
+        run: python -m pip_audit --strict --progress-spinner off ./mcp_server
+
       - name: Scan high-severity source findings
         working-directory: ./backend_api_python
         run: bandit -q -r app -x app/data -lll -ii

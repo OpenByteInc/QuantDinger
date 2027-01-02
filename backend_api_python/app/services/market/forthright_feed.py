@@ -416,7 +416,7 @@ def order_book(market, symbol, credential_id):
             or (market == "Futures" and expired_contract(symbol))):
         raise ValueError("brokerAccounts.invalidOrder")
     linked = binding(market, credential_id=credential_id)
-    if not linked:
+    if not linked or getattr(linked, "provider", "forthright") != "forthright":
         raise ValueError("brokerAccounts.forthright.quoteDenied")
 
     def read():
@@ -461,7 +461,7 @@ def market_detail(params):
     if operation not in ("instrument", "snapshot", "index", "sector", "intraday", "latest", "ticks", "tick-page"):
         raise ValueError("brokerAccounts.invalidOrder")
     selected = binding("Futures" if mid in FUTURE_MARKETS else "USStock")
-    if selected is None:
+    if selected is None or getattr(selected, "provider", "forthright") != "forthright":
         raise ValueError("brokerAccounts.forthright.quoteDenied")
     key = pb("Key", marketid=mid, code=code)
     with session(selected.prefix).connect(selected) as wire:

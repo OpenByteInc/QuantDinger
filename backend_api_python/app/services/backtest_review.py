@@ -1,8 +1,10 @@
 """Read-only AI analysis of tenant-owned, immutable backtest evidence."""
+from collections import Counter
 import copy
 import hashlib
 import json
 import math
+import operator
 import re
 from datetime import datetime, timezone
 
@@ -73,6 +75,12 @@ SETTINGS = ('id', 'strategy_name', 'source_id', 'code_hash', 'market', 'symbol',
             'timeframe', 'start_date', 'end_date', 'initial_capital', 'commission', 'slippage', 'leverage',
             'engine_version')
 SENSITIVE = re.compile(r'api.?key|secret|password|credential|authorization|access.?token', re.I)
+_SENSITIVE_SEARCH = SENSITIVE.search
+_REDACT_URL_RE = re.compile(r'https?://\S+|(?i:bearer)\s+\S+')
+_REDACT_SECRET_RE = re.compile(r'(?i)(api[_-]?key|secret|token|password)\s*[:=]\s*[^\s,;]+')
+_IS_DICT = dict.__instancecheck__
+_IS_FINITE = math.isfinite
+_IMMUTABLE_TYPES = frozenset((str, int, float, bool, type(None)))
 ROW_FIELDS = {
     'closedTrades': ('symbol', 'side', 'entry_time', 'exit_time', 'entry_price', 'exit_price',
                      'quantity', 'profit', 'gross_profit', 'commission', 'close_reason', 'profit_basis',
@@ -81,73 +89,278 @@ ROW_FIELDS = {
     'equityCurve': ('time', 'value', 'drawdown', 'grossExposure', 'netExposure'),
 }
 DETAIL_LIMITS = {'executions': 12, 'orderLedger': 16, 'holdingSnapshots': 4, 'rebalanceRecords': 4}
+_TABULAR_KEYS = frozenset((*ROW_FIELDS, *DETAIL_LIMITS))
 
 
 def encode(value):
     return json.dumps(value, ensure_ascii=False, default=str, sort_keys=True, separators=(',', ':'))
 
 
+def _clone_value(value, skip_keys=frozenset()):
+    """Deeply clone JSON-like containers without copying keys replaced downstream."""
+    t = type(value)
+    if t in _IMMUTABLE_TYPES:
+        return value
+    if t is dict:
+        if skip_keys:
+            return {k: _clone_value(table(v) if k in skip_keys else v) for k, v in value.items()}
+        return {k: _clone_value(v) for k, v in value.items()}
+    if t is list:
+        return [_clone_value(v) for v in value]
+    if t is tuple:
+        return tuple(_clone_value(v) for v in value)
+    return copy.deepcopy(value)
+
+
 def table(rows):
     """Transmit column names once without rounding financial values."""
+    if not isinstance(rows, (list, tuple)):
+        rows = list(rows)
+    if not rows:
+        return {'columns': [], 'rows': []}
+    first = rows[0]
+    if type(first) is dict:
+        col_set = set(first)
+        first_len = len(first)
+        same_len = True
+        for row in rows[1:]:
+            if type(row) is dict:
+                col_set.update(row)
+                if same_len and len(row) != first_len:
+                    same_len = False
+            else:
+                col_set.update(row)
+                same_len = False
+        columns = sorted(col_set)
+        ncols = len(columns)
+        if ncols > 1 and same_len and first_len == ncols:
+            getter = operator.itemgetter(*columns)
+            return {'columns': columns, 'rows': list(map(list, map(getter, rows)))}
+        if ncols == 1:
+            key0 = columns[0]
+            return {'columns': columns, 'rows': [[row.get(key0)] for row in rows]}
+        return {'columns': columns, 'rows': [list(map(row.get, columns)) for row in rows]}
     columns = sorted({key for row in rows for key in row})
     return {'columns': columns, 'rows': [[row.get(key) for key in columns] for row in rows]}
 
 
 def tabular_evidence(item):
-    item = copy.deepcopy(item)
-    for key in (*ROW_FIELDS, *DETAIL_LIMITS):
-        if key in item:
-            item[key] = table(item[key])
-    return item
+    return _clone_value(item, _TABULAR_KEYS)
 
 
 def clean(value, depth=0):
     """Bound strings/collections and omit credentials before provider transmission."""
     if depth > 7:
         return None
+    t = type(value)
+    if t is str:
+        if not value:
+            return value
+        value = _REDACT_URL_RE.sub('<redacted>', value)
+        if '=' in value or ':' in value:
+            value = _REDACT_SECRET_RE.sub(r'\1=<redacted>', value)
+        return value[:1200] if len(value) > 1200 else value
+    if t is dict:
+        out = {}
+        sens = _SENSITIVE_SEARCH
+        items = value.items() if len(value) <= 60 else list(value.items())[:60]
+        for k, v in items:
+            ks = k if type(k) is str else str(k)
+            if not sens(ks):
+                out[ks[:100] if len(ks) > 100 else ks] = clean(v, depth + 1)
+        return out
+    if t is list:
+        if len(value) <= 80:
+            return [clean(v, depth + 1) for v in value]
+        return [clean(v, depth + 1) for v in value[:80]]
+    if t is float:
+        return value if _IS_FINITE(value) else None
+    if t is int or t is bool or value is None:
+        return value
     if isinstance(value, dict):
         return {str(k)[:100]: clean(v, depth + 1) for k, v in list(value.items())[:60]
-                if not SENSITIVE.search(str(k))}
+                if not _SENSITIVE_SEARCH(str(k))}
     if isinstance(value, list):
         return [clean(v, depth + 1) for v in value[:80]]
-    if isinstance(value, float) and not math.isfinite(value):
+    if isinstance(value, float) and not _IS_FINITE(value):
         return None
-    if isinstance(value, str):
-        value = re.sub(r'https?://\S+|(?i:bearer)\s+\S+', '<redacted>', value)
-        value = re.sub(r'(?i)(api[_-]?key|secret|token|password)\s*[:=]\s*[^\s,;]+', r'\1=<redacted>', value)
-        return value[:1200]
-    if value is None or isinstance(value, (bool, int, float)):
+    if isinstance(value, (bool, int, float)):
         return value
     return str(value)[:1200]
 
 
 def sample(rows, limit):
-    rows = [row for row in (rows or []) if isinstance(row, dict)]
-    if len(rows) <= limit:
-        return rows
-    return [rows[round(i * (len(rows) - 1) / (limit - 1))] for i in range(limit)]
+    if not rows or limit <= 0:
+        return []
+    if limit == 1:
+        return next(([row] for row in rows if isinstance(row, dict)), [])
+    n = len(rows)
+    if n <= limit:
+        return [row for row in rows if isinstance(row, dict)]
+    count = sum(map(_IS_DICT, rows))
+    if count <= limit:
+        return [row for row in rows if isinstance(row, dict)]
+    if count == n:
+        return [rows[round(i * (n - 1) / (limit - 1))] for i in range(limit)]
+    valid = [row for row in rows if isinstance(row, dict)]
+    return [valid[round(i * (count - 1) / (limit - 1))] for i in range(limit)]
 
 
-def trade_profit(row):
-    value = row.get('account_realized_profit')
+def _coerce_profit(value):
     if value is None:
-        value = row.get('profit')
+        return None
+    vt = type(value)
+    if vt is float:
+        return value if _IS_FINITE(value) else None
+    if vt is int:
+        return float(value)
+    if vt is bool:
+        try:
+            return float(value)
+        except (TypeError, ValueError):
+            return None
     try:
-        value = float(value)
-        return value if math.isfinite(value) else None
+        fv = float(value)
+        return fv if _IS_FINITE(fv) else None
     except (TypeError, ValueError):
         return None
 
 
+def _row_profit(row):
+    value = row.get('account_realized_profit')
+    if value is None:
+        value = row.get('profit')
+    return _coerce_profit(value)
+
+
+def trade_profit(row):
+    return _row_profit(row)
+
+
+def _sample_trade_indexes(trades):
+    """Sample up to 60 trades while tracking valid dict indices in one pass."""
+    ranked = []
+    n = len(trades)
+    non_dict_at = -1
+    for i, row in enumerate(trades):
+        if type(row) is not dict and not isinstance(row, dict):
+            non_dict_at = i
+            break
+        if n > 60:
+            profit = _row_profit(row)
+            if profit is not None:
+                ranked.append((profit, i))
+    if non_dict_at == -1:
+        if n <= 60:
+            return list(trades), n
+        ranked.sort()
+        indexes = {idx for _, idx in ranked[:10]}
+        indexes.update(idx for _, idx in ranked[-10:])
+        indexes.update(round(i * (n - 1) / 39) for i in range(40))
+        return [trades[i] for i in sorted(indexes)], n
+    valid = [row for row in trades[:non_dict_at] if isinstance(row, dict)]
+    valid.extend(row for row in trades[non_dict_at:] if isinstance(row, dict))
+    nv = len(valid)
+    if nv <= 60:
+        return valid, nv
+    ranked = []
+    for i, row in enumerate(valid):
+        profit = _row_profit(row)
+        if profit is not None:
+            ranked.append((profit, i))
+    ranked.sort()
+    indexes = {idx for _, idx in ranked[:10]}
+    indexes.update(idx for _, idx in ranked[-10:])
+    indexes.update(round(i * (nv - 1) / 39) for i in range(40))
+    return [valid[i] for i in sorted(indexes)], nv
+
+
 def trade_samples(rows):
-    rows = [row for row in rows if isinstance(row, dict)]
+    if not rows:
+        return []
     if len(rows) <= 60:
-        return rows
-    ranked = sorted((i for i, row in enumerate(rows) if trade_profit(row) is not None),
-                    key=lambda i: trade_profit(rows[i]))
-    indexes = set(ranked[:10] + ranked[-10:])
-    indexes.update(round(i * (len(rows) - 1) / 39) for i in range(40))
-    return [rows[i] for i in sorted(indexes)]
+        return [row for row in rows if isinstance(row, dict)]
+    selected, _ = _sample_trade_indexes(rows)
+    return selected
+
+
+def _sample_and_summarize_trades(trades):
+    if not trades:
+        return [], {
+            'scope': 'stored_rows_only', 'rows': 0, 'known_pnl_rows': 0,
+            'winners': 0, 'losers': 0, 'average_win': None, 'average_loss': None,
+            'worst': None, 'best': None,
+            'selection': 'up to 10 worst, 10 best and 40 evenly spaced stored trades',
+        }
+    ranked = []
+    winners = []
+    losers = []
+    non_dict_at = -1
+    known_count = 0
+    worst = None
+    best = None
+    sample_needed = len(trades) > 60
+    for i, row in enumerate(trades):
+        if type(row) is not dict and not isinstance(row, dict):
+            non_dict_at = i
+            break
+        profit = _row_profit(row)
+        if profit is not None:
+            known_count += 1
+            if profit > 0:
+                winners.append(profit)
+            elif profit < 0:
+                losers.append(profit)
+            if worst is None or profit < worst:
+                worst = profit
+            if best is None or profit > best:
+                best = profit
+            if sample_needed:
+                ranked.append((profit, i))
+    if non_dict_at == -1:
+        n_valid = len(trades)
+        if n_valid <= 60:
+            selected = list(trades)
+        else:
+            ranked.sort()
+            indexes = {idx for _, idx in ranked[:10]}
+            indexes.update(idx for _, idx in ranked[-10:])
+            indexes.update(round(i * (n_valid - 1) / 39) for i in range(40))
+            selected = [trades[i] for i in sorted(indexes)]
+    else:
+        valid = [row for row in trades[:non_dict_at] if isinstance(row, dict)]
+        valid.extend(row for row in trades[non_dict_at:] if isinstance(row, dict))
+        n_valid = len(valid)
+        ranked = []
+        for i, row in enumerate(valid):
+            profit = _row_profit(row)
+            if profit is not None:
+                known_count += 1
+                if profit > 0:
+                    winners.append(profit)
+                elif profit < 0:
+                    losers.append(profit)
+                if worst is None or profit < worst:
+                    worst = profit
+                if best is None or profit > best:
+                    best = profit
+                ranked.append((profit, i))
+        if n_valid <= 60:
+            selected = valid
+        else:
+            ranked.sort()
+            indexes = {idx for _, idx in ranked[:10]}
+            indexes.update(idx for _, idx in ranked[-10:])
+            indexes.update(round(i * (n_valid - 1) / 39) for i in range(40))
+            selected = [valid[i] for i in sorted(indexes)]
+    return selected, {
+        'scope': 'stored_rows_only', 'rows': n_valid, 'known_pnl_rows': known_count,
+        'winners': len(winners), 'losers': len(losers),
+        'average_win': sum(winners) / len(winners) if winners else None,
+        'average_loss': sum(losers) / len(losers) if losers else None,
+        'worst': worst, 'best': best,
+        'selection': 'up to 10 worst, 10 best and 40 evenly spaced stored trades',
+    }
 
 
 def provenance_summary(value):
@@ -168,24 +381,29 @@ def evidence(run, source):
     result = run.get('result') or {}
     groups = {}
     coverage = {}
+    trade_summary = None
     for name, limit in [('closedTrades', 60), ('equityCurve', 16),
                         *[(key, 0) for key in DETAIL_LIMITS]]:
         rows = result.get(name) or []
-        selected = (trade_samples(rows) if name == 'closedTrades' else sample(rows, limit)) if limit else []
+        if not limit:
+            selected = []
+        elif name == 'closedTrades':
+            selected, trade_summary = _sample_and_summarize_trades(rows)
+        else:
+            selected = sample(rows, limit)
         fields = ROW_FIELDS.get(name)
         groups[name] = clean([{key: row[key] for key in fields if key in row} for row in selected]) if fields else []
         total = result.get('totalTrades' if name == 'closedTrades' else 'totalExecutions') if name in ('closedTrades', 'executions') else None
         coverage[name] = {'included': len(groups[name]), 'stored': len(rows), 'total': total,
                           'sampled': len(rows) > len(groups[name]) or (total is not None and total > len(rows))}
-    trades = result.get('closedTrades') or []
-    profits = [trade_profit(row) for row in trades if isinstance(row, dict)]
-    known = [value for value in profits if value is not None]
-    winners, losers = [value for value in known if value > 0], [value for value in known if value < 0]
+    if trade_summary is None:
+        _, trade_summary = _sample_and_summarize_trades([])
     statuses = {}
-    for row in result.get('orderLedger') or []:
-        if isinstance(row, dict):
-            status = str(row.get('status') or 'unknown')
-            statuses[status] = statuses.get(status, 0) + 1
+    for status, count in Counter(
+        row.get('status') or 'unknown' for row in filter(_IS_DICT, result.get('orderLedger') or [])
+    ).items():
+        key = status if type(status) is str else str(status)
+        statuses[key] = statuses.get(key, 0) + count
     return {
         'settings': clean({key: run.get(key) for key in SETTINGS}),
         'parameters': clean(run.get('params') or {}), 'source': source,
@@ -202,51 +420,100 @@ def evidence(run, source):
         'dataProvenance': clean(provenance_summary(result.get('dataProvenance'))),
         **{key: clean(result.get(key)) for key in ('executionAssumptions',
                                                   'compatibility', 'attribution', 'historyStorage')},
-        'coverage': coverage, 'stored_trade_summary': {
-            'scope': 'stored_rows_only', 'rows': len(trades), 'known_pnl_rows': len(known),
-            'winners': len(winners), 'losers': len(losers),
-            'average_win': sum(winners) / len(winners) if winners else None,
-            'average_loss': sum(losers) / len(losers) if losers else None,
-            'worst': min(known) if known else None, 'best': max(known) if known else None,
-            'selection': 'up to 10 worst, 10 best and 40 evenly spaced stored trades',
-        }, 'stored_order_status_counts': clean(statuses), **groups,
+        'coverage': coverage, 'stored_trade_summary': trade_summary,
+        'stored_order_status_counts': clean(statuses), **groups,
     }
 
 
 def retrieve_evidence(runs, requests):
     allowed = {'closedTrades', 'executions', 'orderLedger', 'equityCurve', 'benchmarkCurve',
                'holdingSnapshots', 'rebalanceRecords', 'protectionEvents', 'liquidationEvents', 'logs'}
+    run_by_id = {str(item['id']): item for item in runs}
+    is_dict = _IS_DICT
     output = []
     for query in requests[:3] if isinstance(requests, list) else []:
         if not isinstance(query, dict):
             continue
-        run = next((item for item in runs if str(item['id']) == str(query.get('run_id'))), None)
+        run = run_by_id.get(str(query.get('run_id')))
         group = query.get('group')
         if run is None or not isinstance(group, str) or group not in allowed:
             continue
         rows = (run.get('result') or {}).get(group) or []
-        matched = []
-        for row in rows:
-            if not isinstance(row, dict):
-                row = {'message': str(row)}
-            if query.get('symbol') and row.get('symbol') != query['symbol']:
-                continue
-            day = str(row.get('exit_time') or row.get('time') or row.get('eventTime') or '')[:10]
-            if query.get('start') and (not day or day < str(query['start'])[:10]):
-                continue
-            if query.get('end') and (not day or day > str(query['end'])[:10]):
-                continue
-            matched.append(row)
+        sym_filter = query.get('symbol')
+        start_filter = str(query['start'])[:10] if query.get('start') else ''
+        end_filter = str(query['end'])[:10] if query.get('end') else ''
         try:
-            offset = max(0, min(int(query.get('offset') or 0), len(matched)))
+            req_offset = max(0, int(query.get('offset') or 0))
         except (ValueError, TypeError):
-            offset = 0
-        page = clean(matched[offset:offset + 40])
-        while len(encode(page).encode()) > 14000 and len(page) > 1:
-            page.pop()
-        output.append({'run_id': run['id'], 'group': group, 'stored': len(rows), 'matched': len(matched),
+            req_offset = 0
+        end_window = req_offset + 40
+        matched_count = 0
+        page_raw = []
+        if not sym_filter and not start_filter and not end_filter:
+            matched_count = len(rows)
+            if req_offset < matched_count:
+                for row in rows[req_offset:end_window]:
+                    page_raw.append(row if is_dict(row) else {'message': str(row)})
+        elif not sym_filter:
+            if group == 'equityCurve':
+                for row in rows:
+                    if is_dict(row):
+                        raw_t = row.get('time')
+                        if raw_t is None:
+                            raw_t = row.get('exit_time') or row.get('eventTime')
+                    else:
+                        raw_t = row
+                    if raw_t:
+                        day = (raw_t if type(raw_t) is str else str(raw_t))[:10]
+                        if (start_filter and day < start_filter) or (end_filter and day > end_filter):
+                            continue
+                    else:
+                        continue
+                    if req_offset <= matched_count < end_window:
+                        page_raw.append(row if is_dict(row) else {'message': str(row)})
+                    matched_count += 1
+            else:
+                for row in rows:
+                    if is_dict(row):
+                        raw_t = row.get('exit_time') or row.get('time') or row.get('eventTime')
+                    else:
+                        raw_t = row
+                    if raw_t:
+                        day = (raw_t if type(raw_t) is str else str(raw_t))[:10]
+                        if (start_filter and day < start_filter) or (end_filter and day > end_filter):
+                            continue
+                    else:
+                        continue
+                    if req_offset <= matched_count < end_window:
+                        page_raw.append(row if is_dict(row) else {'message': str(row)})
+                    matched_count += 1
+        else:
+            check_dates = bool(start_filter or end_filter)
+            for row in rows:
+                if not is_dict(row) or row.get('symbol') != sym_filter:
+                    continue
+                if check_dates:
+                    raw_t = row.get('exit_time') or row.get('time') or row.get('eventTime')
+                    day = (raw_t if type(raw_t) is str else str(raw_t))[:10] if raw_t else ''
+                    if (start_filter and (not day or day < start_filter)) or (end_filter and (not day or day > end_filter)):
+                        continue
+                if req_offset <= matched_count < end_window:
+                    page_raw.append(row)
+                matched_count += 1
+        offset = min(req_offset, matched_count)
+        page = clean(page_raw)
+        if page:
+            encoded_lens = [len(encode(r).encode('utf-8')) for r in page]
+            total_bytes = 2 + sum(encoded_lens) + max(0, len(encoded_lens) - 1)
+            if total_bytes > 14000:
+                keep = len(page)
+                while total_bytes > 14000 and keep > 1:
+                    keep -= 1
+                    total_bytes -= encoded_lens[keep] + 1
+                page = page[:keep]
+        output.append({'run_id': run['id'], 'group': group, 'stored': len(rows), 'matched': matched_count,
                        'offset': offset, 'included': len(page), 'next_offset': offset + len(page)
-                       if offset + len(page) < len(matched) else None, 'table': table(page)})
+                       if offset + len(page) < matched_count else None, 'table': table(page)})
     return output
 
 
@@ -260,12 +527,18 @@ def supplemental_evidence(run, question):
     result, output, coverage = run.get('result') or {}, {}, {}
     for key in sorted(groups):
         rows = result.get(key) or []
-        selected = sample(rows, DETAIL_LIMITS[key])
         if key == 'orderLedger':
             # Keep failed/unfilled orders ahead of ordinary filled orders.
-            unusual = [row for row in rows if isinstance(row, dict) and row.get('status') != 'filled']
-            filled = [row for row in rows if isinstance(row, dict) and row.get('status') == 'filled']
+            unusual, filled = [], []
+            for row in rows:
+                if type(row) is dict or isinstance(row, dict):
+                    if row.get('status') != 'filled':
+                        unusual.append(row)
+                    else:
+                        filled.append(row)
             selected = sample(unusual, 8) + sample(filled, 8)
+        else:
+            selected = sample(rows, DETAIL_LIMITS[key])
         output[key] = clean(selected)
         total = result.get('totalExecutions') if key == 'executions' else None
         coverage[key] = {'included': len(selected), 'stored': len(rows), 'total': total,
@@ -300,6 +573,19 @@ def differences(current, comparison):
     return result
 
 
+def _fit_trade_rows(rows, limit):
+    n = len(rows)
+    ranked = []
+    for i, row in enumerate(rows):
+        profit = _row_profit(row)
+        if profit is not None:
+            ranked.append((profit, i))
+    ranked.sort()
+    indices = {ranked[0][1], ranked[-1][1]} if ranked else set()
+    indices.update(round(i * (n - 1) / (limit - 3)) for i in range(limit - 2))
+    return [rows[i] for i in sorted(indices)]
+
+
 def fit_evidence(payload):
     """Share a bounded prompt budget across both runs and preserve sample coverage."""
     floors = {'closedTrades': 6, 'executions': 4, 'orderLedger': 4, 'equityCurve': 8,
@@ -315,11 +601,7 @@ def fit_evidence(payload):
                     continue
                 limit = max(floor, len(rows) // 2)
                 if key == 'closedTrades':
-                    ranked = sorted((i for i, row in enumerate(rows) if trade_profit(row) is not None),
-                                    key=lambda i: trade_profit(rows[i]))
-                    indices = {ranked[0], ranked[-1]} if ranked else set()
-                    indices.update(round(i * (len(rows) - 1) / (limit - 3)) for i in range(limit - 2))
-                    item[key] = [rows[i] for i in sorted(indices)]
+                    item[key] = _fit_trade_rows(rows, limit)
                     item['stored_trade_summary']['selection'] = 'budgeted sample retaining worst and best stored outcomes'
                 else:
                     item[key] = sample(rows, limit)
@@ -387,7 +669,7 @@ class BacktestReviewService:
         if comparison_run_id == run_id:
             raise ValueError('backtestChat.sameRun')
         parent = self.history(user_id, run_id, comparison_run_id, parent_report_id) if parent_report_id else {}
-        conversation = copy.deepcopy(parent.get('conversation') or [])
+        conversation = _clone_value(parent.get('conversation') or [])
         if not research_job_id:
             research_job_id = next((item['research_job_id'] for item in reversed(conversation) if item.get('research_job_id')), '')
         if len(conversation) >= 40:

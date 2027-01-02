@@ -937,7 +937,11 @@ class GridEngine:
         signal_type: str,
         filled: float,
         fees_by_ccy: Optional[Dict[str, float]],
+        *,
+        commission: float = 0.0,
+        commission_ccy: str = "",
     ) -> None:
+        from app.services.grid.fill_handler import resolve_grid_fill_fees
         from app.services.pending_orders.fill_records import spot_position_fill_quantity
 
         owned_quantity = spot_position_fill_quantity(
@@ -945,7 +949,11 @@ class GridEngine:
             symbol=self.symbol,
             signal_type=signal_type,
             gross_quantity=filled,
-            fees_by_ccy=fees_by_ccy or {},
+            fees_by_ccy=resolve_grid_fill_fees(
+                fees_by_ccy=fees_by_ccy,
+                commission=commission,
+                commission_ccy=commission_ccy,
+            ),
         )
         self._startup_initial_fills.append(
             {
@@ -1174,6 +1182,8 @@ class GridEngine:
             signal_type,
             filled,
             getattr(execution, "fees_by_ccy", None),
+            commission=float(getattr(execution, "commission", 0.0) or 0.0),
+            commission_ccy=str(getattr(execution, "commission_ccy", "") or ""),
         )
         append_strategy_log(
             self.strategy_id,
@@ -2231,10 +2241,24 @@ class GridEngine:
         purpose = str(order.purpose or "")
         fq = float(filled_qty or 0)
         from app.services.pending_orders.fill_records import spot_position_fill_quantity
-        from app.services.grid.fill_handler import _PURPOSE_TO_SIGNAL
-        fq = spot_position_fill_quantity(market_type=self.trading_config.get('market_type') or 'swap',
-            symbol=self.symbol, signal_type=_PURPOSE_TO_SIGNAL.get(purpose, ''),
-            gross_quantity=fq, fees_by_ccy=fees_by_ccy or {})
+        from app.services.grid.fill_handler import _PURPOSE_TO_SIGNAL, resolve_grid_fill_fees
+        effective_fees = resolve_grid_fill_fees(
+            fees_by_ccy=fees_by_ccy,
+            commission=commission,
+            commission_ccy=commission_ccy,
+        )
+        market_type = (
+            (self.trading_config or {}).get("market_type")
+            or getattr(getattr(self, "cfg", None), "market_type", "")
+            or "swap"
+        )
+        fq = spot_position_fill_quantity(
+            market_type=market_type,
+            symbol=self.symbol,
+            signal_type=_PURPOSE_TO_SIGNAL.get(purpose, ""),
+            gross_quantity=fq,
+            fees_by_ccy=effective_fees,
+        )
         px = float(avg_price or 0)
         self._observe_market_price(px)
         persisted_cell = self._cell_record(cell.index)
