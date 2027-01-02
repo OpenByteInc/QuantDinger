@@ -10,6 +10,9 @@ import numpy as np
 import pandas as pd
 
 
+_ZERO_EPS = 1e-12
+
+
 class FactorError(ValueError):
     def __init__(self, code: str):
         super().__init__(code)
@@ -73,12 +76,7 @@ def _technical_warmup(factor_id: str, params: Mapping[str, Any]) -> int:
             _int_param(params, "slow_period", 26),
         ) + _int_param(params, "signal_period", 9)
     if factor_id == "stochastic":
-        return (
-            period
-            + _int_param(params, "smooth_k", 1)
-            + _int_param(params, "smooth_d", 1)
-            - 2
-        )
+        return period + _int_param(params, "smooth_k", 1) + _int_param(params, "smooth_d", 1) - 2
     if factor_id == "trix":
         return period * 3 + 1
     if factor_id == "dema":
@@ -96,11 +94,14 @@ def _technical_warmup(factor_id: str, params: Mapping[str, Any]) -> int:
     if factor_id in {"ppo", "awesome_oscillator"}:
         return max(_int_param(params, "fast_period", 2), _int_param(params, "slow_period", period))
     if factor_id == "ultimate_oscillator":
-        return max(
-            _int_param(params, "fast_period", 7),
-            _int_param(params, "medium_period", 14),
-            _int_param(params, "slow_period", 28),
-        ) + 1
+        return (
+            max(
+                _int_param(params, "fast_period", 7),
+                _int_param(params, "medium_period", 14),
+                _int_param(params, "slow_period", 28),
+            )
+            + 1
+        )
     if factor_id == "tsi":
         return _int_param(params, "slow_period", 25) + _int_param(params, "fast_period", 13) + 1
     if factor_id == "adx":
@@ -198,78 +199,444 @@ _FACTORS = {
     for definition in (
         _technical("sma", "trend", ("close",), {"period": 20}, "neutral", lambda f, p: _sma(f, p)),
         _technical("ema", "trend", ("close",), {"period": 20}, "neutral", lambda f, p: _ema(f, p)),
-        _technical("sma_distance", "trend", ("close",), {"period": 20}, "higher_is_bullish", lambda f, p: _ma_distance(f, p, exponential=False)),
-        _technical("ema_distance", "trend", ("close",), {"period": 20}, "higher_is_bullish", lambda f, p: _ma_distance(f, p, exponential=True)),
+        _technical(
+            "sma_distance",
+            "trend",
+            ("close",),
+            {"period": 20},
+            "higher_is_bullish",
+            lambda f, p: _ma_distance(f, p, exponential=False),
+        ),
+        _technical(
+            "ema_distance",
+            "trend",
+            ("close",),
+            {"period": 20},
+            "higher_is_bullish",
+            lambda f, p: _ma_distance(f, p, exponential=True),
+        ),
         _technical("momentum", "momentum", ("close",), {"period": 60}, "higher_is_bullish", lambda f, p: _return(f, p)),
         _technical("roc", "momentum", ("close",), {"period": 12}, "higher_is_bullish", lambda f, p: _return(f, p)),
         _technical("rsi", "momentum", ("close",), {"period": 14}, "neutral", lambda f, p: _rsi(f, p)),
-        _technical("macd", "trend", ("close",), {"fast_period": 12, "slow_period": 26, "signal_period": 9, "output": "histogram"}, "higher_is_bullish", lambda f, p: _macd(f, p)),
-        _technical("bollinger_bands", "volatility", ("close",), {"period": 20, "stddev": 2.0, "output": "position"}, "neutral", lambda f, p: _bollinger(f, p)),
-        _technical("stochastic", "momentum", ("high", "low", "close"), {"period": 14, "smooth_k": 3, "smooth_d": 3, "output": "k"}, "neutral", lambda f, p: _stochastic(f, p)),
-        _technical("kdj", "momentum", ("high", "low", "close"), {"period": 9, "k_period": 3, "d_period": 3, "output": "j"}, "neutral", lambda f, p: _kdj(f, p)),
+        _technical(
+            "macd",
+            "trend",
+            ("close",),
+            {"fast_period": 12, "slow_period": 26, "signal_period": 9, "output": "histogram"},
+            "higher_is_bullish",
+            lambda f, p: _macd(f, p),
+        ),
+        _technical(
+            "bollinger_bands",
+            "volatility",
+            ("close",),
+            {"period": 20, "stddev": 2.0, "output": "position"},
+            "neutral",
+            lambda f, p: _bollinger(f, p),
+        ),
+        _technical(
+            "stochastic",
+            "momentum",
+            ("high", "low", "close"),
+            {"period": 14, "smooth_k": 3, "smooth_d": 3, "output": "k"},
+            "neutral",
+            lambda f, p: _stochastic(f, p),
+        ),
+        _technical(
+            "kdj",
+            "momentum",
+            ("high", "low", "close"),
+            {"period": 9, "k_period": 3, "d_period": 3, "output": "j"},
+            "neutral",
+            lambda f, p: _kdj(f, p),
+        ),
         _technical("cci", "momentum", ("high", "low", "close"), {"period": 20}, "neutral", lambda f, p: _cci(f, p)),
-        _technical("williams_r", "momentum", ("high", "low", "close"), {"period": 14}, "neutral", lambda f, p: _williams_r(f, p)),
-        _technical("mfi", "volume", ("high", "low", "close", "volume"), {"period": 14}, "neutral", lambda f, p: _mfi(f, p)),
-        _technical("adx", "trend", ("high", "low", "close"), {"period": 14, "output": "adx"}, "neutral", lambda f, p: _adx(f, p)),
-        _technical("aroon", "trend", ("high", "low"), {"period": 25, "output": "oscillator"}, "higher_is_bullish", lambda f, p: _aroon(f, p)),
+        _technical(
+            "williams_r",
+            "momentum",
+            ("high", "low", "close"),
+            {"period": 14},
+            "neutral",
+            lambda f, p: _williams_r(f, p),
+        ),
+        _technical(
+            "mfi", "volume", ("high", "low", "close", "volume"), {"period": 14}, "neutral", lambda f, p: _mfi(f, p)
+        ),
+        _technical(
+            "adx",
+            "trend",
+            ("high", "low", "close"),
+            {"period": 14, "output": "adx"},
+            "neutral",
+            lambda f, p: _adx(f, p),
+        ),
+        _technical(
+            "aroon",
+            "trend",
+            ("high", "low"),
+            {"period": 25, "output": "oscillator"},
+            "higher_is_bullish",
+            lambda f, p: _aroon(f, p),
+        ),
         _technical("trix", "trend", ("close",), {"period": 15}, "higher_is_bullish", lambda f, p: _trix(f, p)),
-        _technical("supertrend", "trend", ("high", "low", "close"), {"period": 10, "multiplier": 3.0, "output": "direction"}, "higher_is_bullish", lambda f, p: _supertrend(f, p)),
+        _technical(
+            "supertrend",
+            "trend",
+            ("high", "low", "close"),
+            {"period": 10, "multiplier": 3.0, "output": "direction"},
+            "higher_is_bullish",
+            lambda f, p: _supertrend(f, p),
+        ),
         _technical("atr", "volatility", ("high", "low", "close"), {"period": 14}, "neutral", lambda f, p: _atr(f, p)),
-        _technical("realized_volatility", "risk", ("close",), {"period": 20}, "lower_is_bullish", lambda f, p: _realized_vol(f, p)),
+        _technical(
+            "realized_volatility",
+            "risk",
+            ("close",),
+            {"period": 20},
+            "lower_is_bullish",
+            lambda f, p: _realized_vol(f, p),
+        ),
         _technical("skewness", "risk", ("close",), {"period": 20}, "neutral", lambda f, p: _skewness(f, p)),
         _technical("kurtosis", "risk", ("close",), {"period": 20}, "lower_is_bullish", lambda f, p: _kurtosis(f, p)),
-        _technical("ema_slope", "trend", ("close",), {"period": 20, "slope_period": 5}, "higher_is_bullish", lambda f, p: _ema_slope(f, p)),
-        _technical("atr_pct", "risk", ("high", "low", "close"), {"period": 14}, "lower_is_bullish", lambda f, p: _atr_pct(f, p)),
-        _technical("downside_volatility", "risk", ("close",), {"period": 20}, "lower_is_bullish", lambda f, p: _downside_volatility(f, p)),
-        _technical("max_drawdown", "risk", ("close",), {"period": 60}, "higher_is_bullish", lambda f, p: _max_drawdown(f, p)),
-        _technical("donchian_channels", "volatility", ("high", "low", "close"), {"period": 20, "output": "position"}, "neutral", lambda f, p: _donchian(f, p)),
-        _technical("keltner_channels", "volatility", ("high", "low", "close"), {"period": 20, "atr_period": 10, "multiplier": 2.0, "output": "position"}, "neutral", lambda f, p: _keltner(f, p)),
-        _technical("volume_zscore", "liquidity", ("volume",), {"period": 20}, "neutral", lambda f, p: _zscore_last(f["volume"], p)),
-        _technical("volume_ratio", "liquidity", ("volume",), {"period": 20}, "higher_is_bullish", lambda f, p: _volume_ratio(f, p)),
-        _technical("mean_reversion_zscore", "reversal", ("close",), {"period": 20}, "lower_is_bullish", lambda f, p: _zscore_last(f["close"], p)),
-        _technical("turnover_proxy", "liquidity", ("close", "volume"), {"period": 20}, "higher_is_bullish", lambda f, p: _turnover(f, p)),
-        _technical("obv", "volume", ("close", "volume"), {"period": 20, "output": "slope"}, "higher_is_bullish", lambda f, p: _obv(f, p)),
-        _technical("ad_line", "volume", ("high", "low", "close", "volume"), {"period": 20, "output": "slope"}, "higher_is_bullish", lambda f, p: _ad_line(f, p)),
-        _technical("chaikin_oscillator", "volume", ("high", "low", "close", "volume"), {"fast_period": 3, "slow_period": 10}, "higher_is_bullish", lambda f, p: _chaikin(f, p)),
-        _technical("vwap", "volume", ("high", "low", "close", "volume"), {"period": 20, "output": "distance"}, "higher_is_bullish", lambda f, p: _vwap(f, p)),
-        _technical("cmf", "volume", ("high", "low", "close", "volume"), {"period": 20}, "higher_is_bullish", lambda f, p: _cmf(f, p)),
+        _technical(
+            "ema_slope",
+            "trend",
+            ("close",),
+            {"period": 20, "slope_period": 5},
+            "higher_is_bullish",
+            lambda f, p: _ema_slope(f, p),
+        ),
+        _technical(
+            "atr_pct", "risk", ("high", "low", "close"), {"period": 14}, "lower_is_bullish", lambda f, p: _atr_pct(f, p)
+        ),
+        _technical(
+            "downside_volatility",
+            "risk",
+            ("close",),
+            {"period": 20},
+            "lower_is_bullish",
+            lambda f, p: _downside_volatility(f, p),
+        ),
+        _technical(
+            "max_drawdown", "risk", ("close",), {"period": 60}, "higher_is_bullish", lambda f, p: _max_drawdown(f, p)
+        ),
+        _technical(
+            "donchian_channels",
+            "volatility",
+            ("high", "low", "close"),
+            {"period": 20, "output": "position"},
+            "neutral",
+            lambda f, p: _donchian(f, p),
+        ),
+        _technical(
+            "keltner_channels",
+            "volatility",
+            ("high", "low", "close"),
+            {"period": 20, "atr_period": 10, "multiplier": 2.0, "output": "position"},
+            "neutral",
+            lambda f, p: _keltner(f, p),
+        ),
+        _technical(
+            "volume_zscore",
+            "liquidity",
+            ("volume",),
+            {"period": 20},
+            "neutral",
+            lambda f, p: _zscore_last(f["volume"], p),
+        ),
+        _technical(
+            "volume_ratio",
+            "liquidity",
+            ("volume",),
+            {"period": 20},
+            "higher_is_bullish",
+            lambda f, p: _volume_ratio(f, p),
+        ),
+        _technical(
+            "mean_reversion_zscore",
+            "reversal",
+            ("close",),
+            {"period": 20},
+            "lower_is_bullish",
+            lambda f, p: _zscore_last(f["close"], p),
+        ),
+        _technical(
+            "turnover_proxy",
+            "liquidity",
+            ("close", "volume"),
+            {"period": 20},
+            "higher_is_bullish",
+            lambda f, p: _turnover(f, p),
+        ),
+        _technical(
+            "obv",
+            "volume",
+            ("close", "volume"),
+            {"period": 20, "output": "slope"},
+            "higher_is_bullish",
+            lambda f, p: _obv(f, p),
+        ),
+        _technical(
+            "ad_line",
+            "volume",
+            ("high", "low", "close", "volume"),
+            {"period": 20, "output": "slope"},
+            "higher_is_bullish",
+            lambda f, p: _ad_line(f, p),
+        ),
+        _technical(
+            "chaikin_oscillator",
+            "volume",
+            ("high", "low", "close", "volume"),
+            {"fast_period": 3, "slow_period": 10},
+            "higher_is_bullish",
+            lambda f, p: _chaikin(f, p),
+        ),
+        _technical(
+            "vwap",
+            "volume",
+            ("high", "low", "close", "volume"),
+            {"period": 20, "output": "distance"},
+            "higher_is_bullish",
+            lambda f, p: _vwap(f, p),
+        ),
+        _technical(
+            "cmf",
+            "volume",
+            ("high", "low", "close", "volume"),
+            {"period": 20},
+            "higher_is_bullish",
+            lambda f, p: _cmf(f, p),
+        ),
         _technical("dema", "trend", ("close",), {"period": 20}, "neutral", lambda f, p: _dema(f, p)),
         _technical("tema", "trend", ("close",), {"period": 20}, "neutral", lambda f, p: _tema(f, p)),
         _technical("zlema", "trend", ("close",), {"period": 20}, "neutral", lambda f, p: _zlema(f, p)),
         _technical("hma", "trend", ("close",), {"period": 20}, "neutral", lambda f, p: _hma(f, p)),
-        _technical("kama", "trend", ("close",), {"period": 10, "fast_period": 2, "slow_period": 30}, "neutral", lambda f, p: _kama(f, p)),
-        _technical("ppo", "momentum", ("close",), {"fast_period": 12, "slow_period": 26}, "higher_is_bullish", lambda f, p: _ppo(f, p)),
+        _technical(
+            "kama",
+            "trend",
+            ("close",),
+            {"period": 10, "fast_period": 2, "slow_period": 30},
+            "neutral",
+            lambda f, p: _kama(f, p),
+        ),
+        _technical(
+            "ppo",
+            "momentum",
+            ("close",),
+            {"fast_period": 12, "slow_period": 26},
+            "higher_is_bullish",
+            lambda f, p: _ppo(f, p),
+        ),
         _technical("cmo", "momentum", ("close",), {"period": 14}, "neutral", lambda f, p: _cmo(f, p)),
-        _technical("awesome_oscillator", "momentum", ("high", "low"), {"fast_period": 5, "slow_period": 34}, "higher_is_bullish", lambda f, p: _awesome_oscillator(f, p)),
-        _technical("ultimate_oscillator", "momentum", ("high", "low", "close"), {"fast_period": 7, "medium_period": 14, "slow_period": 28}, "neutral", lambda f, p: _ultimate_oscillator(f, p)),
-        _technical("tsi", "momentum", ("close",), {"slow_period": 25, "fast_period": 13}, "neutral", lambda f, p: _tsi(f, p)),
-        _technical("vortex", "trend", ("high", "low", "close"), {"period": 14, "output": "oscillator"}, "higher_is_bullish", lambda f, p: _vortex(f, p)),
-        _technical("choppiness", "trend", ("high", "low", "close"), {"period": 14}, "lower_is_bullish", lambda f, p: _choppiness(f, p)),
-        _technical("efficiency_ratio", "trend", ("close",), {"period": 10}, "higher_is_bullish", lambda f, p: _efficiency_ratio(f, p)),
-        _technical("elder_ray", "momentum", ("high", "low", "close"), {"period": 13, "output": "bull"}, "neutral", lambda f, p: _elder_ray(f, p)),
-        _technical("force_index", "volume", ("close", "volume"), {"period": 13}, "higher_is_bullish", lambda f, p: _force_index(f, p)),
-        _technical("ulcer_index", "risk", ("close",), {"period": 14}, "lower_is_bullish", lambda f, p: _ulcer_index(f, p)),
-        _technical("parkinson_volatility", "risk", ("high", "low"), {"period": 20}, "lower_is_bullish", lambda f, p: _parkinson_volatility(f, p)),
-        _technical("garman_klass_volatility", "risk", ("open", "high", "low", "close"), {"period": 20}, "lower_is_bullish", lambda f, p: _garman_klass_volatility(f, p)),
-        _technical("amihud_illiquidity", "liquidity", ("close", "volume"), {"period": 20}, "lower_is_bullish", lambda f, p: _amihud_illiquidity(f, p)),
-        _fundamental("market_cap", "size", ("market_cap",), "lower_is_bullish", lambda f, p: _last_value(f, "market_cap")),
-        _fundamental("earnings_yield", "valuation", ("net_income", "market_cap"), "higher_is_bullish", lambda f, p: _ratio_last(f, "net_income", "market_cap")),
-        _fundamental("book_to_price", "valuation", ("shareholder_equity", "market_cap"), "higher_is_bullish", lambda f, p: _ratio_last(f, "shareholder_equity", "market_cap")),
-        _fundamental("return_on_equity", "quality", ("net_income", "shareholder_equity"), "higher_is_bullish", lambda f, p: _ratio_last(f, "net_income", "shareholder_equity")),
-        _fundamental("revenue_growth", "growth", ("revenue_growth",), "higher_is_bullish", lambda f, p: _last_value(f, "revenue_growth")),
-        _fundamental("debt_to_equity", "quality", ("total_debt", "shareholder_equity"), "lower_is_bullish", lambda f, p: _ratio_last(f, "total_debt", "shareholder_equity")),
-        _fundamental("free_cash_flow_yield", "cashflow", ("free_cash_flow", "market_cap"), "higher_is_bullish", lambda f, p: _ratio_last(f, "free_cash_flow", "market_cap")),
-        _fundamental("return_on_assets", "quality", ("net_income", "total_assets"), "higher_is_bullish", lambda f, p: _ratio_last(f, "net_income", "total_assets")),
-        _fundamental("gross_margin", "quality", ("gross_profit", "revenue"), "higher_is_bullish", lambda f, p: _ratio_last(f, "gross_profit", "revenue")),
-        _fundamental("operating_margin", "quality", ("operating_income", "revenue"), "higher_is_bullish", lambda f, p: _ratio_last(f, "operating_income", "revenue")),
-        _fundamental("net_margin", "quality", ("net_income", "revenue"), "higher_is_bullish", lambda f, p: _ratio_last(f, "net_income", "revenue")),
-        _fundamental("current_ratio", "quality", ("current_assets", "current_liabilities"), "neutral", lambda f, p: _ratio_last(f, "current_assets", "current_liabilities")),
-        _fundamental("cash_ratio", "quality", ("cash_and_equivalents", "current_liabilities"), "neutral", lambda f, p: _ratio_last(f, "cash_and_equivalents", "current_liabilities")),
-        _fundamental("liabilities_to_assets", "quality", ("total_liabilities", "total_assets"), "lower_is_bullish", lambda f, p: _ratio_last(f, "total_liabilities", "total_assets")),
-        _fundamental("asset_turnover", "quality", ("revenue", "total_assets"), "higher_is_bullish", lambda f, p: _ratio_last(f, "revenue", "total_assets")),
-        _fundamental("operating_cash_flow_yield", "cashflow", ("operating_cash_flow", "market_cap"), "higher_is_bullish", lambda f, p: _ratio_last(f, "operating_cash_flow", "market_cap")),
-        _fundamental("sales_yield", "valuation", ("revenue", "market_cap"), "higher_is_bullish", lambda f, p: _ratio_last(f, "revenue", "market_cap")),
-        _fundamental("earnings_per_share", "quality", ("earnings_per_share",), "neutral", lambda f, p: _last_value(f, "earnings_per_share")),
+        _technical(
+            "awesome_oscillator",
+            "momentum",
+            ("high", "low"),
+            {"fast_period": 5, "slow_period": 34},
+            "higher_is_bullish",
+            lambda f, p: _awesome_oscillator(f, p),
+        ),
+        _technical(
+            "ultimate_oscillator",
+            "momentum",
+            ("high", "low", "close"),
+            {"fast_period": 7, "medium_period": 14, "slow_period": 28},
+            "neutral",
+            lambda f, p: _ultimate_oscillator(f, p),
+        ),
+        _technical(
+            "tsi", "momentum", ("close",), {"slow_period": 25, "fast_period": 13}, "neutral", lambda f, p: _tsi(f, p)
+        ),
+        _technical(
+            "vortex",
+            "trend",
+            ("high", "low", "close"),
+            {"period": 14, "output": "oscillator"},
+            "higher_is_bullish",
+            lambda f, p: _vortex(f, p),
+        ),
+        _technical(
+            "choppiness",
+            "trend",
+            ("high", "low", "close"),
+            {"period": 14},
+            "lower_is_bullish",
+            lambda f, p: _choppiness(f, p),
+        ),
+        _technical(
+            "efficiency_ratio",
+            "trend",
+            ("close",),
+            {"period": 10},
+            "higher_is_bullish",
+            lambda f, p: _efficiency_ratio(f, p),
+        ),
+        _technical(
+            "elder_ray",
+            "momentum",
+            ("high", "low", "close"),
+            {"period": 13, "output": "bull"},
+            "neutral",
+            lambda f, p: _elder_ray(f, p),
+        ),
+        _technical(
+            "force_index",
+            "volume",
+            ("close", "volume"),
+            {"period": 13},
+            "higher_is_bullish",
+            lambda f, p: _force_index(f, p),
+        ),
+        _technical(
+            "ulcer_index", "risk", ("close",), {"period": 14}, "lower_is_bullish", lambda f, p: _ulcer_index(f, p)
+        ),
+        _technical(
+            "parkinson_volatility",
+            "risk",
+            ("high", "low"),
+            {"period": 20},
+            "lower_is_bullish",
+            lambda f, p: _parkinson_volatility(f, p),
+        ),
+        _technical(
+            "garman_klass_volatility",
+            "risk",
+            ("open", "high", "low", "close"),
+            {"period": 20},
+            "lower_is_bullish",
+            lambda f, p: _garman_klass_volatility(f, p),
+        ),
+        _technical(
+            "amihud_illiquidity",
+            "liquidity",
+            ("close", "volume"),
+            {"period": 20},
+            "lower_is_bullish",
+            lambda f, p: _amihud_illiquidity(f, p),
+        ),
+        _fundamental(
+            "market_cap", "size", ("market_cap",), "lower_is_bullish", lambda f, p: _last_value(f, "market_cap")
+        ),
+        _fundamental(
+            "earnings_yield",
+            "valuation",
+            ("net_income", "market_cap"),
+            "higher_is_bullish",
+            lambda f, p: _ratio_last(f, "net_income", "market_cap"),
+        ),
+        _fundamental(
+            "book_to_price",
+            "valuation",
+            ("shareholder_equity", "market_cap"),
+            "higher_is_bullish",
+            lambda f, p: _ratio_last(f, "shareholder_equity", "market_cap"),
+        ),
+        _fundamental(
+            "return_on_equity",
+            "quality",
+            ("net_income", "shareholder_equity"),
+            "higher_is_bullish",
+            lambda f, p: _ratio_last(f, "net_income", "shareholder_equity"),
+        ),
+        _fundamental(
+            "revenue_growth",
+            "growth",
+            ("revenue_growth",),
+            "higher_is_bullish",
+            lambda f, p: _last_value(f, "revenue_growth"),
+        ),
+        _fundamental(
+            "debt_to_equity",
+            "quality",
+            ("total_debt", "shareholder_equity"),
+            "lower_is_bullish",
+            lambda f, p: _ratio_last(f, "total_debt", "shareholder_equity"),
+        ),
+        _fundamental(
+            "free_cash_flow_yield",
+            "cashflow",
+            ("free_cash_flow", "market_cap"),
+            "higher_is_bullish",
+            lambda f, p: _ratio_last(f, "free_cash_flow", "market_cap"),
+        ),
+        _fundamental(
+            "return_on_assets",
+            "quality",
+            ("net_income", "total_assets"),
+            "higher_is_bullish",
+            lambda f, p: _ratio_last(f, "net_income", "total_assets"),
+        ),
+        _fundamental(
+            "gross_margin",
+            "quality",
+            ("gross_profit", "revenue"),
+            "higher_is_bullish",
+            lambda f, p: _ratio_last(f, "gross_profit", "revenue"),
+        ),
+        _fundamental(
+            "operating_margin",
+            "quality",
+            ("operating_income", "revenue"),
+            "higher_is_bullish",
+            lambda f, p: _ratio_last(f, "operating_income", "revenue"),
+        ),
+        _fundamental(
+            "net_margin",
+            "quality",
+            ("net_income", "revenue"),
+            "higher_is_bullish",
+            lambda f, p: _ratio_last(f, "net_income", "revenue"),
+        ),
+        _fundamental(
+            "current_ratio",
+            "quality",
+            ("current_assets", "current_liabilities"),
+            "neutral",
+            lambda f, p: _ratio_last(f, "current_assets", "current_liabilities"),
+        ),
+        _fundamental(
+            "cash_ratio",
+            "quality",
+            ("cash_and_equivalents", "current_liabilities"),
+            "neutral",
+            lambda f, p: _ratio_last(f, "cash_and_equivalents", "current_liabilities"),
+        ),
+        _fundamental(
+            "liabilities_to_assets",
+            "quality",
+            ("total_liabilities", "total_assets"),
+            "lower_is_bullish",
+            lambda f, p: _ratio_last(f, "total_liabilities", "total_assets"),
+        ),
+        _fundamental(
+            "asset_turnover",
+            "quality",
+            ("revenue", "total_assets"),
+            "higher_is_bullish",
+            lambda f, p: _ratio_last(f, "revenue", "total_assets"),
+        ),
+        _fundamental(
+            "operating_cash_flow_yield",
+            "cashflow",
+            ("operating_cash_flow", "market_cap"),
+            "higher_is_bullish",
+            lambda f, p: _ratio_last(f, "operating_cash_flow", "market_cap"),
+        ),
+        _fundamental(
+            "sales_yield",
+            "valuation",
+            ("revenue", "market_cap"),
+            "higher_is_bullish",
+            lambda f, p: _ratio_last(f, "revenue", "market_cap"),
+        ),
+        _fundamental(
+            "earnings_per_share",
+            "quality",
+            ("earnings_per_share",),
+            "neutral",
+            lambda f, p: _last_value(f, "earnings_per_share"),
+        ),
     )
 }
 
@@ -418,7 +785,7 @@ def _realized_vol(frame: pd.DataFrame, params: Mapping[str, Any]) -> float:
     values = _tail_or_clean(frame["close"], period + 1)
     if values.size <= period:
         raise FactorError("factor.insufficientHistory")
-    tail = values[-(period + 1):]
+    tail = values[-(period + 1) :]
     returns = tail[1:] / tail[:-1] - 1.0
     return float(np.std(returns, ddof=1) * math.sqrt(252.0))
 
@@ -551,7 +918,7 @@ def _ema_array(arr: np.ndarray, period: int) -> np.ndarray:
             prev = (val - prev) * mult + prev
             out[idx] = prev
         return out
-    buf = arr[period - 1:].copy()
+    buf = arr[period - 1 :].copy()
     buf[0] = seed
     return pd.Series(buf).ewm(alpha=mult, adjust=False).mean().to_numpy(copy=False)
 
@@ -575,7 +942,7 @@ def _ema_values(values: pd.Series, period: int) -> pd.Series:
     arr = _numeric_array(values)
     ema = _ema_array(arr, period)
     output = np.full(arr.size, np.nan, dtype=np.float64)
-    output[period - 1:] = ema
+    output[period - 1 :] = ema
     return pd.Series(output, dtype=np.float64)
 
 
@@ -619,8 +986,8 @@ def _rsi(frame: pd.DataFrame, params: Mapping[str, Any]) -> float:
             avg_gain = (avg_gain * p_minus_1 + g_val) / period
             avg_loss = (avg_loss * p_minus_1 + l_val) / period
     else:
-        g_buf = gains[period - 1:].copy()
-        l_buf = losses[period - 1:].copy()
+        g_buf = gains[period - 1 :].copy()
+        l_buf = losses[period - 1 :].copy()
         g_buf[0] = float(gains[:period].mean())
         l_buf[0] = float(losses[:period].mean())
         alpha = 1.0 / float(period)
@@ -640,7 +1007,7 @@ def _macd(frame: pd.DataFrame, params: Mapping[str, Any]) -> float:
     arr = _require_array(frame["close"], slow + signal - 1)
     fast_values = _ema_array(arr, fast)
     slow_values = _ema_array(arr, slow)
-    line = fast_values[fast_values.size - slow_values.size:] - slow_values
+    line = fast_values[fast_values.size - slow_values.size :] - slow_values
     signal_value = _ema_last(line, signal)
     macd_value = float(line[-1])
     output = _choice(params, "output", {"line", "signal", "histogram"}, "histogram")
@@ -707,9 +1074,12 @@ def _raw_hlc(frame: pd.DataFrame) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     l = frame["low"]
     c = frame["close"]
     if (
-        isinstance(h.dtype, np.dtype) and h.dtype == np.float64
-        and isinstance(l.dtype, np.dtype) and l.dtype == np.float64
-        and isinstance(c.dtype, np.dtype) and c.dtype == np.float64
+        isinstance(h.dtype, np.dtype)
+        and h.dtype == np.float64
+        and isinstance(l.dtype, np.dtype)
+        and l.dtype == np.float64
+        and isinstance(c.dtype, np.dtype)
+        and c.dtype == np.float64
     ):
         return (
             h.to_numpy(copy=False),
@@ -760,7 +1130,7 @@ def _wilder_array(arr: np.ndarray, period: int) -> np.ndarray:
             prev = (prev * p_minus_1 + val) / period
             out[idx] = prev
         return out
-    buf = arr[period - 1:].copy()
+    buf = arr[period - 1 :].copy()
     buf[0] = seed
     return pd.Series(buf).ewm(alpha=alpha, adjust=False).mean().to_numpy(copy=False)
 
@@ -819,9 +1189,13 @@ def _kdj(frame: pd.DataFrame, params: Mapping[str, Any]) -> float:
     high, low, close = _raw_hlc(frame)
     if bool(np.isinf(high).any() or np.isinf(low).any()):
         # Rolling extrema treat infinity as missing; preserve the scalar contract.
-        highs = [float(np.nanmax(high[max(0, i - period + 1):i + 1])) for i in range(n)]
-        lows = [float(np.nanmin(low[max(0, i - period + 1):i + 1])) for i in range(n)]
-    elif n <= 128 and period <= 32 and bool(np.isfinite(high).all() and np.isfinite(low).all() and np.isfinite(close).all()):
+        highs = [float(np.nanmax(high[max(0, i - period + 1) : i + 1])) for i in range(n)]
+        lows = [float(np.nanmin(low[max(0, i - period + 1) : i + 1])) for i in range(n)]
+    elif (
+        n <= 128
+        and period <= 32
+        and bool(np.isfinite(high).all() and np.isfinite(low).all() and np.isfinite(close).all())
+    ):
         h_list = high.tolist()
         l_list = low.tolist()
         c_list = close.tolist()
@@ -831,8 +1205,8 @@ def _kdj(frame: pd.DataFrame, params: Mapping[str, Any]) -> float:
         dm1 = d_period - 1
         for index in range(period - 1, n):
             start = index - period + 1
-            highest = max(h_list[start:index + 1])
-            lowest = min(l_list[start:index + 1])
+            highest = max(h_list[start : index + 1])
+            lowest = min(l_list[start : index + 1])
             rsv = 50.0 if highest <= lowest else (c_list[index] - lowest) / (highest - lowest) * 100.0
             k_value = (km1 * k_value + rsv) / k_period
             d_value = (dm1 * d_value + k_value) / d_period
@@ -873,7 +1247,11 @@ def _cci(frame: pd.DataFrame, params: Mapping[str, Any]) -> float:
             mean = float(np.mean(typical))
             deviation = float(np.mean(np.abs(typical - mean)))
             return (float(typical[-1]) - mean) / (0.015 * deviation) if deviation > 0.0 else 0.0
-    typical_s = (pd.to_numeric(frame["high"], errors="coerce") + pd.to_numeric(frame["low"], errors="coerce") + pd.to_numeric(frame["close"], errors="coerce")) / 3.0
+    typical_s = (
+        pd.to_numeric(frame["high"], errors="coerce")
+        + pd.to_numeric(frame["low"], errors="coerce")
+        + pd.to_numeric(frame["close"], errors="coerce")
+    ) / 3.0
     values = _require_array(typical_s, period)[-period:]
     mean = float(np.mean(values))
     deviation = float(np.mean(np.abs(values - mean)))
@@ -904,12 +1282,14 @@ def _mfi(frame: pd.DataFrame, params: Mapping[str, Any]) -> float:
         raise FactorError("factor.insufficientHistory")
     high, low, close = _raw_hlc(frame)
     if (
-        bool(np.isfinite(high[-(period + 1):]).all())
-        and bool(np.isfinite(low[-(period + 1):]).all())
-        and bool(np.isfinite(close[-(period + 1):]).all())
+        bool(np.isfinite(high[-(period + 1) :]).all())
+        and bool(np.isfinite(low[-(period + 1) :]).all())
+        and bool(np.isfinite(close[-(period + 1) :]).all())
     ):
-        typical = (high[-(period + 1):] + low[-(period + 1):] + close[-(period + 1):]) / 3.0
-        vol_s = pd.to_numeric(frame["volume"], errors="coerce").to_numpy(dtype=np.float64, na_value=np.nan)[-(period + 1):]
+        typical = (high[-(period + 1) :] + low[-(period + 1) :] + close[-(period + 1) :]) / 3.0
+        vol_s = pd.to_numeric(frame["volume"], errors="coerce").to_numpy(dtype=np.float64, na_value=np.nan)[
+            -(period + 1) :
+        ]
         vol_clean = np.where(np.isnan(vol_s), 0.0, vol_s)
         flow = typical * vol_clean
         diffs = np.diff(typical)
@@ -918,7 +1298,11 @@ def _mfi(frame: pd.DataFrame, params: Mapping[str, Any]) -> float:
         if negative <= 0.0:
             return 100.0
         return 100.0 - 100.0 / (1.0 + positive / negative)
-    typical_s = (pd.to_numeric(frame["high"], errors="coerce") + pd.to_numeric(frame["low"], errors="coerce") + pd.to_numeric(frame["close"], errors="coerce")) / 3.0
+    typical_s = (
+        pd.to_numeric(frame["high"], errors="coerce")
+        + pd.to_numeric(frame["low"], errors="coerce")
+        + pd.to_numeric(frame["close"], errors="coerce")
+    ) / 3.0
     flow_s = typical_s * pd.to_numeric(frame["volume"], errors="coerce").fillna(0.0)
     direction = typical_s.diff()
     positive = float(flow_s.where(direction > 0, 0.0).iloc[-period:].sum())
@@ -948,11 +1332,13 @@ def _adx_components(frame: pd.DataFrame, period: int) -> tuple[float, float, flo
         plus_list: list[float] = []
         minus_list: list[float] = []
         for index in range(1, n):
-            tr_list.append(max(
-                float(high[index] - low[index]),
-                abs(float(high[index] - close[index - 1])),
-                abs(float(low[index] - close[index - 1])),
-            ))
+            tr_list.append(
+                max(
+                    float(high[index] - low[index]),
+                    abs(float(high[index] - close[index - 1])),
+                    abs(float(low[index] - close[index - 1])),
+                )
+            )
             u = float(high[index] - high[index - 1])
             d = float(low[index - 1] - low[index])
             plus_list.append(u if u > d and u > 0 else 0.0)
@@ -1013,7 +1399,7 @@ def _trix(frame: pd.DataFrame, params: Mapping[str, Any]) -> float:
     first = _ema_array(arr, period)
     second = _ema_array(first, period)
     third = _ema_array(second, period)
-    if third.size < 2 or float(third[-2]) == 0.0:
+    if third.size < 2 or math.isclose(float(third[-2]), 0.0, abs_tol=_ZERO_EPS):
         raise FactorError("factor.insufficientHistory")
     return float(third[-1] / third[-2] - 1.0)
 
@@ -1029,7 +1415,7 @@ def _supertrend(frame: pd.DataFrame, params: Mapping[str, Any]) -> float:
     atr_full = np.full(n, np.nan, dtype=np.float64)
     if tr.size >= period:
         atr_w = _wilder_array(tr, period)
-        atr_full[period - 1: period - 1 + atr_w.size] = atr_w
+        atr_full[period - 1 : period - 1 + atr_w.size] = atr_w
     h_list = high.tolist()
     l_list = low.tolist()
     c_list = close.tolist()
@@ -1064,7 +1450,7 @@ def _downside_volatility(frame: pd.DataFrame, params: Mapping[str, Any]) -> floa
     values = _tail_or_clean(frame["close"], period + 1)
     if values.size <= period:
         raise FactorError("factor.insufficientHistory")
-    tail = values[-(period + 1):]
+    tail = values[-(period + 1) :]
     returns = tail[1:] / tail[:-1] - 1.0
     downside = np.where(returns < 0.0, returns, 0.0)
     return float(math.sqrt(float(np.mean(downside * downside))) * math.sqrt(252.0))
@@ -1089,9 +1475,12 @@ def _donchian(frame: pd.DataFrame, params: Mapping[str, Any]) -> float:
     lower = float(pd.Series(low[-period:]).min())
     middle = (upper + lower) / 2.0
     output = _choice(params, "output", {"upper", "middle", "lower", "position"}, "position")
-    if output == "upper": return upper
-    if output == "middle": return middle
-    if output == "lower": return lower
+    if output == "upper":
+        return upper
+    if output == "middle":
+        return middle
+    if output == "lower":
+        return lower
     clean_close = close[np.isfinite(close)]
     if clean_close.size == 0:
         raise FactorError("factor.insufficientHistory")
@@ -1110,9 +1499,12 @@ def _keltner(frame: pd.DataFrame, params: Mapping[str, Any]) -> float:
     upper = middle + multiplier * atr_value
     lower = middle - multiplier * atr_value
     output = _choice(params, "output", {"upper", "middle", "lower", "position"}, "position")
-    if output == "upper": return upper
-    if output == "middle": return middle
-    if output == "lower": return lower
+    if output == "upper":
+        return upper
+    if output == "middle":
+        return middle
+    if output == "lower":
+        return lower
     last_close = float(clean_close[-1])
     return (last_close - lower) / (upper - lower) if upper > lower else 0.5
 
@@ -1171,7 +1563,7 @@ def _ad_array(high: np.ndarray, low: np.ndarray, close: np.ndarray, volume: np.n
     vol = np.where(np.isnan(volume), 0.0, volume)
     with np.errstate(divide="ignore", invalid="ignore"):
         spread = high - low
-        mult = np.where(spread != 0.0, ((close - low) - (high - close)) / spread, 0.0)
+        mult = np.where(np.abs(spread) > _ZERO_EPS, ((close - low) - (high - close)) / spread, 0.0)
     mult = np.where(np.isnan(mult), 0.0, mult)
     return np.cumsum(mult * vol)
 
@@ -1246,11 +1638,11 @@ def _cmf(frame: pd.DataFrame, params: Mapping[str, Any]) -> float:
     volume = pd.to_numeric(frame["volume"], errors="coerce").to_numpy(dtype=np.float64, na_value=np.nan)[-period:]
     vol_clean = np.where(np.isnan(volume), 0.0, volume)
     denominator = float(vol_clean.sum())
-    if denominator == 0.0:
+    if math.isclose(denominator, 0.0, abs_tol=_ZERO_EPS):
         return 0.0
     with np.errstate(divide="ignore", invalid="ignore"):
         spread = h_w - l_w
-        mult = np.where(spread != 0.0, ((c_w - l_w) - (h_w - c_w)) / spread, 0.0)
+        mult = np.where(np.abs(spread) > _ZERO_EPS, ((c_w - l_w) - (h_w - c_w)) / spread, 0.0)
     mult = np.where(np.isnan(mult), 0.0, mult)
     return float(np.sum(mult * vol_clean) / denominator)
 
@@ -1283,7 +1675,7 @@ def _zlema(frame: pd.DataFrame, params: Mapping[str, Any]) -> float:
 def _wma_convolve_tail(arr: np.ndarray, period: int, out_len: int) -> np.ndarray:
     weights = np.arange(1.0, float(period + 1.0), dtype=np.float64)
     norm_rev = (weights / float(weights.sum()))[::-1]
-    return np.convolve(arr[-(period + out_len - 1):], norm_rev, mode="valid")
+    return np.convolve(arr[-(period + out_len - 1) :], norm_rev, mode="valid")
 
 
 def _wma_values(values: pd.Series, period: int) -> pd.Series:
@@ -1291,7 +1683,7 @@ def _wma_values(values: pd.Series, period: int) -> pd.Series:
     weights = np.arange(1.0, float(period + 1.0), dtype=np.float64)
     conv = np.convolve(arr, (weights / float(weights.sum()))[::-1], mode="valid")
     output = np.full(arr.size, np.nan, dtype=np.float64)
-    output[period - 1:] = conv
+    output[period - 1 :] = conv
     return pd.Series(output, dtype=np.float64)
 
 
@@ -1359,7 +1751,7 @@ def _cmo(frame: pd.DataFrame, params: Mapping[str, Any]) -> float:
     values = _tail_or_clean(frame["close"], period + 1)
     if values.size <= period:
         raise FactorError("factor.insufficientHistory")
-    tail = values[-(period + 1):]
+    tail = values[-(period + 1) :]
     changes = np.diff(tail)
     gains = float(np.where(changes > 0.0, changes, 0.0).sum())
     losses = float(np.where(changes < 0.0, -changes, 0.0).sum())
@@ -1407,9 +1799,11 @@ def _ultimate_oscillator(frame: pd.DataFrame, params: Mapping[str, Any]) -> floa
         cs_tr[0] = 0.0
         np.cumsum(bp, out=cs_bp[1:])
         np.cumsum(tr, out=cs_tr[1:])
+
         def avg(length: int) -> float:
             denom = float(cs_tr[-1] - cs_tr[-1 - length])
             return float(cs_bp[-1] - cs_bp[-1 - length]) / denom if denom else 0.0
+
         return 100.0 * (4.0 * avg(fast) + 2.0 * avg(medium) + avg(slow)) / 7.0
     high_s = pd.to_numeric(frame["high"], errors="coerce")
     low_s = pd.to_numeric(frame["low"], errors="coerce")
@@ -1417,9 +1811,11 @@ def _ultimate_oscillator(frame: pd.DataFrame, params: Mapping[str, Any]) -> floa
     previous = close_s.shift(1)
     buying_pressure = close_s - pd.concat([low_s, previous], axis=1).min(axis=1)
     true_range = pd.concat([high_s, previous], axis=1).max(axis=1) - pd.concat([low_s, previous], axis=1).min(axis=1)
+
     def average(length: int) -> float:
         denominator = float(true_range.iloc[-length:].sum())
         return float(buying_pressure.iloc[-length:].sum()) / denominator if denominator else 0.0
+
     return 100.0 * (4.0 * average(fast) + 2.0 * average(medium) + average(slow)) / 7.0
 
 
@@ -1444,8 +1840,8 @@ def _vortex(frame: pd.DataFrame, params: Mapping[str, Any]) -> float:
     if denominator <= 0.0:
         return 0.0
     with np.errstate(invalid="ignore"):
-        plus = float(np.nansum(np.abs(high[-period:] - low[-period - 1:-1]))) / denominator
-        minus = float(np.nansum(np.abs(low[-period:] - high[-period - 1:-1]))) / denominator
+        plus = float(np.nansum(np.abs(high[-period:] - low[-period - 1 : -1]))) / denominator
+        minus = float(np.nansum(np.abs(low[-period:] - high[-period - 1 : -1]))) / denominator
     output = _choice(params, "output", {"plus", "minus", "oscillator"}, "oscillator")
     return {"plus": plus, "minus": minus, "oscillator": plus - minus}[output]
 
@@ -1467,7 +1863,7 @@ def _efficiency_ratio(frame: pd.DataFrame, params: Mapping[str, Any]) -> float:
     values = _tail_or_clean(frame["close"], period + 1)
     if values.size <= period:
         raise FactorError("factor.insufficientHistory")
-    tail = values[-(period + 1):]
+    tail = values[-(period + 1) :]
     change = abs(float(tail[-1] - tail[0]))
     volatility = float(np.abs(np.diff(tail)).sum())
     return change / volatility if volatility else 0.0
@@ -1515,9 +1911,11 @@ def _parkinson_volatility(frame: pd.DataFrame, params: Mapping[str, Any]) -> flo
     h_w = high[-period:]
     l_w = low[-period:]
     with np.errstate(divide="ignore", invalid="ignore"):
-        ratios = np.where(l_w != 0.0, h_w / l_w, np.nan)
+        ratios = np.where(np.abs(l_w) > _ZERO_EPS, h_w / l_w, np.nan)
         log_hl = np.log(ratios)
-    variance = float(np.nanmean(log_hl * log_hl) / (4.0 * math.log(2.0))) if bool(np.isfinite(log_hl).any()) else float("nan")
+    variance = (
+        float(np.nanmean(log_hl * log_hl) / (4.0 * math.log(2.0))) if bool(np.isfinite(log_hl).any()) else float("nan")
+    )
     return math.sqrt(max(0.0, variance) * 252.0)
 
 
@@ -1534,8 +1932,8 @@ def _garman_klass_volatility(frame: pd.DataFrame, params: Mapping[str, Any]) -> 
     o_w = open_values[-period:]
     c_w = close[-period:]
     with np.errstate(divide="ignore", invalid="ignore"):
-        log_hl = np.where(l_w != 0.0, np.log(h_w / l_w), np.nan)
-        log_co = np.where(o_w != 0.0, np.log(c_w / o_w), np.nan)
+        log_hl = np.where(np.abs(l_w) > _ZERO_EPS, np.log(h_w / l_w), np.nan)
+        log_co = np.where(np.abs(o_w) > _ZERO_EPS, np.log(c_w / o_w), np.nan)
         terms = 0.5 * (log_hl * log_hl) - (2.0 * math.log(2.0) - 1.0) * (log_co * log_co)
     mean_var = float(np.nanmean(terms)) if bool(np.isfinite(terms).any()) else float("nan")
     return math.sqrt(max(0.0, mean_var) * 252.0)
@@ -1549,7 +1947,7 @@ def _amihud_illiquidity(frame: pd.DataFrame, params: Mapping[str, Any]) -> float
     close_values = raw_close.to_numpy(dtype=float)[valid_close]
     if len(close_values) < period + 1:
         raise FactorError("factor.insufficientHistory")
-    tail_close = close_values[-(period + 1):]
+    tail_close = close_values[-(period + 1) :]
     prev_close = tail_close[:-1]
     curr_close = tail_close[1:]
     curr_volume = raw_volume.to_numpy(dtype=float)[valid_close][-period:]
@@ -1799,20 +2197,20 @@ def _eval_panel_chunk(
         c = fields["close"]
         avg = c[-period:].mean(axis=0)
         with np.errstate(divide="ignore", invalid="ignore"):
-            values = np.where(avg != 0.0, c[-1] / avg - 1.0, np.nan)
+            values = np.where(np.abs(avg) > _ZERO_EPS, c[-1] / avg - 1.0, np.nan)
     elif factor_id == "ema_distance":
         period = _period(merged)
         c = fields["close"]
         avg = _batch_ema_last_2d(c, period, scratch)
         with np.errstate(divide="ignore", invalid="ignore"):
-            values = np.where(avg != 0.0, c[-1] / avg - 1.0, np.nan)
+            values = np.where(np.abs(avg) > _ZERO_EPS, c[-1] / avg - 1.0, np.nan)
     elif factor_id == "ema_slope":
         period = _period(merged)
         slope_period = _period(merged, "slope_period", minimum=1)
         ema = _batch_ema_2d(fields["close"], period, scratch)
         base = ema[-slope_period - 1]
         with np.errstate(divide="ignore", invalid="ignore"):
-            values = np.where(base != 0.0, ema[-1] / base - 1.0, np.nan)
+            values = np.where(np.abs(base) > _ZERO_EPS, ema[-1] / base - 1.0, np.nan)
     elif factor_id in {"momentum", "roc"}:
         period = _period(merged)
         c = fields["close"]
@@ -1844,7 +2242,7 @@ def _eval_panel_chunk(
         c = fields["close"]
         fast_v = _batch_ema_2d(c, fast, scratch)
         slow_v = _batch_ema_2d(c, slow, scratch)
-        line = fast_v[fast_v.shape[0] - slow_v.shape[0]:] - slow_v
+        line = fast_v[fast_v.shape[0] - slow_v.shape[0] :] - slow_v
         if output == "line":
             values = line[-1]
         else:
@@ -1857,7 +2255,7 @@ def _eval_panel_chunk(
         fast_v = _batch_ema_last_2d(c, fast, scratch)
         slow_v = _batch_ema_last_2d(c, slow, scratch)
         with np.errstate(divide="ignore", invalid="ignore"):
-            values = np.where(slow_v != 0.0, 100.0 * (fast_v - slow_v) / slow_v, np.nan)
+            values = np.where(np.abs(slow_v) > _ZERO_EPS, 100.0 * (fast_v - slow_v) / slow_v, np.nan)
     elif factor_id == "bollinger_bands":
         period = _period(merged)
         mult = _positive_float(merged, "stddev", 2.0)
@@ -1875,19 +2273,19 @@ def _eval_panel_chunk(
             values = lower
         elif output == "bandwidth":
             with np.errstate(divide="ignore", invalid="ignore"):
-                values = np.where(mid != 0.0, (upper - lower) / mid, np.nan)
+                values = np.where(np.abs(mid) > _ZERO_EPS, (upper - lower) / mid, np.nan)
         else:
             width = upper - lower
             with np.errstate(divide="ignore", invalid="ignore"):
                 values = np.where(width > 0.0, (fields["close"][-1] - lower) / width, 0.5)
     elif factor_id == "realized_volatility":
         period = _period(merged)
-        tail = fields["close"][-(period + 1):]
+        tail = fields["close"][-(period + 1) :]
         rets = tail[1:] / tail[:-1] - 1.0
         values = rets.std(axis=0, ddof=1) * math.sqrt(252.0)
     elif factor_id == "downside_volatility":
         period = _period(merged)
-        tail = fields["close"][-(period + 1):]
+        tail = fields["close"][-(period + 1) :]
         rets = tail[1:] / tail[:-1] - 1.0
         down = np.where(rets < 0.0, rets, 0.0)
         values = np.sqrt(np.mean(down * down, axis=0)) * math.sqrt(252.0)
@@ -1903,25 +2301,25 @@ def _eval_panel_chunk(
         values = np.sqrt(np.mean(dd * dd, axis=0))
     elif factor_id == "cmo":
         period = _period(merged)
-        changes = np.diff(fields["close"][-(period + 1):], axis=0)
+        changes = np.diff(fields["close"][-(period + 1) :], axis=0)
         gains = np.where(changes > 0.0, changes, 0.0).sum(axis=0)
         losses = np.where(changes < 0.0, -changes, 0.0).sum(axis=0)
         total = gains + losses
         with np.errstate(divide="ignore", invalid="ignore"):
-            values = np.where(total != 0.0, 100.0 * (gains - losses) / total, 0.0)
+            values = np.where(np.abs(total) > _ZERO_EPS, 100.0 * (gains - losses) / total, 0.0)
     elif factor_id == "efficiency_ratio":
         period = _period(merged)
-        tail = fields["close"][-(period + 1):]
+        tail = fields["close"][-(period + 1) :]
         change = np.abs(tail[-1] - tail[0])
         vol = np.abs(np.diff(tail, axis=0)).sum(axis=0)
         with np.errstate(divide="ignore", invalid="ignore"):
-            values = np.where(vol != 0.0, change / vol, 0.0)
+            values = np.where(np.abs(vol) > _ZERO_EPS, change / vol, 0.0)
     elif factor_id == "volume_ratio":
         period = _period(merged)
         win = fields["volume"][-period:]
         avg = win.mean(axis=0)
         with np.errstate(divide="ignore", invalid="ignore"):
-            values = np.where(avg != 0.0, win[-1] / avg, np.nan)
+            values = np.where(np.abs(avg) > _ZERO_EPS, win[-1] / avg, np.nan)
     elif factor_id in {"volume_zscore", "mean_reversion_zscore"}:
         period = _period(merged)
         win = fields["volume" if factor_id == "volume_zscore" else "close"][-period:]
@@ -1948,7 +2346,7 @@ def _eval_panel_chunk(
         second = _batch_ema_2d(first, period, scratch)
         third = _batch_ema_2d(second, period, scratch)
         with np.errstate(divide="ignore", invalid="ignore"):
-            values = np.where(third[-2] != 0.0, third[-1] / third[-2] - 1.0, np.nan)
+            values = np.where(np.abs(third[-2]) > _ZERO_EPS, third[-1] / third[-2] - 1.0, np.nan)
     elif factor_id == "zlema":
         period = _period(merged)
         lag = max(1, (period - 1) // 2)
@@ -1982,9 +2380,10 @@ def _eval_panel_chunk(
         for t in range(period, common_len):
             np.subtract(cs[t], cs[t - period], out=vol)
             np.abs(np.subtract(c[t], c[t - period], out=eff), out=eff)
-            np.divide(eff, vol, out=eff, where=vol != 0.0)
-            if not bool((vol != 0.0).all()):
-                eff[vol == 0.0] = 0.0
+            np.divide(eff, vol, out=eff, where=np.abs(vol) > _ZERO_EPS)
+            vol_zero = np.abs(vol) <= _ZERO_EPS
+            if bool(vol_zero.any()):
+                eff[vol_zero] = 0.0
             eff *= diff_c
             eff += slow_c
             eff *= eff
@@ -1999,7 +2398,7 @@ def _eval_panel_chunk(
         num_v = _batch_ema_last_2d(_batch_ema_2d(mom, slow, scratch), fast, scratch)
         den_v = _batch_ema_last_2d(_batch_ema_2d(np.abs(mom), slow, scratch), fast, scratch)
         with np.errstate(divide="ignore", invalid="ignore"):
-            values = np.where(den_v != 0.0, 100.0 * num_v / den_v, 0.0)
+            values = np.where(np.abs(den_v) > _ZERO_EPS, 100.0 * num_v / den_v, 0.0)
     elif factor_id == "kdj":
         period = _period(merged)
         k_period = _period(merged, "k_period", minimum=1)
@@ -2017,8 +2416,8 @@ def _eval_panel_chunk(
         rsv = np.empty(n_syms, dtype=np.float64)
         for t in range(period - 1, common_len):
             start = t - period + 1
-            np.max(h[start:t + 1], axis=0, out=cur_max)
-            np.min(l[start:t + 1], axis=0, out=cur_min)
+            np.max(h[start : t + 1], axis=0, out=cur_max)
+            np.min(l[start : t + 1], axis=0, out=cur_min)
             span = cur_max - cur_min
             np.subtract(c[t], cur_min, out=rsv)
             rsv *= 100.0
@@ -2069,23 +2468,31 @@ def _eval_panel_chunk(
         for idx in range(m_len - period + 1):
             if idx > 0:
                 t = idx + period - 1
-                np.divide(s_tr, period, out=step_tr); s_tr -= step_tr; s_tr += tr[t]
-                np.divide(s_p, period, out=step_p); s_p -= step_p; s_p += plus_dm[t]
-                np.divide(s_m, period, out=step_m); s_m -= step_m; s_m += minus_dm[t]
+                np.divide(s_tr, period, out=step_tr)
+                s_tr -= step_tr
+                s_tr += tr[t]
+                np.divide(s_p, period, out=step_p)
+                s_p -= step_p
+                s_p += plus_dm[t]
+                np.divide(s_m, period, out=step_m)
+                s_m -= step_m
+                s_m += minus_dm[t]
             np.multiply(s_p, 100.0, out=scaled_p)
             np.multiply(s_m, 100.0, out=scaled_m)
-            np.divide(scaled_p, s_tr, out=p_di, where=s_tr != 0.0)
-            np.divide(scaled_m, s_tr, out=m_di, where=s_tr != 0.0)
-            if not bool((s_tr != 0.0).all()):
-                p_di[s_tr == 0.0] = 0.0
-                m_di[s_tr == 0.0] = 0.0
+            np.divide(scaled_p, s_tr, out=p_di, where=np.abs(s_tr) > _ZERO_EPS)
+            np.divide(scaled_m, s_tr, out=m_di, where=np.abs(s_tr) > _ZERO_EPS)
+            s_tr_zero = np.abs(s_tr) <= _ZERO_EPS
+            if bool(s_tr_zero.any()):
+                p_di[s_tr_zero] = 0.0
+                m_di[s_tr_zero] = 0.0
             np.add(p_di, m_di, out=tot)
             np.subtract(p_di, m_di, out=num)
             np.abs(num, out=num)
             num *= 100.0
-            np.divide(num, tot, out=dx_arr[idx], where=tot != 0.0)
-            if not bool((tot != 0.0).all()):
-                dx_arr[idx, tot == 0.0] = 0.0
+            np.divide(num, tot, out=dx_arr[idx], where=np.abs(tot) > _ZERO_EPS)
+            tot_zero = np.abs(tot) <= _ZERO_EPS
+            if bool(tot_zero.any()):
+                dx_arr[idx, tot_zero] = 0.0
         if output == "adx":
             adx_val = dx_arr[0].copy()
             p_minus_1 = float(period - 1)
@@ -2109,7 +2516,7 @@ def _eval_panel_chunk(
         elif factor_id == "atr_pct":
             atr_v = _batch_wilder_last_2d(tr, _period(merged), scratch)
             with np.errstate(divide="ignore", invalid="ignore"):
-                values = np.where(c[-1] != 0.0, atr_v / c[-1], np.nan)
+                values = np.where(np.abs(c[-1]) > _ZERO_EPS, atr_v / c[-1], np.nan)
         else:
             period = _period(merged)
             atr_period = _period(merged, "atr_period", minimum=2)
@@ -2143,14 +2550,14 @@ def _eval_panel_chunk(
             denom = np.abs(v[-period:]).sum(axis=0)
             diff_v = obv_mat[-1] - obv_mat[-period - 1]
             with np.errstate(divide="ignore", invalid="ignore"):
-                values = np.where(denom != 0.0, diff_v / denom, 0.0)
+                values = np.where(np.abs(denom) > _ZERO_EPS, diff_v / denom, 0.0)
     elif factor_id == "ad_line":
         period = _period(merged)
         output = _choice(merged, "output", {"value", "slope"}, "slope")
         h, l, c, v = fields["high"], fields["low"], fields["close"], fields["volume"]
         with np.errstate(divide="ignore", invalid="ignore"):
             spread = h - l
-            mult = np.where(spread != 0.0, ((c - l) - (h - c)) / spread, 0.0)
+            mult = np.where(np.abs(spread) > _ZERO_EPS, ((c - l) - (h - c)) / spread, 0.0)
         ad_mat = np.cumsum(mult * v, axis=0)
         if output == "value":
             values = ad_mat[-1]
@@ -2158,20 +2565,20 @@ def _eval_panel_chunk(
             denom = np.abs(v[-period:]).sum(axis=0)
             diff_v = ad_mat[-1] - ad_mat[-period - 1]
             with np.errstate(divide="ignore", invalid="ignore"):
-                values = np.where(denom != 0.0, diff_v / denom, 0.0)
+                values = np.where(np.abs(denom) > _ZERO_EPS, diff_v / denom, 0.0)
     elif factor_id == "chaikin_oscillator":
         fast = _period(merged, "fast_period", minimum=2)
         slow = _period(merged, "slow_period", minimum=2)
         h, l, c, v = fields["high"], fields["low"], fields["close"], fields["volume"]
         with np.errstate(divide="ignore", invalid="ignore"):
             spread = h - l
-            mult = np.where(spread != 0.0, ((c - l) - (h - c)) / spread, 0.0)
+            mult = np.where(np.abs(spread) > _ZERO_EPS, ((c - l) - (h - c)) / spread, 0.0)
         ad_mat = np.cumsum(mult * v, axis=0)
         fast_v = _batch_ema_last_2d(ad_mat, fast, scratch)
         slow_v = _batch_ema_last_2d(ad_mat, slow, scratch)
         scale = v[-slow:].mean(axis=0)
         with np.errstate(divide="ignore", invalid="ignore"):
-            values = np.where(scale != 0.0, (fast_v - slow_v) / scale, 0.0)
+            values = np.where(np.abs(scale) > _ZERO_EPS, (fast_v - slow_v) / scale, 0.0)
     elif factor_id == "elder_ray":
         period = _period(merged)
         output = _choice(merged, "output", {"bull", "bear"}, "bull")
@@ -2184,7 +2591,7 @@ def _eval_panel_chunk(
         values = _batch_ema_last_2d(raw, period, scratch)
     elif factor_id == "amihud_illiquidity":
         period = _period(merged)
-        tail_c = fields["close"][-(period + 1):]
+        tail_c = fields["close"][-(period + 1) :]
         abs_r = np.abs(tail_c[1:] / tail_c[:-1] - 1.0)
         tv = tail_c[1:] * fields["volume"][-period:]
         with np.errstate(divide="ignore", invalid="ignore"):
@@ -2194,7 +2601,7 @@ def _eval_panel_chunk(
         period = _period(merged)
         l_w = fields["low"][-period:]
         with np.errstate(divide="ignore", invalid="ignore"):
-            log_hl = np.where(l_w != 0.0, np.log(fields["high"][-period:] / l_w), np.nan)
+            log_hl = np.where(np.abs(l_w) > _ZERO_EPS, np.log(fields["high"][-period:] / l_w), np.nan)
             var = np.mean(log_hl * log_hl, axis=0) / (4.0 * math.log(2.0))
         values = np.sqrt(np.maximum(0.0, var) * 252.0)
     elif factor_id == "garman_klass_volatility":
@@ -2202,8 +2609,8 @@ def _eval_panel_chunk(
         l_w = fields["low"][-period:]
         o_w = fields["open"][-period:]
         with np.errstate(divide="ignore", invalid="ignore"):
-            log_hl = np.where(l_w != 0.0, np.log(fields["high"][-period:] / l_w), np.nan)
-            log_co = np.where(o_w != 0.0, np.log(fields["close"][-period:] / o_w), np.nan)
+            log_hl = np.where(np.abs(l_w) > _ZERO_EPS, np.log(fields["high"][-period:] / l_w), np.nan)
+            log_co = np.where(np.abs(o_w) > _ZERO_EPS, np.log(fields["close"][-period:] / o_w), np.nan)
             terms = 0.5 * (log_hl * log_hl) - (2.0 * math.log(2.0) - 1.0) * (log_co * log_co)
             var = np.mean(terms, axis=0)
         values = np.sqrt(np.maximum(0.0, var) * 252.0)
