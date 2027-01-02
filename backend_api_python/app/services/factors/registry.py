@@ -759,9 +759,10 @@ def _tail_or_clean(series: pd.Series, count: int) -> np.ndarray | None:
 def _numeric(series: pd.Series) -> pd.Series:
     if isinstance(series.dtype, np.dtype) and series.dtype == np.float64:
         arr = series.to_numpy(copy=False)
-        if bool(np.isfinite(arr).all()):
+        valid = np.isfinite(arr)
+        if bool(valid.all()):
             return series
-        return pd.Series(arr[np.isfinite(arr)], copy=False)
+        return series.iloc[np.flatnonzero(valid)]
     return pd.to_numeric(series, errors="coerce").replace([np.inf, -np.inf], np.nan).dropna()
 
 
@@ -1026,7 +1027,8 @@ def compute_bollinger_series(frame: pd.DataFrame, params: Mapping[str, Any]) -> 
     output = _choice(merged, "output", {"upper", "middle", "lower", "bandwidth", "position"}, "position")
     if "close" not in frame:
         raise FactorError("factor.missingFields")
-    values = _numeric(frame["close"])
+    # Reindex by row position so repeated or non-monotone timestamps cannot leak a later close.
+    values = _numeric(frame["close"].reset_index(drop=True))
     window = values.rolling(period, min_periods=period)
     middle = window.mean()
     deviation = multiplier * window.std(ddof=0)
@@ -1043,7 +1045,8 @@ def compute_bollinger_series(frame: pd.DataFrame, params: Mapping[str, Any]) -> 
         width = upper - lower
         result = ((values - lower) / width.where(width > 0)).where(width != 0, 0.5)
     # Scalar factors ignore invalid closes and retain the last valid window.
-    return result.reindex(frame.index, method="ffill").replace([np.inf, -np.inf], np.nan)
+    aligned = result.reindex(pd.RangeIndex(len(frame)), method="ffill")
+    return aligned.set_axis(frame.index).replace([np.inf, -np.inf], np.nan)
 
 
 def _bollinger(frame: pd.DataFrame, params: Mapping[str, Any]) -> float:
