@@ -56,7 +56,9 @@ def chart_ticket(market, symbol, timeframe):
     if period is None or not re.fullmatch(r"[a-zA-Z0-9.\-]{1,24}", symbol):
         return None
     linked = binding(market)
-    if not linked or not linked.uid or not linked.credential_id:
+    if not linked or getattr(linked, "provider", "forthright") != "forthright":
+        return None
+    if not linked.uid or not linked.credential_id:
         return None
     label = f"bar|{period}|" + _label(market, symbol)
     root = _root(linked.prefix)

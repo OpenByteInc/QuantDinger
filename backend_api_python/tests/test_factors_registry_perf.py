@@ -189,3 +189,9 @@ def test_vectorized_ema_and_wma_series_helpers_match_exact_recurrence():
     for i in range(period - 1, len(close)):
         expected = float(np.dot(close.iloc[i - period + 1 : i + 1].to_numpy(), weights) / weights.sum())
         assert float(wma_s.iloc[i]) == pytest.approx(expected, abs=1e-12)
+
+
+@pytest.mark.parametrize("factor,needed", [("dema", 9), ("tema", 13)])
+def test_batch_ema_requires_all_smoothing_stages(factor, needed):
+    panel = {str(i): _make_ohlcv(needed - 1, seed=i) for i in range(9)}
+    assert not compute_panel_factor(factor, panel, {"period": 5})

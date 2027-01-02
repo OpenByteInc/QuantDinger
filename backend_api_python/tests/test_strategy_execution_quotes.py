@@ -373,3 +373,38 @@ def test_concurrent_accounts_do_not_join_identical_stock_batches(feeds):
         tasks = [pool.submit(price_batch, ["META"], dict(ALPACA, api_key=key)) for key in ("user-one", "user-two")]
     assert [job.result()[0]["USStock:META"] for job in tasks] == [105, 110]
     feeds.backup.get_tickers.assert_not_called()
+
+
+def test_tiger_uses_exact_account_then_public_only_for_failed_symbols(feeds, monkeypatch):
+    from app.services.market import tiger_feed
+
+    selected = entitlements.Binding("tg:chosen:", (), "test", 7, 11, provider="tiger")
+    feeds.bindings.return_value["securities", 11] = selected
+    native = Mock(return_value={"META": dict(quote("META"), quote_source="tiger"),
+                                "AAPL": quote("AAPL", age=6000)})
+    monkeypatch.setattr(tiger_feed.TigerFeed, "snapshots", native)
+    prices, quotes = price_batch(["META", "AAPL"], dict(exchange_id="tiger", credential_id=11))
+    assert len(prices) == 2
+    assert "fallback_from" not in quotes["USStock:META"]
+    assert quotes["USStock:AAPL"]["fallback_from"] == "tiger"
+    feeds.backup.get_tickers.assert_called_once_with(["AAPL"])
+    feeds.shared.assert_not_called()
+
+
+def test_selected_quick_price_verifies_ownership_venue_and_freshness(feeds, monkeypatch):
+    from app.services import exchange_execution
+
+    config = Mock(return_value=dict(exchange_id="webull", credential_id=18))
+    monkeypatch.setattr(exchange_execution, "resolve_exchange_config", config)
+    with entitlements.market_owner(None):
+        assert routing.selected_price("USStock", "META", "18") is None
+    config.assert_not_called()
+    with entitlements.market_owner(7):
+        assert routing.selected_price("USStock", "META", "18", "tiger") is None
+        config.assert_called_with({"credential_id": 18}, user_id=7)
+        result = routing.selected_price("USStock", "META", "18", "webull")
+        assert result["price"] == 120 and result["fallback_from"] == "webull"
+        feeds.backup.get_tickers.side_effect = lambda symbols: {s: quote(s, age=7200) for s in symbols}
+        result = routing.selected_price("USStock", "AAPL", "18", "webull")
+        assert result["stale"] is True and result["price"] == 0
+    feeds.shared.assert_not_called()

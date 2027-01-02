@@ -180,16 +180,12 @@ def probability_of_backtest_overfitting(score_matrix: list[list[float]], *, max_
     )
     logits = np.empty(n_samples, dtype=np.float64)
 
-    t_by_k = [tuple(comb_table[x][k] for x in range(periods + 1)) for k in range(half + 1)] if not exact else []
     rank_list = list(ranks)
     for start in range(0, n_samples, chunk_k):
         end = min(start + chunk_k, n_samples)
         m = end - start
         w = w_buf[:m]
-        if exact:
-            _unrank_lex_chunk(periods, half, rank_list[start:end], comb_table, w)
-        else:
-            _unrank_clex_chunk(periods, half, rank_list[start:end], t_by_k, w)
+        _unrank_lex_chunk(periods, half, rank_list[start:end], comb_table, w)
         if all_finite:
             train_sums = w @ x_t
             test_sums = total_sum - train_sums
@@ -227,6 +223,14 @@ def monte_carlo_bootstrap(returns: list[float], *, paths: int, block_size: int, 
     block = max(1, min(block_size, adaptive_block, length - 1))
     terminal_arr, drawdowns_arr = _run_monte_carlo_paths(arr, paths=paths, block=block, seed=seed)
 
+    if np.isnan(terminal_arr).any() or not np.isfinite(drawdowns_arr).all():
+        return {"available": False, "reason": "nonFiniteSimulation", "paths": 0, "terminalReturns": [],
+                "percentiles": {}, "drawdownPercentiles": {}, "lossProbability": 0.0}
+    finite = np.isfinite(terminal_arr)
+    overflow = int((~finite).sum())
+    histogram = _histogram_array(terminal_arr[finite], bins=24) if finite.any() else []
+    if overflow:
+        histogram.append({"value": None, "count": overflow})
     terminal_list = terminal_arr.tolist()
     return {
         "available": True,
@@ -235,8 +239,9 @@ def monte_carlo_bootstrap(returns: list[float], *, paths: int, block_size: int, 
         "requestedBlockSize": block_size,
         "effectiveBlockSize": block,
         "uniqueTerminalReturns": len({round(value, 10) for value in terminal_list}),
-        "terminalReturns": _histogram_array(terminal_arr, bins=24),
-        "percentiles": _percentiles_array(terminal_arr),
+        "terminalReturns": histogram,
+        **({"overflowPaths": overflow} if overflow else {}),
+        "percentiles": {} if overflow else _percentiles_array(terminal_arr),
         "drawdownPercentiles": _percentiles_array(drawdowns_arr),
         "lossProbability": round(float(np.mean(terminal_arr < 0.0)), 6),
     }
@@ -344,30 +349,6 @@ def _unrank_lex_chunk(
                 x += 1
 
 
-def _unrank_clex_chunk(
-    periods: int,
-    half: int,
-    ranks: list[int],
-    t_by_k: list[tuple[int, ...]],
-    w: np.ndarray,
-) -> None:
-    w.fill(0.0)
-    for i, r in enumerate(ranks):
-        x = periods - 1
-        rem_k = half
-        row = w[i]
-        while rem_k > 1:
-            tk = t_by_k[rem_k]
-            while r < tk[x]:
-                x -= 1
-            r -= tk[x]
-            row[x] = 1.0
-            x -= 1
-            rem_k -= 1
-        if rem_k == 1:
-            row[r] = 1.0
-
-
 def _run_monte_carlo_paths(
     arr: np.ndarray,
     *,
@@ -397,7 +378,13 @@ def _run_monte_carlo_paths(
         buf[length:] = arr[: block - 1]
 
     windows = sliding_window_view(buf, block)
-    rng = np.random.default_rng(seed)
+    # Preserve the original path-major random sequence regardless of chunk size.
+    rng = random.Random(seed)
+
+    def sample_starts(m):
+        size = m * n_blocks
+        return np.fromiter((rng.randrange(length) for _ in range(size)), dtype=np.intp, count=size).reshape(m, n_blocks)
+
     terminal = np.empty(paths, dtype=np.float64)
     drawdowns = np.empty(paths, dtype=np.float64)
 
@@ -406,7 +393,7 @@ def _run_monte_carlo_paths(
         with np.errstate(over="ignore", divide="ignore", invalid="ignore"):
             for start in range(0, paths, chunk_p):
                 m = min(chunk_p, paths - start)
-                starts = rng.integers(0, length, size=(m, n_blocks))
+                starts = sample_starts(m)
                 path_returns = windows[starts].reshape(m, n_blocks * block)[:, :length]
                 equity = np.cumprod(1.0 + path_returns, axis=1)
                 peaks = np.maximum(1.0, np.maximum.accumulate(equity, axis=1))
@@ -440,7 +427,7 @@ def _run_monte_carlo_paths(
     with np.errstate(over="ignore"):
         for start in range(0, paths, chunk_p):
             m = min(chunk_p, paths - start)
-            starts = rng.integers(0, length, size=(n_blocks, m))
+            starts = sample_starts(m).T
 
             ends = ends_flat[: (n_blocks + 1) * m].reshape(n_blocks + 1, m)
             ends[0].fill(0.0)

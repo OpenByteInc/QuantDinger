@@ -374,3 +374,13 @@ def test_agent_final_review_keeps_answer_without_retrieving_new_evidence(setup, 
     answer = service.review(user_id=7, run_id=1, message='Summarize')['conversation'][-1]
     assert len(calls) == 1
     assert answer['status'] == 'ok' and answer['content'] == 'Current evidence is limited.'
+
+
+def test_evidence_table_nested_values_do_not_alias_the_original():
+    from app.services.backtest_review import sample, tabular_evidence
+
+    item = {"executions": [{"detail": {"fills": [1]}}]}
+    cloned = tabular_evidence(item)
+    cloned["executions"]["rows"][0][0]["fills"].append(2)
+    assert item["executions"][0]["detail"]["fills"] == [1]
+    assert sample([{}, {"id": 2}], 1) == [{}]

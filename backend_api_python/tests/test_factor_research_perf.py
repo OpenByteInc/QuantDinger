@@ -219,3 +219,17 @@ def test_factor_research_handles_datetime_units_and_unsorted_tz_frames():
     )
     assert result["icSeries"]
     assert result["rankIc"] == pytest.approx(1.0, abs=1e-12)
+
+
+def test_symbol_local_prefix_positions_and_shared_timezone_index():
+    engine = FactorResearchEngine()
+    dates = pd.date_range("2025-02-01", periods=18, tz="Asia/Hong_Kong")
+    frame = pd.DataFrame({"close": np.arange(1., 19.)}, index=dates)
+    other = frame.copy(deep=False)
+    frames = engine._prepare_frames({"a": frame, "b": other, "c": frame.iloc[::2]}, pd.Timestamp("2025-03-01"))
+    assert frames["b"].index.equals(frames["a"].index)
+    panel = engine._panel(frames, "close")
+    values = engine._factor_panel(frames, "sma", panel, {"period": 3}, panel.index)
+    for ts in panel.index[4:]:
+        expected = compute_factor("sma", frames["c"].loc[:ts], {"period": 3})
+        assert values.at[ts, "c"] == pytest.approx(expected)

@@ -114,6 +114,11 @@ def allocate_open_commissions_fifo(trades: List[Dict[str, Any]]) -> Dict[int, fl
                 idx += 1
         lots[key] = [lot for lot in queue if lot[0] > 1e-12]
         if trade_id > 0:
+            if close_qty > 1e-12 and row.get("open_commission_allocated") is not None:
+                try:
+                    open_comm = float(row["open_commission_allocated"])
+                except (TypeError, ValueError):
+                    pass
             out[trade_id] = float(open_comm)
     return out
 

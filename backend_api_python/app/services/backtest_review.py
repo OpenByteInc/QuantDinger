@@ -103,7 +103,7 @@ def _clone_value(value, skip_keys=frozenset()):
         return value
     if t is dict:
         if skip_keys:
-            return {k: (table(v) if k in skip_keys else _clone_value(v)) for k, v in value.items()}
+            return {k: _clone_value(table(v) if k in skip_keys else v) for k, v in value.items()}
         return {k: _clone_value(v) for k, v in value.items()}
     if t is list:
         return [_clone_value(v) for v in value]
@@ -192,6 +192,8 @@ def clean(value, depth=0):
 def sample(rows, limit):
     if not rows or limit <= 0:
         return []
+    if limit == 1:
+        return next(([row] for row in rows if isinstance(row, dict)), [])
     n = len(rows)
     if n <= limit:
         return [row for row in rows if isinstance(row, dict)]

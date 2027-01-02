@@ -181,25 +181,15 @@ def test_pbo_edge_cases():
 def test_monte_carlo_block_decomposition_matches_multiplicative_reference(
     length: int,
     block_size: int,
-    monkeypatch,
 ):
     rng = np.random.default_rng(500 + length)
     returns = (rng.standard_normal(length) * 0.015).tolist()
     block = max(1, min(block_size, int(round(length ** (1.0 / 3.0))), length - 1))
     n_blocks = (length + block - 1) // block
-    fixed_starts = np.random.default_rng(777).integers(0, length, size=(64, n_blocks), dtype=np.int64)
-
+    reference = random.Random(42)
+    fixed_starts = np.array([[reference.randrange(length) for _ in range(n_blocks)] for _ in range(64)])
     from app.services.strategy_evolution import statistics as stats_mod
 
-    class _FixedRng:
-        def __init__(self, _seed: int) -> None:
-            pass
-
-        def integers(self, low: int, high: int, size: tuple[int, int]):
-            assert low == 0 and high == length and size == (n_blocks, 64)
-            return np.ascontiguousarray(fixed_starts.T)
-
-    monkeypatch.setattr(np.random, "default_rng", lambda _seed: _FixedRng(_seed))
     result = monte_carlo_bootstrap(returns, paths=64, block_size=block_size, seed=42)
     ref_terminal, ref_dd = _reference_mc_for_starts(returns, fixed_starts, block)
 
@@ -209,25 +199,15 @@ def test_monte_carlo_block_decomposition_matches_multiplicative_reference(
     assert abs(result["lossProbability"] - round(float(np.mean(ref_terminal < 0.0)), 6)) <= 1e-6
 
 
-def test_monte_carlo_exact_matches_reference_percentiles_with_fixed_starts(monkeypatch):
-    from app.services.strategy_evolution import statistics as stats_mod
-
+def test_monte_carlo_exact_matches_reference_percentiles_with_fixed_starts():
     orig_default_rng = np.random.default_rng
     rng = orig_default_rng(31415)
     for length in (5, 16, 253):
         returns = (rng.standard_normal(length) * 0.012).tolist()
         block = max(1, min(8, int(round(length ** (1.0 / 3.0))), length - 1))
         n_blocks = (length + block - 1) // block
-        fixed_starts = orig_default_rng(888 + length).integers(0, length, size=(32, n_blocks), dtype=np.int64)
-
-        class _FixedRng:
-            def __init__(self, _seed: int) -> None:
-                pass
-
-            def integers(self, low: int, high: int, size: tuple[int, int]):
-                return np.ascontiguousarray(fixed_starts.T)
-
-        monkeypatch.setattr(np.random, "default_rng", lambda _seed: _FixedRng(_seed))
+        reference = random.Random(42)
+        fixed_starts = np.array([[reference.randrange(length) for _ in range(n_blocks)] for _ in range(32)])
         actual = monte_carlo_bootstrap(returns, paths=32, block_size=block, seed=42)
         ref_term, ref_dd = _reference_mc_for_starts(returns, fixed_starts, block)
         ordered_term = sorted(ref_term.tolist())
@@ -248,6 +228,10 @@ def test_monte_carlo_extreme_positive_compounding_avoids_nan_drawdown():
     result = monte_carlo_bootstrap(returns, paths=200, block_size=20, seed=99)
 
     assert result["available"] is True
+    import json
+
+    json.dumps(result, allow_nan=False)
+    assert result["overflowPaths"] == 200
     assert sum(row["count"] for row in result["terminalReturns"]) == 200
     assert all(math.isfinite(val) for val in result["drawdownPercentiles"].values())
     assert result["drawdownPercentiles"]["99"] <= 0.0
@@ -279,3 +263,8 @@ def test_monte_carlo_wipeout_negative_and_invalid_inputs():
     r1 = monte_carlo_bootstrap(rets, paths=300, block_size=3, seed=123)
     r2 = monte_carlo_bootstrap(rets, paths=300, block_size=3, seed=123)
     assert r1 == r2
+
+
+def test_sampled_splits_retain_historical_seed_and_order():
+    matrix = np.random.default_rng(22).normal(size=(7, 14)).tolist()
+    assert probability_of_backtest_overfitting(matrix, max_combinations=73) == _reference_pbo(matrix, max_combinations=73)

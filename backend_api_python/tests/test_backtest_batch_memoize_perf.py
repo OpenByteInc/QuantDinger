@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from datetime import date, datetime, timedelta, timezone
 from unittest.mock import Mock
 
@@ -70,7 +71,10 @@ def test_memoize_distinguishes_scalar_types_signed_zero_and_kwargs_order():
     assert cached(True) != cached(1)
     assert cached(1) != cached(1.0)
     assert cached(0) != cached(0.0)
-    assert cached(0.0) != cached(-0.0)
+    assert cached(0.0) != cached(1.0)
+    assert cached(-0.0) != cached(-1.0)
+    assert math.copysign(1, cached(0.0)[0][0][1]) == 1
+    assert math.copysign(1, cached(-0.0)[0][0][1]) == -1
     assert cached(date(2024, 1, 1)) != cached(datetime(2024, 1, 1))
     assert cached("x") != cached(b"x")
     assert cached("x") != cached(x="x")
@@ -85,7 +89,7 @@ def test_memoize_distinguishes_scalar_types_signed_zero_and_kwargs_order():
     a = cached(7, alpha=1, beta="two")
     b = cached(7, beta="two", alpha=1)
     assert a == b
-    assert source.call_count == 11
+    assert source.call_count == 13
 
 
 def test_memoize_preserves_full_mutation_isolation_across_frames_containers_and_objects():
@@ -210,3 +214,10 @@ def handle_data(context, data):
     assert result["summary"]["completed"] == 20
     assert result["ranking"][0]["candidate"] == 20
     assert result["ranking"][-1]["candidate"] == 1
+
+
+def test_nested_mutable_dataframe_cells_do_not_leak_between_trials():
+    frame = pd.DataFrame({"payload": [{"values": [1]}]})
+    cached = _memoize(lambda: frame)
+    cached().iloc[0, 0]["values"].append(2)
+    assert cached().iloc[0, 0] == {"values": [1]}

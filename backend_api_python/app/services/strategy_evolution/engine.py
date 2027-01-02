@@ -809,7 +809,7 @@ class StrategyEvolutionEngine:
     @staticmethod
     def _bounded_unit_probability(value: Any) -> float | None:
         try:
-            numeric = float(0.0 if value is None else value)
+            numeric = float(value)
         except (TypeError, ValueError):
             return None
         if not math.isfinite(numeric):

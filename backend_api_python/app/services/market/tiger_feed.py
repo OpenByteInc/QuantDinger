@@ -1,10 +1,12 @@
-"""Bound Tiger Brokers historical quotes. Order placement stays on TigerClient."""
+"""Bound Tiger Brokers historical and current quotes. Order placement stays on TigerClient."""
 from __future__ import annotations
 
 import json
 import logging
 import math
 import threading
+from collections import OrderedDict
+from functools import lru_cache
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
@@ -16,7 +18,7 @@ _NY = ZoneInfo("America/New_York")
 _HK = ZoneInfo("Asia/Shanghai")
 _PERIOD = {
     "1m": "1min", "3m": "3min", "5m": "5min", "15m": "15min", "30m": "30min",
-    "1h": "60min", "2h": "120min", "3h": "180min", "4h": "240min",
+    "1h": "60min", "2h": "2hour", "3h": "3hour", "4h": "4hour",
     "1d": "day", "1w": "week", "1M": "month",
 }
 _TIMEFRAME_SECONDS = {
@@ -24,13 +26,19 @@ _TIMEFRAME_SECONDS = {
     "1h": 3600, "2h": 7200, "3h": 10800, "4h": 14400,
     "1d": 86400, "1w": 604800, "1M": 2592000,
 }
-_CLIENTS = {}
+_CLIENTS = OrderedDict()
 _CLIENTS_LOCK = threading.Lock()
-_HISTORY_LOCK = threading.Lock()
+
+
+@lru_cache(maxsize=128)
+def _history_lock(prefix):
+    return threading.Lock()
 
 
 def _normalize_timeframe(timeframe):
     raw = str(timeframe or "1d").strip()
+    if raw in {"1M", "1mo", "1month"}:
+        return "1M"
     aliases = {
         "1h": "1h", "1hour": "1h", "60m": "1h", "60min": "1h",
         "4h": "4h", "1d": "1d", "1day": "1d", "d": "1d",
@@ -45,7 +53,7 @@ def tiger_symbol(market, symbol):
     text = canonical_equity_symbol(market, symbol)
     if market == "HKStock":
         return str(text).zfill(5) if str(text).isdigit() else str(text)
-    return str(text).replace("-", ".")
+    return str(text).removesuffix(".US").replace("-", ".")
 
 
 def _config_from_binding(binding):
@@ -68,12 +76,15 @@ def quote_client(binding):
     with _CLIENTS_LOCK:
         client = _CLIENTS.get(binding.prefix)
         if client is not None:
+            _CLIENTS.move_to_end(binding.prefix)
             return client
         from tigeropen.quote.quote_client import QuoteClient
         from app.services.openapi_brokers.tiger import build_tiger_open_config
 
         client = QuoteClient(build_tiger_open_config(_config_from_binding(binding)), is_grab_permission=False)
         _CLIENTS[binding.prefix] = client
+        if len(_CLIENTS) > 128:
+            _CLIENTS.popitem(last=False)
         return client
 
 
@@ -180,12 +191,12 @@ class TigerFeed:
         if period is None:
             return pd.DataFrame()
         client = self._client()
-        with _HISTORY_LOCK:
+        with _history_lock(self.binding.prefix):
             return client.get_bars_by_page(
                 tiger_symbol(self.market, symbol),
                 period=period,
-                begin_time=start.strftime("%Y-%m-%d %H:%M:%S") if timeframe != "1d" else start.date().isoformat(),
-                end_time=end.strftime("%Y-%m-%d %H:%M:%S") if timeframe != "1d" else (end.date() + timedelta(days=1)).isoformat(),
+                begin_time=int(start.timestamp() * 1000),
+                end_time=int((end + timedelta(days=1) if timeframe == "1d" else end).timestamp() * 1000),
                 total=max(int(total), 1),
                 page_size=min(max(int(total), 1), 1000),
                 right=right,
@@ -213,7 +224,55 @@ class TigerFeed:
             return []
         return source.get_kline(symbol, timeframe, limit, before_time, after_time)
 
+    def snapshots(self, symbols):
+        """Only broker prints. Execution checks their native times before filling gaps."""
+        from app.data_sources.quote_time import quote_timestamp
+
+        by_code = {}
+        for symbol in symbols:
+            by_code.setdefault(tiger_symbol(self.market, symbol), []).append(symbol)
+        result = {}
+        codes = list(by_code)
+        for offset in range(0, len(codes), 50):
+            batch = codes[offset:offset + 50]
+            try:
+                frame = self._client().get_stock_briefs(symbols=batch)
+                records = frame.to_dict("records")
+            except Exception as exc:
+                logger.debug("Tiger %s snapshots unavailable (%s)", self.market, type(exc).__name__)
+                break
+            for row in records:
+                code = tiger_symbol(self.market, row.get("symbol"))
+                last = row.get("latest_price")
+                stamp = row.get("latest_time")
+                if code not in batch or isinstance(last, bool) or isinstance(stamp, bool):
+                    continue
+                try:
+                    price = float(last)
+                    observed = quote_timestamp(float(stamp))
+                except (ValueError, TypeError, OverflowError):
+                    continue
+                if not observed or not math.isfinite(price) or price <= 0:
+                    continue
+                for symbol in by_code[code]:
+                    result[symbol] = dict(symbol=symbol, market=self.market, last=price,
+                                          quote_source="tiger", quote_time=observed)
+        return result
+
     def get_tickers(self, symbols, *, regular=False):
+        symbols = list(symbols)
+        result = self.snapshots(symbols)
+        missing = [s for s in symbols if s not in result]
+        if missing:
+            try:
+                public = self._public_tickers(missing, regular)
+                result.update({s: public[s] for s in missing if s in public})
+            except Exception:
+                if not result:
+                    raise
+        return result
+
+    def _public_tickers(self, symbols, regular):
         source = _fallback_source(self.fallback)
         if source is None:
             return {}
@@ -237,15 +296,15 @@ class TigerFeed:
         return self.get_tickers(symbols, regular=True)
 
     def _corporate_actions(self, symbol, start, end):
-        from tigeropen.common.consts import Market
-
         client = self._client()
-        market = Market.HK if self.market == "HKStock" else Market.US
+        market = "HK" if self.market == "HKStock" else "US"
         code = tiger_symbol(self.market, symbol)
         begin = (pd.Timestamp(start) - pd.Timedelta(days=5)).date().isoformat()
-        finish = pd.Timestamp.now(tz="UTC").date().isoformat()
+        finish = (pd.Timestamp(end) + pd.Timedelta(days=2)).date().isoformat()
         splits = client.get_corporate_split(code, market, begin, finish)
         dividends = client.get_corporate_dividend(code, market, begin, finish)
+        if splits is None or dividends is None:
+            raise ValueError("strategyV2.equityActionsUnavailable")
         return splits, dividends
 
     def _raw_frame(self, symbol, timeframe, start, end):
@@ -255,11 +314,11 @@ class TigerFeed:
         end_dt = end_ts.to_pydatetime() if end_ts.tzinfo else end_ts.tz_localize("UTC").to_pydatetime()
         # Daily windows are date-based; pad a few sessions so corporate-action days stay aligned.
         fetch_start = start_dt - timedelta(days=5)
-        fetch_end = max(end_dt, datetime.now(timezone.utc)) + timedelta(days=1)
+        fetch_end = end_dt + timedelta(days=1)
         seconds = _TIMEFRAME_SECONDS.get(timeframe, 86400)
         total = int((fetch_end - fetch_start).total_seconds() / max(seconds, 60)) + 20
         bars = self._fetch_bars(symbol, timeframe, fetch_start, fetch_end, right="nr", total=min(max(total, 50), 10000))
-        if bars is None or bars.empty:
+        if bars is None or bars.empty or (len(bars) >= 10000 and total > 10000):
             raise ValueError(f"strategyV2.equityRawDataUnavailable:{symbol}")
         records = []
         for record in bars.to_dict("records"):

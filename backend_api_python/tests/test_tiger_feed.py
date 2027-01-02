@@ -148,3 +148,37 @@ def test_read_tiger_bindings_requires_complete_credentials(monkeypatch):
     assert found["tiger"].credential_id == 11
     assert found["tiger"].provider == "tiger"
     assert ("tiger", 12) not in found
+
+
+def test_binding_is_pinned_across_accounts_and_resets_on_scope_exit(monkeypatch):
+    fd = access.Binding("fd:1:", ("test", 1), "secret", 7, 3)
+    monkeypatch.setattr(access, "_read_forthright_bindings",
+                        lambda uid, version="": {"securities": fd, ("securities", 3): fd})
+    monkeypatch.setattr(access, "_read_tiger_bindings",
+                        lambda uid, version="": {"tiger": tiger_link(), ("tiger", 11): tiger_link()})
+    monkeypatch.setattr(access, "_bindings", access._read_bindings)
+    with access.market_owner(7):
+        assert access.binding("USStock") == fd
+        for broker, cid, expected in [("tiger", 11, tiger_link()), ("forthright", 3, fd),
+                                      ("tiger", 3, None), ("alpaca", 19, None), ("", 0, None)]:
+            with access.market_owner(7, account=dict(exchange_id=broker, credential_id=cid)):
+                assert access.binding("USStock") == expected
+                assert market_data.prefix("HKStock") == (expected.prefix if expected else "")
+                assert access.binding("USStock", credential_id=89) is None
+        assert access.binding("USStock") == fd
+
+
+def test_tiger_native_hk_quotes_and_timeframes(monkeypatch):
+    client = Mock()
+    client.get_stock_briefs.return_value = pd.DataFrame([
+        dict(symbol="00700", latest_price=480, latest_time=1704430800000),
+        dict(symbol="00939", latest_price=8, latest_time=None),
+    ])
+    monkeypatch.setattr(feed, "quote_client", lambda binding: client)
+    source = feed.TigerFeed(tiger_link(), "HKStock", None)
+    result = source.snapshots(["700.HK", "939.HK"])
+    assert list(result) == ["700.HK"]
+    assert result["700.HK"]["quote_time"] == 1704430800
+    client.get_stock_briefs.assert_called_once_with(symbols=["00700", "00939"])
+    for tf, period in (("1M", "month"), ("1m", "1min"), ("4H", "4hour")):
+        assert feed._PERIOD[feed._normalize_timeframe(tf)] == period

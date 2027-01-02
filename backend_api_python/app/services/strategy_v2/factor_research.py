@@ -587,7 +587,7 @@ class FactorResearchEngine:
                 idx = pd.to_datetime(raw_index, utc=True).tz_localize(None)
             if idx.is_monotonic_increasing:
                 cutoff = int(idx.searchsorted(end, side="right"))
-                cached_raw_idx = raw_index
+                cached_raw_idx = raw_index if idx is raw_index else None
                 cached_cutoff = cutoff
                 cached_full = cutoff == len(source)
                 if idx is raw_index:
@@ -943,7 +943,7 @@ class FactorResearchEngine:
                 active_req_idx = np.flatnonzero(non_empty_mask)
                 active_req_pos = req_positions[active_req_idx]
                 causal_vals = FactorResearchEngine._registered_causal_series(
-                    factor_id, frame, merged_params, active_req_pos
+                    factor_id, frame, merged_params, end_positions[active_req_idx] - 1
                 )
             except FactorError as exc:
                 if exc.code in {"factor.noData", "factor.missingFields", "factor.insufficientHistory"}:

@@ -358,3 +358,14 @@ def test_openapi_broker_routes_are_registered(app):
     assert "/api/<broker>/connect" in rules
     assert "/api/<broker>/positions" in rules
     assert "/api/<broker>/order/<order_id>" in rules
+
+
+def test_webull_invalid_fees_do_not_confirm_zero(monkeypatch):
+    client = WebullClient(WebullConfig(app_key="key", app_secret="secret", account_id="A-1"))
+    row = {"client_order_id": "client-4", "order_id": "server-4", "status": "FILLED",
+           "filled_quantity": "1", "filled_price": "50.0", "commission": {"actual_commission": "nan"},
+           "fees": [{}, {"amount": True}, {"amount": "inf"}, {"fee": " "}]}
+    monkeypatch.setattr(client, "_request", lambda *args, **kwargs: row)
+    assert client.get_order_status_by_client_id("client-4").raw["fee_status"] == "pending"
+    row["fees"].append({"amount": 0})
+    assert client.get_order_status_by_client_id("client-4").raw["fee_status"] == "actual"

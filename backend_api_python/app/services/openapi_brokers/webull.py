@@ -3,6 +3,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import hmac
+import math
 import time
 import uuid
 from dataclasses import dataclass, field
@@ -22,6 +23,16 @@ def _webull_body_checksum(body: str) -> str:
     # https://developer.webull.com/apis/docs/authentication/signature/
     payload = body.encode("utf-8")
     return hashlib.md5(payload, usedforsecurity=False).hexdigest().upper()  # lgtm[py/weak-sensitive-data-hashing]  # NOSONAR
+
+
+def _fee_amount(value):
+    if isinstance(value, bool):
+        return None
+    try:
+        amount = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return amount if math.isfinite(amount) else None
 
 
 @dataclass(frozen=True)
@@ -191,22 +202,14 @@ class WebullClient(_HttpClient):
             if not isinstance(fee, dict):
                 continue
             currency = str(fee.get("currency") or fee.get("fee_currency") or "USD").strip().upper() or "USD"
-            amount = fee.get("actual_value")
-            if amount is None:
-                amount = fee.get("receivable_value")
-            if amount is None:
-                amount = fee.get("amount")
-            if amount is None:
-                amount = fee.get("fee")
-            fee_breakdown[currency] = fee_breakdown.get(currency, 0.0) + _number(amount)
-        actual = commission.get("actual_commission")
-        has_actual = (
-            actual is not None
-            and not isinstance(actual, bool)
-            and not (isinstance(actual, str) and not actual.strip())
-        )
-        if has_actual and not fee_breakdown:
-            fee_breakdown["USD"] = _number(actual)
+            for field_name in ("actual_value", "receivable_value", "amount", "fee"):
+                amount = _fee_amount(fee.get(field_name))
+                if amount is not None:
+                    fee_breakdown[currency] = fee_breakdown.get(currency, 0.0) + amount
+                    break
+        actual = _fee_amount(commission.get("actual_commission"))
+        if actual is not None and not fee_breakdown:
+            fee_breakdown["USD"] = actual
         if fee_breakdown:
             if len(fee_breakdown) == 1:
                 commission_ccy, commission_amount = next(iter(fee_breakdown.items()))

@@ -61,7 +61,7 @@ def _dataframe_fingerprint(df: pd.DataFrame) -> tuple[object, bytes]:
     digest = hashlib.sha256()
     digest.update(f"{type(df).__qualname__}:{df.shape}".encode("utf-8"))
     digest.update(b"|cols:")
-    digest.update(pickle.dumps((tuple(df.columns), df.attrs), protocol=5))
+    digest.update(pickle.dumps((df.columns, df.attrs), protocol=5))
     idx = df.index
     digest.update(f"|idx:{type(idx).__qualname__}:{idx.dtype!r}:{idx.names!r}".encode("utf-8"))
     idx_vals = getattr(idx, "_values", None)
@@ -71,6 +71,7 @@ def _dataframe_fingerprint(df: pd.DataFrame) -> tuple[object, bytes]:
     else:
         digest.update(pickle.dumps(idx, protocol=5))
     for blk in df._mgr.blocks:
+        digest.update(blk.mgr_locs.as_array.tobytes())
         vals = blk.values
         if type(vals) is np.ndarray and vals.dtype.kind in "biufcmM":
             digest.update(blk.dtype.str.encode("ascii"))
@@ -97,7 +98,7 @@ def _freeze_scalar(value):
     t = type(value)
     if t is float:
         if value == 0.0:
-            return (float, math.copysign(1.0, value))
+            return (float, 'zero', math.copysign(1.0, value))
         if math.isnan(value):
             return (float, "nan")
         return (float, value)
@@ -162,7 +163,11 @@ def _clone_dataframe(df: pd.DataFrame) -> pd.DataFrame:
     for blk in df._mgr.blocks:
         vals = blk.values
         if type(vals) is np.ndarray and vals.dtype == object:
-            return copy.deepcopy(df)
+            cloned = df.copy(deep=False)
+            for pos, dtype in enumerate(df.dtypes):
+                if dtype == object:
+                    cloned.isetitem(pos, copy.deepcopy(df.iloc[:, pos].to_numpy()))
+            return cloned
     return df.copy(deep=False)
 
 
@@ -176,7 +181,9 @@ def _clone_value(value):
     if t is pd.Series:
         vals = value._values
         if type(vals) is np.ndarray and vals.dtype == object:
-            return copy.deepcopy(value)
+            cloned = value.copy(deep=False)
+            cloned.iloc[:] = copy.deepcopy(vals)
+            return cloned
         return value.copy(deep=False)
     if t is np.ndarray:
         return value.copy() if value.dtype != object else copy.deepcopy(value)

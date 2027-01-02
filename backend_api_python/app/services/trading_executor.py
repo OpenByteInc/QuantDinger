@@ -1194,7 +1194,7 @@ class TradingExecutor:
             )
             candidates = universe.candidates
             frequency = program.manifest.driving_frequency
-            fetch_runtime_frames = market_owner(user_id)(universe.load)
+            fetch_runtime_frames = market_owner(user_id, account=exchange_config)(universe.load)
 
             runtime_price_client: Dict[str, Any] = {}
             stream_clients: Dict[str, Any] = {}
@@ -1204,7 +1204,7 @@ class TradingExecutor:
 
             positions = {}
 
-            @market_owner(user_id)
+            @market_owner(user_id, account=exchange_config)
             def load_rest_prices(*, stream=False) -> dict[str, float]:
                 held = positions
                 priced = pricing_members(
@@ -1351,12 +1351,12 @@ class TradingExecutor:
                 elif snapshot:
                     fresh_prices = dict(snapshot.prices)
                     if outside_pool:
-                        with market_owner(user_id), position_quotes():
+                        with market_owner(user_id, account=exchange_config), position_quotes():
                             fresh_prices.update(self._execution_account_prices(
                                 outside_pool, exchange_config, runtime_price_client, equity_quotes=equity_quotes,
                             ))
                 elif split_live and positions:
-                    with market_owner(user_id), position_quotes():
+                    with market_owner(user_id, account=exchange_config), position_quotes():
                         fresh_prices = self._execution_account_prices(
                             pricing_members(risk_members, positions, held_only=True),
                             exchange_config, runtime_price_client, equity_quotes=equity_quotes,
@@ -1696,7 +1696,7 @@ class TradingExecutor:
                     if not risk_only:
                         detached = None
 
-            @market_owner(user_id)
+            @market_owner(user_id, account=exchange_config)
             def scan_quotes(members):
                 if execution_mode == "signal" and managed_risk:
                     return self._live_prices(members), {}

@@ -101,6 +101,7 @@ class ExecutionQuotes:
         except Exception as exc:
             report(self.broker, "batch", failure_reason(exc))
             quotes = {}
+        quotes = dict(quotes) if isinstance(quotes, dict) else {}
         now = _now()
         missing = [s for s in symbols if not _usable(self.market, s, quotes.get(s), now)]
         if not missing:
@@ -136,14 +137,19 @@ def execution_source(market, venue, product, account, native):
     credential = account.get("credential_id") or account.get("credentials_id")
     primary = None
     identity = ""
-    if broker == "forthright":
-        from .forthright_feed import ForthrightFeed
-
+    if broker in {"forthright", "tiger"}:
         linked = entitlements.binding(market, credential_id=int(credential)) if credential else None
-        if linked:
+        if linked and getattr(linked, "provider", "forthright") == broker:
             identity = linked.prefix
-            feed = ForthrightFeed(linked, market, base)
-            primary = partial(feed.snapshots, refresh_if=lambda s, q: not _usable(market, s, q, _now()))
+            if broker == "tiger":
+                from .tiger_feed import TigerFeed
+
+                primary = TigerFeed(linked, market, None).snapshots
+            else:
+                from .forthright_feed import ForthrightFeed
+
+                feed = ForthrightFeed(linked, market, base)
+                primary = partial(feed.snapshots, refresh_if=lambda s, q: not _usable(market, s, q, _now()))
     elif broker == "alpaca" and market == "USStock":
         from app.services.alpaca_trading.market_quotes import latest_trades
 
@@ -152,8 +158,40 @@ def execution_source(market, venue, product, account, native):
         if key and secret:
             identity = scope_key(key, secret)
             primary = partial(latest_trades, api_key=key, secret=secret, scope=identity)
-    else:
-        return base(), "execution:base"
     scope = scope_key("execution", entitlements.owner_id(), broker, credential, identity,
                       market_data.namespace, route.venue, route.product)
     return ExecutionQuotes(market, broker, primary, base, scope), scope
+
+
+def selected_price(market, symbol, credential_id, venue=""):
+    """Return only executable quotes for a validated quick-trade account."""
+    from app.data_sources import DataSourceFactory
+    from app.data_sources.quote_time import observation_time
+    from app.services.exchange_execution import resolve_exchange_config
+    from app.utils.trading_venue_visibility import is_trading_venue_enabled
+    from .quotes import empty_price, normalize_price_payload
+
+    uid = entitlements.owner_id()
+    if not uid or not str(credential_id).isdecimal() or not 0 < int(credential_id) < 2**63:
+        return None
+    account = resolve_exchange_config({"credential_id": int(credential_id)}, user_id=int(uid))
+    broker = str(account.get("exchange_id") or "").lower()
+    if (broker not in {"forthright", "tiger", "webull", "alpaca", "ibkr"}
+            or (venue and venue.lower() != broker) or not is_trading_venue_enabled(broker)):
+        return None
+    with entitlements.market_owner(uid, account=account):
+        quote = DataSourceFactory.get_tickers(market, [symbol], execution_account=account).get(symbol)
+    key = f"{market}:{symbol}"
+    now = _now()
+    price = usable_ticker_price(quote) if _matches(market, symbol, quote) else None
+    if (not price or quote.get("session") in ("pre", "post") or not filter_execution_prices(
+            {key: price}, {key: quote}, now=now, execution_mode="live")):
+        return dict(empty_price(market, symbol, exchange_id=broker, error="unavailable"), stale=True)
+    result = normalize_price_payload(market, symbol, {
+        "price": price, "event_at_ms": int(observation_time(quote) * 1000),
+        "source": quote.get("quote_source") or quote.get("source") or "public",
+    }, exchange_id=broker)
+    result["credential_id"] = int(credential_id)
+    if quote.get("fallback_from"):
+        result.update(fallback_from=broker, fallback_reason=quote.get("fallback_reason"))
+    return result

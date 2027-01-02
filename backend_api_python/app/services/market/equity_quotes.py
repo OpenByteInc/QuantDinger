@@ -81,7 +81,7 @@ def _fetch(market, provider, symbols, purpose):
         missing = [s for s in symbols if s not in prices]
         if not missing:
             return prices
-        if purpose.startswith("regular") and provider.startswith("fd:"):
+        if purpose.startswith("regular") and provider.startswith(("fd:", "tg:")):
             source = DataSourceFactory._resolve_source(market)
             ticks = market_scheduler.read(
                 market, "regular", tuple(missing), lambda: source.get_tickers(missing, regular=True),
@@ -135,7 +135,7 @@ def display_equity_prices(market, symbols, *, timeout=None, regular=False, refre
     provider = market_data.prefix(market)
     if timeout is None:
         timeout = display_wait(market)
-    purpose = "regular" if regular and market == "USStock" and (not provider or provider.startswith("fd:")) else "display"
+    purpose = "regular" if regular and market == "USStock" and (not provider or provider.startswith(("fd:", "tg:"))) else "display"
     if refresh:
         purpose += "_refresh"
     result = {} if refresh else _cached(market, symbols, purpose)

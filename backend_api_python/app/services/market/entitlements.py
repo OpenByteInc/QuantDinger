@@ -1,4 +1,4 @@
-"""Request/job-scoped broker data entitlement, independent of the execution venue."""
+"""Request/job-scoped market data, optionally pinned to one execution account."""
 import hashlib
 import json
 import logging
@@ -158,11 +158,11 @@ def _read_tiger_bindings(uid, version=""):
 def _read_bindings(uid, version=""):
     found = _read_forthright_bindings(uid, version)
     tiger = _read_tiger_bindings(uid, version)
-    if "securities" not in found and "tiger" in tiger:
-        found["securities"] = tiger["tiger"]
-        for key, entry in tiger.items():
-            if isinstance(key, tuple) and key[0] == "tiger":
-                found["securities", key[1]] = entry
+    if "tiger" in tiger:
+        found.setdefault("securities", tiger["tiger"])
+    for key, entry in tiger.items():
+        if isinstance(key, tuple) and key[0] == "tiger":
+            found["securities", key[1]] = entry
     for key, entry in tiger.items():
         found.setdefault(key, entry)
     return found
@@ -206,6 +206,13 @@ def binding(market, *, credential_id=None):
     context = _owner()
     if not context or not context["uid"]:
         return None
+    if "account" in context:
+        broker, selected = context["account"]
+        if broker not in {"forthright", "tiger"} or not selected:
+            return None
+        if credential_id is not None and credential_id != selected:
+            return None
+        credential_id = selected
     if "bindings" not in context:
         with context["lock"]:
             if "bindings" not in context:
@@ -216,14 +223,21 @@ def binding(market, *, credential_id=None):
     available = context["bindings"]
     kind = "futures" if market == "Futures" else "securities"
     linked = available.get((kind, credential_id) if credential_id is not None else kind)
+    if linked and "account" in context and linked.provider != broker:
+        return None
     if linked and getattr(linked, "provider", "forthright") == "tiger" and market not in {"USStock", "HKStock"}:
         return None
     return linked
 
 
 @contextmanager
-def market_owner(uid):
-    token = _scope.set({"uid": uid, "lock": threading.Lock()})
+def market_owner(uid, *, account=None):
+    context = {"uid": uid, "lock": threading.Lock()}
+    if account is not None:
+        broker = str(account.get("exchange_id") or account.get("exchangeId") or "").strip().lower()
+        selected = account.get("credential_id") or account.get("credentials_id")
+        context["account"] = (broker, int(selected or 0))
+    token = _scope.set(context)
     try:
         yield
     finally:

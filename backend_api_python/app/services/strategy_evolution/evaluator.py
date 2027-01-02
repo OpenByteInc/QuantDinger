@@ -399,6 +399,8 @@ class _IndexedResult:
         "eq_times",
         "tr_ns",
         "tr_items",
+        "tr_positions",
+        "ex_positions",
         "tr_win_prefix",
         "ex_ns",
         "ex_items",
@@ -456,12 +458,15 @@ class _IndexedResult:
             self.eq_all_str_time = True
             self.eq_times = []
 
+        self.tr_positions = self.ex_positions = None
         raw_trades = result.get("closedTrades") or result.get("trades") or []
         tr_pos, tr_ns = _parse_naive_ns_array([item.get("exit_time") or item.get("time") for item in raw_trades])
         if tr_ns.size:
             tr_order = np.argsort(tr_ns, kind="mergesort")
             self.tr_ns: np.ndarray = tr_ns[tr_order]
             tr_pos_list = tr_pos[tr_order].tolist()
+            if not np.all(tr_order[:-1] < tr_order[1:]):
+                self.tr_positions = tr_pos_list
             self.tr_items: list[dict[str, Any]] = [raw_trades[i] for i in tr_pos_list]
             wins = np.fromiter(
                 (1 if float(item.get("profit") or 0.0) > 0.0 else 0 for item in self.tr_items),
@@ -482,6 +487,8 @@ class _IndexedResult:
             ex_order = np.argsort(ex_ns, kind="mergesort")
             self.ex_ns: np.ndarray = ex_ns[ex_order]
             ex_pos_list = ex_pos[ex_order].tolist()
+            if not np.all(ex_order[:-1] < ex_order[1:]):
+                self.ex_positions = ex_pos_list
             self.ex_items: list[dict[str, Any]] = [raw_execs[i] for i in ex_pos_list]
         else:
             self.ex_ns = np.empty(0, dtype=np.int64)
@@ -537,11 +544,15 @@ class _IndexedResult:
         t_lo = int(self.tr_ns.searchsorted(start_ns, side="left"))
         t_hi = int(self.tr_ns.searchsorted(end_ns, side="right"))
         closed_trades = self.tr_items[t_lo:t_hi]
+        if self.tr_positions is not None:
+            closed_trades = [row for _, row in sorted(zip(self.tr_positions[t_lo:t_hi], closed_trades))]
         wins = int(self.tr_win_prefix[t_hi] - self.tr_win_prefix[t_lo])
 
         x_lo = int(self.ex_ns.searchsorted(start_ns, side="left"))
         x_hi = int(self.ex_ns.searchsorted(end_ns, side="right"))
         executions = self.ex_items[x_lo:x_hi]
+        if self.ex_positions is not None:
+            executions = [row for _, row in sorted(zip(self.ex_positions[x_lo:x_hi], executions))]
 
         return {
             "totalReturn": (float(vals[-1]) / baseline - 1.0) * 100.0 if baseline > 0.0 else 0.0,

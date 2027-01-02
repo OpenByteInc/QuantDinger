@@ -2,7 +2,7 @@
 
 For backend developers and operators. Use a staging deployment with a trusted Python package and permission to serve its data to **all users of the deployment**. Leave the configuration empty to keep the existing providers. No new container, queue or database migration is required.
 
-Signed-in users with a bound Forthright or Tiger Brokers credential read US and Hong Kong history through that account entitlement. Forthright stays ahead of Tiger when both exist. Tiger backtests use unadjusted bars plus split and dividend events, and fall back to the public feed if Tiger quotes fail. Unbound requests keep the original public providers.
+Signed-in charts and research use the account's market data entitlement, with Forthright as the default when Tiger is also linked. For strategy runs and quick trades, the selected account takes precedence. Quick-trade clients pass the credential ID and broker to `/api/market/price`. The server verifies ownership and returns the matching credential ID with a usable quote. Tiger supplies US and HK stock snapshots and history. Backtests use unadjusted bars with splits and dividends. Only public sources may fill gaps in that account's coverage. Missing, expired or out-of-session execution prices remain unavailable if the public quote also fails validation.
 
 ## Where a price goes
 

@@ -29,7 +29,7 @@ def _finite_float(value: Any) -> float | None:
     if isinstance(value, bool):
         return None
     try:
-        numeric = float(value or 0.0)
+        numeric = float(value)
     except (TypeError, ValueError):
         return None
     return numeric if math.isfinite(numeric) else None
@@ -48,7 +48,8 @@ def resolve_grid_fill_fees(
             value = _finite_float(amount)
             if key and value is not None:
                 resolved[key] = resolved.get(key, 0.0) + value
-        return resolved
+        if resolved:
+            return resolved
     ccy = str(commission_ccy or "").strip().upper()
     value = _finite_float(commission)
     if not ccy or ccy == "MIXED" or value is None:

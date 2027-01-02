@@ -169,3 +169,10 @@ def test_enrich_trades_net_pnl_preserves_zero_gross_profit_and_close_commission(
     assert trades[1]["total_commission"] == 3.5
     assert trades[1]["net_pnl"] == -3.5
     assert trades[1]["profit"] == -3.5
+
+
+def test_paginated_exit_keeps_previously_allocated_open_cost():
+    rows = [{"id": 2, "symbol": "ETH/USDT", "type": "close_long", "amount": 1,
+             "profit": 7.0, "profit_gross": 10.0, "close_commission": 1.0, "open_commission_allocated": 2.0}]
+    enrich_trades_net_pnl(rows)
+    assert rows[0]["profit"] == 7
