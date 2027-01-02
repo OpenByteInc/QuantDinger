@@ -26,7 +26,7 @@ def _extract_candles(frame: pd.DataFrame, positions: np.ndarray | slice, times_s
         series = frame[column]
         if isinstance(series.dtype, np.dtype) and series.dtype == np.float64:
             raw = series.to_numpy(copy=False)
-            cols.append((raw[positions] if isinstance(positions, np.ndarray) else raw[positions]).tolist())
+            cols.append(raw[positions].tolist())
         else:
             sliced = series.iloc[positions]
             cols.append([float(v) for v in sliced.tolist()])
