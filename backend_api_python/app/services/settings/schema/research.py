@@ -291,7 +291,7 @@ SCHEMA = {
                 'key': 'SEARCH_PROVIDER',
                 'label': 'Search Provider',
                 'type': 'select',
-                'options': ['tavily', 'searxng', 'gdelt', 'serpapi', 'google', 'duckduckgo', 'none'],
+                'options': ['tavily', 'searxng', 'gdelt', 'serpapi', 'searchapi', 'google', 'duckduckgo', 'none'],
                 'default': 'tavily',
                 'description': 'Primary news/web search provider used by AI analysis. QuantDinger falls back to configured providers, then GDELT and DuckDuckGo when available'
             },
@@ -338,6 +338,15 @@ SCHEMA = {
                 'link': 'https://serpapi.com/',
                 'link_text': 'settings.link.getApiKey',
                 'description': 'SerpAPI keys (comma-separated)'
+            },
+            {
+                'key': 'SEARCHAPI_API_KEYS',
+                'label': 'SearchApi API Keys',
+                'type': 'password',
+                'required': False,
+                'link': 'https://www.searchapi.io/',
+                'link_text': 'settings.link.getApiKey',
+                'description': 'SearchApi keys for Google search results (comma-separated)'
             },
             {
                 'key': 'SEARCH_GOOGLE_API_KEY',

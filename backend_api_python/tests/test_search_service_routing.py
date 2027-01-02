@@ -12,6 +12,7 @@ def _set_search_env(monkeypatch, **overrides):
         "SEARCH_MAX_RESULTS": "10",
         "TAVILY_API_KEYS": "",
         "SERPAPI_KEYS": "",
+        "SEARCHAPI_API_KEYS": "",
         "ALPHA_VANTAGE_API_KEY": "",
         "SEARCH_GOOGLE_API_KEY": "",
         "SEARCH_GOOGLE_CX": "",
@@ -43,7 +44,7 @@ def test_settings_schema_exposes_only_supported_search_providers():
 
     fields = {item['key']: item for group in CONFIG_SCHEMA.values() for item in group['items']}
     assert fields['SEARCH_PROVIDER']['options'] == [
-        'tavily', 'searxng', 'gdelt', 'serpapi', 'google', 'duckduckgo', 'none',
+        'tavily', 'searxng', 'gdelt', 'serpapi', 'searchapi', 'google', 'duckduckgo', 'none',
     ]
     assert 'SEARCH_BING_API_KEY' not in fields
 
@@ -56,6 +57,7 @@ def test_selected_provider_runs_first_then_registered_fallbacks(monkeypatch):
         SEARCH_GOOGLE_CX="google-cx",
         TAVILY_API_KEYS="tavily-key",
         SERPAPI_KEYS="serp-key",
+        SEARCHAPI_API_KEYS="searchapi-key",
         ALPHA_VANTAGE_API_KEY="alpha-key",
     )
     try:
@@ -65,6 +67,7 @@ def test_selected_provider_runs_first_then_registered_fallbacks(monkeypatch):
             "Tavily",
             "GDELT",
             "SerpAPI",
+            "SearchApi",
             "AlphaVantage",
             "DuckDuckGo",
         ]
