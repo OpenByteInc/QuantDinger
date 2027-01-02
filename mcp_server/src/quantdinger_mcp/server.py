@@ -15,7 +15,6 @@ import httpx
 from mcp.server.auth.provider import AccessToken
 from mcp.server.auth.settings import AuthSettings
 from mcp.server.fastmcp import FastMCP
-from mcp.server.fastmcp.server import Settings as FastMCPSettings
 
 from . import __version__
 from .security import (
@@ -260,8 +259,6 @@ def _unwrap(r: httpx.Response) -> Any:
 
 _auth_settings, _token_verifier = _http_auth_config()
 
-# The SDK declares Settings before FastMCP, which its lifespan annotation references.
-FastMCPSettings.model_rebuild()
 mcp = FastMCP(
     "quantdinger",
     host=MCP_HOST,
