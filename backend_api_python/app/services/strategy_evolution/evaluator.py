@@ -6,6 +6,7 @@ from datetime import datetime, timedelta
 import math
 from typing import Any
 
+import numpy as np
 import pandas as pd
 
 from app.services.strategy_v2 import StrategyV2BacktestService
@@ -44,6 +45,7 @@ class PreparedEvolutionEvaluator:
         self.source_id = source_id
         self.strategy_name = strategy_name
         self._frames: dict[tuple[str, str, str, str, str, str, str], pd.DataFrame] = {}
+        self._frame_ns_index: dict[tuple[str, str, str, str, str, str, str], tuple[pd.DataFrame, np.ndarray | None]] = {}
         self._results: dict[tuple[Any, ...], dict[str, Any]] = {}
         self.stats = {"backtestRuns": 0, "cacheHits": 0}
 
@@ -121,16 +123,34 @@ class PreparedEvolutionEvaluator:
         )
 
     def walk_forward_context(self, start_date: datetime, end_date: datetime) -> dict[str, Any]:
-        merged = pd.DatetimeIndex([])
         start = _naive_timestamp(start_date)
         end = _naive_timestamp(end_date)
+        start_ns = _timestamp_to_ns(start)
+        end_ns = _timestamp_to_ns(end)
+        ns_chunks: list[np.ndarray] = []
+        fallback_indices: list[pd.DatetimeIndex] = []
         for identity, frame in self._frames.items():
             if identity[2] != self.driving_frequency or frame.empty:
                 continue
-            index = pd.DatetimeIndex(frame.index)
-            index = index[(index >= start) & (index <= end)]
-            merged = merged.union(index, sort=False)
-        merged = merged.sort_values().unique()
+            idx_ns = self._get_frame_ns_index(identity, frame)
+            if idx_ns is not None:
+                lo = int(idx_ns.searchsorted(start_ns, side="left"))
+                hi = int(idx_ns.searchsorted(end_ns, side="right"))
+                if lo < hi:
+                    ns_chunks.append(idx_ns[lo:hi])
+            else:
+                index = pd.DatetimeIndex(frame.index)
+                index = index[(index >= start) & (index <= end)]
+                if not index.empty:
+                    fallback_indices.append(index)
+        if ns_chunks or fallback_indices:
+            all_chunks = list(ns_chunks)
+            for index in fallback_indices:
+                all_chunks.append(index.as_unit("ns").asi8)
+            unique_ns = np.unique(np.concatenate(all_chunks))
+            merged = pd.DatetimeIndex(unique_ns.view("datetime64[ns]"))
+        else:
+            merged = pd.DatetimeIndex([])
         return {
             "observations": tuple(item.to_pydatetime() for item in merged),
             "warmupBars": self.warmup_bars,
@@ -204,13 +224,30 @@ class PreparedEvolutionEvaluator:
             commission,
             slippage,
         )
+        indexed = _IndexedResult(result)
         return [
             (
-                _slice_result(result, fold.train_start, fold.train_end),
-                _slice_result(result, fold.validation_start, fold.validation_end),
+                indexed.slice(fold.train_start, fold.train_end),
+                indexed.slice(fold.validation_start, fold.validation_end),
             )
             for fold in folds
         ]
+
+    def _get_frame_ns_index(
+        self,
+        identity: tuple[str, str, str, str, str, str, str],
+        frame: pd.DataFrame,
+    ) -> np.ndarray | None:
+        cache = getattr(self, "_frame_ns_index", None)
+        if cache is None:
+            cache = {}
+            self._frame_ns_index = cache
+        entry = cache.get(identity)
+        if entry is not None and entry[0] is frame:
+            return entry[1]
+        idx_ns = _monotonic_naive_ns_index(frame.index)
+        cache[identity] = (frame, idx_ns)
+        return idx_ns
 
     def _fetch_frame(
         self,
@@ -237,6 +274,13 @@ class PreparedEvolutionEvaluator:
         frame = self._frames.get(identity)
         if frame is None or frame.empty:
             return pd.DataFrame()
+        idx_ns = self._get_frame_ns_index(identity, frame)
+        if idx_ns is not None:
+            start_ns = _timestamp_to_ns(_naive_timestamp(start_date))
+            end_ns = _timestamp_to_ns(_naive_timestamp(end_date))
+            lo = int(idx_ns.searchsorted(start_ns, side="left"))
+            hi = int(idx_ns.searchsorted(end_ns, side="right"))
+            return frame.iloc[lo:hi].copy(deep=False)
         start = _naive_timestamp(start_date)
         end = _naive_timestamp(end_date)
         return frame.loc[(frame.index >= start) & (frame.index <= end)].copy(deep=False)
@@ -252,21 +296,6 @@ class PreparedEvolutionEvaluator:
             str(member.get("instrument_id") or ""),
             str(member.get("api_family") or ""),
         )
-
-
-def _naive_timestamp(value: datetime) -> pd.Timestamp:
-    timestamp = pd.Timestamp(value)
-    if timestamp.tzinfo is not None:
-        timestamp = timestamp.tz_convert("UTC").tz_localize(None)
-    return timestamp
-
-
-def _spread_indices(total: int, count: int) -> tuple[int, ...]:
-    if count >= total:
-        return tuple(range(total))
-    if count <= 1:
-        return (0,)
-    return tuple(round(index * (total - 1) / (count - 1)) for index in range(count))
 
 
 class _CachedInstrumentRulesProvider:
@@ -297,82 +326,262 @@ class _CachedInstrumentRulesProvider:
         return self.cache[key]
 
 
-def _slice_result(result: dict[str, Any], start_date: datetime, end_date: datetime) -> dict[str, Any]:
-    start = _naive_timestamp(start_date)
-    end = _naive_timestamp(end_date)
-    curve = sorted(
-        (
-            (_naive_timestamp(item.get("time") or item.get("date")), item)
-            for item in (result.get("equityCurve") or [])
-            if item.get("time") or item.get("date")
-        ),
-        key=lambda row: row[0],
+def _naive_timestamp(value: Any) -> pd.Timestamp:
+    timestamp = pd.Timestamp(value)
+    if timestamp.tzinfo is not None:
+        timestamp = timestamp.tz_convert("UTC").tz_localize(None)
+    return timestamp
+
+
+def _timestamp_to_ns(timestamp: pd.Timestamp) -> int:
+    if timestamp.unit == "ns":
+        return int(timestamp.value)
+    return int(timestamp.as_unit("ns").value)
+
+
+def _spread_indices(total: int, count: int) -> tuple[int, ...]:
+    if count >= total:
+        return tuple(range(total))
+    if count <= 1:
+        return (0,)
+    return tuple(round(index * (total - 1) / (count - 1)) for index in range(count))
+
+
+def _monotonic_naive_ns_index(index: pd.Index) -> np.ndarray | None:
+    if (
+        isinstance(index, pd.DatetimeIndex)
+        and index.tz is None
+        and not index.hasnans
+        and index.is_monotonic_increasing
+    ):
+        if index.unit == "ns":
+            return index.asi8
+        try:
+            return index.as_unit("ns").asi8
+        except (ValueError, OverflowError):
+            return None
+    return None
+
+
+def _parse_naive_ns_array(raw_values: list[Any]) -> tuple[np.ndarray, np.ndarray]:
+    n = len(raw_values)
+    if n == 0:
+        return np.empty(0, dtype=np.intp), np.empty(0, dtype=np.int64)
+    try:
+        parsed = pd.to_datetime(raw_values, utc=True, format="ISO8601")
+        if not parsed.isna().any():
+            ns = parsed.asi8 if parsed.unit == "ns" else parsed.as_unit("ns").asi8
+            return np.arange(n, dtype=np.intp), ns
+    except (ValueError, TypeError, OverflowError):
+        pass
+    positions: list[int] = []
+    ns_values: list[int] = []
+    for index, value in enumerate(raw_values):
+        if not value:
+            continue
+        try:
+            ns_values.append(_timestamp_to_ns(_naive_timestamp(value)))
+            positions.append(index)
+        except (TypeError, ValueError, OverflowError):
+            continue
+    return np.asarray(positions, dtype=np.intp), np.asarray(ns_values, dtype=np.int64)
+
+
+class _IndexedResult:
+    """Pre-parsed, stably sorted index for O(log N + |slice|) walk-forward slicing."""
+
+    __slots__ = (
+        "ann_sqrt",
+        "eq_ns",
+        "eq_items",
+        "eq_vals",
+        "eq_all_str_time",
+        "eq_times",
+        "tr_ns",
+        "tr_items",
+        "tr_win_prefix",
+        "ex_ns",
+        "ex_items",
     )
-    before = [row for row in curve if row[0] < start]
-    selected = [row for row in curve if start <= row[0] <= end]
-    if not selected:
+
+    def __init__(self, result: dict[str, Any]) -> None:
+        manifest = result.get("manifest") or {}
+        frequency = str(manifest.get("drivingFrequency") or "1d")
+        markets = manifest.get("markets") or []
+        self.ann_sqrt = math.sqrt(periods_per_year(frequency, markets))
+
+        raw_curve: list[dict[str, Any]] = []
+        raw_curve_ts: list[Any] = []
+        all_str_time = True
+        for item in (result.get("equityCurve") or []):
+            raw_time = item.get("time")
+            raw_date = item.get("date")
+            ts_val = raw_time or raw_date
+            if not ts_val:
+                continue
+            raw_curve.append(item)
+            raw_curve_ts.append(ts_val)
+            if not (isinstance(raw_time, str) and raw_time):
+                all_str_time = False
+
+        eq_pos, eq_ns = _parse_naive_ns_array(raw_curve_ts)
+        if eq_ns.size:
+            eq_order = np.argsort(eq_ns, kind="mergesort")
+            self.eq_ns: np.ndarray = eq_ns[eq_order]
+            eq_order_list = eq_pos[eq_order].tolist()
+            self.eq_items: list[dict[str, Any]] = [raw_curve[i] for i in eq_order_list]
+            self.eq_vals: np.ndarray = np.fromiter(
+                (float(item.get("value") or 0.0) for item in self.eq_items),
+                dtype=np.float64,
+                count=len(self.eq_items),
+            )
+            self.eq_all_str_time = all_str_time
+            if all_str_time:
+                self.eq_times: list[str] = []
+            else:
+                self.eq_times = [
+                    str(item.get("time"))
+                    if isinstance(item.get("time"), str) and item.get("time")
+                    else (
+                        str(item.get("time"))
+                        if item.get("time")
+                        else pd.Timestamp(int(ns), unit="ns").isoformat()
+                    )
+                    for item, ns in zip(self.eq_items, self.eq_ns.tolist())
+                ]
+        else:
+            self.eq_ns = np.empty(0, dtype=np.int64)
+            self.eq_items = []
+            self.eq_vals = np.empty(0, dtype=np.float64)
+            self.eq_all_str_time = True
+            self.eq_times = []
+
+        raw_trades = result.get("closedTrades") or result.get("trades") or []
+        tr_pos, tr_ns = _parse_naive_ns_array([item.get("exit_time") or item.get("time") for item in raw_trades])
+        if tr_ns.size:
+            tr_order = np.argsort(tr_ns, kind="mergesort")
+            self.tr_ns: np.ndarray = tr_ns[tr_order]
+            tr_pos_list = tr_pos[tr_order].tolist()
+            self.tr_items: list[dict[str, Any]] = [raw_trades[i] for i in tr_pos_list]
+            wins = np.fromiter(
+                (1 if float(item.get("profit") or 0.0) > 0.0 else 0 for item in self.tr_items),
+                dtype=np.int64,
+                count=len(self.tr_items),
+            )
+            self.tr_win_prefix: np.ndarray = np.empty(len(wins) + 1, dtype=np.int64)
+            self.tr_win_prefix[0] = 0
+            np.cumsum(wins, out=self.tr_win_prefix[1:])
+        else:
+            self.tr_ns = np.empty(0, dtype=np.int64)
+            self.tr_items = []
+            self.tr_win_prefix = np.zeros(1, dtype=np.int64)
+
+        raw_execs = result.get("executions") or result.get("rawTrades") or []
+        ex_pos, ex_ns = _parse_naive_ns_array([item.get("time") or item.get("eventTime") for item in raw_execs])
+        if ex_ns.size:
+            ex_order = np.argsort(ex_ns, kind="mergesort")
+            self.ex_ns: np.ndarray = ex_ns[ex_order]
+            ex_pos_list = ex_pos[ex_order].tolist()
+            self.ex_items: list[dict[str, Any]] = [raw_execs[i] for i in ex_pos_list]
+        else:
+            self.ex_ns = np.empty(0, dtype=np.int64)
+            self.ex_items = []
+
+    def slice(self, start_date: datetime, end_date: datetime) -> dict[str, Any]:
+        start_ns = _timestamp_to_ns(_naive_timestamp(start_date))
+        end_ns = _timestamp_to_ns(_naive_timestamp(end_date))
+
+        lo = int(self.eq_ns.searchsorted(start_ns, side="left"))
+        hi = int(self.eq_ns.searchsorted(end_ns, side="right"))
+        if lo >= hi:
+            return {
+                "totalReturn": 0.0,
+                "sharpeRatio": 0.0,
+                "maxDrawdown": 0.0,
+                "winRate": 0.0,
+                "totalTrades": 0,
+                "totalExecutions": 0,
+                "sampleCount": 0,
+                "equityCurve": [],
+            }
+
+        vals = self.eq_vals[lo:hi]
+        baseline = float(self.eq_vals[lo - 1]) if lo > 0 else float(vals[0])
+        sharpe = _compute_slice_sharpe(vals, baseline, self.ann_sqrt)
+
+        init_peak = baseline if baseline > 0.0 else float(vals[0])
+        peaks = np.maximum(init_peak, np.maximum.accumulate(vals))
+        with np.errstate(divide="ignore", invalid="ignore"):
+            dd = np.where(peaks > 0.0, (vals / peaks - 1.0) * 100.0, 0.0)
+        worst_drawdown = min(0.0, float(dd.min()))
+        dd_list = dd.tolist()
+
+        items = self.eq_items
+        if self.eq_all_str_time:
+            sliced_curve: list[dict[str, Any]] = []
+            append = sliced_curve.append
+            for item, drawdown in zip(items[lo:hi], dd_list):
+                row = item.copy()
+                row["drawdown"] = drawdown
+                append(row)
+        else:
+            times = self.eq_times
+            sliced_curve = []
+            append = sliced_curve.append
+            for idx, drawdown in zip(range(lo, hi), dd_list):
+                row = items[idx].copy()
+                row["time"] = times[idx]
+                row["drawdown"] = drawdown
+                append(row)
+
+        t_lo = int(self.tr_ns.searchsorted(start_ns, side="left"))
+        t_hi = int(self.tr_ns.searchsorted(end_ns, side="right"))
+        closed_trades = self.tr_items[t_lo:t_hi]
+        wins = int(self.tr_win_prefix[t_hi] - self.tr_win_prefix[t_lo])
+
+        x_lo = int(self.ex_ns.searchsorted(start_ns, side="left"))
+        x_hi = int(self.ex_ns.searchsorted(end_ns, side="right"))
+        executions = self.ex_items[x_lo:x_hi]
+
         return {
-            "totalReturn": 0.0,
-            "sharpeRatio": 0.0,
-            "maxDrawdown": 0.0,
-            "winRate": 0.0,
-            "totalTrades": 0,
-            "totalExecutions": 0,
-            "sampleCount": 0,
-            "equityCurve": [],
+            "totalReturn": (float(vals[-1]) / baseline - 1.0) * 100.0 if baseline > 0.0 else 0.0,
+            "sharpeRatio": sharpe,
+            "maxDrawdown": worst_drawdown,
+            "winRate": wins / len(closed_trades) * 100.0 if closed_trades else 0.0,
+            "totalTrades": len(closed_trades),
+            "totalExecutions": len(executions),
+            "sampleCount": len(sliced_curve),
+            "equityCurve": sliced_curve,
+            "closedTrades": closed_trades,
+            "executions": executions,
         }
 
-    baseline = float((before[-1][1] if before else selected[0][1]).get("value") or 0.0)
-    values = [float(item.get("value") or 0.0) for _, item in selected]
-    returns = pd.Series(([baseline] if baseline > 0 else []) + values, dtype="float64").pct_change().dropna()
-    frequency = str((result.get("manifest") or {}).get("drivingFrequency") or "1d")
-    markets = (result.get("manifest") or {}).get("markets") or []
-    volatility = float(returns.std(ddof=0)) if not returns.empty else 0.0
-    sharpe = (
-        float(returns.mean() / volatility * math.sqrt(periods_per_year(frequency, markets)))
-        if volatility > 1e-12
-        else 0.0
-    )
-    peak = baseline if baseline > 0 else values[0]
-    worst_drawdown = 0.0
-    sliced_curve = []
-    for timestamp, item in selected:
-        value = float(item.get("value") or 0.0)
-        peak = max(peak, value)
-        drawdown = (value / peak - 1.0) * 100.0 if peak > 0 else 0.0
-        worst_drawdown = min(worst_drawdown, drawdown)
-        sliced_curve.append({**item, "time": str(item.get("time") or timestamp.isoformat()), "drawdown": drawdown})
 
-    closed_trades = [
-        item
-        for item in (result.get("closedTrades") or result.get("trades") or [])
-        if _in_range(item.get("exit_time") or item.get("time"), start, end)
-    ]
-    executions = [
-        item
-        for item in (result.get("executions") or result.get("rawTrades") or [])
-        if _in_range(item.get("time") or item.get("eventTime"), start, end)
-    ]
-    wins = sum(1 for item in closed_trades if float(item.get("profit") or 0.0) > 0)
-    return {
-        "totalReturn": (values[-1] / baseline - 1.0) * 100.0 if baseline > 0 else 0.0,
-        "sharpeRatio": sharpe,
-        "maxDrawdown": worst_drawdown,
-        "winRate": wins / len(closed_trades) * 100.0 if closed_trades else 0.0,
-        "totalTrades": len(closed_trades),
-        "totalExecutions": len(executions),
-        "sampleCount": len(sliced_curve),
-        "equityCurve": sliced_curve,
-        "closedTrades": closed_trades,
-        "executions": executions,
-    }
+def _compute_slice_sharpe(vals: np.ndarray, baseline: float, ann_sqrt: float) -> float:
+    if baseline > 0.0:
+        seq = np.empty(vals.size + 1, dtype=np.float64)
+        seq[0] = baseline
+        seq[1:] = vals
+    else:
+        seq = vals
+    if seq.size < 2:
+        return 0.0
+    prev = seq[:-1]
+    curr = seq[1:]
+    if np.all(prev != 0.0):
+        returns = (curr - prev) / prev
+    else:
+        with np.errstate(divide="ignore", invalid="ignore"):
+            returns = (curr - prev) / prev
+            returns = returns[~np.isnan(returns)]
+    if returns.size == 0:
+        return 0.0
+    with np.errstate(invalid="ignore"):
+        volatility = float(np.std(returns, ddof=0))
+    if volatility > 1e-12:
+        return float(np.mean(returns) / volatility * ann_sqrt)
+    return 0.0
 
 
-def _in_range(value: Any, start: pd.Timestamp, end: pd.Timestamp) -> bool:
-    if not value:
-        return False
-    try:
-        timestamp = _naive_timestamp(value)
-    except (TypeError, ValueError):
-        return False
-    return start <= timestamp <= end
+def _slice_result(result: dict[str, Any], start_date: datetime, end_date: datetime) -> dict[str, Any]:
+    return _IndexedResult(result).slice(start_date, end_date)
