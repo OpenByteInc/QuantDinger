@@ -11,9 +11,11 @@ import httpx
 
 # Keep in sync with backend `agent_v1/_security.py`.
 MAX_INDICATOR_CODE_BYTES = 512 * 1024
+_MAX_STREAM_ERROR_BYTES = 8192
 
 _SECRET_KEYS = frozenset({
     "apikey", "secretkey", "passphrase", "secret", "password", "privatekey",
+    "tradepassword", "apisecret", "appsecret", "encryptedconfig", "smscode",
     "accesstoken", "refreshtoken", "bottoken", "webhooksecret",
     "signingsecret", "clientsecret", "telegrambottoken", "telegramtoken",
     "webhooktoken", "webhooksigningsecret", "authorization",
@@ -54,7 +56,7 @@ def redact_secrets(value: Any, *, depth: int = 0, max_depth: int = 6) -> Any:
             elif normalized_key in _SECRET_CONTAINER_KEYS and isinstance(v, str):
                 try:
                     parsed = json.loads(v)
-                except (TypeError, ValueError, json.JSONDecodeError):
+                except (ValueError, RecursionError):
                     out[key] = "***" if v.strip() else v
                 else:
                     if isinstance(parsed, Mapping):
@@ -65,6 +67,8 @@ def redact_secrets(value: Any, *, depth: int = 0, max_depth: int = 6) -> Any:
                         )
                     else:
                         out[key] = "***"
+            elif normalized_key in _SECRET_CONTAINER_KEYS and v is not None and not isinstance(v, Mapping):
+                out[key] = "***"
             elif isinstance(v, Mapping):
                 out[key] = redact_secrets(v, depth=depth + 1, max_depth=max_depth)
             elif isinstance(v, list):
@@ -112,6 +116,18 @@ def parse_sse_chunk(text: str) -> list[tuple[str, Any]]:
     return frames
 
 
+def _stream_error_body(resp: httpx.Response) -> Any:
+    # Only return complete structured errors that can be redacted.
+    data = next(resp.iter_bytes(chunk_size=_MAX_STREAM_ERROR_BYTES + 1), b"")
+    if len(data) > _MAX_STREAM_ERROR_BYTES:
+        return "***"
+    try:
+        body = json.loads(data)
+    except (ValueError, RecursionError):
+        return "***"
+    return redact_secrets(body) if isinstance(body, (dict, list)) else "***"
+
+
 def consume_job_stream(
     client: httpx.Client,
     path: str,
@@ -129,14 +145,10 @@ def consume_job_stream(
 
     with client.stream("GET", path, params=params) as resp:
         if resp.status_code >= 400:
-            try:
-                body = resp.json()
-            except Exception:
-                body = resp.text[:2000]
             return {
                 "error": True,
                 "status": resp.status_code,
-                "body": body,
+                "body": _stream_error_body(resp),
                 "events": events,
             }
 

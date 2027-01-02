@@ -29,7 +29,9 @@ def fresh_module(monkeypatch):
     return importlib.import_module("quantdinger_mcp.server")
 
 
+@pytest.mark.filterwarnings("error:Field 'lifespan' has an incomplete definition")
 def test_mcp_tool_registry_complete(fresh_module):
+    assert fresh_module.mcp.settings.lifespan is None
     assert len(fresh_module.MCP_TOOL_NAMES) == 80
     # Every exported name should correspond to a registered @mcp.tool function.
     for name in fresh_module.MCP_TOOL_NAMES:
@@ -547,6 +549,35 @@ def test_consume_job_stream_flushes_trailing_frame_and_preserves_split_crlf():
     assert truncated_out["truncated"] is True
     assert truncated_out["result"] is None
     assert truncated_out["event_count"] == 1
+
+
+@pytest.mark.parametrize("field", ["tradePassword", "api_secret", "app-secret", "encryptedConfig", "sms_code"])
+def test_broker_credentials_masked_in_stream_and_result(fresh_module, monkeypatch, field):
+    payload = {field: "private", "webhook_headers": [["Authorization", "private"]], "id": 1}
+    stream = {"events": [{"event": "result", "data": payload}], "result": payload}
+    monkeypatch.setattr(fresh_module, "consume_job_stream", lambda *a, **kw: stream)
+    out = fresh_module.stream_job_until_done("job-1")
+    assert "private" not in repr(out)
+    assert out["result"]["id"] == out["events"][0]["data"]["id"] == 1
+
+
+@pytest.mark.parametrize("content", [
+    b'{"code":403,"api_secret":"private"}',
+    b"private",
+    b'{"detail":"' + b"private" * 3000 + b'"}',
+])
+def test_stream_error_body_is_bounded_and_redacted(fresh_module, monkeypatch, content):
+    transport = httpx.MockTransport(
+        lambda request: httpx.Response(403, stream=httpx.ByteStream(content))
+    )
+    with httpx.Client(base_url="https://example.test", transport=transport) as client:
+        monkeypatch.setattr(fresh_module, "_client", client)
+        out = fresh_module.stream_job_until_done("job-1")
+    assert out["status"] == 403
+    assert out["error"] is True
+    assert "private" not in repr(out)
+    if b'"code"' in content:
+        assert out["body"]["code"] == 403
 
 
 def test_redaction_handles_camel_case_and_deep_values():
