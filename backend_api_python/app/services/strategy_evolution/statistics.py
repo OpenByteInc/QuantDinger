@@ -180,43 +180,27 @@ def probability_of_backtest_overfitting(score_matrix: list[list[float]], *, max_
     )
     logits = np.empty(n_samples, dtype=np.float64)
 
-    if not exact:
-        t_by_k = [tuple(comb_table[x][k] for x in range(periods + 1)) for k in range(half + 1)]
-        rank_list = list(ranks)
-        for start in range(0, n_samples, chunk_k):
-            end = min(start + chunk_k, n_samples)
-            m = end - start
-            w = w_buf[:m]
-            _unrank_clex_chunk(periods, half, rank_list[start:end], t_by_k, w)
-            if all_finite:
-                train_sums = w @ x_t
-                test_sums = total_sum - train_sums
-            else:
-                with np.errstate(invalid="ignore"):
-                    train_sums = w @ x_t
-                    test_sums = (1.0 - w) @ x_t
-            winners = np.argmax(train_sums, axis=1)
-            winner_test = test_sums[np.arange(m), winners]
-            ranks_1 = 1 + np.sum(test_sums < winner_test[:, None], axis=1)
-            logits[start:end] = logit_lut[ranks_1 - 1]
-    else:
-        rank_list = list(ranks)
-        for start in range(0, n_samples, chunk_k):
-            end = min(start + chunk_k, n_samples)
-            m = end - start
-            w = w_buf[:m]
+    t_by_k = [tuple(comb_table[x][k] for x in range(periods + 1)) for k in range(half + 1)] if not exact else []
+    rank_list = list(ranks)
+    for start in range(0, n_samples, chunk_k):
+        end = min(start + chunk_k, n_samples)
+        m = end - start
+        w = w_buf[:m]
+        if exact:
             _unrank_lex_chunk(periods, half, rank_list[start:end], comb_table, w)
-            if all_finite:
+        else:
+            _unrank_clex_chunk(periods, half, rank_list[start:end], t_by_k, w)
+        if all_finite:
+            train_sums = w @ x_t
+            test_sums = total_sum - train_sums
+        else:
+            with np.errstate(invalid="ignore"):
                 train_sums = w @ x_t
-                test_sums = total_sum - train_sums
-            else:
-                with np.errstate(invalid="ignore"):
-                    train_sums = w @ x_t
-                    test_sums = (1.0 - w) @ x_t
-            winners = np.argmax(train_sums, axis=1)
-            winner_test = test_sums[np.arange(m), winners]
-            ranks_1 = 1 + np.sum(test_sums < winner_test[:, None], axis=1)
-            logits[start:end] = logit_lut[ranks_1 - 1]
+                test_sums = (1.0 - w) @ x_t
+        winners = np.argmax(train_sums, axis=1)
+        winner_test = test_sums[np.arange(m), winners]
+        ranks_1 = 1 + np.sum(test_sums < winner_test[:, None], axis=1)
+        logits[start:end] = logit_lut[ranks_1 - 1]
 
     probability = float(np.mean(logits <= 0.0)) if n_samples else 0.0
     return {
