@@ -1,9 +1,13 @@
 """Bounded explicit parameter batches on one shared market-data snapshot."""
 import copy
+from datetime import date, datetime
 import hashlib
 import json
 import math
 import pickle
+
+import numpy as np
+import pandas as pd
 
 from app.services.backtest_jobs import run_backtest_job
 from app.services.backtest_comparison import compare_runs
@@ -44,13 +48,167 @@ def validate_candidates(candidates, params):
     return output
 
 
+_DF_TAG = object()
+_NDARRAY_TAG = object()
+_DF_DICT_TAG = object()
+_PICKLE_TAG = object()
+_KW_CALL_TAG = object()
+_IMMUTABLE_ATOMS = frozenset({type(None), bool, int, float, str, bytes, complex, range})
+_SCALAR_KEY_TYPES = frozenset({type(None), bool, int, float, str, bytes, date, datetime})
+
+
+def _dataframe_fingerprint(df: pd.DataFrame) -> tuple[object, bytes]:
+    digest = hashlib.sha256()
+    digest.update(f"{type(df).__qualname__}:{df.shape}".encode("utf-8"))
+    digest.update(b"|cols:")
+    digest.update(pickle.dumps((tuple(df.columns), df.attrs), protocol=5))
+    idx = df.index
+    digest.update(f"|idx:{type(idx).__qualname__}:{idx.dtype!r}:{idx.names!r}".encode("utf-8"))
+    idx_vals = getattr(idx, "_values", None)
+    if type(idx_vals) is np.ndarray and idx_vals.dtype.kind in "biufcmM":
+        digest.update(idx_vals.dtype.str.encode("ascii"))
+        digest.update(memoryview(np.ascontiguousarray(idx_vals).view(np.uint8)))
+    else:
+        digest.update(pickle.dumps(idx, protocol=5))
+    for blk in df._mgr.blocks:
+        vals = blk.values
+        if type(vals) is np.ndarray and vals.dtype.kind in "biufcmM":
+            digest.update(blk.dtype.str.encode("ascii"))
+            digest.update(blk.shape.__repr__().encode("ascii"))
+            digest.update(memoryview(np.ascontiguousarray(vals).view(np.uint8)))
+        elif isinstance(vals, pd.arrays.DatetimeArray):
+            digest.update(str(vals.dtype).encode("utf-8"))
+            digest.update(memoryview(np.ascontiguousarray(vals.asi8).view(np.uint8)))
+        else:
+            digest.update(pickle.dumps((str(blk.dtype), vals), protocol=5))
+    return (_DF_TAG, digest.digest())
+
+
+def _ndarray_fingerprint(arr: np.ndarray) -> tuple[object, str, tuple[int, ...], bytes]:
+    return (
+        _NDARRAY_TAG,
+        arr.dtype.str,
+        arr.shape,
+        hashlib.sha256(memoryview(np.ascontiguousarray(arr).view(np.uint8))).digest(),
+    )
+
+
+def _freeze_scalar(value):
+    t = type(value)
+    if t is float:
+        if value == 0.0:
+            return (float, math.copysign(1.0, value))
+        if math.isnan(value):
+            return (float, "nan")
+        return (float, value)
+    if t is datetime and value.tzinfo is not None:
+        return (datetime, value, value.tzinfo)
+    return (t, value)
+
+
+def _freeze_arg(value):
+    t = type(value)
+    if t in _SCALAR_KEY_TYPES:
+        return _freeze_scalar(value)
+    if t is pd.DataFrame:
+        return _dataframe_fingerprint(value)
+    if t is np.ndarray and value.dtype != object:
+        return _ndarray_fingerprint(value)
+    if t is dict and value and all(type(k) is str and type(v) is pd.DataFrame for k, v in value.items()):
+        return (_DF_DICT_TAG, tuple((k, _dataframe_fingerprint(v)[1]) for k, v in sorted(value.items())))
+    return (_PICKLE_TAG, hashlib.sha256(pickle.dumps(value, protocol=5)).digest())
+
+
+def _make_cache_key(args, kwargs):
+    # Fast path: direct structural key for immutable scalar/date calls (no pickle/sha256).
+    atoms = _SCALAR_KEY_TYPES
+    all_simple = True
+    args_key = []
+    for arg in args:
+        t = type(arg)
+        if t not in atoms:
+            all_simple = False
+            break
+        if t is str or t is bytes or arg is None:
+            args_key.append(arg)
+        else:
+            args_key.append(_freeze_scalar(arg))
+    if all_simple:
+        if not kwargs:
+            return tuple(args_key)
+        kw_key = []
+        for name in sorted(kwargs):
+            val = kwargs[name]
+            t = type(val)
+            if t not in atoms:
+                all_simple = False
+                break
+            kw_key.append((name, val if (t is str or t is bytes or val is None) else _freeze_scalar(val)))
+        if all_simple:
+            return (_KW_CALL_TAG, tuple(args_key), tuple(kw_key))
+
+    if kwargs:
+        return (
+            _KW_CALL_TAG,
+            tuple(_freeze_arg(arg) for arg in args),
+            tuple((name, _freeze_arg(kwargs[name])) for name in sorted(kwargs)),
+        )
+    return tuple(_freeze_arg(arg) for arg in args)
+
+
+def _clone_dataframe(df: pd.DataFrame) -> pd.DataFrame:
+    # pandas >= 3.0 enforces Copy-on-Write unconditionally and deep-copies attrs on
+    # copy(deep=False), so non-object blocks stay mutation-isolated without eager copies.
+    for blk in df._mgr.blocks:
+        vals = blk.values
+        if type(vals) is np.ndarray and vals.dtype == object:
+            return copy.deepcopy(df)
+    return df.copy(deep=False)
+
+
+def _clone_value(value):
+    t = type(value)
+    atoms = _IMMUTABLE_ATOMS
+    if t in atoms:
+        return value
+    if t is pd.DataFrame:
+        return _clone_dataframe(value)
+    if t is pd.Series:
+        vals = value._values
+        if type(vals) is np.ndarray and vals.dtype == object:
+            return copy.deepcopy(value)
+        return value.copy(deep=False)
+    if t is np.ndarray:
+        return value.copy() if value.dtype != object else copy.deepcopy(value)
+    if t is dict:
+        out = {}
+        for k, v in value.items():
+            if type(k) not in atoms:
+                k = _clone_value(k)
+            if type(v) not in atoms:
+                v = _clone_value(v)
+            out[k] = v
+        return out
+    if t is list:
+        for item in value:
+            if type(item) not in atoms:
+                return [_clone_value(x) for x in value]
+        return value.copy()
+    if t is tuple:
+        for item in value:
+            if type(item) not in atoms:
+                return tuple(_clone_value(x) for x in value)
+        return value
+    return copy.deepcopy(value)
+
+
 def _memoize(fn):
     cache = {}
     def call(*args, **kwargs):
-        key = hashlib.sha256(pickle.dumps((args, sorted(kwargs.items())), protocol=5)).digest()
+        key = _make_cache_key(args, kwargs)
         if key not in cache:
-            cache[key] = copy.deepcopy(fn(*args, **kwargs))
-        return copy.deepcopy(cache[key])
+            cache[key] = _clone_value(fn(*args, **kwargs))
+        return _clone_value(cache[key])
     return call
 
 
