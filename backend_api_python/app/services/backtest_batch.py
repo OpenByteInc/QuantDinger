@@ -96,13 +96,13 @@ def _ndarray_fingerprint(arr: np.ndarray) -> tuple[object, str, tuple[int, ...],
 def _freeze_scalar(value):
     t = type(value)
     if t is float:
-        if value == 0.0:
+        if math.isclose(value, 0.0, abs_tol=0.0):
             return (float, math.copysign(1.0, value))
         if math.isnan(value):
             return (float, "nan")
         return (float, value)
     if t is datetime and value.tzinfo is not None:
-        return (datetime, value, value.tzinfo)
+        return (datetime, (value, value.tzinfo))
     return (t, value)
 
 
