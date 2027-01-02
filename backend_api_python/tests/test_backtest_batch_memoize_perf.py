@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 from datetime import date, datetime, timedelta, timezone
 from unittest.mock import Mock
+from zoneinfo import ZoneInfo
 
 import numpy as np
 import pandas as pd
@@ -166,6 +167,26 @@ def test_memoize_handles_tz_aware_datetimes_and_ndarray_arguments():
     assert cached_arr(a2) == -1.0
     assert cached_arr(a1.copy()) == 50.0
     assert arr_src.call_count == 2
+
+
+def test_cache_distinguishes_repeated_wall_times_at_dst_transition():
+    first = datetime(2026, 11, 1, 1, 30, tzinfo=ZoneInfo("America/New_York"))
+    second = first.replace(fold=1)
+    read = _memoize(lambda when: when.timestamp())
+    assert read(second) - read(first) == 3600
+
+
+def test_cache_keeps_structured_array_layout_and_nested_values():
+    a = np.array([(2,)], dtype=[("bid", "i8")])
+    b = np.array([(2,)], dtype=[("ask", "i8")])
+    names = _memoize(lambda data: data.dtype.names)
+    assert names(a) == ("bid",)
+    assert names(b) == ("ask",)
+    nested = np.empty(1, dtype=[("levels", object)])
+    nested["levels"][0] = [1, 2]
+    read = _memoize(lambda data: data)
+    read(nested)["levels"][0].append(3)
+    assert read(nested)["levels"][0] == [1, 2]
 
 
 def test_batch_service_memoize_runs_20_candidates_with_single_fetch(tmp_path):

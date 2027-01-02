@@ -102,8 +102,8 @@ def _freeze_scalar(value):
         if math.isnan(value):
             return (float, "nan")
         return (float, value)
-    if t is datetime and value.tzinfo is not None:
-        return (datetime, (value, value.tzinfo))
+    if t is datetime:
+        return (datetime, (value, value.tzinfo, value.fold))
     return (t, value)
 
 
@@ -113,7 +113,7 @@ def _freeze_arg(value):
         return _freeze_scalar(value)
     if t is pd.DataFrame:
         return _dataframe_fingerprint(value)
-    if t is np.ndarray and value.dtype != object:
+    if t is np.ndarray and not value.dtype.hasobject and value.dtype.fields is None:
         return _ndarray_fingerprint(value)
     if t is dict and value and all(type(k) is str and type(v) is pd.DataFrame for k, v in value.items()):
         return (_DF_DICT_TAG, tuple((k, _dataframe_fingerprint(v)[1]) for k, v in sorted(value.items())))
@@ -186,7 +186,7 @@ def _clone_value(value):
             return cloned
         return value.copy(deep=False)
     if t is np.ndarray:
-        return value.copy() if value.dtype != object else copy.deepcopy(value)
+        return copy.deepcopy(value) if value.dtype.hasobject else value.copy()
     if t is dict:
         out = {}
         for k, v in value.items():
