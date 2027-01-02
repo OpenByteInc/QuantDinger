@@ -38,8 +38,8 @@ pyotp>=2.10.0
 qrcode[pil]>=8.2
 # CVE-2026-126190 and CVE-2026-126192; 4.0+ fixes both selector DoS issues.
 soupsieve>=4.1,<5
-# Pillow 13.0.0 resolves the 2026 image decoder security advisories.
-Pillow>=13.0.0,<14
+# 13.1.0 includes the ImageMath fix for CVE-2026-137940.
+Pillow>=13.1.0,<14
 # PostgreSQL support (multi-user mode)
 psycopg2-binary>=2.9.13
 # Runtime metrics
