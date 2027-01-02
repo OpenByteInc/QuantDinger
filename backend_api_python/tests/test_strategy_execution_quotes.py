@@ -408,3 +408,23 @@ def test_selected_quick_price_verifies_ownership_venue_and_freshness(feeds, monk
         result = routing.selected_price("USStock", "AAPL", "18", "webull")
         assert result["stale"] is True and result["price"] == 0
     feeds.shared.assert_not_called()
+
+
+def test_quick_price_route_never_retries_a_denied_credential_as_a_chart(monkeypatch):
+    from flask import Flask
+    from app.routes import market
+
+    app = Flask(__name__)
+    selected = Mock(return_value=None)
+    chart = Mock(return_value={"price": 100})
+    monkeypatch.setattr(routing, "selected_price", selected)
+    monkeypatch.setattr(market, "get_single_price", chart)
+    url = "/api/market/price?market=USStock&symbol=META"
+    with app.test_request_context(url + "&credential_id=12&exchange_id=tiger"):
+        response = app.make_response(market.get_price())
+        assert response.status_code == 403 and response.get_json()["data"] is None
+        selected.assert_called_once_with("USStock", "META", "12", "tiger")
+        chart.assert_not_called()
+    with app.test_request_context(url):
+        assert market.get_price().get_json()["data"]["price"] == 100
+        chart.assert_called_once()

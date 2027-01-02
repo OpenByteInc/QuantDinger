@@ -465,6 +465,13 @@ def get_watchlist_prices():
         return jsonify({'code': 0, 'msg': f'Failed: {str(e)}', 'data': []}), 500
 
 @market_blp.route('/price', methods=['GET'])
+@market_blp.doc(parameters=[
+    {"name": "exchange_id", "in": "query", "schema": {"type": "string"},
+     "description": "Selected venue. Must match the supplied equity credential."},
+    {"name": "credential_id", "in": "query", "schema": {"type": "integer", "minimum": 1},
+     "description": "Owned equity account for a quick-trade quote. Requires authentication. "
+                    "A usable result echoes the credential ID. An unavailable quote has price 0 and stale true."},
+], responses={403: {"description": "Invalid or inaccessible trading account."}})
 def get_price():
     """
     Get realtime price for a single symbol.

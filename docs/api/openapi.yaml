@@ -3140,6 +3140,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/HumanSuccessEnvelope'
+        '403':
+          description: Invalid or inaccessible trading account.
       summary: Get realtime price for a single symbol.
       description: 'Query params:
 
@@ -3148,6 +3150,20 @@ paths:
         symbol: Symbol or ticker'
       tags:
       - Market
+      parameters:
+      - name: exchange_id
+        in: query
+        schema:
+          type: string
+        description: Selected venue. Must match the supplied equity credential.
+      - name: credential_id
+        in: query
+        schema:
+          type: integer
+          minimum: 1
+        description: Owned equity account for a quick-trade quote. Requires authentication.
+          A usable result echoes the credential ID. An unavailable quote has price
+          0 and stale true.
       operationId: getApiMarketPrice
       x-visibility: public
   /api/universes:
