@@ -197,7 +197,7 @@ def sample(rows, limit):
         return [row for row in rows if isinstance(row, dict)]
     count = sum(map(_IS_DICT, rows))
     if count <= limit:
-        return list(rows) if count == n else [row for row in rows if isinstance(row, dict)]
+        return [row for row in rows if isinstance(row, dict)]
     if count == n:
         return [rows[round(i * (n - 1) / (limit - 1))] for i in range(limit)]
     valid = [row for row in rows if isinstance(row, dict)]
