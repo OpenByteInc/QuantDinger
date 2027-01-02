@@ -49,7 +49,8 @@ def _reference_slice_result(result: dict, start_date: datetime, end_date: dateti
     returns = pd.Series(([baseline] if baseline > 0 else []) + values, dtype="float64").pct_change().dropna()
     frequency = str((result.get("manifest") or {}).get("drivingFrequency") or "1d")
     markets = (result.get("manifest") or {}).get("markets") or []
-    volatility = float(returns.std(ddof=0)) if not returns.empty else 0.0
+    # A return from zero equity is undefined for the entire window's Sharpe ratio.
+    volatility = float(returns.std(ddof=0)) if not returns.empty and np.isfinite(returns).all() else 0.0
     sharpe = (
         float(returns.mean() / volatility * math.sqrt(periods_per_year(frequency, markets)))
         if volatility > 1e-12
