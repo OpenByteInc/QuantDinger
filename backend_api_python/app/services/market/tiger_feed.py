@@ -31,7 +31,7 @@ _CLIENTS_LOCK = threading.Lock()
 
 
 @lru_cache(maxsize=128)
-def _history_lock(prefix):
+def _account_lock(prefix, operation):
     return threading.Lock()
 
 
@@ -73,18 +73,20 @@ def _config_from_binding(binding):
 
 def quote_client(binding):
     """Reuse one QuoteClient per credential prefix. Never grab the user's quote seat."""
-    with _CLIENTS_LOCK:
-        client = _CLIENTS.get(binding.prefix)
-        if client is not None:
-            _CLIENTS.move_to_end(binding.prefix)
-            return client
+    with _account_lock(binding.prefix, "connect"):
+        with _CLIENTS_LOCK:
+            client = _CLIENTS.get(binding.prefix)
+            if client is not None:
+                _CLIENTS.move_to_end(binding.prefix)
+                return client
         from tigeropen.quote.quote_client import QuoteClient
         from app.services.openapi_brokers.tiger import build_tiger_open_config
 
         client = QuoteClient(build_tiger_open_config(_config_from_binding(binding)), is_grab_permission=False)
-        _CLIENTS[binding.prefix] = client
-        if len(_CLIENTS) > 128:
-            _CLIENTS.popitem(last=False)
+        with _CLIENTS_LOCK:
+            _CLIENTS[binding.prefix] = client
+            if len(_CLIENTS) > 128:
+                _CLIENTS.popitem(last=False)
         return client
 
 
@@ -95,6 +97,8 @@ def _fallback_source(fallback):
 
 
 def _bar_index(market, timeframe, stamp_ms):
+    if isinstance(stamp_ms, bool) or int(stamp_ms) <= 0:
+        raise ValueError("marketData.invalidCandles")
     stamp = pd.Timestamp(int(stamp_ms), unit="ms", tz="UTC")
     if timeframe == "1d" and market == "USStock":
         return pd.Timestamp(stamp.tz_convert(_NY).date())
@@ -102,13 +106,6 @@ def _bar_index(market, timeframe, stamp_ms):
         local = stamp.tz_convert(_HK).normalize()
         return local.tz_convert("UTC").tz_localize(None)
     return stamp.tz_localize(None)
-
-
-def _chart_time(market, timeframe, stamp_ms):
-    index = _bar_index(market, timeframe, stamp_ms)
-    if getattr(index, "tzinfo", None) is not None:
-        return int(index.timestamp())
-    return int(pd.Timestamp(index, tz="UTC").timestamp())
 
 
 def _valid_ohlcv(open_, high, low, close, volume):
@@ -130,27 +127,33 @@ def _history_window(timeframe, limit, before_time, after_time):
     return start, end
 
 
-def _rows_from_bars(frame, market, timeframe):
+def _matches_code(record, market, code):
+    return "symbol" not in record or tiger_symbol(market, record["symbol"]) == code
+
+
+def _bars_by_time(frame, market, timeframe, symbol, *, strict=False):
     if frame is None or getattr(frame, "empty", True):
-        return []
-    rows = []
+        return {}
+    code = tiger_symbol(market, symbol)
+    rows = {}
     for record in frame.to_dict("records"):
         try:
-            stamp = record.get("time")
-            open_, high, low, close, volume = (
+            if not _matches_code(record, market, code):
+                raise ValueError("marketData.invalidCandles")
+            stamp = _bar_index(market, timeframe, record["time"])
+            values = (
                 float(record["open"]), float(record["high"]), float(record["low"]),
                 float(record["close"]), float(record.get("volume") or 0),
             )
-        except (KeyError, TypeError, ValueError):
+            if not _valid_ohlcv(*values):
+                raise ValueError("marketData.invalidCandles")
+        except (KeyError, TypeError, ValueError, OverflowError):
+            if strict:
+                raise
             continue
-        if stamp is None or not _valid_ohlcv(open_, high, low, close, volume):
-            continue
-        rows.append({
-            "time": _chart_time(market, timeframe, stamp),
-            "open": open_, "high": high, "low": low, "close": close, "volume": volume,
-            "source": "tiger",
-        })
-    rows.sort(key=lambda item: item["time"])
+        if stamp in rows and rows[stamp] != values:
+            raise ValueError("marketData.invalidCandles")
+        rows[stamp] = values
     return rows
 
 
@@ -171,6 +174,8 @@ def _split_ratio(row):
 
 def _action_day(market, value):
     stamp = pd.Timestamp(value)
+    if pd.isna(stamp):
+        raise ValueError("strategyV2.equityActionsUnavailable")
     if stamp.tzinfo is None:
         zone = _NY if market == "USStock" else _HK
         stamp = stamp.tz_localize(zone)
@@ -191,7 +196,7 @@ class TigerFeed:
         if period is None:
             return pd.DataFrame()
         client = self._client()
-        with _history_lock(self.binding.prefix):
+        with _account_lock(self.binding.prefix, "history"):
             return client.get_bars_by_page(
                 tiger_symbol(self.market, symbol),
                 period=period,
@@ -208,7 +213,12 @@ class TigerFeed:
         try:
             start, end = _history_window(timeframe, limit, before_time, after_time)
             frame = self._fetch_bars(symbol, timeframe, start, end, right="br", total=max(int(limit or 1) * 2, 50))
-            rows = _rows_from_bars(frame, self.market, timeframe)
+            bars = _bars_by_time(frame, self.market, timeframe, symbol)
+            rows = [
+                dict(time=int(stamp.tz_localize("UTC").timestamp()), open=o, high=h, low=l,
+                     close=c, volume=v, source="tiger")
+                for stamp, (o, h, l, c, v) in sorted(bars.items())
+            ]
             if before_time:
                 rows = [row for row in rows if row["time"] < int(before_time)]
             if after_time is not None:
@@ -242,7 +252,9 @@ class TigerFeed:
                 logger.debug("Tiger %s snapshots unavailable (%s)", self.market, type(exc).__name__)
                 break
             for row in records:
-                code = tiger_symbol(self.market, row.get("symbol"))
+                if not isinstance(row.get("symbol"), str):
+                    continue
+                code = tiger_symbol(self.market, row["symbol"])
                 last = row.get("latest_price")
                 stamp = row.get("latest_time")
                 if code not in batch or isinstance(last, bool) or isinstance(stamp, bool):
@@ -255,6 +267,8 @@ class TigerFeed:
                 if not observed or not math.isfinite(price) or price <= 0:
                     continue
                 for symbol in by_code[code]:
+                    if symbol in result and result[symbol]["quote_time"] >= observed:
+                        continue
                     result[symbol] = dict(symbol=symbol, market=self.market, last=price,
                                           quote_source="tiger", quote_time=observed)
         return result
@@ -305,9 +319,16 @@ class TigerFeed:
         dividends = client.get_corporate_dividend(code, market, begin, finish)
         if splits is None or dividends is None:
             raise ValueError("strategyV2.equityActionsUnavailable")
+        for actions in (splits, dividends):
+            if not isinstance(actions, pd.DataFrame) or any(
+                not _matches_code(row, self.market, code) for row in actions.to_dict("records")
+            ):
+                raise ValueError("strategyV2.equityActionsUnavailable")
         return splits, dividends
 
     def _raw_frame(self, symbol, timeframe, start, end):
+        from app.services.strategy_v2.market_data import _covers_equity_window
+
         start_ts = pd.Timestamp(start)
         end_ts = pd.Timestamp(end)
         start_dt = start_ts.to_pydatetime() if start_ts.tzinfo else start_ts.tz_localize("UTC").to_pydatetime()
@@ -320,30 +341,24 @@ class TigerFeed:
         bars = self._fetch_bars(symbol, timeframe, fetch_start, fetch_end, right="nr", total=min(max(total, 50), 10000))
         if bars is None or bars.empty or (len(bars) >= 10000 and total > 10000):
             raise ValueError(f"strategyV2.equityRawDataUnavailable:{symbol}")
-        records = []
-        for record in bars.to_dict("records"):
-            stamp = record.get("time")
-            open_, high, low, close, volume = (
-                float(record["open"]), float(record["high"]), float(record["low"]),
-                float(record["close"]), float(record.get("volume") or 0),
-            )
-            if stamp is None or not _valid_ohlcv(open_, high, low, close, volume):
-                continue
-            records.append((_bar_index(self.market, timeframe, stamp), open_, high, low, close, volume))
+        records = _bars_by_time(bars, self.market, timeframe, symbol, strict=True)
         if not records:
             raise ValueError(f"strategyV2.equityRawDataUnavailable:{symbol}")
-        frame = pd.DataFrame(records, columns=["time", "open", "high", "low", "close", "volume"]).drop_duplicates("time")
-        frame = frame.set_index("time").sort_index()
+        frame = pd.DataFrame.from_dict(
+            records, orient="index", columns=["open", "high", "low", "close", "volume"]
+        ).rename_axis("time").sort_index()
         frame["split_ratio"] = 1.0
         frame["cash_dividend"] = 0.0
         splits, dividends = self._corporate_actions(symbol, start_ts, end_ts)
         days = pd.Index([pd.Timestamp(idx).date() if timeframe == "1d" and self.market == "USStock"
                          else pd.Timestamp(idx).tz_localize("UTC").tz_convert(_NY if self.market == "USStock" else _HK).date()
                          for idx in frame.index])
-        if splits is not None and not getattr(splits, "empty", True):
+        if not splits.empty:
             for row in splits.to_dict("records"):
                 ratio = _split_ratio(row)
-                if ratio is None or ratio <= 0 or not math.isfinite(ratio) or ratio == 1:
+                if ratio is None or ratio <= 0 or not math.isfinite(ratio):
+                    raise ValueError("strategyV2.equityActionsUnavailable")
+                if ratio == 1:
                     continue
                 day = _action_day(self.market, row.get("execute_date"))
                 matches = [i for i, item in enumerate(days) if item == day]
@@ -352,13 +367,15 @@ class TigerFeed:
                         raise ValueError("strategyV2.equityActionUnsupported:action_without_price_bar")
                     continue
                 frame.iloc[matches[0], frame.columns.get_loc("split_ratio")] = ratio
-        if dividends is not None and not getattr(dividends, "empty", True):
+        if not dividends.empty:
             for row in dividends.to_dict("records"):
                 try:
-                    amount = float(row.get("amount") or 0)
+                    amount = float(row.get("amount"))
                 except (TypeError, ValueError):
                     raise ValueError("strategyV2.equityActionsUnavailable")
-                if amount < 0 or not math.isfinite(amount) or amount == 0:
+                if amount < 0 or not math.isfinite(amount):
+                    raise ValueError("strategyV2.equityActionsUnavailable")
+                if amount == 0:
                     continue
                 day = _action_day(self.market, row.get("execute_date"))
                 matches = [i for i, item in enumerate(days) if item == day]
@@ -370,11 +387,8 @@ class TigerFeed:
                 frame.iloc[matches[0], loc] = float(frame.iloc[matches[0], loc]) + amount
         start_label = start_ts.tz_localize("UTC").tz_localize(None) if start_ts.tzinfo is None else start_ts.tz_convert("UTC").tz_localize(None)
         end_label = end_ts.tz_localize("UTC").tz_localize(None) if end_ts.tzinfo is None else end_ts.tz_convert("UTC").tz_localize(None)
-        if timeframe == "1d" and self.market == "USStock":
-            start_label = pd.Timestamp(start_label.date())
-            end_label = pd.Timestamp(end_label.date())
         frame = frame.loc[(frame.index >= start_label) & (frame.index <= end_label)]
-        if frame.empty:
+        if frame.empty or not _covers_equity_window(frame, frame.index.min(), end_label, seconds):
             raise ValueError(f"strategyV2.equityRawDataUnavailable:{symbol}")
         frame.attrs["price_source"] = "tiger"
         return frame
@@ -385,5 +399,8 @@ class TigerFeed:
             return self._raw_frame(symbol, timeframe, start, end)
         except Exception as exc:
             logger.warning("Tiger %s raw history unavailable for %s (%s)", self.market, symbol, type(exc).__name__)
+            loader = getattr(_fallback_source(self.fallback), "get_raw_equity_history", None)
+            if callable(loader):
+                return loader(symbol, timeframe, start, end)
             from app.services.strategy_v2.equity_data import _fetch_raw_frame
             return _fetch_raw_frame(self.market, symbol, timeframe, start, end)

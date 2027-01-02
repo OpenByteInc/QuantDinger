@@ -1,4 +1,7 @@
 import json
+import sys
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -182,3 +185,119 @@ def test_tiger_native_hk_quotes_and_timeframes(monkeypatch):
     client.get_stock_briefs.assert_called_once_with(symbols=["00700", "00939"])
     for tf, period in (("1M", "month"), ("1m", "1min"), ("4H", "4hour")):
         assert feed._PERIOD[feed._normalize_timeframe(tf)] == period
+
+
+def test_tiger_out_of_order_quotes_and_missing_members_are_isolated(monkeypatch):
+    client = Mock()
+    client.get_stock_briefs.return_value = pd.DataFrame([
+        dict(symbol="BRK.B", latest_price=420, latest_time=1704430800000),
+        dict(symbol="BRK.B", latest_price=400, latest_time=1704420000000),
+        dict(symbol="V", latest_price=200, latest_time="invalid"),
+        dict(symbol="RTX", latest_price=90, latest_time=1704430800000),
+    ])
+    monkeypatch.setattr(feed, "quote_client", lambda binding: client)
+    public = Mock()
+    public.get_regular_tickers.return_value = {"V": {"last": 220}, "BRK-B": {"last": 999}}
+    provider = feed.TigerFeed(tiger_link(), "USStock", lambda: public)
+    ticks = provider.get_regular_tickers(["BRK-B", "V"])
+    assert set(ticks) == {"BRK-B", "V"}
+    assert ticks["BRK-B"]["last"] == 420
+    assert ticks["V"]["last"] == 220
+    public.get_regular_tickers.assert_called_once_with(["V"])
+
+
+def test_quote_client_connection_isolated_by_account(monkeypatch):
+    from app.services.openapi_brokers import tiger
+
+    both = Barrier(2)
+
+    def connect(config, *, is_grab_permission):
+        assert is_grab_permission is False
+        both.wait(timeout=5)
+        return object()
+
+    factory = Mock(side_effect=connect)
+    monkeypatch.setitem(sys.modules, "tigeropen.quote.quote_client", SimpleNamespace(QuoteClient=factory))
+    monkeypatch.setattr(tiger, "build_tiger_open_config", lambda config: config)
+    monkeypatch.setattr(feed, "_CLIENTS", feed.OrderedDict())
+    monkeypatch.setattr("app.utils.credential_crypto.decrypt_credential_blob",
+                        lambda blob: json.dumps(dict(tiger_id="test", account_id=blob, private_key="dummy")))
+    links = [access.Binding(f"tg:{cid}:", (), f"account-{cid}", 7, cid, provider="tiger") for cid in (11, 12)]
+    with ThreadPoolExecutor(2) as pool:
+        a, b = pool.map(feed.quote_client, links)
+    assert a is not b
+    assert feed.quote_client(links[0]) is a
+    assert feed.quote_client(links[1]) is b
+    assert sorted(call.args[0].account_id for call in factory.call_args_list) == ["account-11", "account-12"]
+
+
+def test_hk_corporate_actions_use_local_session_date_and_raw_labels(monkeypatch):
+    client = Mock()
+    client.get_bars_by_page.return_value = pd.DataFrame([
+        dict(symbol="00700", time=int(pd.Timestamp("2024-01-05", tz="Asia/Hong_Kong").timestamp() * 1000),
+             open=10, high=12, low=9, close=11, volume=100),
+    ])
+    client.get_corporate_split.return_value = pd.DataFrame()
+    client.get_corporate_dividend.return_value = pd.DataFrame([
+        dict(symbol="00700", execute_date="2024-01-05", amount=0.25),
+    ])
+    monkeypatch.setattr(feed, "quote_client", lambda binding: client)
+    public = Mock()
+    provider = feed.TigerFeed(tiger_link(), "HKStock", lambda: public)
+    result = provider.get_raw_equity_history("700.HK", "1d", "2024-01-04", "2024-01-05")
+    assert result.loc[pd.Timestamp("2024-01-04 16:00"), "cash_dividend"] == 0.25
+    public.get_raw_equity_history.assert_not_called()
+    client.get_corporate_dividend.side_effect = TimeoutError()
+    assert provider.get_raw_equity_history("700.HK", "1d", "2024-01-04", "2024-01-05") is public.get_raw_equity_history.return_value
+    public.get_raw_equity_history.assert_called_once_with("700.HK", "1d", "2024-01-04", "2024-01-05")
+
+
+def test_tiger_chart_never_returns_another_instrument_or_duplicate_bar(monkeypatch):
+    client = Mock()
+    bar = dict(time=1704430800000, open=10, high=12, low=9, close=11, volume=101)
+    client.get_bars_by_page.return_value = pd.DataFrame([
+        dict(bar, symbol="BRK.B"), dict(bar, symbol="BRK.B"),
+        dict(bar, symbol="META", time=1704517200000),
+    ])
+    monkeypatch.setattr(feed, "quote_client", lambda binding: client)
+    provider = feed.TigerFeed(tiger_link(), "USStock", None)
+    rows = provider.get_kline("BRK-B", "1d", 10)
+    assert len(rows) == 1 and rows[0]["time"] == 1704412800
+    assert provider.get_kline("SPY", "1d", 10) == []
+
+
+@pytest.mark.parametrize("problem", [
+    "wrong_bar", "wrong_split", "wrong_dividend", "invalid_split", "invalid_dividend",
+    "unknown_date", "stale_history", "conflicting_bars",
+])
+def test_unusable_tiger_history_falls_back_as_one_series(monkeypatch, problem):
+    client = Mock()
+    bar = dict(symbol="SPY", time=1704430800000, open=10, high=12, low=9, close=11, volume=101)
+    split = dict(symbol="SPY", execute_date="2024-01-05", ratio=0.5)
+    dividend = dict(symbol="SPY", execute_date="2024-01-05", amount=0.25)
+    bars = [bar]
+    if problem == "wrong_bar":
+        bar["symbol"] = "META"
+    elif problem == "wrong_split":
+        split["symbol"] = "META"
+    elif problem == "wrong_dividend":
+        dividend["symbol"] = "META"
+    elif problem == "invalid_split":
+        split["ratio"] = float("nan")
+    elif problem == "invalid_dividend":
+        dividend["amount"] = float("nan")
+    elif problem == "unknown_date":
+        dividend["execute_date"] = None
+    elif problem == "conflicting_bars":
+        bars.append(dict(bar, close=12))
+    client.get_bars_by_page.return_value = pd.DataFrame(bars)
+    client.get_corporate_split.return_value = pd.DataFrame([split])
+    client.get_corporate_dividend.return_value = pd.DataFrame([dividend])
+    monkeypatch.setattr(feed, "quote_client", lambda binding: client)
+    public = Mock(return_value=pd.DataFrame({"close": [99]}))
+    monkeypatch.setattr("app.services.strategy_v2.equity_data._fetch_raw_frame", public)
+    provider = feed.TigerFeed(tiger_link(), "USStock", lambda: None)
+    end = "2024-02-05" if problem == "stale_history" else "2024-01-05"
+    result = provider.get_raw_equity_history("SPY", "1d", "2024-01-05", end)
+    assert result is public.return_value
+    public.assert_called_once_with("USStock", "SPY", "1d", "2024-01-05", end)
