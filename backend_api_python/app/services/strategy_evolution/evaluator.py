@@ -568,7 +568,7 @@ def _compute_slice_sharpe(vals: np.ndarray, baseline: float, ann_sqrt: float) ->
         return 0.0
     prev = seq[:-1]
     curr = seq[1:]
-    if np.all(prev != 0.0):
+    if not np.any(np.isclose(prev, 0.0, atol=1e-15, rtol=0.0)):
         returns = (curr - prev) / prev
     else:
         with np.errstate(divide="ignore", invalid="ignore"):
